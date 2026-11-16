@@ -82,11 +82,16 @@ it.each([
   // Exercise the actual tooltip path with both branding modes and localized status labels.
   const { mainText, setMainTextTranslations } = await import('../src/main/main-texts.js');
   const source = read('src/main/index.ts');
-  const tooltip = source.slice(source.indexOf('function refreshTray(): void'), source.indexOf('  const cosBrowser = loadedCosBrowser();'))
-    .replace('function refreshTray(): void', 'function refreshTray()') + '\n}';
-  const tray = { setImage: vi.fn(), setToolTip: vi.fn() };
+  const tooltip = source.slice(source.indexOf('function refreshTray('), source.indexOf('  const cosBrowser = loadedCosBrowser();'))
+    .replace('function refreshTray(target?: unknown): void', 'function refreshTray(target)') + '\n}';
+  class Tray {
+    setImage = vi.fn();
+    setToolTip = vi.fn();
+  }
+  const tray = new Tray();
+  const created = new Tray();
   const status = { state: 'disconnected', offlineCause: '' };
-  const context = vm.createContext({ appBrand, mainText, tray, getStatus: () => status, trayIcon: vi.fn() });
+  const context = vm.createContext({ appBrand, mainText, Tray, tray, created, getStatus: () => status, trayIcon: vi.fn() });
   vm.runInContext(tooltip, context);
   const languages: Record<string, string>[] = [{}, { Connected: '接続済み', 'Not connected': '未接続', 'No internet': 'インターネット接続なし', 'OpenAI outage': 'OpenAIの障害' }];
   for (const translations of languages) {
@@ -98,6 +103,8 @@ it.each([
       Object.assign(status, { state, offlineCause });
       vm.runInContext('refreshTray()', context);
       expect(tray.setToolTip).toHaveBeenLastCalledWith(`${displayName} — ${translations[label] ?? label}`);
+      vm.runInContext('refreshTray(created)', context);
+      expect(created.setToolTip).toHaveBeenLastCalledWith(`${displayName} — ${translations[label] ?? label}`);
     }
   }
   const window = { isDestroyed: () => false, setTitle: vi.fn() };
