@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { closeActionForWindow, recoverAfterTrayCheck } from '../src/main/window-lifecycle.js';
+import { closeActionForWindow, createTrayRecovery, recoverAfterTrayCheck } from '../src/main/window-lifecycle.js';
 import { parseNameHasOwner, linuxTrayReachable } from '../src/main/linux-tray.js';
 
 // Found while reading the Linux close path: with "minimize to tray" on (the default), closing the window hides it. A stock
@@ -48,4 +48,14 @@ it('minimizes a window that was hidden before the tray check finished, once it s
   expect(recoverAfterTrayCheck({ ...hidden, reachable: false, hiddenWhileUnknown: false })).toBe('none');
   expect(recoverAfterTrayCheck({ ...hidden, reachable: false, windowAlive: false })).toBe('none');
   expect(recoverAfterTrayCheck({ ...hidden, reachable: false, quitting: true })).toBe('none');
+});
+
+// CodeRabbit on #2326: a window the person opened again before the answer came must not be minimized under them.
+it('forgets a pending recovery once the window is shown again', () => {
+  const recovery = createTrayRecovery();
+  recovery.hiddenBeforeAnswer(); recovery.shown();
+  expect(recovery.answered({ reachable: false, windowAlive: true, quitting: false })).toBe('none');
+  recovery.hiddenBeforeAnswer();
+  expect(recovery.answered({ reachable: false, windowAlive: true, quitting: false })).toBe('minimize');
+  expect(recovery.answered({ reachable: false, windowAlive: true, quitting: false }), 'one answer, one recovery').toBe('none');
 });
