@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { closeActionForWindow } from '../src/main/window-lifecycle.js';
+import { closeActionForWindow, recoverAfterTrayCheck } from '../src/main/window-lifecycle.js';
 import { parseNameHasOwner, linuxTrayReachable } from '../src/main/linux-tray.js';
 
 // Found while reading the Linux close path: with "minimize to tray" on (the default), closing the window hides it. A stock
@@ -36,4 +36,16 @@ it('says it cannot tell when the bus tool fails or answers nonsense', async () =
   expect(await linuxTrayReachable(async () => 'garbage')).toBeNull();
   // One answer is enough to be sure of a tray, but "no" needs both names asked and answered.
   expect(await linuxTrayReachable(async name => { if (name.startsWith('org.kde')) return 'boolean false'; throw new Error('x'); })).toBeNull();
+});
+
+// CodeRabbit on #2326: a window closed before the tray check finished was hidden on a guess; when the answer is "no tray",
+// it has to be brought back minimized, or the app looks gone on exactly the desktops this exists for.
+it('minimizes a window that was hidden before the tray check finished, once it says there is no tray', () => {
+  const hidden = { hiddenWhileUnknown: true, windowAlive: true, quitting: false };
+  expect(recoverAfterTrayCheck({ ...hidden, reachable: false })).toBe('minimize');
+  expect(recoverAfterTrayCheck({ ...hidden, reachable: true })).toBe('none');
+  expect(recoverAfterTrayCheck({ ...hidden, reachable: null })).toBe('none');
+  expect(recoverAfterTrayCheck({ ...hidden, reachable: false, hiddenWhileUnknown: false })).toBe('none');
+  expect(recoverAfterTrayCheck({ ...hidden, reachable: false, windowAlive: false })).toBe('none');
+  expect(recoverAfterTrayCheck({ ...hidden, reachable: false, quitting: true })).toBe('none');
 });

@@ -82,6 +82,16 @@ export function closeActionForWindow(options: {
 }
 
 /**
+ * The tray check runs once after start and can finish after the person closed the window, which was then hidden on a guess.
+ * When the answer is "no tray", that window is brought back minimized; every other case leaves it as it is.
+ */
+export function recoverAfterTrayCheck(options: {
+  reachable: boolean | null; hiddenWhileUnknown: boolean; windowAlive: boolean; quitting: boolean;
+}): 'minimize' | 'none' {
+  return options.reachable === false && options.hiddenWhileUnknown && options.windowAlive && !options.quitting ? 'minimize' : 'none';
+}
+
+/**
  * macOS users return to a hidden app through the Dock, which Electron reports as `activate`.
  * Windows/Linux use the tray/second-instance paths and should not gain a synthetic handler.
  */

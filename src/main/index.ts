@@ -134,6 +134,7 @@ import {
   applyLoginStartup,
   isBackgroundLaunch,
   closeActionForWindow,
+  recoverAfterTrayCheck,
   createWindowActivationGate,
   ownsAppRuntime,
   registerNativeWindowActivation,
@@ -160,6 +161,8 @@ let savedWindowBounds: unknown = null;
 let tray: Tray | null = null;
 /** Linux only: whether a StatusNotifier watcher owns its bus name, read once the tray exists; null until then or when unknown. */
 let linuxTrayVisible: boolean | null = null;
+/** Linux only: the window was hidden before the tray check answered, so a later "no tray" has to bring it back. */
+let hiddenBeforeTrayCheck = false;
 let quitting = false;
 let shutdownStarted = false;
 let shutdownComplete = false;
@@ -282,7 +285,14 @@ function createWindow(): void {
       if (action === 'minimize') {
         logInfo('window: minimized instead of hidden, because no system tray is reachable on this desktop');
         window?.minimize();
-      } else window?.hide();
+      } else {
+        if (process.platform === 'linux') {
+          // Say why it was hidden: a tray was found, or the check had not answered or could not tell.
+          logInfo(`window: hidden to the tray (tray ${linuxTrayVisible === null ? 'status unknown' : 'reachable'})`);
+          if (linuxTrayVisible === null) hiddenBeforeTrayCheck = true;
+        }
+        window?.hide();
+      }
     }
   });
 
@@ -867,7 +877,15 @@ void app.whenReady().then(async () => {
   registerNativeWindowActivation(app, windowActivation.request);
 
   tray = new Tray(trayIcon(false), ...trayGuidArgsForPlatform());
-  if (process.platform === 'linux') void linuxTrayReachable().then(reachable => { linuxTrayVisible = reachable; });
+  if (process.platform === 'linux') void linuxTrayReachable().then(reachable => {
+    linuxTrayVisible = reachable;
+    const recover = recoverAfterTrayCheck({ reachable, hiddenWhileUnknown: hiddenBeforeTrayCheck, windowAlive: !!window && !window.isDestroyed(), quitting });
+    if (recover === 'minimize' && window) {
+      logInfo('window: brought back minimized, because it was closed before the tray check and no system tray is reachable');
+      window.show(); window.minimize();
+    }
+    hiddenBeforeTrayCheck = false;
+  });
   tray.on('click', windowActivation.request);
   refreshTray();
   onStatusChange(refreshTray);
