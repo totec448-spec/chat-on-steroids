@@ -1545,6 +1545,64 @@ describe('native image readiness', () => {
     else expect(refusal).toHaveBeenCalledExactlyOnceWith('attachment-tile-unconfirmed');
     draft.dispose();
   });
+  it.each([
+    { scenario: 'competing collision matches', names: ['report.txt', 'report(1).txt'], tiles: ['report(1).txt', 'report(2).txt'] },
+    { scenario: 'two files sharing one candidate', names: ['report.txt', 'report.txt'], tiles: ['report(1).txt', 'other.txt'] },
+  ])('refuses equal-count collision ambiguity ($scenario)', async ({ names, tiles }) => {
+    const input = upload(); input.accept = '';
+    const draft = api.captureComposerDraft('Exact app prompt');
+    const record = vi.spyOn(draft, 'attachments');
+    const authorize = vi.fn(async () => true);
+    const click = vi.fn();
+    const refusal = vi.fn();
+    button.addEventListener('click', click);
+    input.addEventListener('change', () => {
+      const host = document.createElement('div'); host.setAttribute('data-composer-attachments', '');
+      host.innerHTML = tiles.map(name => `<span><span><span>${name}</span><button type="button" aria-label="${name}"></button></span><button type="button" aria-label="Remover ${name}"></button></span>`).join('');
+      input.form!.append(host);
+    });
+    const files = names.map((name, index) => new dom.window.File([`file ${index}`], name, { type: 'text/plain' }));
+    try {
+      const uploaded = api.uploadImages([], () => true, draft, files, refusal);
+      const delivery = uploaded.then(ready => ready && draft.current() && api.send({ beforeSend: authorize }));
+      await vi.advanceTimersByTimeAsync(600000);
+      await expect(uploaded).resolves.toBe(false);
+      await expect(delivery).resolves.toBe(false);
+      expect(refusal).toHaveBeenCalledExactlyOnceWith('attachment-tile-unconfirmed');
+      expect(record).not.toHaveBeenCalled();
+      expect(authorize).not.toHaveBeenCalled();
+      expect(click).not.toHaveBeenCalled();
+    } finally { draft.dispose(); }
+  });
+  it('refuses a collision-renamed tile when the composer text changes during upload', async () => {
+    const input = upload(); input.accept = '';
+    const draft = api.captureComposerDraft('Exact app prompt');
+    const record = vi.spyOn(draft, 'attachments');
+    const authorize = vi.fn(async () => true);
+    const click = vi.fn();
+    const refusal = vi.fn();
+    button.addEventListener('click', click);
+    const file = new dom.window.File(['exact bytes'], 'report.txt', { type: 'text/plain' });
+    try {
+      const uploaded = api.uploadImages([], () => true, draft, [file], refusal);
+      const delivery = uploaded.then(ready => ready && draft.current() && api.send({ beforeSend: authorize }));
+      const settled = vi.fn(); void uploaded.then(settled);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).not.toHaveBeenCalled();
+      box.textContent = 'New user draft';
+      const host = document.createElement('div'); host.setAttribute('data-composer-attachments', '');
+      host.innerHTML = '<span><span><span>report(1).txt</span><button type="button" aria-label="report(1).txt"></button></span><button type="button" aria-label="Remover report(1).txt"></button></span>';
+      input.form!.append(host);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toHaveBeenCalledExactlyOnceWith(false);
+      await expect(delivery).resolves.toBe(false);
+      expect(refusal).toHaveBeenCalledExactlyOnceWith('attachment-draft-changed');
+      expect(record).not.toHaveBeenCalled();
+      expect(authorize).not.toHaveBeenCalled();
+      expect(click).not.toHaveBeenCalled();
+      expect(box.textContent).toBe('New user draft');
+    } finally { draft.dispose(); }
+  });
   it.each([['a different name repeated', 'other.zipother.zip'], ['the name and more', 'notes.zip (copy)'], ['the name three times', 'notes.zipnotes.zipnotes.zip']])(
     'still refuses an open label that is not the shown name or exactly it twice (%s)', (_case, label) => {
       const host = document.createElement('div'); host.setAttribute('data-composer-attachments', '');
