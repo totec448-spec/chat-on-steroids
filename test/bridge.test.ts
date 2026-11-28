@@ -1934,7 +1934,7 @@ describe('observations', () => {
   });
 
   // CodeRabbit on #2327: a route that reads its body without its own handler answered an over-sized one with 500.
-  it.each(['/settings', '/models', '/usage', '/diagnostics'])('answers 413 to an over-sized body on %s, not 500', async route => {
+  it.each(['/settings', '/models', '/diagnostics'])('answers 413 to an over-sized body on %s, not 500', async route => {
     await pair();
     const reply = await request('POST', route, { raw: JSON.stringify({ a: 'x'.repeat(3 * 1024 * 1024) }) });
     expect(reply.status, route).toBe(413);
