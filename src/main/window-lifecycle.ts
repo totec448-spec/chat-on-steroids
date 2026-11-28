@@ -67,6 +67,47 @@ export function shouldQuitOnWindowAllClosed(
   return platform !== 'darwin' && !minimizeToTray;
 }
 
+export type CloseAction = 'close' | 'hide' | 'minimize';
+
+/**
+ * What closing the window does. With close-to-tray on, the window is hidden and the tray brings it back. On Linux a desktop
+ * without a tray (stock GNOME) would leave a hidden window nothing can reach, so it is minimized instead, where the taskbar
+ * or dock still lists it. `trayReachable` is null when that could not be told, which keeps the hide.
+ */
+export function closeActionForWindow(options: {
+  platform: NodeJS.Platform; minimizeToTray: boolean; quitting: boolean; trayReachable: boolean | null;
+}): CloseAction {
+  if (options.quitting || !options.minimizeToTray) return 'close';
+  return options.platform === 'linux' && options.trayReachable === false ? 'minimize' : 'hide';
+}
+
+/**
+ * The tray check runs once after start and can finish after the person closed the window, which was then hidden on a guess.
+ * When the answer is "no tray", that window is brought back minimized; every other case leaves it as it is.
+ */
+export function recoverAfterTrayCheck(options: {
+  reachable: boolean | null; hiddenWhileUnknown: boolean; windowAlive: boolean; quitting: boolean;
+}): 'minimize' | 'none' {
+  return options.reachable === false && options.hiddenWhileUnknown && options.windowAlive && !options.quitting ? 'minimize' : 'none';
+}
+
+/** Remembers a close that came before the tray check answered, so the answer can recover that window and no other. */
+export function createTrayRecovery(): {
+  hiddenBeforeAnswer(): void; shown(): void;
+  answered(options: { reachable: boolean | null; windowAlive: boolean; quitting: boolean }): 'minimize' | 'none';
+} {
+  let hidden = false;
+  return {
+    hiddenBeforeAnswer() { hidden = true; },
+    shown() { hidden = false; },
+    answered(options) {
+      const action = recoverAfterTrayCheck({ ...options, hiddenWhileUnknown: hidden });
+      hidden = false;
+      return action;
+    }
+  };
+}
+
 /**
  * macOS users return to a hidden app through the Dock, which Electron reports as `activate`.
  * Windows/Linux use the tray/second-instance paths and should not gain a synthetic handler.

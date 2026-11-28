@@ -44,8 +44,10 @@ describe('native window activation', () => {
       restore: () => operations.push('restore'),
       show: () => operations.push('show'), focus: () => operations.push('focus') };
     const createWindow = vi.fn();
-    const context = vm.createContext({ window: native, quitting: false, createWindow });
+    const trayRecovery = { shown: vi.fn() };
+    const context = vm.createContext({ window: native, quitting: false, createWindow, trayRecovery });
     vm.runInContext(present + '\nshowWindow();', context);
+    expect(trayRecovery.shown, 'showing the window cancels a pending tray recovery').toHaveBeenCalledTimes(1);
     expect(operations.splice(0)).toEqual(['show', 'focus']);
     state.minimized = true;
     vm.runInContext('showWindow()', context);

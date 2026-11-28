@@ -133,6 +133,8 @@ import { loadedCosBrowser, onCosBrowserLoaded, syncCosBrowser } from './cos-brow
 import {
   applyLoginStartup,
   isBackgroundLaunch,
+  closeActionForWindow,
+  createTrayRecovery,
   createWindowActivationGate,
   ownsAppRuntime,
   registerNativeWindowActivation,
@@ -140,6 +142,7 @@ import {
   shouldBeginAppBootstrap,
   shouldQuitOnWindowAllClosed
 } from './window-lifecycle.js';
+import { linuxTrayReachable } from './linux-tray.js';
 import { trayGuidArgsForPlatform, trayImageSpec } from './tray-image.js';
 import { browserWindowIconPath } from './window-icon.js';
 import { approvedChatGptImageRequest, RENDERER_CONTENT_SECURITY_POLICY } from './renderer-csp.js';
@@ -156,6 +159,10 @@ const MAIN_TEXTS_STATE = 'main-texts';
 let window: BrowserWindow | null = null;
 let savedWindowBounds: unknown = null;
 let tray: Tray | null = null;
+/** Linux only: whether a StatusNotifier watcher owns its bus name, read once the tray exists; null until then or when unknown. */
+let linuxTrayVisible: boolean | null = null;
+/** Linux only: the window was hidden before the tray check answered, so a later "no tray" has to bring it back. */
+const trayRecovery = createTrayRecovery();
 let quitting = false;
 let shutdownStarted = false;
 let shutdownComplete = false;
@@ -272,9 +279,20 @@ function createWindow(): void {
   window.webContents.on('will-attach-webview', (event) => event.preventDefault());
 
   window.on('close', (event) => {
-    if (!quitting && getConfig().ui.minimizeToTray) {
+    const action = closeActionForWindow({ platform: process.platform, minimizeToTray: getConfig().ui.minimizeToTray, quitting, trayReachable: linuxTrayVisible });
+    if (action !== 'close') {
       event.preventDefault();
-      window?.hide();
+      if (action === 'minimize') {
+        logInfo('window: minimized instead of hidden, because no system tray is reachable on this desktop');
+        window?.minimize();
+      } else {
+        if (process.platform === 'linux') {
+          // Say why it was hidden: a tray was found, or the check had not answered or could not tell.
+          logInfo(`window: hidden to the tray (tray ${linuxTrayVisible === null ? 'status unknown' : 'reachable'})`);
+          if (linuxTrayVisible === null) trayRecovery.hiddenBeforeAnswer();
+        }
+        window?.hide();
+      }
     }
   });
 
@@ -313,6 +331,7 @@ function showWindow(): void {
   // below additionally protects the long pre-window startup interval, while this invariant makes
   // a direct caller harmless once `before-quit` has started.
   if (quitting) return;
+  trayRecovery.shown();
   if (!window) {
     createWindow();
     return;
@@ -859,6 +878,14 @@ void app.whenReady().then(async () => {
   registerNativeWindowActivation(app, windowActivation.request);
 
   tray = new Tray(trayIcon(false), ...trayGuidArgsForPlatform());
+  if (process.platform === 'linux') void linuxTrayReachable().then(reachable => {
+    linuxTrayVisible = reachable;
+    const recover = trayRecovery.answered({ reachable, windowAlive: !!window && !window.isDestroyed(), quitting });
+    if (recover === 'minimize' && window) {
+      logInfo('window: brought back minimized, because it was closed before the tray check and no system tray is reachable');
+      window.show(); window.minimize();
+    }
+  });
   tray.on('click', windowActivation.request);
   refreshTray();
   onStatusChange(refreshTray);
