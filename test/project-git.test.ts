@@ -447,3 +447,14 @@ it('keeps a leading byte-order mark in a file name of a branch comparison', asyn
   expect(snapshot.state).toBe('ready');
   expect(snapshot.changes.map(change => change.path)).toEqual(['\uFEFFnotes.txt']);
 });
+
+it.runIf(process.platform === 'linux')('lists a rename from a name that is not valid UTF-8 as an addition, and marks the snapshot as incomplete', async () => {
+  const { root, id } = await committedProject();
+  const bad = Buffer.concat([Buffer.from(root + '/bad-'), Buffer.from([0xe9]), Buffer.from('.ts')]);
+  await fs.writeFile(bad, 'export const renamed = 2;\n'); await git(root, 'add', '-A'); await git(root, 'commit', '-m', 'bad');
+  await fs.rename(bad, path.join(root, 'renamed-ok.ts')); await git(root, 'add', '-A');
+  await fs.writeFile(path.join(root, 'modified.ts'), 'export const value = 2;\n');
+  const snapshot = await readProjectGitSnapshot(id);
+  expect(snapshot.changes.map(change => `${change.status}:${change.path}:${change.previousPath ?? ''}`).sort()).toEqual(['A:renamed-ok.ts:', 'M:modified.ts:']);
+  expect(snapshot.truncated, 'a name was left out, so the list is not complete').toBe(true);
+});

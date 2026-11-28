@@ -1760,3 +1760,13 @@ it('opens Review directly on a turn checkpoint ref and ignores mismatched projec
   expect(document.activeElement).toBe(opener);
   opener.remove();
 });
+
+// CodeRabbit on #2323: names left out of a snapshot (not valid UTF-8) must not read as a clean tree.
+it('does not say the tree is clean when changes were left out of the list', async () => {
+  const host = document.createElement('div'); document.body.append(host);
+  (window.api.getProjectGitSnapshot as any).mockImplementation(() => ok({ ...cleanGit(), truncated: true, revision: 'omitted' }));
+  const panel = createFilePanel({ host, reviewOnly: true });
+  panel.update(projectA); await panel.show(); await tick();
+  expect(host.textContent).not.toContain('Working tree is clean');
+  expect(host.textContent).toContain('More changes exist than can be shown at once.');
+});

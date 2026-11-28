@@ -287,7 +287,8 @@ function parseStatus(buffer: Buffer, prefix: string, omitted: Omitted): ProjectG
     const pathValue = projectRelative(record.slice(3), prefix);
     if (!pathValue || xy === '!!') continue;
     const previousPath = source ? projectRelative(source, prefix) ?? undefined : undefined;
-    changes.push({ status, path: pathValue, previousPath, additions: null, deletions: null, binary: false });
+    // A rename whose source is outside the project or not valid UTF-8 is an addition here, as in parseCommittedChanges.
+    changes.push({ status: source && !previousPath ? 'A' : status, path: pathValue, previousPath, additions: null, deletions: null, binary: false });
     if (changes.length >= MAX_CHANGES) break;
   }
   return changes;
@@ -512,7 +513,7 @@ export async function readProjectGitSnapshot(projectId: string, baseRef?: string
       }
       const comparison = { ref: branch.ref, label: branch.label, baseOid: ancestorOid, headOid: identity.headOid };
       return {
-        projectId, state: 'ready', changes, truncated: changes.length >= MAX_CHANGES,
+        projectId, state: 'ready', changes, truncated: changes.length >= MAX_CHANGES || omitted.count > 0,
         revision: createHash('sha256').update(JSON.stringify([comparison, changes])).digest('hex'),
         currentBranch: identity.currentBranch, branches: identity.branches,
         branchesTruncated: identity.branchesTruncated, checkpoints, comparison
@@ -540,7 +541,7 @@ export async function readProjectGitSnapshot(projectId: string, baseRef?: string
         Object.assign(change, await untrackedStats(context, change.path));
       }));
     }
-    const truncated = changes.length >= MAX_CHANGES;
+    const truncated = changes.length >= MAX_CHANGES || omitted.count > 0;
     const revision = createHash('sha256').update(JSON.stringify(changes)).digest('hex');
     return { projectId, state: 'ready', changes, truncated, revision,
       currentBranch: identity.currentBranch, branches: identity.branches,

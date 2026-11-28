@@ -1222,6 +1222,11 @@ export function createFilePanel(options: FilePanelOptions) {
       changesList.append(message);
       return;
     }
+    // Nothing listed but some changes left out (names that cannot be shown): not a clean tree.
+    if (!gitSnapshot.changes.length && gitSnapshot.truncated) {
+      changesList.append(el('p', 'file-changes-limit', () => t('More changes exist than can be shown at once.')));
+      return;
+    }
     if (!gitSnapshot.changes.length) {
       const clean = el('div', 'file-changes-clean');
       clean.append(icon('i-check'), el('span', '', () => gitSnapshot?.comparison?.checkpoint ? t('No changes since this checkpoint')
