@@ -1930,7 +1930,8 @@ function readBody(req: http.IncomingMessage, limit = MAX_BODY_BYTES): Promise<un
     req.on('end', () => {
       if (chunks.length === 0) return resolve({});
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        // The JSON value `null` carries nothing, like an empty body, and would otherwise reach a route that reads a field of it.
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) ?? {});
       } catch {
         reject(new Error('invalid_json'));
       }
@@ -6872,7 +6873,11 @@ function createBridgeListener(): http.Server {
     }
     handle(req, res).catch((err: Error) => {
       logWarn(`bridge request failed: ${err.message}`);
-      if (!res.headersSent) json(res, 500, { error: 'internal' }, originOf(req).origin);
+      // A body that is not JSON is the caller's fault, not a fault in the app.
+      if (!res.headersSent) {
+        if (err.message === 'invalid_json') json(res, 400, { error: 'bad_request' }, originOf(req).origin);
+        else json(res, 500, { error: 'internal' }, originOf(req).origin);
+      }
     });
   });
   instance.headersTimeout = 15_000;
