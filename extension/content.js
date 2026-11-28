@@ -1292,6 +1292,7 @@
   let pendingObjectiveSend = null;
   /** Set while a specific goal is being saved or its opening message written. */
   let objectiveBusy = false;
+  let objectiveSaveOwner = null;
   /** The last specific-goal failure, in the app's words, until the next attempt replaces it. */
   let objectiveError = '';
   /**
@@ -2099,6 +2100,7 @@
     pendingObjectiveMode = 'goal';
     pendingObjectiveSend = null;
     objectiveBusy = false;
+    objectiveSaveOwner = null;
     objectiveError = '';
     removeStagePanel();
     generating = false;
@@ -8725,6 +8727,9 @@
     if (objectiveBusy) return;
     const which = mode === 'loop' ? 'loop' : 'goal';
     const goal = String(text || '').trim();
+    const owner = {};
+    const saveEpoch = epoch;
+    objectiveSaveOwner = owner;
     objectiveBusy = true;
     objectiveError = '';
     renderMenu();
@@ -8749,7 +8754,10 @@
         await openWithObjective(goal, which);
         return;
       }
-      const reply = await ask({ type: 'goal_objective', conversationId: where.id, text: goal, mode: which });
+      const current = () => alive && objectiveSaveOwner === owner && epoch === saveEpoch &&
+        conversationId === where.id && CLF_DOM.conversationId() === where.id;
+      const reply = await ask({ type: 'goal_objective', conversationId: where.id, text: goal, mode: which }, current);
+      if (!current()) return;
       if (!reply || reply.ok !== true) {
         objectiveError = replyError(reply) || t('content_app_did_not_answer_lower', 'the app did not answer');
         expediteActivityPull(); // repaint the accepted mode after a failed/superseded save
@@ -8788,10 +8796,15 @@
         }
       }
     } finally {
-      objectiveBusy = false;
-      renderMenu();
-      renderControl();
-      injectStage();
+      if (objectiveSaveOwner === owner) {
+        objectiveSaveOwner = null;
+        objectiveBusy = false;
+        if (alive && epoch === saveEpoch) {
+          renderMenu();
+          renderControl();
+          injectStage();
+        }
+      }
     }
   }
 

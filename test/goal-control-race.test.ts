@@ -555,6 +555,28 @@ it('keeps an interrupted named save Off through master Off, On, Off, restart and
   expect((await storedControls()).switches.find(row => row.conversationId === SOURCE)?.pendingObjective).toBeUndefined();
 });
 
+it.each([false, true])('keeps a stale resume source Off when its switch is cleared (revoked=%s)', async revoked => {
+  await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: true } });
+  const token = await goal.beginNamedGoalSave(SOURCE, 'goal');
+  await goal.setGoalObjectiveNow(SOURCE, 'Partially accepted objective', token);
+  if (revoked) goal.clearAllGoalSwitches();
+  // A resume repair has found a newer switch on the destination; clear only stale source state.
+  await goal.setGoalSwitchNow(TARGET, 'loop', true);
+  goal.moveGoalObjective(SOURCE, TARGET);
+  goal.clearGoalSwitch(SOURCE);
+  expect(goal.goalArmedFor(SOURCE)).toBe(false);
+  expect(goal.goalSwitchFor(TARGET)).toMatchObject({ enabled: true, mode: 'loop' });
+  const disk = await storedControls();
+  expect(disk.switches).toContainEqual(expect.objectContaining({ conversationId: SOURCE, enabled: false, pendingObjective: null }));
+  goal.restoreGoalSwitches({ version: 1, savedAt: Date.now(), switches: disk.switches });
+  expect(goal.goalArmedFor(SOURCE)).toBe(false);
+  await expect(goal.commitNamedGoalSave(SOURCE, token, true)).rejects.toThrow('conversation_changed');
+  const retry = await goal.beginNamedGoalSave(SOURCE, 'goal');
+  await goal.setGoalObjectiveNow(SOURCE, 'Explicitly retried objective', retry);
+  await goal.commitNamedGoalSave(SOURCE, retry, true);
+  expect(goal.goalArmedFor(SOURCE)).toBe(true);
+});
+
 it('evicts ordinary preferences at capacity but never an interrupted named-save fence', async () => {
   goal.restoreGoalSwitches({ version: 1, savedAt: 1, switches: Array.from({ length: 400 }, (_, index) => ({
     conversationId: `ordinary-${index}`, enabled: false, mode: 'goal', at: index + 1

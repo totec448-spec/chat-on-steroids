@@ -1389,10 +1389,18 @@ export function clearAllGoalSwitches(): void {
   if (cleared) logInfo(`goal: the app's own switch was turned off; ${cleared} chat(s) went back to the app-wide setting`);
 }
 
-/** Drops one chat's override, putting it back under the app-wide setting. */
+/** Drops an ordinary override, but keeps an interrupted named save fenced Off. */
 export function clearGoalSwitch(conversationId: string): void {
   if (isGoalDecisionChat(conversationId)) return;
   invalidateGoalControlWrites(pendingGoalSwitches, [conversationId]);
+  const row = goalSwitches.get(conversationId);
+  if (row && hasObjectiveFence(row)) {
+    invalidateGoalControlWrites(pendingGoalObjectives, [conversationId]);
+    goalSwitches.set(conversationId, { ...row, enabled: false, pendingObjective: null });
+    persistGoalSwitches();
+    logInfo(`goal: ${conversationId} keeps its named objective save fence after switch clear`);
+    return;
+  }
   if (goalSwitches.delete(conversationId)) persistGoalSwitches();
 }
 

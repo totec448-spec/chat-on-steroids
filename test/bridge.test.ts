@@ -17092,6 +17092,43 @@ describe('the goal loop over the bridge', () => {
     }
   });
 
+  it('keeps the fenced source Off when resume-shadow repair retains a newer destination switch', async () => {
+    await pair();
+    const from = 'cafe0051-0000-4000-8000-000000000051';
+    const to = 'cafe0052-0000-4000-8000-000000000052';
+    const goal = await import('../src/main/goal.js');
+    const source = await createSession({ title: 'prime before fenced resume-shadow collision', conversationId: from });
+    spawn({ workers: [{ task: 'keep reusable ownership across the broken resume' }], caller: { conversationId: from } });
+    const token = await goal.beginNamedGoalSave(from, 'goal');
+    await goal.setGoalObjectiveNow(from, 'Partially accepted source objective', token);
+    goal.clearAllGoalSwitches();
+    const continuation = await openContinuationNow(source.id, from);
+    const handoff = await attachSummary(continuation.token, SAMPLE_BRIEF);
+    expect(handoff).not.toBeNull();
+    await claimContinuationNow(continuation.token, 'fenced-shadow-owner');
+    await createSession({ title: 'Resumed · fenced source', conversationId: to,
+      origin: { kind: 'resume', fromSessionId: source.id, agentId: null, task: '' } });
+    await recordChatObservations(to, [{ kind: 'user_message', time: Date.now(),
+      text: resumeBootstrapText(handoff!.text), messageId: 'm-fenced-shadow-resume' }]);
+    expect(await commitContinuation(continuation.token, to)).toBe(false);
+    abortContinuation(continuation.token, 'the replacement chat already belongs to another local session');
+    await goal.setGoalSwitchNow(to, 'loop', true);
+    setContinuationRecoveryHooks({ repairPrimeTransfer: repairPrimeConversationAfterRecovery });
+    const feed = await request('GET', `/activity?conversationId=${to}`);
+    expect(feed.status).toBe(200);
+    expect(snapshotSwarm()?.primeConversationId).toBe(to);
+    expect(feed.body.goal).toMatchObject({ enabled: true, mode: 'loop', objective: 'Partially accepted source objective' });
+    expect(goalObjectiveFor(from)).toBe('');
+    expect(goal.goalArmedFor(from)).toBe(false);
+    expect(goal.goalObjectiveSavePending(from)).toBe(true);
+    await flushDurable();
+    expect(await readDurable(GOAL_SWITCHES_STATE)).toMatchObject({ switches: expect.arrayContaining([
+      expect.objectContaining({ conversationId: from, enabled: false, pendingObjective: null }),
+      expect.objectContaining({ conversationId: to, enabled: true, mode: 'loop' })
+    ]) });
+    await expect(goal.commitNamedGoalSave(from, token, true)).rejects.toThrow('conversation_changed');
+  });
+
   it('does not report the same no-Goal resume-shadow repair on every activity poll', async () => {
     await pair();
     const from = 'cafe0041-0000-4000-8000-000000000041';
