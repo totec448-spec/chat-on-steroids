@@ -6876,6 +6876,7 @@ function createBridgeListener(): http.Server {
       // A body that is not JSON is the caller's fault, not a fault in the app.
       if (!res.headersSent) {
         if (err.message === 'invalid_json') json(res, 400, { error: 'bad_request' }, originOf(req).origin);
+        else if (err.message === 'body_too_large') tooLarge(res, originOf(req).origin);
         else json(res, 500, { error: 'internal' }, originOf(req).origin);
       }
     });

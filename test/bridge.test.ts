@@ -1933,6 +1933,13 @@ describe('observations', () => {
     expect(reply.body.error).toBe('body_too_large');
   });
 
+  // CodeRabbit on #2327: a route that reads its body without its own handler answered an over-sized one with 500.
+  it.each(['/settings', '/models', '/usage', '/diagnostics'])('answers 413 to an over-sized body on %s, not 500', async route => {
+    await pair();
+    const reply = await request('POST', route, { raw: JSON.stringify({ a: 'x'.repeat(3 * 1024 * 1024) }) });
+    expect(reply.status, route).toBe(413);
+  });
+
   // Found by fuzzing the Linux app's authenticated routes: a body that is not valid JSON, or is the JSON value `null`,
   // answered 500 "internal" on a third of the routes, with a log line that read "Cannot read properties of null".
   // A request the extension should not have sent is a 400, never a server fault.
