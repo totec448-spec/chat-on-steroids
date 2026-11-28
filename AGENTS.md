@@ -2496,6 +2496,16 @@ Native image-only user messages keep their exact message identity, empty authore
 bounded attachment metadata. They participate in the same turn/receipt chronology as text and
 render an attachment placeholder immediately. Native metadata grants no local file custody;
 later browser observations must preserve an app outbox's staged attachment ids and previews.
+Recorded thumbnails that have verified `sessions:image` membership can be enlarged using the
+optional General → Chats image viewer (`ui.imageViewerEnabled`, default on). The renderer's
+`image-viewer.ts` attaches a modal to recorded user, tool and native generated images, never
+to an unsaved outbox fallback. The modal zooms the retained bytes and offers a save dialog through
+`sessions:saveImage` (`session-image-save.ts`); the main process checks recorded session/asset
+membership again before writing that same image format. The provider's original is not retained
+by this feature; for native generated images the viewer can open the originating ChatGPT chat.
+The preference persists in config across upgrades; it can be switched off without changing
+recorded assets or altering their identity. Tests: `test/image-viewer-ui.test.ts`,
+`test/image-recording.test.ts`.
 Saved user-image previews reserve one 96px slot per asset before IPC. Loading, unavailable and
 retained-outbox fallback states use that same footprint; fallback pixels remain explicitly marked
 as not saved to history. Asset hydration must not move the opened tail or a deliberate reader.

@@ -71,6 +71,8 @@ export const MAIN_TEXTS = [
   'Text files',
   'CSV files',
   'Save code',
+  'Save image preview',
+  'Image files',
   'Approve a folder for ChatGPT',
   'Import Skill folder',
   'Markdown skills',

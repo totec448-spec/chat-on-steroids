@@ -73,6 +73,8 @@ export function mainTexts(): Record<MainText, string> {
     'Text files': t('Text files'),
     'CSV files': t('CSV files'),
     'Save code': t('Save code'),
+    'Save image preview': t('Save image preview'),
+    'Image files': t('Image files'),
     'Approve a folder for ChatGPT': t('Approve a folder for ChatGPT'),
     'Import Skill folder': t('Import Skill folder'),
     'Markdown skills': t('Markdown skills'),
