@@ -1,6 +1,11 @@
 export const QUICK_CHAT_SHORTCUT = 'CommandOrControl+Shift+E';
 /** The compact shell has its own UI drafts and sidebar state, but shares the durable backend. */
 export const QUICK_CHAT_PARTITION = 'persist:cos-quick-chat';
+// Only these fixed compact-renderer decisions may enter the Activity log.
+export const QUICK_CHAT_DIAGNOSTICS = {
+  refresh: 'quick chat: state refresh failed; retaining the last available state',
+  fonts: 'quick chat: font readiness deadline reached; showing without waiting further'
+} as const;
 type Bounds = { x: number; y: number; width: number; height: number };
 
 /** Keep the compact window reachable on the display where it was invoked, including small screens. */

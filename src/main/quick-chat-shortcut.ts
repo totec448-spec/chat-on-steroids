@@ -1,5 +1,5 @@
 import { configuredQuickChatShortcut, type QuickChatShortcutPreference, type QuickChatShortcutStatus } from '../shared/quick-chat-shortcut.js';
-import { logWarn } from './logger.js';
+import { logInfo, logWarn } from './logger.js';
 
 interface ShortcutRegistration {
   register(accelerator: string, callback: () => void): boolean;
@@ -20,7 +20,7 @@ export function createQuickChatShortcut(registry: ShortcutRegistration, toggle: 
     if (requested === accelerator) return;
     requested = accelerator;
     release();
-    if (accelerator === null) { status = 'disabled'; return; }
+    if (accelerator === null) { status = 'disabled'; logInfo('quick chat: global shortcut disabled by preference'); return; }
     try {
       if (registry.register(accelerator, toggle)) {
         registered = accelerator;

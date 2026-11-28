@@ -145,7 +145,7 @@ import { browserWindowIconPath } from './window-icon.js';
 import { approvedChatGptImageRequest, RENDERER_CONTENT_SECURITY_POLICY } from './renderer-csp.js';
 import { editContextMenuTemplate } from './edit-context-menu.js';
 import { connectionLossLine, showConnectionLossNotice } from './connection-loss-notice.js';
-import { createQuickChat } from './quick-chat-window.js';
+import { createQuickChat, writeQuickChatWorkspaceSession } from './quick-chat-window.js';
 import { QUICK_CHAT_PARTITION } from '../shared/quick-chat.js';
 
 /** Durable state file holding the multi-agent run. Hashes only, never credentials. */
@@ -402,16 +402,7 @@ const quickChat = createQuickChat({
   openWorkspace: id => {
     windowActivation.request();
     if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return false;
-    const target = window.webContents;
-    const open = (): void => {
-      if (target.isDestroyed()) { logWarn('quick chat: Workspace navigation skipped because its renderer was destroyed'); return; }
-      target.send('session:write', id);
-    };
-    if (target.isLoadingMainFrame()) {
-      logInfo('quick chat: waiting for Workspace renderer before opening the selected chat');
-      target.once('did-finish-load', open);
-    } else open();
-    return true;
+    return writeQuickChatWorkspaceSession(window.webContents, id);
   }
 });
 
@@ -854,7 +845,10 @@ void app.whenReady().then(async () => {
     });
 
   // Deny every permission request; the UI needs none of them.
-    rendererSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+    rendererSession.setPermissionRequestHandler((_wc, _permission, callback) => {
+      if (rendererSession !== session.defaultSession) logWarn('quick chat: renderer permission request refused by policy');
+      callback(false);
+    });
   }
 
   // From here on a second launch may safely focus/recreate the window: renderer security policy

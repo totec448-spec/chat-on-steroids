@@ -1,6 +1,7 @@
 import type { QuickChatApi } from '../preload/index.js';
 import type { AppState } from '../shared/types.js';
 import { resolveTheme } from '../shared/appearance.js';
+import { QUICK_CHAT_DIAGNOSTICS } from '../shared/quick-chat.js';
 import { applyAppearance } from './appearance.js';
 import { chatApply, chatVisible, initChat, openChatSearch, selectedChatId } from './chat.js';
 import { initLanguage, setLanguage, currentLanguage, t, ui } from './i18n.js';
@@ -64,11 +65,18 @@ let revision = 0;
 api.onStateChanged(next => { ++revision; apply(next); });
 async function refresh(): Promise<void> {
   const generation = ++revision;
-  const result = await api.getState();
-  if (generation === revision && result.ok) apply(result.data);
+  try {
+    const result = await api.getState();
+    if (generation === revision) {
+      if (result.ok) apply(result.data);
+      else console.warn(QUICK_CHAT_DIAGNOSTICS.refresh);
+    }
+  } catch {
+    if (generation === revision) console.warn(QUICK_CHAT_DIAGNOSTICS.refresh);
+  }
   if (state && !document.hidden) chatVisible(true);
 }
-function shown(): void { void refresh().catch(() => undefined); if (document.activeElement === document.body) input.focus({ preventScroll: true }); }
+function shown(): void { void refresh().catch(failure); if (document.activeElement === document.body) input.focus({ preventScroll: true }); }
 native.onShown(shown);
 document.addEventListener('visibilitychange', () => { if (document.hidden) chatVisible(false); else if (state) chatVisible(true); });
 systemDark.addEventListener('change', appearance);
@@ -80,8 +88,13 @@ document.addEventListener('keydown', event => {
 });
 // The native window stays hidden until the compact layout and actual user theme are applied.
 void (async () => {
-  try { await refresh(); } catch { /* Default styling still provides a usable panel. */ }
-  await Promise.race([document.fonts.ready, new Promise<void>(resolve => window.setTimeout(resolve, 250))]);
+  await refresh();
+  let deadline: number | undefined;
+  try {
+    await Promise.race([document.fonts.ready, new Promise<void>(resolve => {
+      deadline = window.setTimeout(() => { console.warn(QUICK_CHAT_DIAGNOSTICS.fonts); resolve(); }, 250);
+    })]);
+  } finally { window.clearTimeout(deadline); }
   input.focus({ preventScroll: true });
   await native.ready();
 })().catch(failure);

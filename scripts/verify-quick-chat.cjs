@@ -38,7 +38,7 @@ app.whenReady().then(async () => {
     'state:get': () => state, 'chatModels:get': () => catalog, 'chatModels:request': () => catalog,
     'sessions:list': () => ({ sessions: summaries, activeId: null, pressure: [], blocked: [], approval: [], recoveryStopped: [], trusted: [], total: 2, nextCursor: null }),
     'sessions:events': ({ id: key }) => { const rows = key === id ? events : [{ ...events[0], message: message('Other chat only') }]; return { summary: summaries.find(s => s.id === key), events: rows, total: rows.length, nextFrom: rows.length+1 }; },
-    'sessions:controls': ({ id }) => controls(id), 'sessions:traces': () => ({}), 'sessions:turnChanges': () => [],
+    'sessions:controls': ({ id }) => controls(id), 'sessions:traces': () => ({}), 'sessions:turnChanges': () => ({ changes: [], total: 0 }),
     'sessions:bookmarks': () => [], 'sessions:runningTools': () => [], 'sessions:runningProcesses': () => [], 'sessions:pausedHelpers': () => [],
     'sessions:outbox': () => admissions, 'sessions:retainDraftAttachments': () => null,
     'sessions:files': () => [attachment], 'sessions:dropFiles': () => [attachment],
@@ -51,7 +51,7 @@ app.whenReady().then(async () => {
     'sessions:search': () => ({ results: [], sessions: [], total: 0 }),
     'projects:list': () => [], 'chatGroups:get': () => ({ version: 1, groups: [], members: {} }),
     'swarm:get': () => ({ running: false, runId: null, agents: [], maxWorkers: 2, pendingReports: 0 }),
-    'skills:library': () => ({ skills: [], roots: [], warnings: [] }), 'bridge:extensionPath': () => null, 'handoff:get': () => null, 'schedules:get': () => [], 'log:get': () => [],
+    'skills:library': () => ({ skills: [], roots: [], warnings: [] }), 'bridge:extensionPath': () => null, 'handoff:get': () => null, 'schedules:get': () => null, 'log:get': () => [],
     'desktopAsk:pending': () => null, 'ui:stopNoticeTexts': () => null, 'ui:mainTexts': () => null, 'ui:language': () => null,
     'pets:list': () => ({ pets: [] }), 'pets:overlayState': () => ({ visible: false, ready: true, activeCount: 0, activityCount: 0 }),
     'window:getZoom': () => 1, 'plugins:snapshot': () => ({ plugins: [], catalog: [], schemaRevision: 0 }), 'skills:managed': () => [], 'skills:recommended': () => []
@@ -70,7 +70,11 @@ app.whenReady().then(async () => {
   win = new BrowserWindow({ show: false, frame: false, width: 440, height: 580, webPreferences: {
     preload: path.join(root, 'out/preload/index.js'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false
   } });
-  win.webContents.on('console-message', (event, _level, text) => { if ((event.level ?? _level) >= 2) console.log('renderer:', event.message ?? text); });
+  const unhandled = [];
+  win.webContents.on('console-message', event => {
+    if (event.level === 'error' && event.message.startsWith('Uncaught (in promise)')) unhandled.push(event.message);
+    if (event.level === 'warning' || event.level === 'error') console.log('renderer:', event.message);
+  });
   win.webContents.on('preload-error', (_event, file, error) => console.error('preload:', file, error));
   await win.loadFile(path.join(root, 'out/renderer/quick-chat.html'));
   const js = source => win.webContents.executeJavaScript(source);
@@ -224,6 +228,29 @@ app.whenReady().then(async () => {
   await js('document.querySelector("#quickExpand").click()');
   await waitWs('document.querySelector("#timeline").textContent.includes("Example answer")');
   console.log('Two renderers: independent drafts, exact session routing, shared queued inputs without duplicates passed.');
+  // Exercise both IPC failure forms in the compiled compact renderer, with no provider.
+  const diagnostic = 'quick chat: state refresh failed; retaining the last available state';
+  for (const throws of [false, true]) {
+    ipcMain.removeHandler('state:get');
+    ipcMain.handle('state:get', () => {
+      if (throws) throw Error('synthetic transport error');
+      return { ok: false, error: 'synthetic state error' };
+    });
+    const warning = new Promise((resolve, reject) => {
+      const onMessage = details => {
+        if (details.message !== diagnostic || details.level !== 'warning' || details.frame !== win.webContents.mainFrame) return;
+        clearTimeout(deadline); win.webContents.off('console-message', onMessage); resolve();
+      };
+      const deadline = setTimeout(() => { win.webContents.off('console-message', onMessage); reject(new Error('Missing compact state failure diagnostic')); }, 5000);
+      win.webContents.on('console-message', onMessage);
+    });
+    win.webContents.send('quick-chat:shown');
+    await warning;
+    assert.equal(await js('document.documentElement.dataset.theme'), 'light');
+    assert.ok(await js('document.querySelector("#timeline").textContent.includes("Example answer")'));
+  }
+  console.log('Compact state refresh failures report a fixed warning and preserve the last state.');
+  assert.deepEqual(unhandled, [], 'Unexpected unhandled compact renderer rejections');
   console.log('Quick chat: shared transcript and tools, recent chat switching, image draft retention, exact send, pin, theme, narrow layout and expand passed.');
   workspace.destroy(); win.destroy(); app.exit(0);
 }).catch(error => { console.error(error); for (const owner of [workspace, win]) if (owner && !owner.isDestroyed()) owner.destroy(); app.exit(1); });

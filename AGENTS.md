@@ -5123,6 +5123,8 @@ The shortcut is configurable in General settings and reports native registration
 First show waits for compact renderer readiness; the panel does not fade or animate composer height.
 This increment does not observe or capture other applications or replace selections.
 Expand uses the exact durable session id and the workspace's existing `session:write` route.
+When Workspace is still loading, Expand waits for its main frame, bounded to ten seconds;
+failure or destruction leaves the compact panel visible. Navigation dispatch is not a provider send.
 The Workspace row menu opens the exact session in Quick Chat through the verified Workspace main
 frame, reusing `session:write` after renderer readiness and preserving the destination draft.
 Shared chat updates are forwarded while the panel is visible. The compact window owns its own
