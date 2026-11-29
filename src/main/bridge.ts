@@ -3012,7 +3012,10 @@ async function endTurnOfGivenUpStop(spec: Extract<CommandSpec, { type: 'stop' }>
     }
     const before = await sessionControlsFor(spec.sessionId);
     if (!await endUnreachableTurn(spec.sessionId, spec.conversationId, spec.turnId, 'the person stopped this turn; the Stop was given up and no browser page held the chat',
-        () => chatHolders(spec.conversationId).length === 0 && runningToolCalls(spec.conversationId) === 0)) return;
+        () => chatHolders(spec.conversationId).length === 0 && runningToolCalls(spec.conversationId) === 0)) {
+      logInfo(`bridge: the given-up Stop for turn ${spec.turnId} in ${spec.conversationId} did not end it: a browser reported the chat, the turn moved on or the session changed while it was being ended`);
+      return;
+    }
     await endOwnWorkAfterStop(spec.sessionId, spec.turnId, before, 'the app');
     logInfo(`bridge: the given-up Stop for turn ${spec.turnId} in ${spec.conversationId} ended it in the record: no browser page held the chat`);
     changed();
