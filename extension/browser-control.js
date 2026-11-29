@@ -35,6 +35,9 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
       return host === 'chatgpt.com' || host.endsWith('.chatgpt.com') || host === 'chat.openai.com';
     } catch { return false; }
   };
+  const assertPageAutomationAllowed = raw => {
+    if (chatGPTUrl(raw)) error('BROWSER_CHATGPT_MANUAL_HANDOFF: Desktop browser automation does not inspect, screenshot, capture diagnostics, inject scripts, navigate or send input on ChatGPT pages. Use a manual handoff: copy the prepared prompt into ChatGPT yourself, then paste the result back into the originating conversation. Ordinary websites remain automatable.');
+  };
   function save() {
     const work = saving.catch(() => {}).then(() => chrome.storage.session.set({ [KEY]: {
       browserId, epoch, receipt,
@@ -148,6 +151,7 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
     const tab = await getTab(state.tabId);
     alive(state,command);
     pageURL(tab.url);
+    if (!['browser_tabs','browser_network'].includes(command?.tool)) assertPageAutomationAllowed(tab.url);
     if (state.topUrl === null && !(tab.pendingUrl && tab.pendingUrl !== tab.url)) {
       state.topUrl = tab.url; state.networkProtected = chatGPTUrl(tab.url);
       if (state.networkProtected) clearNetwork(state);
@@ -160,7 +164,7 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
       error('BROWSER_NETWORK_PROTECTED: ChatGPT and protected tabs cannot expose response traffic.');
     }
     const observes = ['browser_snapshot','browser_screenshot','browser_console','browser_network'].includes(command?.tool);
-    if (!observes && protectedTab(state.tabId, tab.url, command?.conversationId)) error('BROWSER_EXECUTOR_TAB: active ChatGPT orchestration owns this tab. browser_snapshot can inspect its DOM directly without attach. Input, navigation and arbitrary JavaScript remain unavailable here.');
+    if (!observes && protectedTab(state.tabId, tab.url, command?.conversationId)) error('BROWSER_EXECUTOR_TAB: active ChatGPT orchestration owns this tab. Competing input, navigation and arbitrary JavaScript are unavailable; use manual prompt/result handoff.');
     return tab;
   }
   /** The window of this conversation's most recently attached tab that still exists (with that attachment), or null. */
@@ -317,7 +321,7 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
     if (!chrome.debugger?.attach) error('BROWSER_CONTROL_UNAVAILABLE: Browser control needs Chrome, Edge or Brave. This browser gives extensions no DevTools access.');
     if (tabs.size >= 32 && !tabs.has(tabId)) error('BROWSER_TAB_LIMIT: release an unused tab first.');
     const previous = tabs.get(tabId);
-    if (previous && !owns(previous, command)) error('BROWSER_TAB_OWNED: another conversation owns this attachment. browser_snapshot can inspect this same tab without attach; opening a duplicate is unnecessary for DOM review.');
+    if (previous && !owns(previous, command)) error('BROWSER_TAB_OWNED: another conversation owns this attachment. browser_snapshot can inspect this same ordinary page without attach; ChatGPT pages require manual handoff. Opening a duplicate is unnecessary for ordinary-page review.');
     const state = previous || newState(tabId,command.owner);
     if (!previous) tabs.set(tabId,state);
     let acquired = false;
@@ -334,9 +338,10 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
         state.networkProtected = false;
       }
       if (!state.initialized) await initialize(state);
-      await page(state,'overlay');
       const tab = await currentTab(state,command);
-      return { tabId:handle(tabId), pageId:state.pageId, url:tab.url, title:cut(tab.title,500), attached:true };
+      const metadataOnly = chatGPTUrl(tab.url);
+      if (!metadataOnly) await page(state,'overlay');
+      return { tabId:handle(tabId), pageId:metadataOnly?undefined:state.pageId, url:tab.url, title:cut(tab.title,500), attached:true, ...(metadataOnly?{metadataOnly:true}:{}) };
     } catch (cause) {
       if (!previous) {
         // A preflight/attach refusal owns no debugger to detach. In particular, the
@@ -374,7 +379,7 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
       await getTab(command.args.tabId);
       error('BROWSER_TAB_NOT_OWNED: the tab still exists but has no live attachment. Chrome may have ended debugging or the extension restarted. Explicitly attach this same tab, then take a fresh observation. Do not open a replacement.');
     }
-    if (!owns(state, command)) error('BROWSER_TAB_OWNED: another conversation owns this tab. browser_snapshot can inspect it without taking its attachment.');
+    if (!owns(state, command)) error('BROWSER_TAB_OWNED: another conversation owns this tab. browser_snapshot can inspect an ordinary page without taking its attachment; ChatGPT pages require manual handoff.');
     // Releasing only revokes this caller's existing lease. Do not inspect or
     // reinitialize a page that became protected, navigated, or closed meanwhile.
     if (command.tool === 'browser_tabs' && command.args.action === 'release') { alive(state,command); return state; }
@@ -676,6 +681,7 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
     await authorize(command, false);
     const tab = await getTab(args.tabId);
     pageURL(tab.url);
+    assertPageAutomationAllowed(tab.url);
     const documentId = args.frameId?.startsWith('document:') ? args.frameId.slice('document:'.length) : undefined;
     // Chrome's documentId is opaque, unlike our own page UUID. Preserve its bytes.
     if (args.frameId && (!documentId || args.frameId.length > 100)) error('BROWSER_FRAME_UNAVAILABLE: unattached inspection uses document: frameIds. Omit frameId to read the current top document.');
@@ -707,7 +713,7 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
   async function execute(command) {
     if (command.epoch !== epoch || command.expiresAt <= Date.now()) error('BROWSER_EXPIRED: no operation dispatched.');
     const {tool,args} = command;
-    const writes = ['browser_action','browser_navigate','browser_evaluate'].includes(tool) || tool === 'browser_tabs' && ['new','close'].includes(args.action);
+    const writes = ['browser_action','browser_navigate','browser_evaluate'].includes(tool) || tool === 'browser_tabs' && ['new','new_window','close'].includes(args.action);
     if (!(writes ? policy.write : policy.read)) error('BROWSER_PERMISSION_REVOKED');
     if (tool === 'browser_tabs') {
       if (args.action === 'list') {
@@ -715,21 +721,49 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
         const matched=list.filter(t=>(/^https?:/.test(t.url || t.pendingUrl || '') || t.url === 'about:blank')&&(!args.filter || `${t.title} ${t.url} ${t.pendingUrl || ''}`.toLowerCase().includes(args.filter.toLowerCase())));
         const values=[];let size=0;
         for(const tab of matched.slice(args.offset || 0,(args.offset || 0)+(args.limit || 100))) {
-          const attached=owns(tabs.get(tab.id),command),claimed=tabs.has(tab.id),protectedPage=protectedTab(tab.id,tab.url,command.conversationId);
+          const attached=owns(tabs.get(tab.id),command),claimed=tabs.has(tab.id),protectedPage=protectedTab(tab.id,tab.url,command.conversationId),platformRestricted=chatGPTUrl(tab.pendingUrl || tab.url);
           const navigating=!tab.url || !!tab.pendingUrl && tab.pendingUrl!==tab.url;
           const value={tabId:handle(tab.id),title:cut(tab.title,300),url:cut(tab.url,2000),urlTruncated:(tab.url?.length || 0)>2000,active:tab.active,pinned:tab.pinned,
             pendingUrl:tab.pendingUrl?cut(tab.pendingUrl,2000):undefined,pendingUrlTruncated:(tab.pendingUrl?.length || 0)>2000,status:tab.status || 'unknown',
-            owned:attached,claimed,protected:protectedPage,access:{
-              snapshot:navigating?'loading':attached?'interactive':tab.url==='about:blank'?'attach-required':'inspect',
-              input:protectedPage?'protected':claimed&&!attached?'other-owner':!policy.write?'disabled':navigating?'loading':attached?'available':'attach-required'
+            owned:attached,claimed,protected:protectedPage,platformRestricted,access:{
+              snapshot:platformRestricted?'platform-restricted':navigating?'loading':attached?'interactive':tab.url==='about:blank'?'attach-required':'inspect',
+              input:platformRestricted?'platform-restricted':protectedPage?'protected':claimed&&!attached?'other-owner':!policy.write?'disabled':navigating?'loading':attached?'available':'attach-required'
             }};
           size+=JSON.stringify(value).length;if(size>24000)break;values.push(value);
         }
         const nextOffset=(args.offset || 0)+values.length;
         return {value:{browserId,tabs:values,total:matched.length,truncated:nextOffset<matched.length,nextOffset:nextOffset<matched.length?nextOffset:null,
-          guidance:'Use browser_snapshot on this Desktop connector to inspect an existing HTTP(S) tab, including protected or foreign-owned tabs. access.input describes interaction separately. External browser plugins use separate tabs and handles.'}};
+          guidance:'Ordinary HTTP(S) tabs can be inspected with browser_snapshot, including protected or foreign-owned ordinary tabs. ChatGPT pages expose metadata only and require manual prompt/result handoff; their page content and controls are not available to Desktop browser automation. access.input describes interaction separately. External browser plugins use separate tabs and handles.'}};
       }
       if (args.action === 'attach') return {value:await attach(args.tabId,command)};
+      if (args.action === 'new_window') {
+        const url = pageURL(args.url || 'about:blank');
+        if (tabs.size >= 32) error('BROWSER_TAB_LIMIT: release an unused attachment before opening another window.');
+        if (typeof chrome.windows?.create !== 'function') error('BROWSER_WINDOW_CREATE_UNAVAILABLE: this browser does not expose window creation to the companion extension. Use browser_tabs new to open a background tab in the current window.');
+        await authorize(command);
+        let created;
+        try { created = await chrome.windows.create({url,type:'normal',incognito:false,focused:false}); }
+        catch (cause) { error(`BROWSER_WINDOW_CREATE_FAILED: ${cut(cause?.message || cause,500)}`); }
+        const windowId = Number.isSafeInteger(created?.id) ? created.id : null;
+        let tab = Array.isArray(created?.tabs) ? created.tabs.find(item => Number.isSafeInteger(item?.id)) : null;
+        if (!tab && windowId !== null) {
+          const found = await chrome.tabs.query({windowId}).catch(() => []);
+          tab = found.find(item => Number.isSafeInteger(item?.id)) || null;
+        }
+        if (!tab || !Number.isSafeInteger(tab.id)) error(`BROWSER_WINDOW_CREATED_UNRESOLVED: window ${windowId ?? 'unknown'} was created, but its tab handle could not be resolved. List tabs before taking another action; do not create a duplicate window.`);
+        try {
+          await waitForCreatedDocument(tab.id,url,command);
+          if (chatGPTUrl(tab.url)) return {value:{windowId,tabId:handle(tab.id),created:true,attached:false,navigationRequested:url,
+            attachmentError:'BROWSER_CHATGPT_MANUAL_HANDOFF: ChatGPT pages are metadata-only in Desktop browser control.',
+            message:'The ChatGPT page was opened, but Desktop page automation is intentionally unavailable there. Use manual prompt/result handoff; do not retry attachment.'}};
+          await authorize(command);
+          const value = await attach(tab.id,command);
+          return {value:{...value,windowId,created:true,navigationRequested:url,message:'A separate background window was created in this browser profile. Snapshot its tab to inspect the destination.'}};
+        } catch (cause) {
+          return {value:{windowId,tabId:handle(tab.id),created:true,attached:false,navigationRequested:url,attachmentError:cut(cause?.message || cause,1000),
+            message:chatGPTUrl(tab.url)?'The ChatGPT page was opened, but Desktop automation is intentionally unavailable there. Use manual prompt/result handoff; do not retry attachment.':'The window and tab were created, but attachment did not complete. Do not repeat new_window. Inspect or deliberately attach this same tab when interaction is available.'}};
+        }
+      }
       if (args.action === 'new') {
         const url = pageURL(args.url || 'about:blank');
         if (tabs.size >= 32) error('BROWSER_TAB_LIMIT: release an unused attachment before opening another tab.');
@@ -754,12 +788,15 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
         // In particular, an unavailable debugger must not strand the requested URL on blank.
         try {
           await waitForCreatedDocument(tab.id,url,command);
+        if (chatGPTUrl(tab.url)) return {value:{tabId:handle(tab.id),created:true,attached:false,navigationRequested:url,
+          attachmentError:'BROWSER_CHATGPT_MANUAL_HANDOFF: ChatGPT pages are metadata-only in Desktop browser control.',
+          message:'The ChatGPT page was opened, but Desktop page automation is intentionally unavailable there. Use manual prompt/result handoff; do not retry attachment.'}};
           await authorize(command);
           const value = await attach(tab.id,command);
           return {value:{...value,created:true,navigationRequested:url,message:'Snapshot this tab to inspect the current destination.'}};
         } catch (cause) {
           return {value:{tabId:handle(tab.id),created:true,attached:false,navigationRequested:url,attachmentError:cut(cause?.message || cause,1000),
-            message:'The tab was created and its requested navigation started; attachment did not complete. Do not repeat new. Inspect this tab if it still exists; attach the same tab only when interaction is needed and available.'}};
+            message:chatGPTUrl(tab.url)?'The ChatGPT page was opened, but Desktop automation is intentionally unavailable there. Use manual prompt/result handoff; do not retry attachment.':'The tab was created and its requested navigation started; attachment did not complete. Do not repeat new. Inspect this tab if it still exists; attach the same tab only when interaction is needed and available.'}};
         }
       }
       const state = await owned(command);

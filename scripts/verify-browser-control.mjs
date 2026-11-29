@@ -181,6 +181,13 @@ try {
   const obstructed=await broker.execute('browser_action',{tabId,pageId:snap.pageId,action:'click',ref:refFor(snap,'Partial target')},'session:fixture',null,async()=>true);assert.match(obstructed.error,/OBSTRUCTED.*Overlay blocker/);
   await tool('browser_evaluate',{tabId,pageId:snap.pageId,expression:'(document.querySelector("#nestedFixture").remove(),true)'});
   report.checks.push('nested refs; case-insensitive trusted key targets; bounded held key; stale key target refusal; partial and complete obstruction');
+  const windowCreated=await tool('browser_tabs',{action:'new_window',url:base+'/fixture?opened=by-window-tool'});
+  assert.equal(windowCreated.value.created,true);assert.equal(windowCreated.value.attached,true);
+  assert.equal(windowCreated.value.url,base+'/fixture?opened=by-window-tool');assert.ok(Number.isSafeInteger(windowCreated.value.windowId));
+  const windowTab=(await tool('browser_tabs',{action:'list'})).value.tabs.find(t=>t.tabId===windowCreated.value.tabId);
+  assert.ok(windowTab?.owned);assert.equal(windowTab.url,base+'/fixture?opened=by-window-tool');
+  await snapshot(windowCreated.value.tabId);await tool('browser_tabs',{action:'close',tabId:windowCreated.value.tabId});
+  report.checks.push('explicit new_window created an independent normal browser window, attached its exact initial tab and closed only that owned tab');
   const buttonRect=(await tool('browser_evaluate',{tabId,pageId:snap.pageId,expression:'document.querySelector("#click").getBoundingClientRect().toJSON()'})).value.value;
   const shot=await tool('browser_screenshot',{tabId,fullPage:false});
   const bytes=Buffer.from(shot.image.data,'base64');const meta=await sharp(bytes).metadata();assert.equal(meta.width,shot.value.width);assert.equal(meta.height,shot.value.height);await fs.writeFile(path.join(output,'browser-control-fixture.jpg'),bytes);report.checks.push('native background screenshot; image geometry verified');

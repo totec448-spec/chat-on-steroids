@@ -9,6 +9,12 @@ The app and the browser extension in `extension/` are versioned together. **Relo
 extension after updating the app**. If their bridge protocols are incompatible,
 the app refuses the extension and asks you to reload the matching copy.
 
+## Unreleased
+### Better
+- **Browser control can open a separate window.** `browser_tabs new_window` creates an unfocused normal window in the connected browser profile and reports creation separately from attachment. A failed attachment retains the exact created tab handle instead of silently creating a duplicate.
+- **Browser control distinguishes platform-restricted ChatGPT pages.** ChatGPT tabs expose metadata only; Desktop page inspection, screenshots, diagnostics, navigation, scripts and input are refused with a manual-handoff explanation. Ordinary HTTP(S) pages retain their full supported automation path.
+- **Browser permissions are clearer.** Tab listings distinguish platform restriction from protected session ownership, missing Attach and ordinary input availability. Tool guidance explains that each fresh actionable snapshot replaces that frame's element refs; inspection-only snapshots create none.
+
 ## [2.1.56] — Stuck turns you can end, a steadier model choice, and a big round of fixes
 A Stop now ends a turn that no browser page holds, a requested reasoning level opens the chat without a model setting, Goal chats stop stalling on short answers, very long recordings open in a second instead of minutes, and files, Git commits and workers hold up better when something is interrupted.
 ### 👉 After updating

@@ -103,6 +103,14 @@ try {
     if(opened.error)report.createdTabState=await evaluate(sessionId,'chrome.tabs.query({})');
     assert.ok(opened.value?.tabId,opened.error);report.checks.push('explicit browser_tabs new opened a tab through the production worker');
     await broker.execute('browser_tabs',{action:'close',tabId:opened.value.tabId},'session:entry-fixture',null,async()=>true);
+    const openedWindow=await broker.execute('browser_tabs',{action:'new_window',url:base+'/fixture?opened=by-window-tool'},'session:entry-fixture',null,async()=>true);
+    assert.ok(openedWindow.value?.tabId,openedWindow.error);
+    assert.equal(openedWindow.value.created,true);assert.equal(openedWindow.value.attached,true);
+    assert.equal(openedWindow.value.url,base+'/fixture?opened=by-window-tool');assert.ok(Number.isSafeInteger(openedWindow.value.windowId));
+    const windowTab=(await broker.execute('browser_tabs',{action:'list'},'session:entry-fixture',null,async()=>true)).value.tabs.find(t=>t.tabId===openedWindow.value.tabId);
+    assert.ok(windowTab?.owned);assert.equal(windowTab.url,base+'/fixture?opened=by-window-tool');
+    await broker.execute('browser_tabs',{action:'close',tabId:openedWindow.value.tabId},'session:entry-fixture',null,async()=>true);
+    report.checks.push('explicit new_window created an independent normal window, attached its exact tab and closed only that owned tab');
     await evaluate(sessionId,'chrome.runtime.sendMessage({type:"unpair"})');
     const after=await evaluate(sessionId,'chrome.runtime.sendMessage({type:"status"})');assert.equal(after.disconnected,true);report.checks.push('existing unpair lifecycle still completes');
     report.ok=true;
