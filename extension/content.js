@@ -10782,17 +10782,40 @@
       // React may replace the editor node while the durable send permit is pending.
       // Reacquire the current editable composer and verify the exact frozen prompt: an
       // unchanged draft survives remounts, while changed or user-owned text still fails closed.
-      const sendComposer = editable();
-      if (!sameSource() || !sendComposer || squeeze(CLF_DOM.composerText(sendComposer)) !== squeeze(prompt)) {
-        CLF_DOM.clearPromptExact(prompt);
+      let sendComposer = editable();
+      let awaitedRemount = false;
+      if (!sendComposer && automaticTicket && sameSource()) {
+        awaitedRemount = true;
+        // This is still the pre-dispatch checkpoint. A React editor remount cannot
+        // cancel a durable automatic ticket or prove that its text was changed.
+        console.info('Chat On Steroids: automatic handoff waiting for the source editor to remount.');
+        sendComposer = await waitPageView(editable, () => current() && sameSource(), INTERRUPT_WAIT_MS);
+      }
+      if (!current()) {
+        console.info('Chat On Steroids: source handoff stopped because the source document or chat changed.');
+        return;
+      }
+      if (!sameSource()) {
+        console.info('Chat On Steroids: source handoff stopped because the source chat changed.');
         return void (await abandonBeforeSend(
-          t(
-            'content_compact_message_box_changed_preserved',
-            'The message box changed before the handoff could be sent. Its draft was preserved.'
-          ),
+          t('content_compact_chat_changed_preparing', 'The chat changed while preparing the handoff. Nothing was sent.'),
           true
         ));
       }
+      if (!sendComposer) {
+        console.info('Chat On Steroids: source editor still unavailable; automatic handoff remains pre-dispatch.');
+        return void (await abandonBeforeSend(
+          t('content_compact_message_box_changed_preserved', 'The message box changed before the handoff could be sent. Its draft was preserved.')
+        ));
+      }
+      if (squeeze(CLF_DOM.composerText(sendComposer)) !== squeeze(prompt)) {
+        console.info('Chat On Steroids: source handoff stopped because the draft changed before dispatch.');
+        return void (await abandonBeforeSend(
+          t('content_compact_message_box_changed_preserved', 'The message box changed before the handoff could be sent. Its draft was preserved.'),
+          true
+        ));
+      }
+      if (awaitedRemount) console.info('Chat On Steroids: source handoff editor remounted with the original draft; proceeding to dispatch.');
       rememberUserSend();
       const sent = await sendSubmittedText(current, true, async stillSending => {
         if (!stillSending() || !current() || !sameSource()) return false;
