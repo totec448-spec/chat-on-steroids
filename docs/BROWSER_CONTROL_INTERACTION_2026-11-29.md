@@ -16,7 +16,7 @@ This report records the implementation and evidence in the isolated `chat-on-ste
 - Base commit after syncing to the current upstream main: `79b4769fba7866923c32d5ea3b2fa0c97dcc0781`
 - GitHub review/archive: [PR #2335](https://github.com/totec448-spec/chat-on-steroids/pull/2335), from the `YOYO202412` fork because the upstream repository denied direct pushes.
 - Implementation was performed in a dedicated isolated Git worktree; the original working copy was not used as the edit target.
-- The original working copy already contained unrelated local modifications and remains untouched. The test runner did create temporary test directories under its existing `.tmp-run` path because the isolated worktree reused the original dependency directory through a junction; those temporary files were deliberately left in place rather than cleaned up.
+- The original working copy already contained unrelated local modifications; no tracked source files there were used as an edit target. The test runner did create temporary test directories under its existing `.tmp-run` path because the isolated worktree reused the original dependency directory through a junction. Those temporary files were deliberately left in place rather than cleaned up, and the temporary dependency junction has since been removed.
 
 ## Root-cause findings
 
