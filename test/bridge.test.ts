@@ -17092,16 +17092,38 @@ describe('the goal loop over the bridge', () => {
     }
   });
 
-  it('keeps the fenced source Off when resume-shadow repair retains a newer destination switch', async () => {
+  async function interruptedShadow(index: number, options: { enabled?: boolean; accepted?: boolean; ownTask?: boolean; live?: boolean; failedSave?: boolean } = {}) {
     await pair();
-    const from = 'cafe0051-0000-4000-8000-000000000051';
-    const to = 'cafe0052-0000-4000-8000-000000000052';
+    const id = (offset: number) => `cafe0051-0000-4000-8000-${String(index * 2 + offset).padStart(12, '0')}`;
+    const from = id(0), to = id(1);
     const goal = await import('../src/main/goal.js');
     const source = await createSession({ title: 'prime before fenced resume-shadow collision', conversationId: from });
     spawn({ workers: [{ task: 'keep reusable ownership across the broken resume' }], caller: { conversationId: from } });
-    const token = await goal.beginNamedGoalSave(from, 'goal');
-    await goal.setGoalObjectiveNow(from, 'Partially accepted source objective', token);
-    goal.clearAllGoalSwitches();
+    let token: string;
+    if (options.failedSave) {
+      // Reject the final named-save switch write through the real bridge, after its text
+      // is durable. No fabricated success/fence from a successful source save.
+      await flushDurable();
+      const fs = (await import('node:fs')).promises;
+      const rename = fs.rename.bind(fs);
+      let switchWrites = 0;
+      const fault = vi.spyOn(fs, 'rename').mockImplementation(async (source, target) => {
+        if (String(target).endsWith(`${GOAL_SWITCHES_STATE}.json`) && ++switchWrites === 2) throw new Error('injected final named-save switch failure');
+        return rename(source, target);
+      });
+      try {
+        const saved = await request('POST', '/goal/objective', { body: { conversationId: from, text: 'Partially accepted source objective', mode: 'goal' } });
+        expect(saved.status).toBe(503);
+        expect(saved.body.error).toBe('goal_switch_not_durable');
+      } finally { fault.mockRestore(); }
+      token = goal.snapshotGoalSwitches().switches.find(row => row.conversationId === from)!.pendingObjective!;
+      expect(typeof token).toBe('string');
+    } else {
+      token = await goal.beginNamedGoalSave(from, 'goal');
+      await goal.setGoalObjectiveNow(from, 'Partially accepted source objective', token);
+      if (options.accepted) await goal.commitNamedGoalSave(from, token, true);
+      else if (!options.live) goal.clearAllGoalSwitches();
+    }
     const continuation = await openContinuationNow(source.id, from);
     const handoff = await attachSummary(continuation.token, SAMPLE_BRIEF);
     expect(handoff).not.toBeNull();
@@ -17113,20 +17135,155 @@ describe('the goal loop over the bridge', () => {
     expect(await commitContinuation(continuation.token, to)).toBe(false);
     abortContinuation(continuation.token, 'the replacement chat already belongs to another local session');
     await goal.setGoalSwitchNow(to, 'loop', true);
+    if (options.enabled === false) await goal.setGoalSwitchNow(to, 'loop', false);
+    if (options.ownTask) {
+      const saved = await request('POST', '/goal/objective', { body: { conversationId: to, text: 'Confirmed destination task', mode: 'loop' } });
+      expect(saved.status).toBe(200);
+    }
+    expect(goal.goalSwitchFor(to)).toMatchObject({ own: true, enabled: options.enabled !== false, mode: 'loop' });
     setContinuationRecoveryHooks({ repairPrimeTransfer: repairPrimeConversationAfterRecovery });
+    return { from, to, goal, token };
+  }
+
+  it.each([[true, false, 51], [false, false, 52], [true, true, 53]] as const)('keeps a transferred interrupted objective Off despite a destination-owned Loop (enabled=%s, live token=%s)', async (enabled, live, index) => {
+    const { from, to, goal, token } = await interruptedShadow(index, { enabled, live });
     const feed = await request('GET', `/activity?conversationId=${to}`);
     expect(feed.status).toBe(200);
     expect(snapshotSwarm()?.primeConversationId).toBe(to);
-    expect(feed.body.goal).toMatchObject({ enabled: true, mode: 'loop', objective: 'Partially accepted source objective' });
+    expect(feed.body.goal).toMatchObject({ enabled: false, objectiveSavePending: true, objective: 'Partially accepted source objective' });
+    expect(goal.goalArmedFor(to)).toBe(false);
+    expect(goal.automaticFinishEnabled(to)).toBe(false);
+    const draft = await request('POST', '/goal/draft', { body: { conversationId: to, turnId: 'fenced-resume', clientId: 'shadow-proof' } });
+    expect(draft.body.error).toBe('goal_disabled');
     expect(goalObjectiveFor(from)).toBe('');
     expect(goal.goalArmedFor(from)).toBe(false);
     expect(goal.goalObjectiveSavePending(from)).toBe(true);
     await flushDurable();
     expect(await readDurable(GOAL_SWITCHES_STATE)).toMatchObject({ switches: expect.arrayContaining([
       expect.objectContaining({ conversationId: from, enabled: false, pendingObjective: null }),
-      expect.objectContaining({ conversationId: to, enabled: true, mode: 'loop' })
+      expect.objectContaining({ conversationId: to, enabled: false, pendingObjective: null })
     ]) });
     await expect(goal.commitNamedGoalSave(from, token, true)).rejects.toThrow('conversation_changed');
+    expect((await request('POST', '/settings', { body: { conversationId: to, loop: true } })).status).toBe(200);
+    expect(goal.goalArmedFor(to)).toBe(false);
+    const retry = await request('POST', '/goal/objective', { body: { conversationId: to, text: 'Partially accepted source objective', mode: 'goal' } });
+    expect(retry.status).toBe(200);
+    expect(goal.goalArmedFor(to)).toBe(true);
+    expect(goal.goalObjectiveSavePending(to)).toBe(false);
+  });
+
+  it('keeps a confirmed destination objective and the interrupted source text intact', async () => {
+    const { from, to, goal, token } = await interruptedShadow(54, { ownTask: true, live: true });
+    // The agents caller also invokes the same repair even when /activity already has a task.
+    const { repairPrimeFromResumeShadow } = await import('../src/main/session/continuation.js');
+    expect(await repairPrimeFromResumeShadow(to)).toBe(true);
+    const feed = await request('GET', `/activity?conversationId=${to}`);
+    expect(feed.body.goal).toMatchObject({ enabled: true, mode: 'loop', objective: 'Confirmed destination task' });
+    expect(goal.goalObjectiveSavePending(to)).toBe(false);
+    expect(goal.goalArmedFor(from)).toBe(false);
+    expect(goal.goalObjectiveFor(from)).toBe('Partially accepted source objective');
+    await expect(goal.commitNamedGoalSave(from, token, true)).rejects.toThrow('conversation_changed');
+    const switches = await readDurable<import('../src/main/goal.js').GoalSwitchesSnapshot>(GOAL_SWITCHES_STATE);
+    expect(switches?.switches).toContainEqual(expect.objectContaining({ conversationId: from, enabled: false, pendingObjective: null, resumeRetainedFor: to }));
+    goal.restoreGoalSwitches(switches);
+    expect((await request('POST', '/goal/objective', { body: { conversationId: to, text: '', mode: 'loop' } })).status).toBe(200);
+    // A later historical poll must not resurrect the retained source task after the
+    // user deliberately cleared the newer target task, including after switch restore.
+    expect((await request('GET', `/activity?conversationId=${to}`)).body.goal).toMatchObject({ objective: '', enabled: false });
+    expect(goal.goalObjectiveFor(from)).toBe('Partially accepted source objective');
+  });
+
+  it('transfers a real failed named-save objective behind a durable target Off fence', async () => {
+    const { from, to, goal, token } = await interruptedShadow(59, { failedSave: true });
+    const feed = await request('GET', `/activity?conversationId=${to}`);
+    expect(feed.body.goal).toMatchObject({ enabled: false, objectiveSavePending: true, objective: 'Partially accepted source objective' });
+    expect(goal.goalArmedFor(from)).toBe(false);
+    expect(goal.goalArmedFor(to)).toBe(false);
+    await expect(goal.commitNamedGoalSave(from, token, true)).rejects.toThrow('conversation_changed');
+    expect((await request('POST', '/goal/objective', { body: { conversationId: to, text: 'Partially accepted source objective', mode: 'goal' } })).status).toBe(200);
+    expect(goal.goalArmedFor(to)).toBe(true);
+  });
+
+  it.each([[true, 55], [false, 56]] as const)('preserves ordinary resume semantics for a confirmed source task (enabled=%s)', async (enabled, index) => {
+    const { from, to, goal } = await interruptedShadow(index, { accepted: true, enabled });
+    const feed = await request('GET', `/activity?conversationId=${to}`);
+    expect(feed.body.goal).toMatchObject({ enabled, mode: 'loop', objective: 'Partially accepted source objective' });
+    expect(goal.goalObjectiveSavePending(to)).toBe(false);
+    expect(goal.goalObjectiveFor(from)).toBe('');
+  });
+
+  it.each([[GOAL_SWITCHES_STATE, 57], [GOAL_OBJECTIVES_STATE, 58]] as const)('does not import interrupted text after a resume-shadow %s write failure', async (state, index) => {
+    const { from, to, goal } = await interruptedShadow(index);
+    await flushDurable();
+    const fs = (await import('node:fs')).promises;
+    const rename = fs.rename.bind(fs);
+    let failed = false;
+    const fault = vi.spyOn(fs, 'rename').mockImplementation(async (source, target) => {
+      if (!failed && String(target).endsWith(`${state}.json`)) { failed = true; throw new Error('injected resume transfer failure'); }
+      return rename(source, target);
+    });
+    try {
+      const feed = await request('GET', `/activity?conversationId=${to}`);
+      expect(feed.status).toBe(200);
+      expect(failed).toBe(true);
+      expect(feed.body.goal.objective).toBe('');
+      expect(goal.goalObjectiveFor(from)).toBe('Partially accepted source objective');
+      expect(goal.goalArmedFor(from)).toBe(false);
+      expect(goal.goalArmedFor(to)).toBe(state === GOAL_SWITCHES_STATE); // unchanged independent Loop, or durable Off
+      expect(await readDurable(GOAL_OBJECTIVES_STATE)).toMatchObject({ objectives: expect.arrayContaining([
+        { conversationId: from, objective: 'Partially accepted source objective' }
+      ]) });
+    } finally { fault.mockRestore(); }
+    const recovered = await request('GET', `/activity?conversationId=${to}`);
+    expect(recovered.body.goal).toMatchObject({ enabled: false, objectiveSavePending: true, objective: 'Partially accepted source objective' });
+    expect(goal.goalObjectiveFor(from)).toBe('');
+    expect(goal.goalArmedFor(to)).toBe(false);
+  });
+
+  it.each([[GOAL_SWITCHES_STATE, 60], [GOAL_OBJECTIVES_STATE, 61]] as const)('retries a normal committed resume without importing interrupted text after %s fails', async (state, index) => {
+    await pair();
+    const from = `cafe0051-0000-4000-8000-${String(index * 2).padStart(12, '0')}`;
+    const to = `cafe0051-0000-4000-8000-${String(index * 2 + 1).padStart(12, '0')}`;
+    const goal = await import('../src/main/goal.js');
+    const { commitContinuationResult, snapshotContinuations, restoreContinuations } = await import('../src/main/session/continuation.js');
+    const source = await createSession({ title: 'normal fenced resume', conversationId: from });
+    const token = await goal.beginNamedGoalSave(from, 'goal');
+    await goal.setGoalObjectiveNow(from, 'Partial task to move after retry', token);
+    const continuation = await openContinuationNow(source.id, from);
+    expect(await attachSummary(continuation.token, SAMPLE_BRIEF)).not.toBeNull();
+    await claimContinuationNow(continuation.token, 'normal-fenced-owner');
+    await goal.setGoalSwitchNow(to, 'loop', true);
+    await flushDurable();
+    const fs = (await import('node:fs')).promises;
+    const rename = fs.rename.bind(fs);
+    let failed = false;
+    const fault = vi.spyOn(fs, 'rename').mockImplementation(async (source, target) => {
+      if (!failed && String(target).endsWith(`${state}.json`)) { failed = true; throw new Error('injected normal resume transfer failure'); }
+      return rename(source, target);
+    });
+    try {
+      expect(await commitContinuationResult(continuation.token, to)).toMatchObject({ status: 'retryable' });
+      expect(failed).toBe(true);
+      expect((await getSession(source.id))?.conversationId).toBe(to);
+      expect(goal.goalObjectiveFor(from)).toBe('Partial task to move after retry');
+      expect(goal.goalObjectiveFor(to)).toBe('');
+      expect(goal.goalArmedFor(from)).toBe(false);
+      expect((await request('POST', '/goal/objective', { body: { conversationId: from, text: 'old chat cannot save again', mode: 'goal' } })).body.error).toBe('conversation_superseded');
+    } finally { fault.mockRestore(); }
+    // Actual continuation recovery from the authoritative committed session attachment.
+    await restoreContinuations(snapshotContinuations());
+    expect((await getSession(source.id))?.conversationId).toBe(to);
+    const feed = await request('GET', `/activity?conversationId=${to}`);
+    expect(feed.body.goal).toMatchObject({ enabled: false, objectiveSavePending: true, objective: 'Partial task to move after retry' });
+    expect(goal.goalObjectiveFor(from)).toBe('');
+    expect(goal.goalArmedFor(to)).toBe(false);
+    await flushDurable();
+    goal.restoreGoalSwitches(await readDurable<import('../src/main/goal.js').GoalSwitchesSnapshot>(GOAL_SWITCHES_STATE));
+    goal.restoreGoalObjectives(await readDurable<import('../src/main/goal.js').GoalObjectivesSnapshot>(GOAL_OBJECTIVES_STATE));
+    expect(goal.goalArmedFor(to)).toBe(false);
+    expect(goal.goalObjectiveFor(to)).toBe('Partial task to move after retry');
+    expect((await request('POST', '/goal/objective', { body: { conversationId: to, text: 'Partial task to move after retry', mode: 'goal' } })).status).toBe(200);
+    expect(goal.goalArmedFor(to)).toBe(true);
   });
 
   it('does not report the same no-Goal resume-shadow repair on every activity poll', async () => {

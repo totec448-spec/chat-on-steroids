@@ -4805,10 +4805,15 @@ eligible reply debt are durably accepted, the same token may publish the request
 A master stop, restart or Compact & Resume revokes the token to `null` but keeps the
 Off fence. Malformed markers also restore Off. Only a successful named retry removes
 the fence; the editor can offer that retry without first enabling automation.
-When resume-shadow repair retains a newer destination switch, clearing the stale source
-switch revokes its named-save token and keeps the source explicitly Off, rather than
-giving it inherited authority. The browser applies a named-save reply only to its
-original visit and releases the busy guard only for the request that owns it.
+For normal Compact & Resume and resume-shadow repair, interrupted text moves only
+after a durable revoked Off fence at the destination, even if that chat already has
+its own enabled Loop switch. Failed writes preserve source text for retry; a newer
+destination objective wins, with the interrupted source text retained Off and a durable
+`resumeRetainedFor` disposition preventing historical repair from importing it later.
+Normal committed lineage may retire the now-empty source fence after the move succeeds;
+historical shadow sources keep their fence. A plain switch cannot authorize the moved
+text. The browser applies a named-save reply only to its original visit and releases
+the busy guard only for the request that owns it.
 Ordinary rows without a marker retain their previous semantics. The 400-row limit
 evicts ordinary preferences first; helper identity and interrupted-save fences are
 protected. If all 400 rows are protected, a new named save is refused rather than
