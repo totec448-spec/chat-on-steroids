@@ -3603,6 +3603,9 @@ describe('automatic compaction', () => {
         await sweepStaleSwarm(Date.now());
       }
       expect(continuationByToken(ticket)?.state, 'a blocked chat keeps its ticket').toBe('claimed');
+      // The refusal is logged once, not at every hourly pass.
+      const refusals = () => getLog().filter(entry => entry.message.includes(`${ticket.slice(0, 8)} for ${from} is not released from its silent new chat: the chat is blocked`));
+      expect(refusals()).toHaveLength(1);
       setChatBlocked(from, false);
       for (let pass = 0; pass < 30 && continuationByToken(ticket)?.state === 'claimed'; pass++) {
         await vi.advanceTimersByTimeAsync(5 * 60_000);
@@ -3611,6 +3614,35 @@ describe('automatic compaction', () => {
       expect(continuationByToken(ticket)?.state ?? 'aborted').toBe('aborted');
       expect(continuationForSession(sessionId)).toBeNull();
     } finally { vi.useRealTimers(); }
+  });
+
+  // CodeRabbit on #2336: a caller that decided from an earlier copy of the ticket must not end one whose new chat has
+  // reported its message since. The check is made under the checkpoint lock, inside the abort.
+  it('refuses a guarded abort once the new chat has reported its message', async () => {
+    await pair();
+    const { beginContinuationDestinationSendNow, dispatchContinuationDestinationSendNow, bindContinuationDestinationMessageNow, abortContinuationNow } =
+      await import('../src/main/session/continuation.js');
+    const from = randomUUID();
+    const { token: ticket } = await automaticCompactedSession(from, 'TASK\n\nKeep auditing the fleet manager and fix what the audit finds.\n'.repeat(4));
+    expect(await claimContinuationNow(ticket, 'page-b')).not.toBeNull();
+    expect((await beginContinuationDestinationSendNow(ticket))?.allowed).toBe(true);
+    expect(await dispatchContinuationDestinationSendNow(ticket)).toBe(true);
+    expect(await bindContinuationDestinationMessageNow(ticket, randomUUID(), 'm-resume-bootstrap')).toBe(true);
+    expect(continuationByToken(ticket)).toMatchObject({ destinationSend: { state: 'sent' } });
+    expect(await abortContinuationNow(ticket, 'cancelled', ['dispatched-unresolved'])).toBe(false);
+    expect(continuationByToken(ticket)?.state).toBe('claimed');
+  });
+
+  it('allows a guarded abort while the new chat has not reported its message', async () => {
+    await pair();
+    const { beginContinuationDestinationSendNow, dispatchContinuationDestinationSendNow, abortContinuationNow } = await import('../src/main/session/continuation.js');
+    const from = randomUUID();
+    const { token: ticket } = await automaticCompactedSession(from, 'TASK\n\nKeep auditing the fleet manager and fix what the audit finds.\n'.repeat(4));
+    expect(await claimContinuationNow(ticket, 'page-b')).not.toBeNull();
+    expect((await beginContinuationDestinationSendNow(ticket))?.allowed).toBe(true);
+    expect(await dispatchContinuationDestinationSendNow(ticket)).toBe(true);
+    expect(await abortContinuationNow(ticket, 'cancelled', ['dispatched-unresolved'])).toBe(true);
+    expect(continuationByToken(ticket)?.state).toBe('aborted');
   });
 
   // CodeRabbit on #2193: the old ticket ends before the saved summary opens its successor. If the app stops between the

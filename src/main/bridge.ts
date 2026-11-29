@@ -2722,13 +2722,23 @@ async function continueStuckFromSavedSummary(entry: { token: string; sessionId: 
  * only today, and a new text needs all 12 languages. False when the chat is not such a chat or
  * the ticket could not be ended; the ordinary hourly pickups then go on.
  */
-async function releaseNormalChatFromSilentTicket(entry: { token: string; sessionId: string; from: string }): Promise<boolean> {
-  if (goalBlockReason(entry.from) || (goalArmedFor(entry.from) && goalSwitchFor(entry.from).enabled)) return false;
+async function releaseNormalChatFromSilentTicket(entry: { token: string; sessionId: string; from: string }, watch: { releaseRefused?: string }): Promise<boolean> {
+  // One log line per refusal reason and ticket: this runs at every slow pass (CodeRabbit on #2336).
+  const refuse = (why: string): false => {
+    if (watch.releaseRefused !== why) {
+      watch.releaseRefused = why;
+      logInfo(`bridge: compaction ticket ${entry.token.slice(0, 8)} for ${entry.from} is not released from its silent new chat: ${why}`);
+    }
+    return false;
+  };
+  if (goalBlockReason(entry.from)) return refuse('the chat is blocked');
+  if (goalArmedFor(entry.from) && goalSwitchFor(entry.from).enabled) return refuse('Goal or Loop is on for it');
   // The sweep awaited since it read this ticket: cancelResumeNow ends the session's current ticket, so it must still be
   // this one (the person may have cancelled it and started another meanwhile; CodeRabbit on #2336). No await between
   // this check and the first read inside cancelResumeNow.
-  if ((sessionTokens.get(entry.sessionId) ?? continuationForSession(entry.sessionId)?.token) !== entry.token) return false;
-  if (!await cancelResumeNow(entry.sessionId)) return false;
+  if ((sessionTokens.get(entry.sessionId) ?? continuationForSession(entry.sessionId)?.token) !== entry.token) return refuse('another ticket owns the chat now');
+  // The new chat may have reported its message since the sweep read the ticket: the guard reads that under the lock.
+  if (!await cancelResumeNow(entry.sessionId, ['dispatched-unresolved'])) return refuse('its ticket could not be ended, or its new chat reported meanwhile');
   logWarn(`bridge: compaction ticket ${entry.token.slice(0, 8)} for ${entry.from} opened its new chat but it never reported back; ` +
     'the chat is released and keeps its saved summary');
   return true;
@@ -7748,7 +7758,7 @@ export function cancelResume(sessionId: string): boolean {
  * only then is its browser transport retired. That ordering makes a crash between the two
  * safe: restoreCommands refuses a resume whose authoritative continuation is already aborted.
  */
-export async function cancelResumeNow(sessionId: string): Promise<boolean> {
+export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: readonly ContinuationSendState[]): Promise<boolean> {
   const token = sessionTokens.get(sessionId);
   const entry = token ? continuationByToken(token) : continuationForSession(sessionId);
   const queued = commands.find((command) => command.spec.type === 'resume' && command.spec.sessionId === sessionId) ?? null;
@@ -7756,7 +7766,9 @@ export async function cancelResumeNow(sessionId: string): Promise<boolean> {
   if (entry?.state === 'committing' || entry?.state === 'committed') return false;
   let aborted = false;
   if (entry && entry.state !== 'aborted') {
-    aborted = await abortContinuationNow(entry.token, 'cancelled');
+    aborted = await abortContinuationNow(entry.token, 'cancelled', onlyWhileDestination);
+    // A guarded cancel that was refused leaves the ticket and its queued command as they are.
+    if (onlyWhileDestination && !aborted) return false;
     const afterAbort = continuationByToken(entry.token);
     if (!aborted && (afterAbort?.state === 'committing' || afterAbort?.state === 'committed')) return false;
   }
@@ -10748,7 +10760,7 @@ const COMPACTION_PICKUPS: Record<CompactionPhase, { every: number; attempts: num
   writing: { every: 5 * 60_000, attempts: 3 },
   opening: { every: 15 * 60_000, attempts: 3 }
 };
-const compactionWatch = new Map<string, { token: string; phase: CompactionPhase; nextAt: number; attempts: number; backoffs?: number; told?: boolean; slow?: boolean; slowQueuedAt?: number; confirmedAt?: number; streamLost?: boolean; continuedFromSaved?: boolean }>();
+const compactionWatch = new Map<string, { token: string; releaseRefused?: string; phase: CompactionPhase; nextAt: number; attempts: number; backoffs?: number; told?: boolean; slow?: boolean; slowQueuedAt?: number; confirmedAt?: number; streamLost?: boolean; continuedFromSaved?: boolean }>();
 /**
  * Why the source page last stopped an automatic ticket's attempt before asking (#1643), by token.
  * Kept until the next pickup lets the page try again, so the chat says it is held, not asking.
@@ -11209,7 +11221,7 @@ async function inspectOwedCompactions(now: number): Promise<boolean> {
         // saved-summary continuation only, and a chat that was blocked or whose ticket could not be ended is released later.
         if (entry.destinationSend.state === 'dispatched-unresolved' &&
             ((!watch.continuedFromSaved && await continueStuckFromSavedSummary(entry, watch, 'opened its new chat but it never reported back', true)) ||
-              await releaseNormalChatFromSilentTicket(entry))) continue;
+              await releaseNormalChatFromSilentTicket(entry, watch))) continue;
         if (!watch.told) {
           watch.told = true;
           logWarn(`bridge: compaction ticket ${entry.token.slice(0, 8)} for ${entry.from} could not open its new chat after ${schedule.attempts} pickups — trying once an hour`);
