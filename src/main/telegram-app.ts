@@ -115,6 +115,9 @@ export async function startTelegram(deps: TelegramAppDeps): Promise<void> {
     log: deps.log,
     status: async details => telegramStatus(await deps.chats(), details, (source: StatusText, values) => fill(deps.mainText(source), values)),
     details: deps.details,
+    chats: async () => (await deps.chats()).filter(chat => chat.own !== false)
+      .sort((a, b) => Number(b.working || b.approval) - Number(a.working || a.approval))
+      .map(chat => ({ sessionId: chat.sessionId, title: chat.title + (chat.approval ? ` — ${deps.mainText('waits for your approval')}` : chat.working ? ` — ${deps.mainText('working')}` : '') + (chat.automation ? ` · ${chat.automation}` : '') })),
     deny: deps.deny,
     targets: async (action: ChatAction) => telegramTargets(action, await deps.chats(), paused),
     act: async (action: ChatAction, sessionId: string): Promise<'done' | 'nothing' | 'failed' | 'refused'> => {

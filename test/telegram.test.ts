@@ -6,7 +6,7 @@ const TOKEN = '123456789:AAbbCCddEEffGGhhIIjjKKllMMnnOOppQQ1';
 const ME = 4242, STRANGER = 777;
 
 /** A scripted Telegram: getUpdates hands out what tests queue, then waits like a long poll. */
-function fakeTelegram(options: { token?: string | null; link?: TelegramLink | null; now?: () => number } = {}) {
+function fakeTelegram(options: { token?: string | null; link?: TelegramLink | null; now?: () => number; details?: boolean } = {}) {
   const calls: Array<{ method: string; params: Record<string, any> }> = [];
   const batches: Array<TelegramReply | Error> = [];
   let waiting: ((reply: TelegramReply | Error) => void) | null = null;
@@ -18,6 +18,7 @@ function fakeTelegram(options: { token?: string | null; link?: TelegramLink | nu
   const deny = vi.fn(async () => 'denied' as 'denied' | 'already' | 'failed');
   // Phase 2: what /stop, /pause and /resume could act on, the action, and a reply sent to a chat.
   const targets = vi.fn(async (_action: 'stop' | 'pause' | 'resume') => [] as Array<{ sessionId: string }>);
+  const chats = vi.fn(async () => [] as Array<{ sessionId: string; title: string }>);
   const act = vi.fn(async (_action: 'stop' | 'pause' | 'resume', _sessionId: string) => 'done' as 'done' | 'nothing' | 'failed');
   const steer = vi.fn(async (_sessionId: string, _text: string) => 'sent' as 'sent' | 'queued' | 'off' | 'refused' | 'failed');
   let messageId = 1000;
@@ -52,7 +53,8 @@ function fakeTelegram(options: { token?: string | null; link?: TelegramLink | nu
     now,
     log: line => logs.push(line),
     status: async details => details ? 'status with names' : 'status counts',
-    details: () => false,
+    details: () => options.details ?? false,
+    chats,
     deny,
     targets,
     act,
@@ -68,7 +70,7 @@ function fakeTelegram(options: { token?: string | null; link?: TelegramLink | nu
   const button = (from: number, data: string) => ({ update_id: update++, callback_query: { id: `q${update}`, data, from: { id: from },
     message: { message_id: 55, chat: { id: ME }, text: 'A chat is waiting for you.' } } });
   return {
-    bot, calls, logs, changes, deny, replies, targets, act, steer,
+    bot, calls, logs, changes, deny, replies, targets, act, steer, chats,
     /** The id Telegram gave the last message the bot sent. */
     get lastMessageId() { return messageId; },
     get link() { return link; },
@@ -159,6 +161,29 @@ describe('linking', () => {
 });
 
 describe('a linked bot', () => {
+  it('lists own chats as individually replyable messages and routes replies to the exact chat', async () => {
+    const telegram = current = fakeTelegram({ link: linked(), details: true });
+    telegram.chats.mockResolvedValue([{ sessionId: 's1', title: 'First chat' }, { sessionId: 's2', title: 'Second chat' }]);
+    telegram.bot.start();
+    telegram.queue(telegram.message(ME, '/chats'));
+    await telegram.settled();
+    expect(telegram.sent().map(row => row.text)).toEqual(expect.arrayContaining([expect.stringContaining('First chat'), expect.stringContaining('Second chat')]));
+    const second = telegram.lastMessageId;
+    telegram.queue(telegram.message(ME, 'continue second', { reply_to_message: { message_id: second } }));
+    await telegram.settled();
+    expect(telegram.steer).toHaveBeenCalledExactlyOnceWith('s2', 'continue second');
+  });
+
+  it('does not disclose chat names when details are disabled', async () => {
+    const telegram = current = fakeTelegram({ link: linked() });
+    telegram.chats.mockResolvedValue([{ sessionId: 's1', title: 'Private chat title' }]);
+    telegram.bot.start();
+    telegram.queue(telegram.message(ME, '/chats'));
+    await telegram.settled();
+    expect(telegram.chats).not.toHaveBeenCalled();
+    expect(telegram.sent()[0]?.text).toContain('Include chat names and answers');
+  });
+
   it('answers /status and /help to its account only, and nothing sent while the app could not answer', async () => {
     let now = 1_800_000_000_000;
     const telegram = current = fakeTelegram({ link: linked(), now: () => now });
@@ -170,7 +195,7 @@ describe('a linked bot', () => {
     await telegram.settled();
     expect(telegram.sent()).toEqual([
       { chat_id: ME, text: 'status counts' },
-      { chat_id: ME, text: 'Chat On Steroids notifications arrive here. Commands: /status, /stop, /pause, /resume. Reply to a notification to send that chat a message.' },
+      { chat_id: ME, text: 'Chat On Steroids notifications arrive here. Commands: /status, /stop, /pause, /resume. Reply to a notification to send that chat a message.\nUse /chats to list your chats and reply to one of them.' },
       { chat_id: ME, text: 'I know /status, /stop, /pause, /resume and /help. Reply to a notification to send that chat a message.' }
     ]);
     // A stranger is ignored and said once a minute, not per message.
