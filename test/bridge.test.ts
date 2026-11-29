@@ -19536,7 +19536,10 @@ describe('app requests to stop one exact active turn', () => {
       const ended = (await readEvents(sessionId, { kinds: ['turn_end'] })).filter(event => event.kind === 'turn_end');
       expect(ended).toEqual([expect.objectContaining({ turnId: 'given-up-turn', outcome: 'stopped', source: 'app' })]);
       expect(await sessionControlsFor(sessionId)).toMatchObject({ activeTurnId: null, heldTurnId: null });
-      expect(getLog().some(entry => entry.message.includes('the given-up Stop for turn given-up-turn') && entry.message.includes('ended it in the record'))).toBe(true);
+      // The success line follows the end of the app's own work, after the record-side end above.
+      await vi.waitFor(() => {
+        expect(getLog().some(entry => entry.message.includes('the given-up Stop for turn given-up-turn') && entry.message.includes('ended it in the record'))).toBe(true);
+      }, { timeout: 10_000, interval: 50 });
     } finally { vi.useRealTimers(); }
   });
   it('ends an unheld turn once when two Stops arrive together (CodeRabbit on #2291)', async () => {
