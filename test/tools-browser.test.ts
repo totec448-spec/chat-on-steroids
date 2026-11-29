@@ -87,13 +87,20 @@ describe('Desktop browser invocation boundary',()=>{
     expect(schema.safeParse({tabId,format:'dom',maxChars:24001}).success).toBe(false);
   });
 
-  it('applies live input policy to new/close even though tabs also has read operations',async()=>{
+  it('applies live input policy to new/new_window/close even though tabs also has read operations',async()=>{
     const reg=registrar();state.caps.control=false;
     expect((await reg.call('browser_tabs',{action:'list'})).isError).not.toBe(true);
     expect((await reg.call('browser_tabs',{action:'new'})).isError).toBe(true);
+    expect((await reg.call('browser_tabs',{action:'new_window'})).isError).toBe(true);
     expect((await reg.call('browser_tabs',{action:'close',tabId})).isError).toBe(true);
     expect(state.execute).toHaveBeenCalledTimes(1);
     expect(reg.tools.get('browser_tabs')!.annotations.idempotentHint).toBe(false);
+  });
+  it('admits an explicit separate-window request only through the control capability',async()=>{
+    const reg=registrar();
+    await reg.call('browser_tabs',{action:'new_window',url:'https://fixture.invalid/window'});
+    expect(state.execute.mock.calls[0]![0]).toBe('browser_tabs');
+    expect(state.execute.mock.calls[0]![1]).toMatchObject({action:'new_window',url:'https://fixture.invalid/window'});
   });
   it('keeps unattributed permission explicit and checks it again at dispatch',async()=>{
     const reg=registrar();state.unattributed=false;

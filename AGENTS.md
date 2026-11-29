@@ -3038,8 +3038,9 @@ through a debugger. This fixture is not signed-in ChatGPT or installed-runtime a
 
 Chrome 125+ grants the companion required `debugger`, `tabs` and HTTP(S) host access. The app
 adds no per-tab approval UI: existing screen/control settings govern observation/input and
-Read-only still masks mutation. Only an explicit `browser_tabs new` creates a tab; listing or
-attaching never activates one. A soft blue edge glow, without a hard border or text badge,
+Read-only still masks mutation. Explicit `browser_tabs new` creates a background tab in the
+conversation's owned window; `browser_tabs new_window` creates a separate normal, unfocused
+window in the same browser profile. Listing or attaching never activates one. A soft blue edge glow, without a hard border or text badge,
 identifies an attached tab; release removes the
 indicator and debugger without closing the page. Chrome's own permission/debugger UI remains.
 New tabs begin at their requested URL through `tabs.create`; debugger acquisition no longer
@@ -3061,7 +3062,7 @@ foreground behavior and are not a browser-tool fallback.
 
 `mcp/tools-browser.ts` registers eight Desktop tools through the normal kernel, including code
 mode and recording. Screen permits list/attach/release, snapshots, screenshots and diagnostics;
-control permits new/close/navigation/input and page JavaScript. Execution retains exact durable
+control permits new/new_window/close/navigation/input and page JavaScript. Execution retains exact durable
 session ownership, or a permitted `request:<id>` while exact attribution is pending. Only truly
 headerless calls use the legacy anonymous principal. At claim, the paired bridge resolves the
 browser's bounded held-request hints through the canonical correlation index. Only request
@@ -3070,19 +3071,29 @@ Compact & Resume. Unknown requests and anonymous leases cannot be adopted by gue
 policy and caller attachment are checked at handout and before page input, including late proof.
 Active executor/orchestration pages are protected from competing browser actions.
 
-`browser_snapshot` can review any chosen HTTP(S) tab without acquiring a debugger, including
-active ChatGPT pages and tabs attached by another caller. This fixed isolated-world reader returns
+`browser_snapshot` can review any chosen ordinary HTTP(S) tab without acquiring a debugger,
+including tabs attached by another caller. ChatGPT pages are deliberately excluded from Desktop
+page automation: listing exposes only tab metadata; an Attach lease, if needed for transport
+policy checks, is metadata-only and must not inject the page overlay. DOM snapshot, screenshot,
+console/network response capture, navigation, evaluation and input refuse with
+`BROWSER_CHATGPT_MANUAL_HANDOFF` (the network guard retains its `BROWSER_NETWORK_PROTECTED` verdict).
+The person copies the prepared prompt into ChatGPT and pastes
+the result back into the originating conversation. This is the supported no-extra-API-cost
+fallback; do not attempt to extract model output through DOM, screenshots or response traffic.
+For ordinary pages, this fixed isolated-world reader returns
 `inspectionOnly`, Chrome's opaque `documentId` and a `document:` frame handle, without actionable
 refs or a page UUID. It does not change focus, overlays or existing refs. `mode: inspect` chooses
-the same path on an owned attachment. A normal owned snapshot still returns page/frame-bound
-action refs. `selector` scopes either mode to the first matching CSS subtree; missing/invalid
+the same path on an owned attachment and creates no new action refs; it preserves the previous
+interactive ref map. `mode: auto` on an eligible owned attachment returns page/frame-bound action
+refs, and each new auto snapshot replaces refs in that frame. Reacquire refs after any new auto
+snapshot, including a changed filter/selector. `selector` scopes either mode to the first matching CSS subtree; missing/invalid
 selectors report concrete errors instead of silently reading the whole page. `filter` remains a
 literal case-insensitive match. Inspection has an eight-second bound within the existing RPC and
 checks live permission before execution and publication. A late result cannot grant input.
 `format: dom` adds bounded element attributes, layout rectangles and computed CSS through the
 same reader, including noninteractive containers. It preserves the existing text/node/traversal
 budgets and input refs, omits password values and inline handlers, and marks clipped attributes.
-Core opening guidance and Desktop descriptions direct existing-browser reviews to this reader.
+Core opening guidance and Desktop descriptions direct ordinary existing-browser reviews to this reader.
 External browser plugins may own a separate empty browser and cannot inherit Desktop's tab handles
 or repair a refused attachment by opening duplicate ChatGPT pages.
 

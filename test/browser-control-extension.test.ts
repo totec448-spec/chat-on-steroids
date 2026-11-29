@@ -11,9 +11,14 @@ async function fixture(owner = 'A', protectedPage = true) {
   const chrome = {
     storage:{session:{get:vi.fn(async()=>({cosBrowserControl:saved})),set:vi.fn(async(_value:unknown)=>{})}},
     permissions:{contains:vi.fn(async()=>true)},
-    tabs:{get:vi.fn(async()=>({id:17,url:'https://fixture.invalid/'})),remove:vi.fn(async()=>{})},
+    tabs:{get:vi.fn(async(id:number)=>({id,url:'https://fixture.invalid/'})),remove:vi.fn(async()=>{})},
     scripting:{executeScript:vi.fn(async(_args:unknown)=>[{frameId:0,documentId:String(randomUUID()),result:{text:'Visible update',refs:[],elements:0}}])},
-    debugger:{attach:vi.fn(async()=>{}),detach:vi.fn(async()=>{}),sendCommand:vi.fn(async()=>({}))}
+    debugger:{attach:vi.fn(async()=>{}),detach:vi.fn(async()=>{}),sendCommand:vi.fn(async(target:{tabId:number},method:string)=>{
+      if(method==='Page.getFrameTree') return {frameTree:{frame:{id:'frame',url:(await chrome.tabs.get(target.tabId)).url}}};
+      if(method==='Page.createIsolatedWorld') return {executionContextId:1};
+      if(method==='Runtime.evaluate') return {result:{value:true}};
+      return {};
+    })}
   };
   const create = runInNewContext(`${source};createBrowserControl`, {browserPage:()=>{},crypto:{randomUUID},navigator:{userAgent:'Chrome'},setTimeout,clearTimeout,TextEncoder,URL});
   const transport = vi.fn(async()=>({ok:true,data:{allowed:true,epoch:'epoch',policy:{read:true,write:true},requests:[]}}));
@@ -33,6 +38,19 @@ describe('browser extension release custody',()=>{
     expect(chrome.debugger.sendCommand).not.toHaveBeenCalled();
     expect(chrome.debugger.detach).not.toHaveBeenCalled();
     await expect(control.execute({...inspect,tool:'browser_action',args:{tabId:18,action:'click',ref:'invented'}})).rejects.toThrow(/TAB_NOT_OWNED/);
+  });
+
+  it('keeps ChatGPT pages metadata-only even if a debugger lease exists',async()=>{
+    const {chrome,control,command}=await fixture('A',false);
+    chrome.tabs.get.mockResolvedValue({id:17,url:'https://chatgpt.com/c/example'});
+    const inspect={...command('list'),tool:'browser_snapshot',args:{tabId:18,selector:'main',maxNodes:30,maxChars:2000}};
+    await expect(control.execute(inspect)).rejects.toThrow(/BROWSER_CHATGPT_MANUAL_HANDOFF/);
+    const attached=await control.execute(command('attach'));
+    expect(attached.value).toMatchObject({attached:true,metadataOnly:true,url:'https://chatgpt.com/c/example'});
+    const attachedSnapshot={...command('list'),tool:'browser_snapshot',args:{tabId:17,mode:'auto'}};
+    await expect(control.execute(attachedSnapshot)).rejects.toThrow(/BROWSER_CHATGPT_MANUAL_HANDOFF/);
+    expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
+    expect(chrome.debugger.attach).not.toHaveBeenCalled();
   });
 
   it('does not detach the orchestration debugger when attachment is refused before acquisition',async()=>{

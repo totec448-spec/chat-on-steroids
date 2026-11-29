@@ -30,5 +30,5 @@ export interface BrowserResult {
 /** Tabs lifecycle contains both observation/custody and page mutations. */
 export function browserToolWrites(tool: BrowserTool, args: Record<string, unknown>): boolean {
   return (BROWSER_WRITE_TOOLS as readonly string[]).includes(tool) ||
-    (tool === 'browser_tabs' && ['new', 'close'].includes(String(args.action)));
+    (tool === 'browser_tabs' && ['new', 'new_window', 'close'].includes(String(args.action)));
 }

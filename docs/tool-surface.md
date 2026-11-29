@@ -177,9 +177,13 @@ called directly. Each connector has its own `exec`, limited to its own tools.
 
 ### Browser tools (all platforms)
 
-`browser_tabs` lists and opens tabs in the user's existing Chrome, Edge or Brave through the
-companion extension and attaches or releases them. `browser_snapshot` reads a tab's DOM without
-attaching, including protected ChatGPT tabs. An attached tab also accepts `browser_screenshot`,
+`browser_tabs` lists and opens background tabs in the current conversation's owned window, or
+explicitly creates a separate unfocused normal window in the same Chrome, Edge or Brave profile
+through the companion extension; it also attaches or releases exact tabs. ChatGPT tabs expose
+metadata only: Desktop page inspection, screenshots, diagnostics and automated input are refused
+in favour of a manual prompt/result handoff. `browser_snapshot` reads an ordinary tab's DOM without
+attaching, including protected/foreign-owned ordinary tabs. ChatGPT pages expose metadata only;
+any Attach lease is metadata-only and does not enable page content access. An attached ordinary tab also accepts `browser_screenshot`,
 `browser_navigate`, `browser_action` (click, hover, fill, type, select, key, scroll, drag and
 dialogs), `browser_evaluate`, `browser_console` and `browser_network`. Input works in the
 background without moving the OS cursor or bringing the browser to the front.
