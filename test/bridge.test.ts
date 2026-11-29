@@ -3541,7 +3541,7 @@ describe('automatic compaction', () => {
     ['off', 'dispatched-unresolved', false],
     // A destination that reported its first message exists and has the brief: it is not replaced.
     ['loop', 'sent', false]
-  ] as const)('continues a %s chat from its saved summary when the new chat it opened never reports back (send %s)', async (automation, sendState, continues) => {
+  ] as const)('handles a %s chat whose new chat never reports back (send %s): continues from the saved summary %s', async (automation, sendState, continues) => {
     vi.useFakeTimers();
     try {
       await pair();
@@ -3569,9 +3569,21 @@ describe('automatic compaction', () => {
         expect(log.some(message => message.includes(`${ticket.slice(0, 8)} for ${from} opened its new chat but it never reported back; the loop chat continues in a new chat from saved summary ${saved}`))).toBe(true);
         expect(continuationByToken(ticket)?.state).toBe('aborted');
         expect(continuationForSession(sessionId)).toMatchObject({ state: 'awaiting-chat' });
+      } else if (automation === 'off' && sendState === 'dispatched-unresolved') {
+        // #2334: a Normal chat is not moved on its own, but the ticket no longer holds it for hours: the ticket ends,
+        // no successor is opened, the chat gets its messages back and is told what happened. The brief stays saved.
+        expect(log.some(message => message.includes(`${ticket.slice(0, 8)} does not continue from the saved summary: Goal and Loop are off for this chat`))).toBe(true);
+        // Ended, and possibly pruned by the later passes of this loop: either way it no longer holds the chat.
+        expect(continuationByToken(ticket)?.state ?? 'aborted').toBe('aborted');
+        expect(continuationForSession(sessionId)).toBeNull();
+        expect((await getSession(sessionId))).toMatchObject({ conversationId: from, lastHandoffId: saved });
+        const notes = (await readEvents(sessionId, { kinds: ['note'] }))
+          .flatMap(event => event.kind === 'note' ? [event.message.text] : [])
+          .filter(text => /never reported back/.test(text));
+        expect(notes).toHaveLength(1);
+        expect(notes[0]).toContain('Open a new chat with this summary');
       } else {
         expect(continuationByToken(ticket)?.state).toBe('claimed');
-        if (sendState === 'dispatched-unresolved') expect(log.some(message => message.includes(`${ticket.slice(0, 8)} does not continue from the saved summary: Goal and Loop are off for this chat`))).toBe(true);
       }
     } finally { vi.useRealTimers(); }
   });

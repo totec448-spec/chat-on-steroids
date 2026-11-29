@@ -2715,6 +2715,27 @@ async function continueStuckFromSavedSummary(entry: { token: string; sessionId: 
 }
 
 /**
+ * A Normal chat (Goal and Loop off, not blocked) whose automatic ticket opened its new chat and heard nothing back is
+ * not moved on its own, but the ticket must not hold it either: a dispatched send is never replayed, and nothing else
+ * ends the ticket before it expires six hours later, while every message to the chat fails (#2334, 2026-11-29). The
+ * ticket ends, the saved brief stays, and the chat is told how to continue. False when the chat is not such a chat or
+ * the ticket could not be ended; the ordinary hourly pickups then go on.
+ */
+async function releaseNormalChatFromSilentTicket(entry: { token: string; sessionId: string; from: string }): Promise<boolean> {
+  if (goalBlockReason(entry.from) || (goalArmedFor(entry.from) && goalSwitchFor(entry.from).enabled)) return false;
+  if (!await cancelResumeNow(entry.sessionId)) return false;
+  logWarn(`bridge: compaction ticket ${entry.token.slice(0, 8)} for ${entry.from} opened its new chat but it never reported back; ` +
+    'the chat is released and keeps its saved summary');
+  await recordNote(
+    entry.sessionId,
+    'Compact & Resume opened a new chat for this conversation, but that chat never reported back, so the app released this chat and it takes messages again. ' +
+      'The saved summary is kept: use "Open a new chat with this summary" on the Compact & Resume card to continue from it. ' +
+      'If a new chat with the summary is already open in your browser, continue there.'
+  ).catch(() => undefined);
+  return true;
+}
+
+/**
  * Documents that read a chat's saved copy as missing a message the browser delivered, by chat (#2184).
  *
  * On 2026-11-14 ChatGPT stopped saving a 790k-token Goal chat after its history limit: the live page went on
@@ -11186,7 +11207,8 @@ async function inspectOwedCompactions(now: number): Promise<boolean> {
         // never replayed: a Goal or Loop chat goes on from its saved summary in a new chat instead of standing idle
         // until the ticket expires (#2184), once per ticket. A chat that reported its message exists and is not replaced.
         if (entry.destinationSend.state === 'dispatched-unresolved' && !watch.continuedFromSaved &&
-            await continueStuckFromSavedSummary(entry, watch, 'opened its new chat but it never reported back', true)) continue;
+            (await continueStuckFromSavedSummary(entry, watch, 'opened its new chat but it never reported back', true) ||
+              await releaseNormalChatFromSilentTicket(entry))) continue;
         if (!watch.told) {
           watch.told = true;
           logWarn(`bridge: compaction ticket ${entry.token.slice(0, 8)} for ${entry.from} could not open its new chat after ${schedule.attempts} pickups — trying once an hour`);
