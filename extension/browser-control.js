@@ -164,7 +164,7 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
       error('BROWSER_NETWORK_PROTECTED: ChatGPT and protected tabs cannot expose response traffic.');
     }
     const observes = ['browser_snapshot','browser_screenshot','browser_console','browser_network'].includes(command?.tool);
-    if (!observes && protectedTab(state.tabId, tab.url, command?.conversationId)) error('BROWSER_EXECUTOR_TAB: active ChatGPT orchestration owns this tab. Competing input, navigation and arbitrary JavaScript are unavailable here.');
+    if (!observes && protectedTab(state.tabId, tab.url, command?.conversationId)) error('BROWSER_EXECUTOR_TAB: active ChatGPT orchestration owns this tab. Competing input, navigation and arbitrary JavaScript are unavailable; use manual prompt/result handoff.');
     return tab;
   }
   /** The window of this conversation's most recently attached tab that still exists (with that attachment), or null. */
@@ -321,7 +321,7 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
     if (!chrome.debugger?.attach) error('BROWSER_CONTROL_UNAVAILABLE: Browser control needs Chrome, Edge or Brave. This browser gives extensions no DevTools access.');
     if (tabs.size >= 32 && !tabs.has(tabId)) error('BROWSER_TAB_LIMIT: release an unused tab first.');
     const previous = tabs.get(tabId);
-    if (previous && !owns(previous, command)) error('BROWSER_TAB_OWNED: another conversation owns this attachment. browser_snapshot can inspect this same tab without attach; opening a duplicate is unnecessary for DOM review.');
+    if (previous && !owns(previous, command)) error('BROWSER_TAB_OWNED: another conversation owns this attachment. browser_snapshot can inspect this same ordinary page without attach; ChatGPT pages require manual handoff. Opening a duplicate is unnecessary for ordinary-page review.');
     const state = previous || newState(tabId,command.owner);
     if (!previous) tabs.set(tabId,state);
     let acquired = false;
@@ -379,7 +379,7 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
       await getTab(command.args.tabId);
       error('BROWSER_TAB_NOT_OWNED: the tab still exists but has no live attachment. Chrome may have ended debugging or the extension restarted. Explicitly attach this same tab, then take a fresh observation. Do not open a replacement.');
     }
-    if (!owns(state, command)) error('BROWSER_TAB_OWNED: another conversation owns this tab. browser_snapshot can inspect it without taking its attachment.');
+    if (!owns(state, command)) error('BROWSER_TAB_OWNED: another conversation owns this tab. browser_snapshot can inspect an ordinary page without taking its attachment; ChatGPT pages require manual handoff.');
     // Releasing only revokes this caller's existing lease. Do not inspect or
     // reinitialize a page that became protected, navigated, or closed meanwhile.
     if (command.tool === 'browser_tabs' && command.args.action === 'release') { alive(state,command); return state; }

@@ -13,7 +13,8 @@ This report records the implementation and evidence in the isolated `chat-on-ste
 - Companion extension: Manifest V3, version `2.1.56`, `minimum_chrome_version: 125`
 - Browser versions observed on this machine: Chrome `158.0.8127.88`; Edge `158.0.4370.45`
 - Implementation branch: `fix/browser-control-new-window-20261129`
-- Base commit: `14b0aeddc1d5f625f72e9d5d71bb38418cde93c0`
+- Base commit after syncing to the current upstream main: `79b4769fba7866923c32d5ea3b2fa0c97dcc0781`
+- GitHub review/archive: [PR #2335](https://github.com/totec448-spec/chat-on-steroids/pull/2335), from the `YOYO202412` fork because the upstream repository denied direct pushes.
 - Implementation was performed in a dedicated isolated Git worktree; the original working copy was not used as the edit target.
 - The original working copy already contained unrelated local modifications and remains untouched. The test runner did create temporary test directories under its existing `.tmp-run` path because the isolated worktree reused the original dependency directory through a junction; those temporary files were deliberately left in place rather than cleaned up.
 
@@ -58,7 +59,7 @@ The supported no-extra-API-cost fallback is manual: MAX prepares the complete pr
 - `test/browser-control-extension.test.ts` — covers ChatGPT page inspection refusal and metadata-only lease behavior.
 - `test/tools-browser.test.ts` — covers live permission classification for `new_window`.
 - `scripts/verify-browser-control-entry.mjs` and `scripts/verify-browser-control.mjs` — production-worker checks now exercise separate-window creation.
-- `AGENTS.md`, `CHANGELOG.md`, `docs/tool-surface.md` — updated project rules, release notes and user-facing tool descriptions.
+- `AGENTS.md`, `docs/release-notes/v2.1.57.md`, `docs/tool-surface.md` — updated project rules, release notes and user-facing tool descriptions.
 
 No new browser permissions, host permissions, debugging ports or API credentials were added. The current extension path uses the companion extension, the app's authenticated local bridge and Chromium's `chrome.debugger` API; this manifest does not declare `nativeMessaging`. The existing broad HTTP(S) host access was not expanded.
 
@@ -71,10 +72,10 @@ No new browser permissions, host permissions, debugging ports or API credentials
 | Production build | **PASS** | `npm run build`; existing Vite mixed static/dynamic import and third-party annotation warnings remain non-fatal |
 | JavaScript syntax and diff hygiene | **PASS** | `node --check` on changed JS/test harness files; `git diff --check` |
 | Production extension entry on Edge | **PASS** | `scripts/verify-browser-control-entry.mjs`, Edge `158.0.4370.45`; `ok: true`, `workerErrors: []`; real popup pairing, authenticated bridge, ten tabs across two windows, attach/DOM response, background new tab, independent `new_window`, exact-tab close and unpair all passed |
-| Production extension full browser-control fixture on Edge | **PARTIAL** | DOM, ownership, refs, form operations and the new-window check passed before `Page.captureScreenshot` timed out. The harness retired that attachment without closing the tab. A separate live Edge Desktop screenshot call succeeded; the headless fixture screenshot timeout remains unresolved. |
-| Production extension entry harness on Chrome | **PARTIAL / BLOCKED** | The isolated headless Chrome harness did not expose the expected service-worker target. This is not evidence that the user's Chrome profile is unsupported: live Chrome browser-control tests below passed. |
+| Production extension full browser-control fixture on Edge | **PASS** | `scripts/verify-browser-control.mjs`, Edge `158.0.4370.45`; `ok: true`. The complete fixture passed DOM/refs, protected and foreign tabs, form input, keyboard, hover, screenshots and coordinates, console/network, multi-tab custody, separate `new_window`, dialogs, navigation invalidation, worker reconstruction and release/reattach checks. |
+| Production extension entry harness on Chrome | **PARTIAL / BLOCKED** | The isolated headless Chrome harness did not start the expected service worker (one run reported `chrome is not defined`; the actual binary path timed out). This is not evidence that the user's Chrome profile is unsupported: live Chrome browser-control and keyboard tests below passed. Chrome's isolated production `new_window` test remains unverified. |
 | Live Chrome ordinary-page interaction | **PASS for exercised path** | Real tab discovery, background-tab creation, Attach, DOM/ref reads, text fill, select, submit click and submitted-result verification succeeded on the Selenium WebDriver test page (`Form submitted` / `Received!`). A later fresh-ref `Control+A` + type sequence was accepted and the exact input value was read back. |
-| Live Edge ordinary-page interaction | **PASS for exercised form path; later session disconnected** | The real form submit/readback path succeeded (`Form submitted` / `Received!`), and an Edge screenshot succeeded earlier. A later keyboard re-check returned `BROWSER_OFFLINE`; the final browser discovery listed Chrome instances only, so Edge keyboard/scroll could not be re-verified in that final pass. |
+| Live Edge ordinary-page interaction | **PASS for exercised form path; later session disconnected** | The real form submit/readback path succeeded (`Form submitted` / `Received!`), and an Edge screenshot succeeded earlier. The production Edge fixture independently passed keyboard and screenshot interactions. A later live keyboard re-check returned `BROWSER_OFFLINE`; final browser discovery listed Chrome instances only, so the live Edge session could not be re-verified in that final pass. |
 | Live multi-tab separation | **PASS for exercised tabs** | Chrome and Edge each exposed multiple tabs; operations on the newly created test tab were performed by exact tab ID, without relying on whichever tab was foregrounded. |
 | Live navigation, refresh, release and re-attach | **PASS for exercised tabs** | Background navigation/reload and exact-tab release/reattach were exercised in both browsers. |
 | Live browser restart / extension reload persistence | **NOT TESTED** | Requires changing/reloading the installed extension or restarting the user's active browser; not performed against the user's original profiles. |
@@ -83,7 +84,7 @@ No new browser permissions, host permissions, debugging ports or API credentials
 
 ### Full-suite result
 
-One full `npm run verify` attempt ran for 27m 37s and ended non-zero: **12,919 passed, 33 failed, 194 skipped** across 532 files. Nine failures were caused by an intermediate version of the ChatGPT guard interacting with existing network-policy tests; the guard was adjusted to preserve the existing `NETWORK_PROTECTED` contract and the complete focused set was rerun successfully (127/127). The other 24 failures were outside the changed browser-control modules and included PowerShell execution-policy denials, renderer timing/timeouts, native overlay/window assumptions and an approved-root Git metadata check. They are not declared baseline failures because the same suite was not run on the base commit. The full suite has not been rerun after the final guard adjustment.
+One full `npm run verify` attempt on the prior `2.1.56` base, before syncing to the current upstream main, ran for 27m 37s and ended non-zero: **12,919 passed, 33 failed, 194 skipped** across 532 files. Nine failures were caused by an intermediate version of the ChatGPT guard interacting with existing network-policy tests; the guard was adjusted to preserve the existing `BROWSER_NETWORK_PROTECTED` contract and the complete focused set was rerun successfully (127/127). The other 24 failures were outside the changed browser-control modules and included PowerShell execution-policy denials, renderer timing/timeouts, native overlay/window assumptions and an approved-root Git metadata check. They are not declared baseline failures because the same suite was not run on the base commit. The full suite has not been rerun against the current `2.1.57` main.
 
 ## Remaining work / acceptance gates
 
