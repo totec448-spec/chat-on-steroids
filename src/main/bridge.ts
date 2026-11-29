@@ -2724,6 +2724,10 @@ async function continueStuckFromSavedSummary(entry: { token: string; sessionId: 
  */
 async function releaseNormalChatFromSilentTicket(entry: { token: string; sessionId: string; from: string }): Promise<boolean> {
   if (goalBlockReason(entry.from) || (goalArmedFor(entry.from) && goalSwitchFor(entry.from).enabled)) return false;
+  // The sweep awaited since it read this ticket: cancelResumeNow ends the session's current ticket, so it must still be
+  // this one (the person may have cancelled it and started another meanwhile; CodeRabbit on #2336). No await between
+  // this check and the first read inside cancelResumeNow.
+  if ((sessionTokens.get(entry.sessionId) ?? continuationForSession(entry.sessionId)?.token) !== entry.token) return false;
   if (!await cancelResumeNow(entry.sessionId)) return false;
   logWarn(`bridge: compaction ticket ${entry.token.slice(0, 8)} for ${entry.from} opened its new chat but it never reported back; ` +
     'the chat is released and keeps its saved summary');
@@ -11201,8 +11205,10 @@ async function inspectOwedCompactions(now: number): Promise<boolean> {
         // The new chat's send was dispatched and nothing came back from it in all the pickups, and a dispatched send is
         // never replayed: a Goal or Loop chat goes on from its saved summary in a new chat instead of standing idle
         // until the ticket expires (#2184), once per ticket. A chat that reported its message exists and is not replaced.
-        if (entry.destinationSend.state === 'dispatched-unresolved' && !watch.continuedFromSaved &&
-            (await continueStuckFromSavedSummary(entry, watch, 'opened its new chat but it never reported back', true) ||
+        // The release of a Normal chat is tried at every slow pass: the once-per-ticket mark below belongs to the
+        // saved-summary continuation only, and a chat that was blocked or whose ticket could not be ended is released later.
+        if (entry.destinationSend.state === 'dispatched-unresolved' &&
+            ((!watch.continuedFromSaved && await continueStuckFromSavedSummary(entry, watch, 'opened its new chat but it never reported back', true)) ||
               await releaseNormalChatFromSilentTicket(entry))) continue;
         if (!watch.told) {
           watch.told = true;

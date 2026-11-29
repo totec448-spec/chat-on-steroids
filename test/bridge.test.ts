@@ -3584,6 +3584,35 @@ describe('automatic compaction', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  // CodeRabbit on #2336: the saved-summary fallback runs once per ticket and marks it tried even when it refuses, so the
+  // release of a Normal chat must not wait behind that mark. A chat that was blocked when the opening pickups ran (the
+  // person's block keeps the chat as it is) is released by a later hourly pass once the block is lifted.
+  it('releases a Normal chat that was blocked when the fallback ran once the block is lifted (#2334)', async () => {
+    vi.useFakeTimers();
+    try {
+      await pair();
+      const { beginContinuationDestinationSendNow, dispatchContinuationDestinationSendNow } = await import('../src/main/session/continuation.js');
+      const from = randomUUID();
+      const { sessionId, token: ticket } = await automaticCompactedSession(from, 'TASK\n\nKeep auditing the fleet manager and fix what the audit finds.\n'.repeat(4));
+      expect(await claimContinuationNow(ticket, 'page-b')).not.toBeNull();
+      expect((await beginContinuationDestinationSendNow(ticket))?.allowed).toBe(true);
+      expect(await dispatchContinuationDestinationSendNow(ticket)).toBe(true);
+      setChatBlocked(from, true);
+      for (let pass = 0; pass < 30; pass++) {
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await sweepStaleSwarm(Date.now());
+      }
+      expect(continuationByToken(ticket)?.state, 'a blocked chat keeps its ticket').toBe('claimed');
+      setChatBlocked(from, false);
+      for (let pass = 0; pass < 30 && continuationByToken(ticket)?.state === 'claimed'; pass++) {
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await sweepStaleSwarm(Date.now());
+      }
+      expect(continuationByToken(ticket)?.state ?? 'aborted').toBe('aborted');
+      expect(continuationForSession(sessionId)).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
   // CodeRabbit on #2193: the old ticket ends before the saved summary opens its successor. If the app stops between the
   // two, nothing is lost: the ended ticket owns nothing, the chat is still the session's, and the next automatic
   // ticket (the chat is at its limit) files normally, as it does after any ended ticket.
