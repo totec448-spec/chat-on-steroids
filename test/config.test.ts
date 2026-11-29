@@ -1272,7 +1272,8 @@ it('persists optional ordinary new-chat model defaults without inventing them fo
 it('keeps a Continue prompt, and reads an empty or overlong one as the built-in phrases', async () => {
   const config = defaultConfig();
   expect(config.ui.customContinue).toBeUndefined();
-  for (const [stored, read] of [['Keep going.', 'Keep going.'], ['   ', undefined], ['x'.repeat(501), undefined], [42, undefined]] as const) {
+  const longPrompt = 'Проверь результат и продолжай работу.\n'.repeat(100);
+  for (const [stored, read] of [['Keep going.', 'Keep going.'], [longPrompt, longPrompt.trim()], ['x'.repeat(16000), 'x'.repeat(16000)], ['   ', undefined], ['x'.repeat(16001), undefined], [42, undefined]] as const) {
     await saveConfig({ ...config, ui: { ...config.ui, customContinue: stored as string } });
     expect((await loadConfig()).ui.customContinue, String(stored).slice(0, 20)).toBe(read);
   }

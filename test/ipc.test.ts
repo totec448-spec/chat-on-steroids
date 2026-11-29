@@ -228,8 +228,12 @@ it('saves the Continue prompt from Settings, keeps it through a stale save, and 
   expect(await save({ ...base, ui: { ...base.ui, theme: base.ui.theme === 'light' ? 'dark' : 'light' } }, base)).toMatchObject({ ok: true });
   expect(getConfig().ui.customContinue).toBe('Keep going, and run the tests at the end.');
   const saved = getConfig();
-  expect(await save({ ...saved, ui: { ...saved.ui, customContinue: 'x'.repeat(501) } }, saved)).toMatchObject({ ok: false });
-  expect(await save({ ...saved, ui: { ...saved.ui, customContinue: '   ' } }, saved)).toMatchObject({ ok: true });
+  const longPrompt = 'Продолжай и проверяй результат.\n'.repeat(100).trim();
+  expect(await save({ ...saved, ui: { ...saved.ui, customContinue: longPrompt } }, saved)).toMatchObject({ ok: true });
+  expect(getConfig().ui.customContinue).toBe(longPrompt);
+  const longSaved = getConfig();
+  expect(await save({ ...longSaved, ui: { ...longSaved.ui, customContinue: 'x'.repeat(16001) } }, longSaved)).toMatchObject({ ok: false });
+  expect(await save({ ...longSaved, ui: { ...longSaved.ui, customContinue: '   ' } }, longSaved)).toMatchObject({ ok: true });
   expect(getConfig().ui.customContinue).toBeUndefined();
 });
 

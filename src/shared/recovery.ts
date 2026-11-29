@@ -79,8 +79,8 @@ const RECOVERY_SUFFIXES = [
   'Meme joke: Bananina Cappuccina sounds like my next questionable coffee order.'
 ] as const;
 
-/** The longest `ui.customContinue` the app keeps: one instruction, not a second prompt. */
-export const CUSTOM_CONTINUE_MAX_CHARS = 500;
+/** Bounded multi-step instructions for recovering an interrupted task. */
+export const CUSTOM_CONTINUE_MAX_CHARS = 16_000;
 
 /**
  * 10 phrases x 10 notices; frozen by the outbox once. The asides have no technical purpose
