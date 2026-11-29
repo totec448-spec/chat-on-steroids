@@ -4019,5 +4019,14 @@
   "A steadier model choice": "より確実なモデル選択",
   "A reasoning level you ask for opens the chat directly, and a native Enter that already set it counts.": "指定した推論レベルでチャットが直接開き、ネイティブの Enter ですでに設定された場合も認識されます。",
   "Long recordings open fast": "長い記録が素早く開く",
-  "A very long chat's recording opens in under a second, not minutes, and no line is dropped.": "非常に長いチャットの記録が数分ではなく1秒未満で開き、行も失われません。"
+  "A very long chat's recording opens in under a second, not minutes, and no line is dropped.": "非常に長いチャットの記録が数分ではなく1秒未満で開き、行も失われません。",
+  "Linux windows that stay reachable, file names that stay whole, uploads that no longer stick, and commands that say how they ended.": "到達できるままの Linux ウィンドウ、そのまま残るファイル名、止まらなくなったアップロード、終了の仕方を伝えるコマンド。",
+  "Files keep their names": "ファイル名がそのまま残る",
+  "A backslash in a file name is kept on macOS and Linux, and one unreadable name no longer empties the Git panel.": "macOS と Linux ではファイル名のバックスラッシュが保持され、読み取れない名前があっても Git パネルが空になりません。",
+  "Uploads no longer stick": "アップロードが止まらない",
+  "A message goes out when ChatGPT renames an uploaded file, for example to report(1).md.": "ChatGPT がアップロードしたファイルを report(1).md などに改名しても、メッセージは送信されます。",
+  "Linux keeps the app reachable": "Linux でもアプリに届く",
+  "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "トレイのないデスクトップでウィンドウを閉じると、隠さず最小化します。",
+  "Commands say how they ended": "コマンドが終了の仕方を伝える",
+  "A command killed by a signal now reports 128 plus the signal number.": "シグナルで終了したコマンドは、128 にシグナル番号を足した値を報告します。"
 }
