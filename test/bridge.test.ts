@@ -3571,17 +3571,13 @@ describe('automatic compaction', () => {
         expect(continuationForSession(sessionId)).toMatchObject({ state: 'awaiting-chat' });
       } else if (automation === 'off' && sendState === 'dispatched-unresolved') {
         // #2334: a Normal chat is not moved on its own, but the ticket no longer holds it for hours: the ticket ends,
-        // no successor is opened, the chat gets its messages back and is told what happened. The brief stays saved.
+        // no successor is opened and the chat gets its messages back. The brief stays saved.
         expect(log.some(message => message.includes(`${ticket.slice(0, 8)} does not continue from the saved summary: Goal and Loop are off for this chat`))).toBe(true);
         // Ended, and possibly pruned by the later passes of this loop: either way it no longer holds the chat.
         expect(continuationByToken(ticket)?.state ?? 'aborted').toBe('aborted');
         expect(continuationForSession(sessionId)).toBeNull();
         expect((await getSession(sessionId))).toMatchObject({ conversationId: from, lastHandoffId: saved });
-        const notes = (await readEvents(sessionId, { kinds: ['note'] }))
-          .flatMap(event => event.kind === 'note' ? [event.message.text] : [])
-          .filter(text => /never reported back/.test(text));
-        expect(notes).toHaveLength(1);
-        expect(notes[0]).toContain('Open a new chat with this summary');
+        expect(log.filter(message => message.includes(`${ticket.slice(0, 8)} for ${from} opened its new chat but it never reported back; the chat is released and keeps its saved summary`))).toHaveLength(1);
       } else {
         expect(continuationByToken(ticket)?.state).toBe('claimed');
       }

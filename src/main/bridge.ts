@@ -2718,7 +2718,8 @@ async function continueStuckFromSavedSummary(entry: { token: string; sessionId: 
  * A Normal chat (Goal and Loop off, not blocked) whose automatic ticket opened its new chat and heard nothing back is
  * not moved on its own, but the ticket must not hold it either: a dispatched send is never replayed, and nothing else
  * ends the ticket before it expires six hours later, while every message to the chat fails (#2334, 2026-11-29). The
- * ticket ends, the saved brief stays, and the chat is told how to continue. False when the chat is not such a chat or
+ * ticket ends and the saved brief stays, so the Compact & Resume card offers it. No timeline note: notes are English
+ * only today, and a new text needs all 12 languages. False when the chat is not such a chat or
  * the ticket could not be ended; the ordinary hourly pickups then go on.
  */
 async function releaseNormalChatFromSilentTicket(entry: { token: string; sessionId: string; from: string }): Promise<boolean> {
@@ -2726,12 +2727,6 @@ async function releaseNormalChatFromSilentTicket(entry: { token: string; session
   if (!await cancelResumeNow(entry.sessionId)) return false;
   logWarn(`bridge: compaction ticket ${entry.token.slice(0, 8)} for ${entry.from} opened its new chat but it never reported back; ` +
     'the chat is released and keeps its saved summary');
-  await recordNote(
-    entry.sessionId,
-    'Compact & Resume opened a new chat for this conversation, but that chat never reported back, so the app released this chat and it takes messages again. ' +
-      'The saved summary is kept: use "Open a new chat with this summary" on the Compact & Resume card to continue from it. ' +
-      'If a new chat with the summary is already open in your browser, continue there.'
-  ).catch(() => undefined);
   return true;
 }
 
