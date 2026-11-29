@@ -14,6 +14,15 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.1.57': {
+    lead: () => t("Linux windows that stay reachable, file names that stay whole, uploads that no longer stick, and commands that say how they ended."),
+    highlights: [
+      { icon: 'i-folder', title: () => t("Files keep their names"), text: () => t("A backslash in a file name is kept on macOS and Linux, and one unreadable name no longer empties the Git panel.") },
+      { icon: 'i-retry', title: () => t("Uploads no longer stick"), text: () => t("A message goes out when ChatGPT renames an uploaded file, for example to report(1).md.") },
+      { icon: 'i-lock', title: () => t("Linux keeps the app reachable"), text: () => t("Closing the window on a desktop without a tray minimizes it instead of hiding it.") },
+      { icon: 'i-terminal', title: () => t("Commands say how they ended"), text: () => t("A command killed by a signal now reports 128 plus the signal number.") }
+    ]
+  },
   '2.1.56': {
     lead: () => t("Stuck turns you can end, Goal chats that don't stall, a steadier model choice, and long recordings that open fast."),
     highlights: [
