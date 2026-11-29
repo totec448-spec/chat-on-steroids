@@ -413,7 +413,7 @@ describe('acting on chats', () => {
     telegram.bot.start();
     telegram.queue(telegram.message(ME, '/help'), telegram.message(ME, 'hello'));
     await telegram.settled();
-    expect(telegram.sent().at(-2)?.text).toBe('Chat On Steroids notifications arrive here. Commands: /status, /stop, /pause, /resume. Reply to a notification to send that chat a message.');
+    expect(telegram.sent().at(-2)?.text).toBe('Chat On Steroids notifications arrive here. Commands: /status, /stop, /pause, /resume. Reply to a notification to send that chat a message.\nUse /chats to list your chats and reply to one of them.');
     expect(answered(telegram)).toBe('I know /status, /stop, /pause, /resume and /help. Reply to a notification to send that chat a message.');
   });
 });
