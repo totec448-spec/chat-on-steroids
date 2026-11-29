@@ -79,6 +79,8 @@ Add related folders to a project so ChatGPT knows about them. They never become 
 ### Link your own Telegram bot in a minute
 Create a bot with @BotFather, paste its token, and send the shown code to it. Notifications then also arrive in Telegram. ntfy keeps working until you turn its switch off in the phone notification settings, and with "Include chat names and answers" on, either one can carry chat names and answers.
 
+With chat details enabled, send `/chats` (or `/chats 2` for the next page) to list your chats. Reply to an individual chat message to target it with a control command, or send a message if you enabled "Let replies send messages to chats".
+
 <img src="docs/images/telegram-link.png" alt="Linking Telegram: send the shown /start code to your own bot" />
 
 </td>

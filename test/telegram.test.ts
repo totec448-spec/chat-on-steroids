@@ -174,6 +174,31 @@ describe('a linked bot', () => {
     expect(telegram.steer).toHaveBeenCalledExactlyOnceWith('s2', 'continue second');
   });
 
+  it('pages chats without making the page heading a reply target', async () => {
+    const telegram = current = fakeTelegram({ link: linked(), details: true });
+    telegram.chats.mockResolvedValue(Array.from({ length: 10 }, (_, i) => ({ sessionId: 's' + i, title: 'Chat ' + i })));
+    telegram.bot.start();
+    telegram.queue(telegram.message(STRANGER, '/chats'), telegram.message(ME, '/chats 2'));
+    await telegram.settled();
+    expect(telegram.chats).toHaveBeenCalledTimes(1);
+    expect(telegram.sent().map(row => row.text)).toEqual([expect.stringContaining('page 2 of 2'), 'Chat 8', 'Chat 9']);
+    const last = telegram.lastMessageId;
+    telegram.queue(telegram.message(ME, '/stop', { reply_to_message: { message_id: last } }),
+      telegram.message(ME, 'not a chat', { reply_to_message: { message_id: last - 2 } }));
+    await telegram.settled();
+    expect(telegram.act).toHaveBeenCalledExactlyOnceWith('stop', 's9');
+    expect(telegram.steer).not.toHaveBeenCalled();
+  });
+
+  it('handles an empty list and rejects invalid pages', async () => {
+    const telegram = current = fakeTelegram({ link: linked(), details: true });
+    telegram.bot.start();
+    telegram.queue(telegram.message(ME, '/chats'), telegram.message(ME, '/chats 0'), telegram.message(ME, '/chats nope'));
+    await telegram.settled();
+    expect(telegram.chats).toHaveBeenCalledTimes(1);
+    expect(telegram.sent().map(row => row.text)).toEqual(['No chats on this page.', 'Use /chats followed by a positive page number.', 'Use /chats followed by a positive page number.']);
+  });
+
   it('does not disclose chat names when details are disabled', async () => {
     const telegram = current = fakeTelegram({ link: linked() });
     telegram.chats.mockResolvedValue([{ sessionId: 's1', title: 'Private chat title' }]);
@@ -196,7 +221,7 @@ describe('a linked bot', () => {
     expect(telegram.sent()).toEqual([
       { chat_id: ME, text: 'status counts' },
       { chat_id: ME, text: 'Chat On Steroids notifications arrive here. Commands: /status, /stop, /pause, /resume. Reply to a notification to send that chat a message.\nUse /chats to list your chats and reply to one of them.' },
-      { chat_id: ME, text: 'I know /status, /stop, /pause, /resume and /help. Reply to a notification to send that chat a message.' }
+      { chat_id: ME, text: 'I know /status, /stop, /pause, /resume and /help. Reply to a notification to send that chat a message.\nUse /chats to list your chats and reply to one of them.' }
     ]);
     // A stranger is ignored and said once a minute, not per message.
     expect(telegram.logs.filter(line => line.includes('not the linked one'))).toHaveLength(1);
@@ -414,7 +439,7 @@ describe('acting on chats', () => {
     telegram.queue(telegram.message(ME, '/help'), telegram.message(ME, 'hello'));
     await telegram.settled();
     expect(telegram.sent().at(-2)?.text).toBe('Chat On Steroids notifications arrive here. Commands: /status, /stop, /pause, /resume. Reply to a notification to send that chat a message.\nUse /chats to list your chats and reply to one of them.');
-    expect(answered(telegram)).toBe('I know /status, /stop, /pause, /resume and /help. Reply to a notification to send that chat a message.');
+    expect(answered(telegram)).toBe('I know /status, /stop, /pause, /resume and /help. Reply to a notification to send that chat a message.\nUse /chats to list your chats and reply to one of them.');
   });
 });
 

@@ -67,7 +67,7 @@ function fakeTelegram() {
 }
 
 function start(telegram: ReturnType<typeof fakeTelegram>, chats: Array<{ sessionId: string; automation: 'Goal' | 'Loop' | null; working?: boolean; own?: boolean }>,
-  options: { setAutomation?: (sessionId: string, on: boolean) => Promise<boolean> } = {}) {
+  options: { setAutomation?: (sessionId: string, on: boolean) => Promise<boolean>; details?: boolean } = {}) {
   const setAutomation = vi.fn(options.setAutomation ?? (async (sessionId: string, on: boolean) => {
     const chat = chats.find(row => row.sessionId === sessionId)!;
     chat.automation = on ? 'Goal' : null;
@@ -80,13 +80,27 @@ function start(telegram: ReturnType<typeof fakeTelegram>, chats: Array<{ session
     log: () => undefined,
     mainText: source => source,
     chats: async () => chats.map(chat => ({ title: chat.sessionId, approval: false, working: chat.working ?? false, ...chat })),
-    details: () => false,
+    details: () => options.details ?? false,
     deny: async () => 'denied',
     stop,
     setAutomation,
     steer
   }).then(() => ({ setAutomation, steer, stop }));
 }
+
+it('lists only the person’s own chats, working first, and uses the existing steer path', async () => {
+  const telegram = fakeTelegram();
+  const app = await start(telegram, [
+    { sessionId: 'idle-chat', automation: null },
+    { sessionId: 'worker-chat', automation: null, working: true, own: false },
+    { sessionId: 'active-chat', automation: 'Goal', working: true }
+  ], { details: true });
+  telegram.say('/chats');
+  await vi.waitFor(() => expect(telegram.sent).toHaveLength(3));
+  expect(telegram.sent.map(row => row.text)).toEqual([expect.stringContaining('page 1 of 1'), expect.stringContaining('active-chat'), 'idle-chat']);
+  telegram.say('Continue research', telegram.lastMessageId - 1);
+  await vi.waitFor(() => expect(app.steer).toHaveBeenCalledExactlyOnceWith('active-chat', 'Continue research'));
+});
 
 // Phase 2 (2026-10-31): /resume brings back only what /pause turned off from Telegram, also after a restart.
 it('resumes only a chat paused from Telegram, after a restart too, and never one turned back on in the app', async () => {

@@ -186,11 +186,13 @@ export function createTelegram(deps: TelegramDeps) {
 
   async function listChats(link: TelegramLink, argument: string): Promise<void> {
     if (!deps.details()) {
+      deps.log('telegram: /chats refused because chat details are off');
       await reply(link.chatId, deps.text('Turn on Include chat names and answers in Chat On Steroids to list chats.'));
       return;
     }
     const page = argument ? Number(argument) : 1;
     if ((argument && !/^\d+$/.test(argument)) || !Number.isSafeInteger(page) || page < 1) {
+      deps.log('telegram: /chats refused an invalid page number');
       await reply(link.chatId, deps.text('Use /chats followed by a positive page number.'));
       return;
     }
@@ -198,10 +200,13 @@ export function createTelegram(deps: TelegramDeps) {
     if (deps.link() !== link || !deps.details()) return;
     const pages = Math.ceil(chats.length / CHATS_PER_PAGE);
     if (page > pages) {
+      deps.log('telegram: /chats page is empty or out of range');
       await reply(link.chatId, deps.text('No chats on this page.'));
       return;
     }
-    await reply(link.chatId, deps.text('Chats (page {0} of {1}). Reply to a chat below to send it a message or a control command.', [page, pages]));
+    deps.log('telegram: answered /chats page ' + page + ' of ' + pages);
+    const heading = await reply(link.chatId, deps.text('Chats (page {0} of {1}). Reply to a chat below to send it a message or a control command.', [page, pages]));
+    if (!heading?.ok) return;
     for (const chat of chats.slice((page - 1) * CHATS_PER_PAGE, page * CHATS_PER_PAGE)) {
       if (deps.link() !== link || !deps.details()) return;
       const title = chat.title.replace(/\s+/g, ' ').trim().slice(0, 120) || 'Chat';
@@ -276,7 +281,7 @@ export function createTelegram(deps: TelegramDeps) {
       await reply(message.chat.id, deps.text(STEER_TEXTS[result]));
     } else {
       deps.log('telegram: answered a message that is no command it knows');
-      await reply(message.chat.id, deps.text('I know /status, /stop, /pause, /resume and /help. Reply to a notification to send that chat a message.'));
+      await reply(message.chat.id, deps.text('I know /status, /stop, /pause, /resume and /help. Reply to a notification to send that chat a message.') + '\n' + deps.text('Use /chats to list your chats and reply to one of them.'));
     }
   }
 
