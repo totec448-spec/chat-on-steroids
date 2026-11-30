@@ -417,6 +417,8 @@ const tooLongReplies = new Set<string>();
 export interface GoalChange {
   conversationId?: string;
   streaming?: boolean;
+  /** The session whose Goal run just ended because the helper said the goal is met (#2286). */
+  reached?: string;
 }
 
 const drafts = new Map<string, GoalDraft>();
@@ -1070,6 +1072,7 @@ function noteGoalMet(draft: GoalDraft): void {
   // Oldest first in insertion order.
   while (goalOutcomes.size > MAX_GOAL_OUTCOMES) goalOutcomes.delete(goalOutcomes.keys().next().value!);
   writeDurableSoon(GOAL_OUTCOMES_STATE, snapshotGoalOutcomes());
+  notifyGoalChange({ conversationId: draft.conversationId, reached: draft.sessionId });
 }
 
 function forgetGoalOutcome(conversationId: string): void {

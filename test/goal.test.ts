@@ -1077,6 +1077,24 @@ describe('the reply', () => {
     expect(view.reply).toBe('');
   });
 
+  // #2286: the run is over when the helper says the goal is met, so the app can let go of the session's browser tabs.
+  it('tells the app which session reached its goal, once, and not when it sends a message', async () => {
+    const reached: Array<string | undefined> = [];
+    const stop = goal.onGoalChange(change => { if (change?.reached) reached.push(change.reached); });
+    try {
+      const finished = await seed('c-reached');
+      globalThis.fetch = (async () => stream([delta('NO_REPLY'), 'data: [DONE]\n'])) as never;
+      goal.startGoalDraft({ sessionId: finished, conversationId: 'c-reached', turnId: 'g-1' });
+      await settled('c-reached');
+      expect(reached).toEqual([finished]);
+      const going = await seed('c-going');
+      globalThis.fetch = (async () => decision('continue', 'next step')) as never;
+      goal.startGoalDraft({ sessionId: going, conversationId: 'c-going', turnId: 'g-1' });
+      await settled('c-going');
+      expect(reached).toEqual([finished]);
+    } finally { stop(); }
+  });
+
   it('keeps "the goal is met" as the run outcome for the app window after the page acts on it', async () => {
     const sessionId = await seed('c-met');
     globalThis.fetch = (async () => stream([delta('NO_REPLY'), 'data: [DONE]\n'])) as never;
