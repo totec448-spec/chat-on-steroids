@@ -19587,6 +19587,30 @@ describe('app requests to stop one exact active turn', () => {
       vi.useRealTimers();
     }
   });
+  it('ends the turn in the record when the app gives up on a Stop and no page holds the chat (#2284)', async () => {
+    // 2026-11-29: Stop was pressed, the app restarted, and 90 s later the app gave up on the Stop. Nothing ended the turn, so
+    // five messages to the chat were never offered until a second Stop (#2291) named the turn.
+    const { stopSessionTurn, sessionControlsFor, STOP_COMMAND_TIMEOUT_MS } = await import('../src/main/bridge.js');
+    const conversationId = 'e8888888-aaaa-4bbb-8ccc-333333333333';
+    vi.useFakeTimers();
+    try {
+      const sessionId = await active(conversationId, 'given-up-turn');
+      await stopSessionTurn(sessionId, 'given-up-turn');
+      expect((await request('GET', '/status')).body.stopTurns).toHaveLength(1);
+      resetRecorderForTests(); // The restart: no page of the previous run is remembered.
+      await vi.advanceTimersByTimeAsync(STOP_COMMAND_TIMEOUT_MS + 1_000);
+      expect((await request('GET', '/status')).body.stopTurns).toEqual([]);
+      // The end is written to disk, which fake timers do not move.
+      await vi.waitFor(async () => { expect((await getSession(sessionId))?.activeTurnId).toBeNull(); }, { timeout: 10_000, interval: 50 });
+      const ended = (await readEvents(sessionId, { kinds: ['turn_end'] })).filter(event => event.kind === 'turn_end');
+      expect(ended).toEqual([expect.objectContaining({ turnId: 'given-up-turn', outcome: 'stopped', source: 'app' })]);
+      expect(await sessionControlsFor(sessionId)).toMatchObject({ activeTurnId: null, heldTurnId: null });
+      // The success line follows the end of the app's own work, after the record-side end above.
+      await vi.waitFor(() => {
+        expect(getLog().some(entry => entry.message.includes('the given-up Stop for turn given-up-turn') && entry.message.includes('ended it in the record'))).toBe(true);
+      }, { timeout: 10_000, interval: 50 });
+    } finally { vi.useRealTimers(); }
+  });
   it('ends an unheld turn once when two Stops arrive together (CodeRabbit on #2291)', async () => {
     const { stopSessionTurn } = await import('../src/main/bridge.js');
     const { promises: fs } = await import('node:fs');

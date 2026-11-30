@@ -3028,6 +3028,32 @@ export async function stopSessionTurn(sessionId: string, expectedTurnId: string,
   }
   return sessionControlsFor(sessionId);
 }
+/**
+ * The person's Stop ran out of time without a page ending the turn (the page took it and never reported, or a restart
+ * left it with a page of the previous run): when no page holds the chat and nothing runs for it, the record's open turn
+ * would hold every later message for hours, so the Stop ends it in the record as an unheld turn's Stop does (#2284,
+ * 2026-11-29). A turn a page still holds, or that moved on, is left to that page.
+ */
+async function endTurnOfGivenUpStop(spec: Extract<CommandSpec, { type: 'stop' }>): Promise<void> {
+  try {
+    if (!await turnNoPageHolds(spec.sessionId, spec.conversationId, spec.turnId)) {
+      logInfo(`bridge: the given-up Stop for turn ${spec.turnId} in ${spec.conversationId} left the turn as it is: a page holds the chat, the turn moved on or something still runs for it`);
+      return;
+    }
+    const before = await sessionControlsFor(spec.sessionId);
+    if (!await endUnreachableTurn(spec.sessionId, spec.conversationId, spec.turnId, 'the person stopped this turn; the Stop was given up and no browser page held the chat',
+        () => chatHolders(spec.conversationId).length === 0 && runningToolCalls(spec.conversationId) === 0)) {
+      logInfo(`bridge: the given-up Stop for turn ${spec.turnId} in ${spec.conversationId} did not end it: a browser reported the chat, the turn moved on or the session changed while it was being ended`);
+      return;
+    }
+    await endOwnWorkAfterStop(spec.sessionId, spec.turnId, before, 'the app');
+    logInfo(`bridge: the given-up Stop for turn ${spec.turnId} in ${spec.conversationId} ended it in the record: no browser page held the chat`);
+    changed();
+    scheduleDeliver();
+  } catch (error) {
+    logWarn(`bridge: could not end turn ${spec.turnId} of a given-up Stop — ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
 async function stopCommandCurrent(spec: Extract<CommandSpec, { type: 'stop' }>): Promise<boolean> {
   const session = await getSession(spec.sessionId);
   return Boolean(session?.conversationId === spec.conversationId && session.activeTurnId === spec.turnId &&
@@ -12958,6 +12984,8 @@ function drop(command: Command, why: string, options: { startTimedOut?: boolean 
   // prime is told the message it sent is still waiting to be delivered.
   if (command.spec.type === 'revive') failWorkerRevival(command.spec.agent, why, command.spec.runId);
   logWarn(`bridge: gave up on ${specKey(command.spec)} — ${why}`);
+  // A Stop the person asked for that the app gives up on must still end its turn when nothing else can (#2284).
+  if (command.spec.type === 'stop' && command.spec.rotation !== true) void endTurnOfGivenUpStop(command.spec);
   changed();
   persistCommands();
   // A timeout is another last-slot transition with no future MCP epilogue guaranteed. Once the
