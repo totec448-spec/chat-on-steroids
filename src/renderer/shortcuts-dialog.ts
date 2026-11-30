@@ -91,6 +91,15 @@ export function shortcutGroups(enterSends: () => boolean): ShortcutGroup[] {
         { label: () => t('Copy the selection'), keys: () => [ctrlShift('C')], source: 'renderer/workspace-terminal.ts' },
         { label: () => t('Send to chat'), keys: () => [primaryShiftShortcut(t('Enter'))], source: 'renderer/workspace-terminal.ts' }
       ]
+    },
+    {
+      // These unmodified keys work only while an image dialog holds focus.
+      title: () => t('Image viewer'), column: 1,
+      rows: [
+        { label: () => t('Zoom in'), keys: () => ['+', '='], source: 'renderer/image-viewer.ts' },
+        { label: () => t('Zoom out'), keys: () => ['-'], source: 'renderer/image-viewer.ts' },
+        { label: () => t('Fit image'), keys: () => ['0'], source: 'renderer/image-viewer.ts' }
+      ]
     }
   ];
 }
