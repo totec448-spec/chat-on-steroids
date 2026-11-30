@@ -24558,6 +24558,54 @@ describe('the goal loop', () => {
    * on again behind the control that had just turned it off. The typed sentence is kept
    * throughout — Off makes Save inert, it does not throw the writing away.
    */
+  it.each([false, true])('ignores a named save reply from a previous visit (failure=%s)', async failed => {
+    const other = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
+    const replies: Array<(value: unknown) => void> = [];
+    live = await harness(`https://chatgpt.com/c/${CHAT}`, {
+      ...goalReplies(),
+      activity: message => ({ ok: true, data: { entries: [], stream: [], nextSince: 0, pendingTools: 0, job: null,
+        goal: { enabled: false, own: true, mode: 'goal', hasKey: true, model: MODEL,
+          objective: message.conversationId === CHAT ? 'Task A' : 'Task B', blocked: '', objectiveSavePending: true } } }),
+      goal_objective: () => new Promise(resolve => replies.push(resolve))
+    });
+    const save = () => live!.document.querySelector('.clf-menu-goal-save') as HTMLButtonElement;
+    const edit = async (text: string) => {
+      await live!.hook.pullActivity();
+      live!.hook.injectControl();
+      if (!(live!.document.querySelector('[data-clf-goal-input]'))) {
+        const link = live!.document.querySelector('.clf-menu-goal-link') as HTMLButtonElement;
+        link.click();
+      }
+      const box = live!.document.querySelector('[data-clf-goal-input]') as HTMLTextAreaElement;
+      box.value = text;
+      box.dispatchEvent(new live!.window.Event('input', { bubbles: true }));
+      expect(save().disabled).toBe(false);
+      save().click();
+      await settle();
+    };
+    await live.hook.pullActivity();
+    live.hook.injectControl();
+    live.hook.toggleMenu();
+    await edit('New task A');
+    expect(replies).toHaveLength(1);
+    live.dom.reconfigure({ url: `https://chatgpt.com/c/${other}` });
+    live.hook.observe();
+    await settle();
+    await edit('New task B');
+    expect(replies).toHaveLength(2);
+    replies[0]!(failed ? { ok: false, error: 'old save failed' } : { ok: true, data: { enabled: true, mode: 'goal', objective: 'New task A' } });
+    await settle();
+    const currentEditor = live.document.querySelector('[data-clf-goal-input]') as HTMLTextAreaElement | null;
+    expect(currentEditor, 'the old save must not close the new chat editor').not.toBeNull();
+    expect(currentEditor?.value).toBe('New task B');
+    expect(save().disabled).toBe(true);
+    expect(live.document.body.textContent).not.toContain('old save failed');
+    expect(live.sent.filter(message => message.type === 'goal_draft' && message.conversationId === other)).toHaveLength(0);
+    replies[1]!({ ok: false, error: 'current save failed' });
+    await settle();
+    expect(save().disabled).toBe(false);
+  });
+
   it('follows the mode slider with an open editor, and will not save into Off', async () => {
     let enabled = true;
     let mode = 'goal';
@@ -24855,6 +24903,18 @@ describe('the goal loop', () => {
      * answer, or the Off somebody just chose would leave the loop running with no control left
      * anywhere in the sheet that claimed to have stopped it.
      */
+    it('offers a safe named retry from Off only for an interrupted objective save', async () => {
+      await open();
+      const held = { enabled: false, own: true, mode: 'loop', hasKey: true, model: MODEL,
+        objective: 'Finish the report', blocked: '', objectiveSavePending: true };
+      const view = sheet(held);
+      expect(view.mode!.value).toBe('off');
+      expect(view.objective).toMatchObject({ savable: true, mode: 'loop', driving: 'loop' });
+      expect(view.objective.actions[0]).toMatchObject({ disabled: false, mode: 'loop' });
+      expect(sheet({ ...held, objectiveSavePending: false }).objective.savable).toBe(false);
+      expect(sheet({ ...held, blocked: 'worker' }).objective.available).toBe(false);
+    });
+
     it('lets a chat that answered for itself sit at Off with its task still written down', async () => {
       await open();
       const carried = {
