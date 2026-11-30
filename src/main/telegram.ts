@@ -79,10 +79,11 @@ export type TelegramText =
   | 'Send /start with the code shown in Chat On Steroids: Settings → Phone notifications → Telegram.'
   | 'Chat On Steroids notifications arrive here. Commands: /status, /stop, /pause, /resume. Reply to a notification to send that chat a message.'
   | 'I know /status, /stop, /pause, /resume and /help. Reply to a notification to send that chat a message.'
-  | 'Use /chats to list your chats and reply to one of them.'
+  | 'Use /chats to list your chats and select one to reply to.'
   | 'Turn on Include chat names and answers in Chat On Steroids to list chats.'
   | 'No chats on this page.'
-  | 'Chats (page {0} of {1}). Reply to a chat below to send it a message or a control command.'
+  | 'Chats (page {0} of {1}). Select a chat below.'
+  | 'Reply to this message to send a message or a control command to this chat.'
   | 'Use /chats followed by a positive page number.'
   | 'Deny'
   | 'Denied from Telegram at {0}.'
@@ -123,6 +124,7 @@ const POLL_SECONDS = 50;
 /** A command older than this, sent while the app was closed, is not answered late. */
 const STALE_MS = 2 * 60_000;
 const PAIRING_MS = 10 * 60_000;
+const CHAT_MENU_MS = 10 * 60_000;
 const RETRY_MS = [5_000, 15_000, 30_000, 60_000] as const;
 const CONFLICT_RETRY_MS = 60_000;
 /** Deny buttons remembered for their messages; older buttons say they are from an older message. */
@@ -152,7 +154,8 @@ export function createTelegram(deps: TelegramDeps) {
   const buttons = new Map<string, { sessionId: string; cardId: string }>();
   let nextButton = 1;
   /** Telegram's id of each notification about a chat, to that chat. */
-  const notices = new Map<number, string>();
+  const notices = new Map<number, { sessionId: string; detailsOnly: boolean }>();
+  const chatButtons = new Map<string, { sessionId: string; messageId: number; until: number }>();
 
   const setState = (next: TelegramState) => { if (state !== next) { state = next; deps.changed(); } };
   const newCode = () => deps.random(8).map(byte => CODE_ALPHABET[(byte & 0xff) % CODE_ALPHABET.length]).join('');
@@ -175,11 +178,11 @@ export function createTelegram(deps: TelegramDeps) {
   }
 
   /** Keep the exact local session as the reply target, not a mutable selected chat. */
-  function rememberNotice(answer: TelegramReply | null, sessionId: string, link: TelegramLink): void {
+  function rememberNotice(answer: TelegramReply | null, sessionId: string, link: TelegramLink, detailsOnly = false): void {
     const current = deps.link();
     const messageId = (answer?.result as { message_id?: unknown } | undefined)?.message_id;
     if (answer?.ok && current === link && Number.isSafeInteger(messageId)) {
-      notices.set(messageId as number, sessionId);
+      notices.set(messageId as number, { sessionId, detailsOnly });
       while (notices.size > MAX_NOTICES) notices.delete(notices.keys().next().value!);
     }
   }
@@ -205,13 +208,25 @@ export function createTelegram(deps: TelegramDeps) {
       return;
     }
     deps.log('telegram: answered /chats page ' + page + ' of ' + pages);
-    const heading = await reply(link.chatId, deps.text('Chats (page {0} of {1}). Reply to a chat below to send it a message or a control command.', [page, pages]));
-    if (!heading?.ok) return;
-    for (const chat of chats.slice((page - 1) * CHATS_PER_PAGE, page * CHATS_PER_PAGE)) {
-      if (deps.link() !== link || !deps.details()) return;
-      const title = chat.title.replace(/\s+/g, ' ').trim().slice(0, 120) || 'Chat';
-      rememberNotice(await reply(link.chatId, title), chat.sessionId, link);
+    const entries = chats.slice((page - 1) * CHATS_PER_PAGE, page * CHATS_PER_PAGE).map(chat => ({
+      id: String(nextButton++), sessionId: chat.sessionId, title: chatTitle(chat.title)
+    }));
+    const menu = await reply(link.chatId, deps.text('Chats (page {0} of {1}). Select a chat below.', [page, pages]), {
+      reply_markup: { inline_keyboard: entries.map(entry => [{ text: entry.title, callback_data: 'chat:' + entry.id }]) }
+    });
+    const messageId = (menu?.result as { message_id?: unknown } | undefined)?.message_id;
+    if (!menu?.ok || deps.link() !== link || !deps.details() || !Number.isSafeInteger(messageId)) {
+      deps.log('telegram: chat menu not remembered because delivery or link changed');
+      return;
     }
+    for (const entry of entries) {
+      chatButtons.set(entry.id, { sessionId: entry.sessionId, messageId: messageId as number, until: deps.now() + CHAT_MENU_MS });
+    }
+    while (chatButtons.size > MAX_BUTTONS) chatButtons.delete(chatButtons.keys().next().value!);
+  }
+
+  function chatTitle(title: string): string {
+    return Array.from(title.replace(/\s+/g, ' ').trim()).slice(0, 120).join('') || 'Chat';
   }
 
   async function handleMessage(message: NonNullable<Update['message']>): Promise<void> {
@@ -259,7 +274,9 @@ export function createTelegram(deps: TelegramDeps) {
       return;
     }
     const repliedTo = message.reply_to_message?.message_id;
-    const about = repliedTo === undefined ? undefined : notices.get(repliedTo);
+    const notice = repliedTo === undefined ? undefined : notices.get(repliedTo);
+    const about = notice && (!notice.detailsOnly || deps.details()) ? notice.sessionId : undefined;
+    if (notice?.detailsOnly && !about) deps.log('telegram: chat selection reply refused because chat details are off');
     const action: ChatAction | null = name === '/stop' ? 'stop' : name === '/pause' ? 'pause' : name === '/resume' ? 'resume' : null;
     if (name === '/status') {
       deps.log('telegram: answered /status');
@@ -268,7 +285,7 @@ export function createTelegram(deps: TelegramDeps) {
       await listChats(link, argument);
     } else if (name === '/help' || name === '/start') {
       deps.log(`telegram: answered ${name}`);
-      await reply(message.chat.id, deps.text('Chat On Steroids notifications arrive here. Commands: /status, /stop, /pause, /resume. Reply to a notification to send that chat a message.') + '\n' + deps.text('Use /chats to list your chats and reply to one of them.'));
+      await reply(message.chat.id, deps.text('Chat On Steroids notifications arrive here. Commands: /status, /stop, /pause, /resume. Reply to a notification to send that chat a message.') + '\n' + deps.text('Use /chats to list your chats and select one to reply to.'));
     } else if (repliedTo !== undefined && !about && (action || !name.startsWith('/'))) {
       deps.log(`telegram: ${action ? name : 'a reply'} answered a message it does not know (older than the last ${MAX_NOTICES} notifications, or not a notification); nothing was done`);
       await reply(message.chat.id, deps.text('That notification is too old to answer. Send /status to see your chats.'));
@@ -281,7 +298,7 @@ export function createTelegram(deps: TelegramDeps) {
       await reply(message.chat.id, deps.text(STEER_TEXTS[result]));
     } else {
       deps.log('telegram: answered a message that is no command it knows');
-      await reply(message.chat.id, deps.text('I know /status, /stop, /pause, /resume and /help. Reply to a notification to send that chat a message.') + '\n' + deps.text('Use /chats to list your chats and reply to one of them.'));
+      await reply(message.chat.id, deps.text('I know /status, /stop, /pause, /resume and /help. Reply to a notification to send that chat a message.') + '\n' + deps.text('Use /chats to list your chats and select one to reply to.'));
     }
   }
 
@@ -306,9 +323,35 @@ export function createTelegram(deps: TelegramDeps) {
 
   async function handleButton(query: NonNullable<Update['callback_query']>): Promise<void> {
     const link = deps.link();
-    const answer = (text: string) => call('answerCallbackQuery', { callback_query_id: query.id, text }).catch(() => null);
+    const answer = (text?: string) => call('answerCallbackQuery', { callback_query_id: query.id, ...(text ? { text } : {}) }).catch(() => null);
     if (!link || query.from.id !== link.userId) {
       deps.log('telegram: ignored a button pressed by a Telegram account that is not the linked one');
+      return;
+    }
+    if (query.data?.startsWith('chat:')) {
+      const selected = chatButtons.get(query.data.slice(5));
+      if (!selected || selected.until <= deps.now() || query.message?.chat.id !== link.chatId || query.message.message_id !== selected.messageId) {
+        deps.log('telegram: ignored an expired or mismatched chat selection');
+        await answer(deps.text('That notification is too old to answer. Send /status to see your chats.'));
+        return;
+      }
+      if (!deps.details()) {
+        deps.log('telegram: chat selection refused because chat details are off');
+        await answer(deps.text('Turn on Include chat names and answers in Chat On Steroids to list chats.'));
+        return;
+      }
+      const chat = (await deps.chats()).find(row => row.sessionId === selected.sessionId);
+      if (deps.link() !== link || !deps.details() || !chat) {
+        deps.log('telegram: chat selection refused because the link, details or chat changed');
+        await answer(deps.text('That chat cannot take messages from here.'));
+        return;
+      }
+      const prompt = await reply(link.chatId, chatTitle(chat.title) + '\n' + deps.text('Reply to this message to send a message or a control command to this chat.'), {
+        reply_markup: { force_reply: true }
+      });
+      if (deps.details()) rememberNotice(prompt, chat.sessionId, link, true);
+      deps.log('telegram: chat selection ' + (prompt?.ok ? 'sent a reply target' : 'could not send a reply target'));
+      await answer(prompt?.ok ? undefined : deps.text('Could not do that. Open the chat in Chat On Steroids.'));
       return;
     }
     const target = query.data?.startsWith('deny:') ? buttons.get(query.data.slice(5)) : undefined;
@@ -424,6 +467,7 @@ export function createTelegram(deps: TelegramDeps) {
       // Notices and buttons of the earlier bot are not this one's: Telegram numbers messages per chat,
       // so an id here could name a session of the old bot (CodeRabbit on #1990).
       buttons.clear();
+      chatButtons.clear();
       notices.clear();
       await deps.saveLink(null);
       botName = `@${bot.username}`;
@@ -445,6 +489,7 @@ export function createTelegram(deps: TelegramDeps) {
       stopLoop();
       pairing = null;
       buttons.clear();
+      chatButtons.clear();
       notices.clear();
       await deps.saveLink(null);
       botName = null;
