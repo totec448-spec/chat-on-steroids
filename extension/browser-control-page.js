@@ -165,7 +165,7 @@ export function browserPage(operation, args) {
   }
 
   const element = resolve(args.ref);
-  if (operation === 'point') {
+  if (operation === 'point' || operation === 'click') {
     const before = element.getBoundingClientRect();
     if (!args.noScroll && (before.left < 0 || before.top < 0 || before.right > innerWidth || before.bottom > innerHeight)) element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     const rect = element.getBoundingClientRect();
@@ -183,7 +183,14 @@ export function browserPage(operation, args) {
         const x = left+width*fx, y = top+height*fy;
         let hit = document.elementFromPoint(x,y);
         while (hit?.shadowRoot?.elementFromPoint(x,y) && hit.shadowRoot.elementFromPoint(x,y) !== hit) hit = hit.shadowRoot.elementFromPoint(x,y);
-        if (hit && (hit === element || element.contains(hit))) return {x,y};
+        if (hit && (hit === element || element.contains(hit))) {
+          if (operation === 'click') {
+            if (typeof element.click !== 'function') fail('BROWSER_DOM_CLICK_UNAVAILABLE');
+            element.click();
+            return { clicked: true };
+          }
+          return {x,y};
+        }
         if (!blocker && hit) blocker = `${hit.tagName.toLowerCase()} ${JSON.stringify(label(hit))}`;
       }
     }
@@ -207,6 +214,28 @@ export function browserPage(operation, args) {
       }
     }
     return true;
+  }
+  if (operation === 'fill' || operation === 'type') {
+    if (typeof args.text !== 'string') fail('BROWSER_TEXT_TARGET_REQUIRED');
+    if (element.readOnly) fail('BROWSER_ELEMENT_READONLY');
+    if (element.matches('input[type="file"]')) fail('BROWSER_FILE_INPUT: use an explicit file upload workflow.');
+    if (element.matches('input,textarea')) {
+      element.focus({preventScroll:true});
+      const next = operation === 'fill' ? args.text : element.value + args.text;
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element),'value')?.set;
+      if (!setter) fail('BROWSER_DOM_INPUT_UNAVAILABLE');
+      setter.call(element,next);
+      element.dispatchEvent(new Event('input',{bubbles:true}));
+      element.dispatchEvent(new Event('change',{bubbles:true}));
+      return { changed:true };
+    }
+    if (element.isContentEditable) {
+      element.focus({preventScroll:true});
+      element.textContent = operation === 'fill' ? args.text : element.textContent + args.text;
+      element.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:args.text}));
+      return { changed:true };
+    }
+    fail('BROWSER_NOT_EDITABLE');
   }
   if (operation === 'select') {
     if (element.tagName !== 'SELECT') fail('BROWSER_NOT_SELECT');

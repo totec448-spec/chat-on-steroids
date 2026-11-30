@@ -163,6 +163,26 @@ describe('browser DOM observations and exact targets',()=>{
     Object.defineProperty(w.document,'elementFromPoint',{value:()=>cover});
     expect(()=>run('point',{ref:target})).toThrow(/OBSTRUCTED.*Dialog cover.*No click/);
   });
+  it('operates one visible main-frame DOM control without debugger access',()=>{
+    const {w,run,ref}=page('<button>Enable</button><label>Expression<textarea></textarea></label>');
+    const button=w.document.querySelector('button')!,field=w.document.querySelector('textarea')!;
+    let clicks=0,inputs=0;
+    button.addEventListener('click',()=>clicks++);
+    field.addEventListener('input',()=>inputs++);
+    Object.defineProperty(w.document,'elementFromPoint',{configurable:true,value:()=>button});
+    const snapshot=run<Snapshot>('snapshot');
+    expect(run('click',{ref:ref(snapshot,'button "Enable"')})).toEqual({clicked:true});
+    expect(clicks).toBe(1);
+    const expression=ref(snapshot,'textbox "Expression"');
+    expect(run('fill',{ref:expression,text:'(ip.src.country ne "RU")'})).toEqual({changed:true});
+    expect(field.value).toBe('(ip.src.country ne "RU")');
+    expect(run('type',{ref:expression,text:' and true'})).toEqual({changed:true});
+    expect(field.value).toContain('and true');
+    expect(inputs).toBe(2);
+    Object.defineProperty(w.document,'elementFromPoint',{value:()=>field});
+    expect(()=>run('click',{ref:ref(snapshot,'button "Enable"')})).toThrow(/OBSTRUCTED/);
+    expect(clicks).toBe(1);
+  });
 
   it('keeps traversal and text limits explicit while descending interactive containers',()=>{
     const {run}=page(`<div tabindex="0" aria-label="Many controls">${'<button>Item</button>'.repeat(200)}</div>`);

@@ -69,6 +69,37 @@ describe('browser extension release custody',()=>{
     expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
   });
 
+  it('uses only the main HTTP document when another extension iframe makes debugger attach fail',async()=>{
+    const {chrome,control,command}=await fixture('A',false);
+    chrome.debugger.attach.mockRejectedValueOnce(new Error('Cannot access a chrome-extension:// URL of different extension'));
+    const documentId='main-document-id';
+    chrome.scripting.executeScript.mockImplementation(async (_args:unknown)=>[{frameId:0,documentId,
+      result:{text:'button "Save"',elements:1,refs:[]}}]);
+    const attached=await control.execute({...command('attach'),args:{action:'attach',tabId:18}});
+    expect(attached).toMatchObject({value:{attached:true,mode:'dom'}});
+    expect(chrome.scripting.executeScript).toHaveBeenNthCalledWith(1,expect.objectContaining({world:'ISOLATED',target:{tabId:18,frameIds:[0]}}));
+    const snap=await control.execute({...command('list'),tool:'browser_snapshot',args:{tabId:18}});
+    expect(snap).toMatchObject({value:{text:'button "Save"',mode:'dom'}});
+    expect(chrome.scripting.executeScript).toHaveBeenNthCalledWith(2,expect.objectContaining({world:'ISOLATED',target:{tabId:18,documentIds:[documentId]}}));
+    const ref=`${attached.value.pageId}:1`;
+    await expect(control.execute({...command('list'),tool:'browser_action',args:{tabId:18,action:'click',ref,pageId:attached.value.pageId}}))
+      .resolves.toMatchObject({value:{accepted:true,mode:'dom'}});
+    await expect(control.execute({...command('list'),tool:'browser_evaluate',args:{tabId:18,expression:'location.href'}}))
+      .rejects.toThrow(/DOM_MODE_LIMITED/);
+    await expect(control.execute({...command('list'),tool:'browser_action',args:{tabId:18,action:'key',key:'Enter'}}))
+      .rejects.toThrow(/DOM_ACTION_UNAVAILABLE/);
+    await control.execute({...command('release'),args:{tabId:18,action:'release'}});
+    expect(chrome.debugger.detach).not.toHaveBeenCalled();
+  });
+
+  it('does not use DOM fallback when debugger rejects for unrelated reasons',async()=>{
+    const {chrome,control,command}=await fixture('A',false);
+    chrome.debugger.attach.mockRejectedValueOnce(new Error('Another debugger is already attached'));
+    await expect(control.execute({...command('attach'),args:{action:'attach',tabId:18}}))
+      .rejects.toThrow(/Another debugger/);
+    expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
+  });
+
   it('retains request custody and lets only its proved durable session release it',async()=>{
     const {chrome,control,command}=await fixture('request:original');
     for (const owner of ['request:other','unattributed','session:other']) {

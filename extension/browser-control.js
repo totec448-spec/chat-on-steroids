@@ -38,7 +38,8 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
   function save() {
     const work = saving.catch(() => {}).then(() => chrome.storage.session.set({ [KEY]: {
       browserId, epoch, receipt,
-      tabs: [...tabs.values()].map(s => ({ tabId: s.tabId, owner: s.owner, lease: s.lease }))
+      tabs: [...tabs.values()].map(s => ({ tabId: s.tabId, owner: s.owner, lease: s.lease,
+        ...(s.mode === 'dom' ? {mode:'dom',documentId:s.documentId,domUrl:s.domUrl} : {}) }))
     } }));
     saving = work; return work;
   }
@@ -79,7 +80,13 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
       epoch = data?.epoch || null; receipt = data?.receipt || null;
       for (const entry of (Array.isArray(data?.tabs) ? data.tabs : []).slice(0,32)) {
         if (Number.isSafeInteger(entry.tabId) && typeof entry.owner === 'string' && typeof entry.lease === 'string') {
-          const state = newState(entry.tabId, entry.owner, entry.lease);state.restored = true;tabs.set(entry.tabId,state);
+          const state = newState(entry.tabId, entry.owner, entry.lease);
+          if (entry.mode === 'dom' && typeof entry.documentId === 'string') {
+            state.mode = 'dom'; state.documentId = entry.documentId;
+            state.domUrl = typeof entry.domUrl === 'string' ? entry.domUrl : null;
+            state.initialized = true;
+          } else state.restored = true;
+          tabs.set(entry.tabId,state);
         }
       }
       // A restored attachment may never receive another Page.frameNavigated event.
@@ -232,6 +239,22 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
     const check = await transport('/browser-control',{method:'POST',body:JSON.stringify({action:'check',browserId,id:command.id,epoch:command.epoch})});
     if (!check.ok || check.data?.allowed !== true) error('BROWSER_PERMISSION_REVOKED: remaining input was not dispatched.');
   }
+  // A foreign extension's iframe can make Chrome refuse chrome.debugger.attach even
+  // on a normal HTTPS tab. In that case use only our own isolated-world main frame;
+  // never inspect or inject into the other extension's frame or bypass Chrome policy.
+  async function domPage(state, operation, args = {}, command) {
+    const tab = await currentTab(state,command);
+    if (state.domUrl !== tab.url) { invalidate(state); state.domUrl = tab.url; await save(); }
+    const result = await chrome.scripting.executeScript({
+      target:{tabId:state.tabId,documentIds:[state.documentId]},world:'ISOLATED',
+      func:browserPage,args:[operation,{...args,pageId:state.pageId,lease:state.lease}]
+    });
+    alive(state,command);
+    const captured = result?.[0];
+    if (captured?.documentId !== state.documentId) error('BROWSER_PAGE_STALE: the document changed. Release and attach the tab again.');
+    if (typeof captured.result?.error === 'string') error(cut(captured.result.error));
+    return captured.result;
+  }
   async function initialize(state, sessionId) {
     if (!sessionId && state.restored) {
       // Chrome may retain enabled domains while the MV3 JavaScript heap disappears.
@@ -305,7 +328,8 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
     // Revoke first: no in-flight continuation can send more input while detach yields.
     clearNetwork(state);
     tabs.delete(state.tabId);
-    await Promise.all([cleanup(removeIndicator(state)),cleanup(chrome.debugger.detach({tabId:state.tabId}))]);
+    await Promise.all([cleanup(removeIndicator(state)),
+      ...(state.mode === 'dom' ? [] : [cleanup(chrome.debugger.detach({tabId:state.tabId}))])]);
     await save();
   }
   async function revoke() {
@@ -326,15 +350,34 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
       if (!previous) {
         await restoreDiscardedTab(state,command);
         await save(); // Crash before/after attach never grants an automatic reattach.
-        await chrome.debugger.attach({ tabId },'1.3');
-        acquired = true;
+        try {
+          await chrome.debugger.attach({ tabId },'1.3');
+          acquired = true;
+        } catch (cause) {
+          if (!/Cannot access a chrome-extension:\/\/ URL of different extension/i.test(cause?.message || '')) throw cause;
+          // A genuine foreign-frame refusal, not an already-owned debugger or a
+          // protected tab. A different failure still fails closed as before.
+          await authorize(command,false);
+          const tab = await currentTab(state,command);
+          const result = await chrome.scripting.executeScript({
+            target:{tabId,frameIds:[0]},world:'ISOLATED',func:browserPage,
+            args:['overlay',{pageId:state.pageId,lease:state.lease}]
+          });
+          if (!result?.[0]?.documentId) throw cause;
+          state.mode = 'dom';state.documentId = result[0].documentId;
+          state.domUrl = tab.url;state.initialized = true;
+          await save();
+          return {tabId:handle(tabId),pageId:state.pageId,url:tab.url,title:cut(tab.title,500),attached:true,
+            mode:'dom',message:'Main-document DOM control only. Chrome restricted debugger access because another extension owns an iframe; CDP, cross-origin frames, screenshots and arbitrary JavaScript are unavailable.'};
+        }
         // The preflight URL predates debugger ownership; navigation during attach
         // was not observed. Force the post-initialize currentTab/Page event to seed it.
         state.topUrl = null;
         state.networkProtected = false;
       }
       if (!state.initialized) await initialize(state);
-      await page(state,'overlay');
+      if (state.mode === 'dom') await domPage(state,'overlay',{},command);
+      else await page(state,'overlay');
       const tab = await currentTab(state,command);
       return { tabId:handle(tabId), pageId:state.pageId, url:tab.url, title:cut(tab.title,500), attached:true };
     } catch (cause) {
@@ -770,6 +813,33 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
     const existing = tabs.get(args.tabId);
     if (tool === 'browser_snapshot' && (args.mode === 'inspect' || !owns(existing, command))) return inspect(command);
     const state = await owned(command);
+    if (state.mode === 'dom') {
+      if (tool === 'browser_snapshot') {
+        if (args.frameId && args.frameId !== `document:${state.documentId}`) error('BROWSER_FRAME_UNAVAILABLE: DOM fallback can inspect only the main document.');
+        const {refs,...value} = await domPage(state,'snapshot',{...args,maxNodes:args.maxNodes || 300,maxChars:args.maxChars || 16000},command);
+        return {value:{...value,tabId:handle(state.tabId),pageId:state.pageId,
+          frameId:`document:${state.documentId}`,frames:[],mode:'dom'}};
+      }
+      if (tool === 'browser_action') {
+        const action = args.action;
+        if (!args.ref || !['click','fill','type','select'].includes(action) ||
+            action === 'click' && (args.button && args.button !== 'left' || args.clickCount && args.clickCount !== 1))
+          error('BROWSER_DOM_ACTION_UNAVAILABLE: this tab supports main-document click, fill, type and select by element ref only.');
+        await authorize(command);
+        const result = await domPage(state,action,args,command);
+        return {value:{tabId:handle(state.tabId),pageId:state.pageId,accepted:true,mode:'dom',result,
+          message:'DOM event dispatched in the main document; observe the page to verify the effect.'}};
+      }
+      if (tool === 'browser_navigate' && ['url','reload'].includes(args.action)) {
+        await authorize(command);
+        await currentTab(state,command);
+        if (args.action === 'url') await chrome.tabs.update(state.tabId,{url:pageURL(args.url)});
+        else await chrome.tabs.reload(state.tabId);
+        invalidate(state);
+        return {value:{tabId:handle(state.tabId),accepted:true,message:'Navigation requested. Attach again if the document was replaced.'}};
+      }
+      error('BROWSER_DOM_MODE_LIMITED: Chrome forbids debugging another extension iframe. Only main-document DOM actions are available; no CDP or cross-extension access.');
+    }
     if (tool === 'browser_snapshot') {
       if (state.dialog) return {value:{tabId:handle(state.tabId),pageId:state.pageId,dialog:state.dialog,text:'A JavaScript dialog is open. Use browser_action dialog before inspecting the DOM.'}};
       const frames = await frameList(state),frameId = args.frameId || frames[0]?.frameId;
