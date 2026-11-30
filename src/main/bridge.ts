@@ -2722,6 +2722,8 @@ async function continueStuckFromSavedSummary(entry: { token: string; sessionId: 
  * only today, and a new text needs all 12 languages. False when the chat is not such a chat or
  * the ticket could not be ended; the ordinary hourly pickups then go on.
  */
+/** The timeline note's reason; the renderer translates exactly this sentence (#2334). */
+const SILENT_TICKET_RELEASED_NOTE = 'the new chat opened but never reported back; this chat is released and keeps its saved summary';
 async function releaseNormalChatFromSilentTicket(entry: { token: string; sessionId: string; from: string }, watch: { releaseRefused?: string }): Promise<boolean> {
   // One log line per refusal reason and ticket: this runs at every slow pass (CodeRabbit on #2336).
   const refuse = (why: string): false => {
@@ -2738,7 +2740,7 @@ async function releaseNormalChatFromSilentTicket(entry: { token: string; session
   // this check and the first read inside cancelResumeNow.
   if ((sessionTokens.get(entry.sessionId) ?? continuationForSession(entry.sessionId)?.token) !== entry.token) return refuse('another ticket owns the chat now');
   // The new chat may have reported its message since the sweep read the ticket: the guard reads that under the lock.
-  if (!await cancelResumeNow(entry.sessionId, ['dispatched-unresolved'])) return refuse('its ticket could not be ended, or its new chat reported meanwhile');
+  if (!await cancelResumeNow(entry.sessionId, ['dispatched-unresolved'], SILENT_TICKET_RELEASED_NOTE)) return refuse('its ticket could not be ended, or its new chat reported meanwhile');
   logWarn(`bridge: compaction ticket ${entry.token.slice(0, 8)} for ${entry.from} opened its new chat but it never reported back; ` +
     'the chat is released and keeps its saved summary');
   return true;
@@ -7784,7 +7786,9 @@ export function cancelResume(sessionId: string): boolean {
  * only then is its browser transport retired. That ordering makes a crash between the two
  * safe: restoreCommands refuses a resume whose authoritative continuation is already aborted.
  */
-export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: readonly ContinuationSendState[]): Promise<boolean> {
+export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: readonly ContinuationSendState[],
+  /** Why the ticket ended, as the timeline's note says it. */
+  reason = 'cancelled'): Promise<boolean> {
   const token = sessionTokens.get(sessionId);
   const entry = token ? continuationByToken(token) : continuationForSession(sessionId);
   const queued = commands.find((command) => command.spec.type === 'resume' && command.spec.sessionId === sessionId) ?? null;
@@ -7792,7 +7796,7 @@ export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: 
   if (entry?.state === 'committing' || entry?.state === 'committed') return false;
   let aborted = false;
   if (entry && entry.state !== 'aborted') {
-    aborted = await abortContinuationNow(entry.token, 'cancelled', onlyWhileDestination);
+    aborted = await abortContinuationNow(entry.token, reason, onlyWhileDestination);
     // A guarded cancel that was refused leaves the ticket and its queued command as they are.
     if (onlyWhileDestination && !aborted) return false;
     const afterAbort = continuationByToken(entry.token);

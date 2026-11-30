@@ -637,6 +637,7 @@
   "HANDOFF": "DEVİR ÖZETİ",
   "RESUME": "SÜRDÜRME",
   "Failed — {0}": "Başarısız — {0}",
+  "the new chat opened but never reported back; this chat is released and keeps its saved summary": "yeni sohbet açıldı ama hiç yanıt vermedi; bu sohbet serbest bırakıldı ve kayıtlı özetini koruyor",
   " ({0} characters)": " ({0} karakter)",
   "New chat opened at {0}{1}": "Yeni sohbet açıldı: {0}{1}",
   "Summary saved{0} — opening the new chat…": "Özet kaydedildi{0} — yeni sohbet açılıyor…",

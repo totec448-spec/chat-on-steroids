@@ -1563,6 +1563,21 @@ it('says why a compaction died when the app abandoned it', async () => {
   expect(card.textContent).toContain('abandoned');
 });
 
+it('says in the interface language why a Normal chat was released from a silent new chat (#2334)', async () => {
+  const [request, start, brief, end, handoff] = compaction(2);
+  const released = { seq: 9, time: T0 + 9000, source: 'app', kind: 'note', continuation: TOKEN,
+    message: text('Compact & Resume abandoned — the new chat opened but never reported back; this chat is released and keeps its saved summary') } as SessionEvent;
+  const { w } = await boot([request!, start!, brief!, end!, handoff!, released]);
+  const state = () => w.document.querySelector('details.compaction summary .state')!.textContent;
+  expect(state()).toBe('Failed — the new chat opened but never reported back; this chat is released and keeps its saved summary');
+  const { setLanguage } = await import('../src/renderer/i18n.js');
+  try {
+    setLanguage('de');
+    await waitFor(() => expect(state()).toMatch(/^Fehlgeschlagen – /));
+    expect(state()).not.toContain('never reported back');
+  } finally { setLanguage('en'); }
+});
+
 it('offers to open a new chat with the summary an abandoned compaction already saved (#1215)', async () => {
   const [request, start, brief, end, handoff] = compaction(2);
   const abandoned = { seq: 9, time: T0 + 9000, source: 'app', kind: 'note', continuation: TOKEN,

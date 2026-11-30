@@ -641,6 +641,7 @@
   "HANDOFF": "CONTINUIDAD",
   "RESUME": "REANUDAR",
   "Failed — {0}": "Falló — {0}",
+  "the new chat opened but never reported back; this chat is released and keeps its saved summary": "el chat nuevo se abrió pero nunca respondió; este chat queda liberado y conserva su resumen guardado",
   " ({0} characters)": " ({0} caracteres)",
   "New chat opened at {0}{1}": "Nuevo chat abierto a las {0}{1}",
   "Summary saved{0} — opening the new chat…": "Resumen guardado{0} — abriendo el nuevo chat…",

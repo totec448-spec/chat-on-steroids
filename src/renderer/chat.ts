@@ -6588,11 +6588,20 @@ const ABANDONED_NOTE = /^Compact & Resume abandoned\s*[\u2014-]\s*/i;
  * Success and failure come from the recorded continuation, never from later activity
  * in this timeline. Refused source calls are compatible with a still-running handoff.
  */
+/**
+ * The app writes an abandonment note's reason in English and keeps it as written. The reasons it writes as one
+ * fixed sentence are translated here by that exact sentence; any other text is shown as recorded.
+ */
+function abandonedReason(reason: string): string {
+  return reason === 'the new chat opened but never reported back; this chat is released and keeps its saved summary'
+    ? t("the new chat opened but never reported back; this chat is released and keeps its saved summary") : reason;
+}
+
 function compactionState(block: CompactionBlock): { text: string; tone: CompactionTone } {
   const chars = block.handoff ? t(" ({0} characters)", [compactNumber(block.handoff.chars)]) : '';
   if (block.resume) return { text: t("New chat opened at {0}{1}", [clockTime(block.resume.time), chars]), tone: 'good' };
   const abandoned = [...block.notes].reverse().find((note) => ABANDONED_NOTE.test(note.message.text));
-  if (abandoned) return { text: t("Failed — {0}", [abandoned.message.text.replace(ABANDONED_NOTE, '')]), tone: 'bad' };
+  if (abandoned) return { text: t("Failed — {0}", [abandonedReason(abandoned.message.text.replace(ABANDONED_NOTE, ''))]), tone: 'bad' };
   if (block.handoff) {
     return { text: t("Summary saved{0} — opening the new chat…", [chars]), tone: 'wait' };
   }

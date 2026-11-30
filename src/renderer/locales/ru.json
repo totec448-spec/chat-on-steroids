@@ -647,6 +647,7 @@
   "HANDOFF": "HANDOFF",
   "RESUME": "RESUME",
   "Failed — {0}": "Ошибка — {0}",
+  "the new chat opened but never reported back; this chat is released and keeps its saved summary": "новый чат открылся, но так и не ответил; этот чат освобождён и сохраняет свою сохранённую сводку",
   " ({0} characters)": " ({0} символов)",
   "New chat opened at {0}{1}": "Новый чат открыт в {0}{1}",
   "Summary saved{0} — opening the new chat…": "Сводка сохранена{0} — открывается новый чат…",

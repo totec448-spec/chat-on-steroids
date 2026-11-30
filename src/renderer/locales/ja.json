@@ -649,6 +649,7 @@
   "HANDOFF": "引き継ぎ",
   "RESUME": "再開",
   "Failed — {0}": "失敗 · {0}",
+  "the new chat opened but never reported back; this chat is released and keeps its saved summary": "新しいチャットは開きましたが、一度も応答がありませんでした。このチャットは解放され、保存済みの要約はそのまま残ります",
   " ({0} characters)": "（{0}文字）",
   "New chat opened at {0}{1}": "{0}に新しいチャットを開きました{1}",
   "Summary saved{0} — opening the new chat…": "要約を保存しました{0} · 新しいチャットを開いています…",
