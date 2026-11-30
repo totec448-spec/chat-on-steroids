@@ -300,12 +300,14 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
     if (state.pageId !== pageId) error('BROWSER_PAGE_STALE: page changed while reading.');
     return result;
   }
-  async function release(state) {
+  async function release(state,{script=true}={}) {
     if (tabs.get(state.tabId) !== state) return;
     // Revoke first: no in-flight continuation can send more input while detach yields.
     clearNetwork(state);
     tabs.delete(state.tabId);
-    await Promise.all([cleanup(removeIndicator(state)),cleanup(chrome.debugger.detach({tabId:state.tabId}))]);
+    // `script:false` (the app's release of a finished run's claims) never runs code in the page: the lease marker it left
+    // there stays until the next attach or navigation replaces it.
+    await Promise.all([script ? cleanup(removeIndicator(state)) : Promise.resolve(),cleanup(chrome.debugger.detach({tabId:state.tabId}))]);
     await save();
   }
   async function revoke() {
@@ -715,7 +717,7 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
       // the claim: nothing is closed, navigated, focused or scripted.
       if (args.action === 'release-owned') {
         const finished = [...tabs.values()].filter(state => owns(state, command));
-        for (const state of finished) await release(state);
+        for (const state of finished) await release(state,{script:false});
         return { value: { released: finished.length } };
       }
       if (args.action === 'list') {

@@ -3128,42 +3128,65 @@ export function onSessionAutomationChange(listener: (sessionId: string, on: bool
   return () => { automationListeners.delete(listener); };
 }
 /**
- * Sessions whose Goal or Loop run ended while a turn was still running: their tab claims are released when that turn ends
- * (#2286). A running turn keeps using its tabs; a claim is never taken from under it.
+ * Sessions whose Goal or Loop run ended while a turn or a tool call was still running: their tab claims are released when
+ * that work ends (#2286). A running turn keeps using its tabs; a claim is never taken from under it. `reached` marks a run
+ * that ended because the helper said the goal is met, whose switch stays on.
  */
-const tabReleaseWaiting = new Set<string>();
+const tabReleaseWaiting = new Map<string, { why: string; reached: boolean }>();
 /**
  * A finished Goal or Loop run still owned the browser tabs it used, and the next session read them as `other-owner`
  * (#2286). Asks every connected browser to release that session's claims, and only those: nothing is closed, navigated,
- * focused or scripted. It does not run while a turn or a tool call still uses the chat, or while a Compact & Resume holds
- * it (the same session goes on in the new chat); a turn still running is waited for, the rest is left as it was.
+ * focused or scripted. It does not run while a turn or a tool call still uses the chat (it is retried when that ends) or
+ * while a Compact & Resume holds it (the same session goes on in the new chat), and not once a new run has started. The
+ * same check is made again when each browser claims the request, so a run that starts meanwhile keeps its tabs.
  */
-export async function releaseTabsOfEndedRun(sessionId: string, why: string, requireOff = true): Promise<void> {
+export async function releaseTabsOfEndedRun(sessionId: string, why: string, reached = false): Promise<void> {
   try {
     const session = await getSession(sessionId);
     const id = session?.conversationId;
     if (!id) return;
     const skip = (reason: string): void => logInfo(`bridge: ${why}: the browser tab claims of ${sessionId} are kept: ${reason}`);
-    // The switch was turned on again while a release waited for a turn: that run owns its tabs.
-    if (requireOff && goalSwitchFor(id).enabled) { tabReleaseWaiting.delete(sessionId); return skip('Goal or Loop is on again'); }
-    if (continuationForSession(sessionId)) return skip('a Compact & Resume is under way');
-    if (runningToolCalls(id) > 0 || liveConversations().some(row => row.sessionId === sessionId && row.conversationId === id && !!row.activeTurnId)) {
-      if (!requireOff) return skip('a turn or a tool call is still running');
+    /** Why the claims cannot be released right now: 'wait' for work that ends, 'keep' for a run that owns them. */
+    const blocker = async (): Promise<{ wait: boolean; reason: string } | null> => {
+      const latest = await getSession(sessionId);
+      if (latest?.conversationId !== id) return { wait: false, reason: 'the session moved to another chat' };
+      // A new run (the switch on again, or a helper draft under way after the goal was reached) owns its tabs.
+      if (!reached && goalSwitchFor(id).enabled) return { wait: false, reason: 'Goal or Loop is on again' };
+      if (reached && goalDraftBusy(id)) return { wait: false, reason: 'a new Goal run is under way' };
+      if (continuationForSession(sessionId)) return { wait: false, reason: 'a Compact & Resume is under way' };
+      if (runningToolCalls(id) > 0 || liveConversations().some(row => row.sessionId === sessionId && row.conversationId === id && !!row.activeTurnId))
+        return { wait: true, reason: 'a turn or a tool call is still running' };
+      return null;
+    };
+    const blocked = await blocker();
+    if (blocked?.wait) {
       if (!tabReleaseWaiting.has(sessionId)) logInfo(`bridge: ${why}: the browser tab claims of ${sessionId} are released when its turn ends`);
-      tabReleaseWaiting.add(sessionId);
+      tabReleaseWaiting.set(sessionId, { why, reached });
       return;
     }
     tabReleaseWaiting.delete(sessionId);
+    if (blocked) return skip(blocked.reason);
     let released = 0;
     for (const browser of browserControl.browsers().filter(candidate => candidate.enabled)) {
-      const result = await browserControl.execute('browser_tabs', { action: 'release-owned', browserId: browser.id }, `session:${sessionId}`, id, async () => true);
+      const result = await browserControl.execute('browser_tabs', { action: 'release-owned', browserId: browser.id }, `session:${sessionId}`, id,
+        async () => (await blocker()) === null);
       const value = result.value as { released?: unknown } | undefined;
       if (typeof value?.released === 'number') released += value.released;
+      else if (result.error?.startsWith('BROWSER_PERMISSION_REVOKED')) { skip('a new run or running work began before the browser took the request'); break; }
       else if (result.error) logInfo(`bridge: ${why}: a browser did not release the tab claims of ${sessionId} (${result.error.split(':')[0]})`);
     }
     if (released > 0) logInfo(`bridge: ${why}: released ${released} browser tab claim(s) of ${sessionId}`);
   } catch (error) {
     logWarn(`bridge: ${why}: the browser tab claims of ${sessionId} could not be released: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+/** Retries the releases that waited for a turn or a tool call, for one conversation (or all, with no id). */
+function retryWaitingTabReleases(conversationId?: string): void {
+  for (const [sessionId, waiting] of [...tabReleaseWaiting]) {
+    void (async () => {
+      if (conversationId && (await getSession(sessionId))?.conversationId !== conversationId) return;
+      await releaseTabsOfEndedRun(sessionId, waiting.why, waiting.reached);
+    })();
   }
 }
 export async function setSessionAutomation(sessionId: string, automation: SessionControlsView['automation'], afterTurn?: boolean,
@@ -5789,6 +5812,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // `chatSwitch.mode === which` also covers retrying the same POST after the ticket write
       // failed but the separate switch file landed. The second request must repair the ticket
       // instead of deciding there is no transition left to perform.
+      if (before !== null && !chatSwitch.enabled) {
+        // The page turned a running Goal or Loop off: the run is over, so its tab claims go too (#2286).
+        void (async () => {
+          const owner = await findSessionByConversation(settingsConversation as string, { requireUnique: true });
+          if (owner) await releaseTabsOfEndedRun(owner.id, 'Goal or Loop was turned off by the ChatGPT page');
+        })();
+      }
       if (before !== (chatSwitch.enabled ? chatSwitch.mode : null) || chatSwitch.mode === which) {
         const chatId = settingsConversation as string;
         try {
@@ -7129,7 +7159,7 @@ async function startBridgeOnce(epoch: number, prepared?: PreparedBridge): Promis
   dropGoalChangeListener?.();
   dropGoalChangeListener = onGoalChange((change) => {
     notifyBrowserActivity(change?.conversationId, change?.streaming === true);
-    if (change?.reached) void releaseTabsOfEndedRun(change.reached, 'Goal reached', false);
+    if (change?.reached) void releaseTabsOfEndedRun(change.reached, 'Goal reached', true);
   });
   dropSessionChangeListener?.();
   dropSessionChangeListener = onNonExtensionSessionChange((change) => {
@@ -7146,6 +7176,8 @@ async function startBridgeOnce(epoch: number, prepared?: PreparedBridge): Promis
   dropRunningToolListener?.();
   dropRunningToolListener = onRunningToolChange((conversationId) => {
     notifyBrowserActivity(conversationId);
+    // A release that waited for the last running tool call goes ahead now (#2286).
+    if (tabReleaseWaiting.size) retryWaitingTabReleases(conversationId);
   });
   dropSpawnRequestListener?.();
   dropSpawnRequestListener = onSpawnRequest((workers) => {
@@ -10100,7 +10132,7 @@ async function noteRecoveryObservations(
     }
   }
   // A Goal or Loop run that ended while this turn ran gives its tabs up now that the turn is over (#2286).
-  if (sessionId && activity.terminal && tabReleaseWaiting.has(sessionId)) void releaseTabsOfEndedRun(sessionId, 'its turn ended after Goal or Loop was turned off');
+  if (sessionId && activity.terminal && tabReleaseWaiting.has(sessionId)) retryWaitingTabReleases(conversationId);
   const lastEnd = ended?.outcome ?? null;
   // The turn the app stopped to continue in a fresh one (`ui.rotateStopFallback`) shows stopped:
   // calls may run again, and the continue goes as an ordinary message.

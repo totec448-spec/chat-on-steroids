@@ -43,6 +43,7 @@ describe('browser extension release custody',()=>{
     expect(await control.execute(asApp)).toEqual({value:{released:1}});
     await expect(control.execute({...command('release','session:finished')})).rejects.toThrow(/TAB_NOT_OWNED|DETACHED/);
     expect(chrome.tabs.remove).not.toHaveBeenCalled();
+    expect(chrome.scripting.executeScript, 'no code runs in the page').not.toHaveBeenCalled();
     expect(await control.execute(asApp)).toEqual({value:{released:0}});
   });
 
