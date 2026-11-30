@@ -2075,6 +2075,32 @@ describe('observations', () => {
     expect(reply.status, route).toBe(413);
   });
 
+  it('bounds an oversized foreign catalog report before refusing its ownership and never consumes its nonce', async () => {
+    const catalog = await import('../src/main/chat-models.js');
+    const previous = getConfig();
+    await pair();
+    try {
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'firefox' } });
+      catalog.resetChatModelsForTests();
+      catalog.requestChatModels(false);
+      const nonce = catalog.pendingChatModelRequest()!.nonce;
+      const foreign = { host: 'browser', browser: 'c'.repeat(32) };
+      const chosen = { host: 'browser', browser: 'f'.repeat(32), engine: 'gecko' };
+      const oversized = await request('POST', '/models', { ...foreign, raw: JSON.stringify({ nonce, a: 'x'.repeat(3 * 1024 * 1024) }) });
+      expect(oversized.status).toBe(413);
+      expect(oversized.body.error).toBe('body_too_large');
+      expect(catalog.pendingChatModelRequest()?.nonce).toBe(nonce);
+      const payload = { nonce, models: [{ id: 'gpt-6-thinking', label: 'GPT-6 Thinking', efforts: ['high'] }] };
+      expect((await request('POST', '/models', { ...foreign, body: payload })).status).toBe(409);
+      expect(catalog.pendingChatModelRequest()?.nonce).toBe(nonce);
+      expect((await request('POST', '/models', { ...chosen, body: payload })).status).toBe(200);
+      expect(catalog.pendingChatModelRequest()).toBeNull();
+    } finally {
+      catalog.resetChatModelsForTests();
+      await saveConfig(previous);
+    }
+  });
+
   // Found by fuzzing the Linux app's authenticated routes: a body that is not valid JSON, or is the JSON value `null`,
   // answered 500 "internal" on a third of the routes, with a log line that read "Cannot read properties of null".
   // A request the extension should not have sent is a 400, never a server fault.
@@ -10221,6 +10247,54 @@ describe('a worker chat that never opens', () => {
       expect((await request('POST', '/models', { ...chosen, body: observation })).status).toBe(200);
       expect((await request('POST', '/models', { ...chosen, body: observation })).status).toBe(409);
       expect(catalog.getChatModels().models).toEqual(observation.models);
+    } finally {
+      probe.mockRestore();
+      client?.destroy();
+      await response?.catch(() => undefined);
+      catalog.resetChatModelsForTests();
+      await saveConfig(previous);
+    }
+  }, 15_000);
+
+  it('refuses an initially foreign catalog report even when its browser becomes selected before body completion', async () => {
+    const catalog = await import('../src/main/chat-models.js');
+    const previous = getConfig();
+    await pair();
+    let client: http.ClientRequest | undefined;
+    let response: Promise<number> | undefined;
+    const original = http.IncomingMessage.prototype.on;
+    let entered!: () => void;
+    const reading = new Promise<void>(resolve => { entered = resolve; });
+    const probe = vi.spyOn(http.IncomingMessage.prototype, 'on').mockImplementation(function (
+      this: http.IncomingMessage, event: string | symbol, listener: (...args: any[]) => void
+    ) {
+      const result = original.call(this, event, listener);
+      if (this.url === '/models' && event === 'data') entered();
+      return result;
+    });
+    try {
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'firefox' } });
+      catalog.resetChatModelsForTests();
+      catalog.requestChatModels(false);
+      const nonce = catalog.pendingChatModelRequest()!.nonce;
+      const payload = Buffer.from(JSON.stringify({ nonce, models: [{ id: 'gpt-6-thinking', label: 'GPT-6 Thinking', efforts: ['high'] }] }));
+      response = new Promise<number>((resolve, reject) => {
+        client = http.request(`${base}/models`, { method: 'POST', headers: {
+          origin: EXTENSION_ORIGIN, authorization: `Bearer ${token}`,
+          'content-type': 'application/json', 'content-length': String(payload.length),
+          'x-extension-host': 'browser', 'x-extension-browser': 'c'.repeat(32),
+          'x-extension-version': APP_VERSION, 'x-extension-protocol': String(BRIDGE_PROTOCOL)
+        } }, res => { res.resume(); res.on('end', () => resolve(res.statusCode ?? 0)); });
+        client.on('error', reject);
+        client.write(payload.subarray(0, payload.length - 1));
+      });
+      await reading;
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'chrome' } });
+      client!.end(payload.subarray(payload.length - 1));
+      expect(await response).toBe(409);
+      expect(catalog.pendingChatModelRequest()?.nonce).toBe(nonce);
+      expect((await request('POST', '/models', { host: 'browser', browser: 'c'.repeat(32), body: JSON.parse(payload.toString('utf8')) })).status).toBe(200);
+      expect(catalog.pendingChatModelRequest()).toBeNull();
     } finally {
       probe.mockRestore();
       client?.destroy();

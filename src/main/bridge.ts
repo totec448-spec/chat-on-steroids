@@ -3621,12 +3621,15 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     // The nonce proves which inspection was requested, not which account/browser
     // produced it: installed companions share a pairing token. In particular,
     // a still-running external Chromium must not confirm the CoS catalog while
-    // the built-in companion has not connected. Reject before consuming nonce.
-    if (!catalogReporterAllowed(req))
-      return json(res, 409, { ok: false, error: 'catalog_browser_not_selected' }, origin);
+    // the built-in companion has not connected. Snapshot selection before
+    // reading, but defer refusal until the bounded body has been consumed:
+    // even an unselected reporter's oversized POST must receive 413 (#2327).
+    // Changing from foreign to selected during the body read grants no authority.
+    const reporterAtStart = catalogReporterAllowed(req);
     const observation = await readBody(req);
     // The person may select another browser while the request body is in flight.
-    if (!catalogReporterAllowed(req))
+    // Neither the start nor the finish may be owned by a different browser.
+    if (!reporterAtStart || !catalogReporterAllowed(req))
       return json(res, 409, { ok: false, error: 'catalog_browser_not_selected' }, origin);
     const accepted = observeChatModels(observation);
     if (accepted) changed();
