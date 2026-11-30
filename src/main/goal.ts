@@ -2200,8 +2200,11 @@ async function run(draft: GoalDraft): Promise<void> {
 
   // Steps the chat handed to the person (#1695) and the person has not answered: the next
   // message must not treat them as done or ask the chat to run them instead.
-  const { goalUserRequestsContext } = await import('./goal-user-requests.js');
-  const stepsContext = await goalUserRequestsContext(draft.sessionId);
+  const { goalPlanContext, goalUserRequestsContext } = await import('./goal-user-requests.js');
+  // The chat's own plan counts for Goal only: Loop repeats its message whatever the plan says (#2346).
+  const planContext = draft.mode === 'goal' ? await goalPlanContext(draft.sessionId) : [];
+  if (planContext.length) logInfo(`goal: the chat's plan in ${draft.conversationId} has unfinished steps; ${draft.model} is told the request is not complete`);
+  const stepsContext = [...await goalUserRequestsContext(draft.sessionId), ...planContext];
   if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
 
   const abort = new AbortController();
