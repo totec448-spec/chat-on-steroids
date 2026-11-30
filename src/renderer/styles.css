@@ -3598,6 +3598,9 @@ input[readonly] {
 .compaction > summary .state {
   margin-left: 0;
   display: inline;
+  /* The connection `.state` is `flex: none; white-space: nowrap`; a long reason must wrap inside the row instead of running past it. */
+  flex: 0 1 auto;
+  white-space: normal;
   font-weight: 500;
   min-width: 0;
   overflow-wrap: anywhere;

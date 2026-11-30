@@ -851,6 +851,14 @@ describe('the window as a whole', () => {
     expect(rule('.scroll')).toContain('overflow: hidden auto');
   });
 
+  it('lets a long Compact & Resume status wrap inside its row (#2334)', () => {
+    // The header's connection `.state` is `flex: none; white-space: nowrap`. Without these two overrides a long reason
+    // (a note's sentence in a longer language) ran on one line past the timeline's edge.
+    const declarations = rule('.compaction > summary .state');
+    expect(declarations).toContain('white-space: normal');
+    expect(declarations).toContain('flex: 0 1 auto');
+  });
+
   it('keeps setup and settings vertically reachable when the window is short', () => {
     // The page itself stays fixed so header/nav remain put; long forms own the vertical scroll.
     expect(rule("[data-panel='setup'].is-active")).toContain('overflow: hidden auto');
