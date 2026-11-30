@@ -4517,11 +4517,11 @@ select option::checkmark { order: 1; margin-inline-start: auto; color: var(--ink
 .recorded-image-clickable { cursor: zoom-in; }
 .recorded-image-clickable:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .recorded-image-viewer-off .recorded-image-clickable { cursor: default; }
-.recorded-image-dialog { width: min(1180px, calc(100vw - 32px)); height: min(840px, calc(100vh - 32px)); max-width: none; max-height: none; padding: 0; border: 1px solid var(--line); border-radius: 16px; color: var(--ink); background: var(--card); box-shadow: 0 24px 120px #0009; }
+.recorded-image-dialog { position: fixed; inset: 0; margin: auto; width: min(1180px, calc(100vw - 32px)); height: min(840px, calc(100vh - 32px)); max-width: none; max-height: none; padding: 0; border: 1px solid var(--line); border-radius: 16px; color: var(--ink); background: var(--card); box-shadow: 0 24px 120px #0009; -webkit-app-region: no-drag; }
 .recorded-image-dialog[open] { display: flex; flex-direction: column; }
 .recorded-image-dialog::backdrop { background: #000c; }
-.recorded-image-toolbar { display: flex; flex: 0 0 auto; gap: 6px; align-items: center; flex-wrap: wrap; padding: 10px 12px; border-bottom: 1px solid var(--line); }
-.recorded-image-toolbar .btn { min-height: 32px; display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; }
+.recorded-image-toolbar { display: flex; flex: 0 0 auto; gap: 6px; align-items: center; flex-wrap: wrap; padding: 10px 12px; border-bottom: 1px solid var(--line); -webkit-app-region: no-drag; }
+.recorded-image-toolbar .btn { min-height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 8px 12px; -webkit-app-region: no-drag; }
 .recorded-image-title { font-weight: 650; margin-right: auto; }
 .recorded-image-zoom { min-width: 40px; text-align: center; font-variant-numeric: tabular-nums; }
 .recorded-image-viewport { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; background: #111; }

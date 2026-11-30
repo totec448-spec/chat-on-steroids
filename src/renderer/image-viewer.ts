@@ -1,8 +1,14 @@
 import { el, icon, run, toast } from './dom.js';
 import { t, ui } from './i18n.js';
 
-/** One optional, self-contained viewer for images already admitted to the session recording. */
+/** One optional, self-contained viewer for safe images shown in the conversation timeline. */
 let viewerEnabled = true;
+
+interface ImageViewerOptions {
+  sessionId?: string;
+  assetId?: string;
+  originalInChatGPT?: boolean;
+}
 
 export function setImageViewerEnabled(enabled: boolean): void {
   viewerEnabled = enabled;
@@ -22,32 +28,43 @@ export function makeRecordedImageClickable(
   assetId: string,
   originalInChatGPT = false
 ): void {
+  makeImageZoomable(image, { sessionId, assetId, originalInChatGPT });
+}
+
+/** Zoom a safe timeline image even when it is not a session asset (e.g. a DIL photo). */
+export function makeImageZoomable(image: HTMLImageElement, options: ImageViewerOptions = {}): void {
   image.classList.add('recorded-image-clickable');
   image.tabIndex = viewerEnabled ? 0 : -1;
   if (viewerEnabled) image.setAttribute('role', 'button');
   ui(image, 'title', () => t('Click to enlarge image'));
   const open = () => {
-    if (viewerEnabled && image.complete && image.naturalWidth > 0) {
-      showRecordedImage(image.src, sessionId, assetId, originalInChatGPT);
-    }
+    const source = image.currentSrc || image.src;
+    if (viewerEnabled && source) showImage(source, image.alt, options);
   };
-  image.addEventListener('click', open);
+  image.addEventListener('click', event => {
+    // Markdown images may be wrapped in a link. The viewer owns this activation;
+    // do not let the surrounding message link handler navigate away at bubble phase.
+    event.preventDefault();
+    event.stopPropagation();
+    open();
+  });
   image.addEventListener('keydown', event => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
     if (!viewerEnabled) return;
     event.preventDefault();
+    event.stopPropagation();
     open();
   });
 }
 
-function showRecordedImage(source: string, sessionId: string, assetId: string, originalInChatGPT: boolean): void {
+function showImage(source: string, alt: string, options: ImageViewerOptions): void {
   document.querySelector<HTMLDialogElement>('.recorded-image-dialog')?.close();
   const dialog = document.createElement('dialog');
   dialog.className = 'recorded-image-dialog';
   ui(dialog, 'aria-label', () => t('Image viewer'));
 
   const toolbar = el('div', 'recorded-image-toolbar');
-  const title = el('span', 'recorded-image-title', () => t('Recorded image preview'));
+  const title = el('span', 'recorded-image-title', () => alt.trim() || t('Image viewer'));
   const counter = el('output', 'recorded-image-zoom');
   const action = (label: string, iconName: string, onClick: () => void) => {
     const button = el('button', 'btn') as HTMLButtonElement;
@@ -62,7 +79,7 @@ function showRecordedImage(source: string, sessionId: string, assetId: string, o
   const viewport = el('div', 'recorded-image-viewport');
   const stage = el('div', 'recorded-image-stage');
   const full = document.createElement('img');
-  full.alt = t('Recorded image preview');
+  full.alt = alt || t('Image viewer');
   full.src = source;
   full.draggable = false;
   stage.append(full);
@@ -71,7 +88,9 @@ function showRecordedImage(source: string, sessionId: string, assetId: string, o
   const render = () => {
     const width = full.naturalWidth || 1;
     const height = full.naturalHeight || 1;
-    const fit = Math.min(1, (viewport.clientWidth - 4) / width, (viewport.clientHeight - 4) / height);
+    // Fit means fill the available viewport, including upscaling small uploaded
+    // previews; retaining their native size made a clicked thumbnail stay tiny.
+    const fit = Math.min((viewport.clientWidth - 4) / width, (viewport.clientHeight - 4) / height);
     const pixelWidth = Math.max(1, Math.round(width * fit * scale));
     const pixelHeight = Math.max(1, Math.round(height * fit * scale));
     full.style.width = `${pixelWidth}px`;
@@ -91,17 +110,19 @@ function showRecordedImage(source: string, sessionId: string, assetId: string, o
     action('Zoom in', 'i-zoom-in', () => zoom(scale * 1.5)),
     action('Fit image', 'i-dock-restore', () => zoom(1)));
 
-  const save = action('Save preview', 'i-export', () => void (async () => {
-    save.disabled = true;
-    try {
-      const result = await run(window.api.saveSessionImage(sessionId, assetId));
-      if (result === 'saved') toast(t('Image preview saved'));
-      else if (result === 'unavailable') toast(t('Image preview is no longer available'));
-    } finally { save.disabled = false; }
-  })());
-  toolbar.append(save);
-  if (originalInChatGPT) {
-    toolbar.append(action('Open chat for original', 'i-out', () => void run(window.api.openSessionChat(sessionId))));
+  if (options.sessionId && options.assetId) {
+    const save = action('Save preview', 'i-export', () => void (async () => {
+      save.disabled = true;
+      try {
+        const result = await run(window.api.saveSessionImage(options.sessionId!, options.assetId!));
+        if (result === 'saved') toast(t('Image preview saved'));
+        else if (result === 'unavailable') toast(t('Image preview is no longer available'));
+      } finally { save.disabled = false; }
+    })());
+    toolbar.append(save);
+  }
+  if (options.originalInChatGPT && options.sessionId) {
+    toolbar.append(action('Open chat for original', 'i-out', () => void run(window.api.openSessionChat(options.sessionId!))));
   }
   const close = action('Close', 'i-x', () => dialog.close());
   toolbar.append(close);
@@ -119,7 +140,19 @@ function showRecordedImage(source: string, sessionId: string, assetId: string, o
     event.preventDefault();
     zoom(scale * (event.deltaY < 0 ? 1.2 : 1 / 1.2));
   }, { passive: false });
-  viewport.addEventListener('dblclick', () => zoom(scale === 1 ? 2 : 1));
+  // A second click on the enlarged picture returns to the conversation, like
+  // ChatGPT's own lightbox. Right click remains available for the native image menu.
+  full.addEventListener('click', event => {
+    if (event.button === 0) dialog.close();
+  });
+  // Chromium dispatches backdrop clicks to <dialog> itself. Do not close for
+  // clicks on the toolbar, the scrollable image stage or dialog's own interior.
+  dialog.addEventListener('click', event => {
+    if (event.target !== dialog || event.button !== 0) return;
+    const bounds = dialog.getBoundingClientRect();
+    if (event.clientX < bounds.left || event.clientX > bounds.right ||
+        event.clientY < bounds.top || event.clientY > bounds.bottom) dialog.close();
+  });
   const onResize = () => render();
   window.addEventListener('resize', onResize);
   dialog.addEventListener('close', () => {
@@ -128,7 +161,15 @@ function showRecordedImage(source: string, sessionId: string, assetId: string, o
   }, { once: true });
   document.body.append(dialog);
   dialog.showModal();
-  if (full.complete) render();
-  else full.addEventListener('load', render, { once: true });
+  if (full.complete) {
+    if (full.naturalWidth > 0) render();
+    else { dialog.close(); toast(t('Image preview unavailable')); }
+  } else {
+    full.addEventListener('load', render, { once: true });
+    full.addEventListener('error', () => {
+      dialog.close();
+      toast(t('Image preview unavailable'));
+    }, { once: true });
+  }
   close.focus();
 }

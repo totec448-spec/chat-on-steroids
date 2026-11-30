@@ -17,7 +17,7 @@ import { createWorkspaceDocks } from './workspace-docks.js';
 import { currentLanguage, ui, t, tn } from './i18n.js';
 import { APP_COMMANDS, initSkills } from './skills.js';
 import { imageStorageButton } from './image-storage.js';
-import { makeRecordedImageClickable } from './image-viewer.js';
+import { makeImageZoomable, makeRecordedImageClickable } from './image-viewer.js';
 import { applyChatModels, applyComposerSessionModel, initChatModels, confirmedComposerModel, composerSendModel, ensureComposerModel, chatModelName } from './chat-models.js';
 import { marked, Marked, type TokenizerAndRendererExtension } from 'marked';
 import { safeExternalLink } from '../shared/external-link.js';
@@ -982,7 +982,12 @@ function paintComposerImages(): void {
   const box = $('composerImages'); box.hidden = !images.length; box.replaceChildren();
   images.forEach((image, index) => {
     const tile = 'dataUrl' in image ? el('div', 'composer-image') : attachmentCard(image, true);
-    if ('dataUrl' in image) { const preview = document.createElement('img'); preview.src = image.dataUrl; preview.alt = image.name; tile.append(preview); }
+    if ('dataUrl' in image) {
+      const preview = document.createElement('img');
+      preview.src = image.dataUrl; preview.alt = image.name;
+      makeImageZoomable(preview);
+      tile.append(preview);
+    }
     const remove = el('button', 'image-remove', '×'); remove.setAttribute('type', 'button'); ui(remove, 'aria-label', () => t("Remove {0}", [image.name]));
     remove.addEventListener('click', () => { setDraftAttachments(key, images.filter((_entry, at) => at !== index)); paintComposerImages(); });
     tile.append(remove); box.append(tile);
@@ -992,6 +997,7 @@ function paintComposerImages(): void {
 function attachmentCard(file: InputAttachment, inComposer = false): HTMLElement {
   if (file.preview) {
     const image = document.createElement('img'); image.src = file.preview; image.alt = file.name; image.title = file.name;
+    makeImageZoomable(image);
     if (!inComposer) return image;
     const tile = el('div', 'composer-image'); tile.append(image); return tile;
   }
@@ -5172,6 +5178,7 @@ export function renderedMessage(html: StoredText | null | undefined, fallback: s
     image.alt = '';
     image.loading = 'lazy';
     image.referrerPolicy = 'no-referrer';
+    makeImageZoomable(image);
     // A missing/offline illustration is decorative: leave the canonical reply
     // readable rather than keeping an empty media column or a broken icon.
     image.addEventListener('error', () => {
@@ -5952,6 +5959,7 @@ function eventBody(event: SessionEvent, context?: { id: string; current: () => b
         const image = document.createElement('img');
         image.src = data; image.alt = t("User attachment"); image.loading = 'lazy';
         if (assetId && (context?.id ?? selectedId)) makeRecordedImageClickable(image, (context?.id ?? selectedId)!, assetId);
+        else makeImageZoomable(image);
         const frame = slot ?? el('div', 'user-image-slot');
         frame.replaceChildren(image);
         if (!slot) attachments.append(frame);

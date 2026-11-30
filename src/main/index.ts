@@ -9,7 +9,7 @@ import { requestSessionFinishGoal, setFinishNotifier } from './session/finish.js
  */
 
 import path from 'node:path';
-import { app, Notification, BrowserWindow, ipcMain, Menu, Tray, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, screen, session } from 'electron';
+import { app, Notification, BrowserWindow, clipboard, ipcMain, Menu, Tray, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, screen, session, shell } from 'electron';
 import { createKeepAwake, installKeepAwake } from './keep-awake.js';
 import { getConfig, initConfigPath, loadConfig } from './config.js';
 import { initConnectorProofPath, loadConnectorProof, notePluginInstalled } from './connector-proof.js';
@@ -143,7 +143,8 @@ import {
 import { trayGuidArgsForPlatform, trayImageSpec } from './tray-image.js';
 import { browserWindowIconPath } from './window-icon.js';
 import { approvedChatGptImageRequest, RENDERER_CONTENT_SECURITY_POLICY } from './renderer-csp.js';
-import { editContextMenuTemplate } from './edit-context-menu.js';
+import { editContextMenuTemplate, imageContextMenuTemplate } from './edit-context-menu.js';
+import { saveDisplayedImage } from './image-context-save.js';
 import { connectionLossLine, showConnectionLossNotice } from './connection-loss-notice.js';
 
 /** Durable state file holding the multi-agent run. Hashes only, never credentials. */
@@ -250,7 +251,14 @@ function createWindow(): void {
   window.webContents.on('context-menu', (_event, params) => {
     const owner = window;
     if (!owner || owner.isDestroyed()) return;
-    const template = editContextMenuTemplate(params);
+    const template = params.mediaType === 'image'
+      ? imageContextMenuTemplate(params, {
+        copyImage: () => owner.webContents.copyImageAt(params.x, params.y),
+        saveImage: url => { void saveDisplayedImage(url, owner).catch(error => logWarn(`image save failed: ${String(error)}`)); },
+        copyAddress: url => clipboard.writeText(url),
+        openImage: url => { void shell.openExternal(url).catch(error => logWarn(`image URL open failed: ${String(error)}`)); }
+      }, mainText)
+      : editContextMenuTemplate(params);
     if (template.length) Menu.buildFromTemplate(template).popup({ window: owner });
   });
   window.webContents.on('did-fail-load', (_event, code, description) =>
