@@ -22,3 +22,9 @@ export function chatErrorDisplayText(text: string, recoverable = false): string 
  * The same text is in extension/content.js; the renderer translates it.
  */
 export const CONVERSATION_DELETED = 'This chat was deleted in ChatGPT. Start a new chat to continue.';
+
+/**
+ * ChatGPT's notice for a conversation that reached its length limit (#2284). The whole sentence is the match; the same
+ * pattern is in extension/chatgpt-dom.js, which records it, and the renderer translates it.
+ */
+export const MAXIMUM_LENGTH_NOTICE = /^You['\u2019]ve reached the maximum length for this conversation, but you can keep talking by starting a new chat\.?$/i;

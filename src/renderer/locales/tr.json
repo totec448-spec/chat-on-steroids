@@ -2299,6 +2299,8 @@
   "Chat deleted in ChatGPT": "Sohbet ChatGPT'de silindi",
   "ChatGPT no longer has this chat, so nothing more can be sent to it.": "ChatGPT'de bu sohbet artık yok, bu yüzden ona başka bir şey gönderilemez.",
   "Start a new chat to continue. This history stays in the app.": "Devam etmek için yeni bir sohbet başlatın. Bu geçmiş uygulamada kalır.",
+  "Conversation at its maximum length": "Sohbet en yüksek uzunluğa ulaştı",
+  "ChatGPT says this conversation reached its maximum length and accepts no more messages.": "ChatGPT, bu sohbetin en yüksek uzunluğa ulaştığını ve artık mesaj kabul etmediğini bildiriyor.",
   "ChatGPT Projects for your projects, workers in their own Git copy, and steadier long runs.": "Projeleriniz için ChatGPT projeleri, kendi Git kopyasında çalışan ajanlar ve daha kararlı uzun çalışmalar.",
   "Projects in ChatGPT": "ChatGPT'de projeler",
   "New projects get their own ChatGPT Project, and their new chats open inside it.": "Yeni projeler kendi ChatGPT projesini alır ve yeni sohbetleri onun içinde açılır.",

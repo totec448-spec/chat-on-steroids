@@ -2373,6 +2373,8 @@
   "Chat deleted in ChatGPT": "Чат удалён в ChatGPT",
   "ChatGPT no longer has this chat, so nothing more can be sent to it.": "В ChatGPT больше нет этого чата, поэтому в него ничего нельзя отправить.",
   "Start a new chat to continue. This history stays in the app.": "Чтобы продолжить, начните новый чат. Эта история останется в приложении.",
+  "Conversation at its maximum length": "Беседа достигла максимальной длины",
+  "ChatGPT says this conversation reached its maximum length and accepts no more messages.": "ChatGPT сообщает, что эта беседа достигла максимальной длины и больше не принимает сообщения.",
   "ChatGPT Projects for your projects, workers in their own Git copy, and steadier long runs.": "Проекты ChatGPT для ваших проектов, воркеры в собственной копии Git и более стабильная долгая работа.",
   "Projects in ChatGPT": "Проекты в ChatGPT",
   "New projects get their own ChatGPT Project, and their new chats open inside it.": "Новые проекты получают собственный проект ChatGPT, и их новые чаты открываются в нём.",

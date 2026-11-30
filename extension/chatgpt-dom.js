@@ -1833,6 +1833,30 @@ var CLF_DOM = (() => {
   function accessNoticeSince(since) {
     return lastAccessNotice && lastAccessNotice.at >= since ? lastAccessNotice.text : '';
   }
+  /**
+   * ChatGPT's notice for a conversation that reached its length limit (#2284): one sentence and a
+   * "Start new chat" button. The chat takes no more messages and no reload changes that, so it is not a
+   * transport failure to retry. Matched as the whole sentence only, English as measured, and only around
+   * its own button, never in authored prose.
+   */
+  const MAXIMUM_LENGTH_NOTICE = /^You['\u2019]ve reached the maximum length for this conversation, but you can keep talking by starting a new chat\.?$/i;
+  function maximumLengthNotice(button) {
+    return safe(() => {
+      if (!/^start new chat$/i.test((button.textContent || '').replace(/\s+/g, ' ').trim())) return null;
+      if (!displayed(button) || button.closest(`${OWN_SURFACES}, .markdown, [data-message-author-role], [hidden], [inert], [aria-hidden="true"]`)) return null;
+      const label = (button.innerText || button.textContent || '').replace(/\s+/g, ' ').trim();
+      let node = button.parentElement;
+      for (let up = 0; node && up < 6 && node !== document.body; up++, node = node.parentElement) {
+        if (node.closest && node.closest(OWN_SURFACES)) return null;
+        if ((node.textContent || '').length >= 500) return null;
+        const value = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!displayed(node) || !value.endsWith(label)) continue;
+        const notice = value.slice(0, -label.length).trim();
+        if (MAXIMUM_LENGTH_NOTICE.test(notice)) return { text: notice, node };
+      }
+      return null;
+    }, null);
+  }
   function errors() {
     return safe(() => {
       const out = [];
@@ -1882,6 +1906,12 @@ var CLF_DOM = (() => {
         if (!failure || texts.has(failure.text)) continue;
         texts.add(failure.text);
         out.push({ ...failure, turnId: null, recoverable: true });
+      }
+      for (const button of document.querySelectorAll('button')) {
+        const full = maximumLengthNotice(button);
+        if (!full || texts.has(full.text)) continue;
+        texts.add(full.text);
+        out.push({ ...full, turnId: null, recoverable: false });
       }
       for (const turn of turns()) {
         if (turn.role !== 'assistant') continue;

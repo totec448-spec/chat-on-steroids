@@ -2031,6 +2031,31 @@ describe('transport-card scan cost', () => {
     ]);
   });
 
+  // ChatGPT's own notice for a full conversation (reported on #2284): red text in an outlined card with a
+  // "Start new chat" button. The chat takes no more messages, so it is not a transport failure to retry.
+  it('records ChatGPT\'s maximum-length notice as a failure no reload can repair', () => {
+    const card = document.createElement('div');
+    card.innerHTML = '<p>You\u2019ve reached the maximum length for this conversation, but you can keep talking by starting a new chat.</p><button>Start new chat</button>';
+    document.body.append(card);
+
+    expect(api.errors()).toEqual([expect.objectContaining({
+      text: 'You\u2019ve reached the maximum length for this conversation, but you can keep talking by starting a new chat.',
+      recoverable: false
+    })]);
+  });
+
+  it.each([
+    ['the same words written in an answer', '<div class="markdown"><p>You\'ve reached the maximum length for this conversation, but you can keep talking by starting a new chat.</p><button>Start new chat</button></div>'],
+    ['other words beside the button', '<p>You have reached the daily limit for this feature.</p><button>Start new chat</button>'],
+    ['the sentence with extra text around it', '<p>Note: you\'ve reached the maximum length for this conversation, but you can keep talking by starting a new chat. Please read the guide.</p><button>Start new chat</button>']
+  ])('does not take %s for the maximum-length notice', (_name, html) => {
+    const card = document.createElement('div');
+    card.innerHTML = html;
+    document.body.append(card);
+
+    expect(api.errors()).toEqual([]);
+  });
+
   it.each([500, 5000])('rejects a %i-character container before reading its rendered text', length => {
     const host = document.createElement('div');
     const control = document.createElement('button');
