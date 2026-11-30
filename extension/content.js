@@ -15379,6 +15379,7 @@
       noteGoalTurn,
       maybeSendGoalReply,
       GOAL_STABLE_MS,
+      INTERRUPT_WAIT_MS,
       emit,
       flush,
       observe,

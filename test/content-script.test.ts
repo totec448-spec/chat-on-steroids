@@ -129,6 +129,8 @@ interface Hook {
   maybeSendGoalReply(): Promise<void>;
   /** How long a finished turn must hold still before the loop believes it. */
   GOAL_STABLE_MS: number;
+  /** The production deadline for stopping a turn or waiting for the source editor. */
+  INTERRUPT_WAIT_MS: number;
   emit(observation: Record<string, unknown>): void;
   flush(): Promise<void>;
   observe(): void;
@@ -16373,15 +16375,69 @@ describe('the Compact & resume control', () => {
     // wait deadline pending; let the test itself drive the DOM remount event.
     const normalTimeout = live.window.setTimeout;
     live.window.setTimeout = ((fn: TimerHandler, delay?: number, ...args: any[]) =>
-      delay === 15_000 ? 0 : normalTimeout(fn, delay, ...args)) as typeof live.window.setTimeout;
+      delay === live!.hook.INTERRUPT_WAIT_MS ? 0 : normalTimeout(fn, delay, ...args)) as typeof live.window.setTimeout;
     const compacting = live.hook.startCompact(true);
-    await vi.waitFor(() => expect(live!.sent.some(m => m.sourceAttempt)).toBe(true));
+    await vi.waitFor(() => expect(live!.sent.some(m => m.sourceAttempt)).toBe(true), { timeout: 10_000 });
     restoreEditor();
     await compacting;
     expect(sends()).toBe(1);
     expect(live.sent.filter(m => m.sourceAttempt)).toHaveLength(1);
     expect(live.sent.filter(m => m.sourceDispatch)).toHaveLength(1);
     expect(live.sent.some(m => m.sourceLost), 'editor remount must not retire the auto ticket').toBe(false);
+  });
+  it('reclaims a pre-dispatch automatic attempt when the page reloads during the editor-remount wait', async () => {
+    const prompt = 'write the automatic handoff brief';
+    const token = 'reload-during-remount';
+    let checkpoint = 'not-attempted';
+    const sentAcrossDocuments: Array<Record<string, any>> = [];
+    const replies = {
+      activity: () => ({ ok: true, data: { entries: [], stream: [], nextSince: 0, pendingTools: 0, job: null } }),
+      compact: (message: Record<string, any>) => {
+        if (message.sourceAttempt) {
+          expect(checkpoint).toBeOneOf(['not-attempted', 'attempted-unresolved']);
+          checkpoint = 'attempted-unresolved';
+          if (sentAcrossDocuments.filter(m => m.sourceAttempt).length === 0) {
+            live!.document.querySelector('#prompt-textarea')!.remove();
+          }
+          sentAcrossDocuments.push(message);
+          return { ok: true, data: { allowed: true, checkpoint: { state: checkpoint, messageId: null } } };
+        }
+        if (message.sourceDispatch) {
+          expect(checkpoint).toBe('attempted-unresolved');
+          checkpoint = 'dispatched-unresolved';
+          sentAcrossDocuments.push(message);
+          return { ok: true, data: { armed: true } };
+        }
+        if (message.sourceLost) sentAcrossDocuments.push(message);
+        return { ok: true, data: { started: true, token, prompt,
+          sourceSend: { state: checkpoint, messageId: null },
+          job: { sessionId: 'reload-session', stage: 'handoff-pending', automatic: true, busy: true,
+            sourceSend: { state: checkpoint, messageId: null }, handoffId: null, error: null } } };
+      }
+    };
+    live = await harness(undefined, replies);
+    live.hook.injectControl();
+    // Keep the editor-remount deadline pending until the first document disappears.
+    const first = live;
+    const originalTimeout = first.window.setTimeout;
+    first.window.setTimeout = ((fn: TimerHandler, delay?: number, ...args: any[]) =>
+      delay === first.hook.INTERRUPT_WAIT_MS ? 0 : originalTimeout(fn, delay, ...args)) as typeof first.window.setTimeout;
+    void first.hook.startCompact(true);
+    await vi.waitFor(() => expect(sentAcrossDocuments.filter(m => m.sourceAttempt)).toHaveLength(1), { timeout: 10_000 });
+    expect(checkpoint).toBe('attempted-unresolved');
+    expect(first.sent.some(m => m.sourceDispatch || m.sourceLost)).toBe(false);
+    first.close();
+
+    // The next document sees the durable WAL checkpoint, not an already-dispatched Send.
+    live = await harness(undefined, replies);
+    live.hook.injectControl();
+    const sends = watchSend(live.document);
+    await live.hook.startCompact(true);
+    expect(sentAcrossDocuments.filter(m => m.sourceAttempt)).toHaveLength(2);
+    expect(sentAcrossDocuments.filter(m => m.sourceDispatch)).toHaveLength(1);
+    expect(sentAcrossDocuments.some(m => m.sourceLost)).toBe(false);
+    expect(checkpoint).toBe('dispatched-unresolved');
+    expect(sends()).toBe(1);
   });
   it('preserves a user-edited draft after the permitted automatic handoff editor remounts', async () => {
     const prompt = 'write the automatic handoff brief';
@@ -16405,9 +16461,9 @@ describe('the Compact & resume control', () => {
     const sends = watchSend(live.document);
     const normalTimeout = live.window.setTimeout;
     live.window.setTimeout = ((fn: TimerHandler, delay?: number, ...args: any[]) =>
-      delay === 15_000 ? 0 : normalTimeout(fn, delay, ...args)) as typeof live.window.setTimeout;
+      delay === live!.hook.INTERRUPT_WAIT_MS ? 0 : normalTimeout(fn, delay, ...args)) as typeof live.window.setTimeout;
     const compacting = live.hook.startCompact(true);
-    await vi.waitFor(() => expect(live!.sent.some(m => m.sourceAttempt)).toBe(true));
+    await vi.waitFor(() => expect(live!.sent.some(m => m.sourceAttempt)).toBe(true), { timeout: 10_000 });
     restoreEditor();
     await compacting;
     expect(composerText(live.document)).toBe('my changed draft');
