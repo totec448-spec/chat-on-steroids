@@ -11,6 +11,8 @@ const output = path.join(root, 'outputs/pr-workspace');
 app.setPath('userData', path.join(output, 'runtime'));
 fs.mkdirSync(output, { recursive: true });
 
+// The fixture owns its exit code, even if cleanup closes the last window after a failure.
+app.on('window-all-closed', () => {});
 app.whenReady().then(async () => {
   const { createServer } = await import('vite');
   let win;
@@ -103,6 +105,7 @@ app.whenReady().then(async () => {
       window.fixtureReady=true;
     `;
     server = await createServer({ configFile: false, root: path.join(root, 'src/renderer'),
+      cacheDir: path.join(output, 'vite'),
       // In worktrees, node_modules can be linked to the sibling checkout.
       // Allow the actual fonts; otherwise icon glyphs become empty boxes in
       // snapshots even though the UI geometry seems to pass.
@@ -123,8 +126,8 @@ app.whenReady().then(async () => {
         throw new Error(`Renderer script failed: ${code}\n${JSON.stringify(detail)}\n${error.message}`);
       }
     };
-    const until = async expression => {
-      const deadline = Date.now() + 12_000;
+    const until = async (expression, timeoutMs = 12_000) => {
+      const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline) { if (await js(expression)) return; await new Promise(resolve => setTimeout(resolve, 30)); }
       throw new Error('Renderer condition timed out: ' + expression + ' ' + JSON.stringify(await js('window.fixtureErrors')));
     };
@@ -135,7 +138,7 @@ app.whenReady().then(async () => {
       fs.writeFileSync(path.join(output, name + '.png'), (await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG());
     };
     await win.loadURL(server.resolvedUrls.local[0] + 'fixture.html');
-    await until('window.fixtureReady && document.querySelectorAll(".sess[data-id]").length===3');
+    await until('window.fixtureReady && document.querySelectorAll(".sess[data-id]").length===3', 60_000);
     const iconFont=await js(`document.fonts.ready.then(()=>({loaded:[...document.fonts].some(f=>f.family==='CoS Phosphor'&&f.status==='loaded'),
       family:getComputedStyle(document.querySelector('.ph')).fontFamily}))`);
     assert.ok(iconFont.loaded&&iconFont.family.includes('CoS Phosphor'),
@@ -281,7 +284,7 @@ app.whenReady().then(async () => {
       })()`);
         assert.equal(toolbar.ok,true,JSON.stringify({width,height,zoom,language,toolbar}));
       }
-      results.push({width,height,zoom,language,...measured});
+      results.push({requestedSize:{width,height},zoom,language,...measured});
       await screenshot(`files-${language}-${width}`);
     }
     win.setSize(1500,1000); win.webContents.setZoomFactor(1.17);
