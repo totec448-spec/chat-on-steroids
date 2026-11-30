@@ -62,7 +62,7 @@ function apply(next: AppState): void {
   chatApply(next, previous?.config);
 }
 let revision = 0;
-api.onStateChanged(next => { ++revision; apply(next); });
+api.onStateChanged(next => { ++revision; apply(next); if (!document.hidden) chatVisible(true); });
 async function refresh(): Promise<void> {
   const generation = ++revision;
   try {

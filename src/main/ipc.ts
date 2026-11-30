@@ -1,6 +1,6 @@
 import { appBrand } from './app-brand.js';
 import { applyQuickChatShortcut, getQuickChatShortcutStatus } from './quick-chat-shortcut.js';
-import { QUICK_CHAT_SHORTCUT, isQuickChatShortcut } from '../shared/quick-chat-shortcut.js';
+import { configuredQuickChatShortcut, isQuickChatShortcut } from '../shared/quick-chat-shortcut.js';
 import { registerAgentOutputIpc } from './agent-output-ipc.js';
 import { onChatsAtOnceChange, resumeAutomaticSends } from './chats-at-once.js';
 import { MAX_CHAT_STYLE_CHARS } from '../shared/chat-style.js';
@@ -559,8 +559,8 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
       minimizeToTray: pick(current.ui.minimizeToTray, base.ui.minimizeToTray, wanted.ui.minimizeToTray),
       quickChatShortcutEnabled: wanted.ui.quickChatShortcutEnabled === undefined ? current.ui.quickChatShortcutEnabled
         : pick(current.ui.quickChatShortcutEnabled !== false, base.ui.quickChatShortcutEnabled !== false, wanted.ui.quickChatShortcutEnabled),
-      quickChatShortcut: wanted.ui.quickChatShortcut === undefined ? current.ui.quickChatShortcut
-        : pick(current.ui.quickChatShortcut ?? QUICK_CHAT_SHORTCUT, base.ui.quickChatShortcut ?? QUICK_CHAT_SHORTCUT, wanted.ui.quickChatShortcut),
+      quickChatShortcut: wanted.ui.quickChatShortcut === undefined || configuredQuickChatShortcut(wanted.ui) === configuredQuickChatShortcut(base.ui)
+        ? current.ui.quickChatShortcut : configuredQuickChatShortcut(wanted.ui),
       autoConnect: pick(current.ui.autoConnect, base.ui.autoConnect, wanted.ui.autoConnect),
       startAtLogin: pick(current.ui.startAtLogin, base.ui.startAtLogin, wanted.ui.startAtLogin),
       turnNotifications: pick(current.ui.turnNotifications, base.ui.turnNotifications, wanted.ui.turnNotifications),

@@ -49,6 +49,7 @@ export function createQuickChat(options: { hasWorkspace(): boolean; workspaceCon
   let awaitingReady: BrowserWindow | null = null;
   let requestedSession: string | null = null;
   let expanding: BrowserWindow | null = null;
+  let presentation = 0;
   const live = () => win && !win.isDestroyed() ? win : null;
   const keepResident = () => process.platform === 'darwin' || getConfig().ui.minimizeToTray || options.hasWorkspace();
   const send = (owner: BrowserWindow, channel: string, ...args: unknown[]): boolean => {
@@ -70,6 +71,7 @@ export function createQuickChat(options: { hasWorkspace(): boolean; workspaceCon
       requestedSession = null;
       if (!send(owner, 'session:write', id)) return false;
     }
+    ++presentation;
     if (!owner.isVisible()) owner.show();
     else if (!send(owner, 'quick-chat:shown')) return false;
     owner.focus();
@@ -111,7 +113,7 @@ export function createQuickChat(options: { hasWorkspace(): boolean; workspaceCon
           Object.values(QUICK_CHAT_DIAGNOSTICS).some(message => message === details.message)) logWarn(details.message);
     });
     owner.on('close', event => { if (active && keepResident()) { event.preventDefault(); hide(owner); } });
-    owner.on('hide', () => { if (!owner.isDestroyed()) lastBounds = owner.getBounds(); requestedSession = null; });
+    owner.on('hide', () => { ++presentation; if (!owner.isDestroyed()) lastBounds = owner.getBounds(); requestedSession = null; });
     owner.on('closed', () => { clearTimeout(startupDeadline); if (awaitingReady === owner) awaitingReady = null; if (win === owner) { win = null; requestedSession = null; } });
     owner.on('show', () => { if (live() === owner && owner.isVisible()) send(owner, 'quick-chat:shown'); });
     const load = process.env.ELECTRON_RENDERER_URL
@@ -146,18 +148,21 @@ export function createQuickChat(options: { hasWorkspace(): boolean; workspaceCon
       const owner = owns(event);
       if (expanding === owner) { logWarn('quick chat: expand skipped because Workspace navigation is pending'); return false; }
       expanding = owner;
+      const openedPresentation = presentation;
       try {
         if (id !== null) {
           const target = typeof id === 'string' && /^[0-9a-z-]{8,64}$/i.test(id) ? await getSession(id) : null;
           if (!target || isUnattributedSession(target)) { logWarn('quick chat: expand refused because the chat is unavailable'); return false; }
         }
         if (live() !== owner || !active || owner.webContents.isDestroyed() || event.senderFrame !== owner.webContents.mainFrame) { logWarn('quick chat: expand refused because window ownership changed'); return false; }
+        if (presentation !== openedPresentation) { logWarn('quick chat: expand refused because the compact panel changed'); return false; }
         const navigation = await options.openWorkspace(id as string | null);
         if (navigation !== true) {
           logWarn('quick chat: expand refused because Workspace could not be opened' + (navigation === false ? '' : ' (' + navigation + ')'));
           return false;
         }
         if (live() !== owner || !active || owner.webContents.isDestroyed() || event.senderFrame !== owner.webContents.mainFrame) { logWarn('quick chat: compact hide skipped because window ownership changed during expand'); return false; }
+        if (presentation !== openedPresentation) { logWarn('quick chat: compact hide skipped because the compact panel changed during expand'); return false; }
         owner.hide(); return true;
       } catch {
         logWarn('quick chat: expand failed while resolving the chat or opening Workspace');

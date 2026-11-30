@@ -27,6 +27,7 @@ vi.mock('electron', async () => {
     hide() { this.visible = false; this.emit('hide'); }
     destroy() { this.destroyed = true; this.visible = false; this.emit('closed'); }
     getBounds() { return { x: 0, y: 0, width: 440, height: 580 }; }
+    setBounds() {}
     async loadFile() { this.emit('ready-to-show'); }
     async loadURL() { this.emit('ready-to-show'); }
   }
@@ -49,11 +50,11 @@ describe('Quick Chat window lifecycle', () => {
   afterEach(() => controller.dispose());
   async function open() {
     controller.toggle();
-    await vi.waitFor(() => expect(native.window).not.toBeNull());
+    expect(native.window).not.toBeNull();
     expect(native.window.isVisible()).toBe(false);
     const initial = native.window.webContents;
     await native.handlers.get('quick-chat:ready')!({ sender: initial, senderFrame: initial.mainFrame });
-    await vi.waitFor(() => expect(native.window?.isVisible()).toBe(true));
+    expect(native.window?.isVisible()).toBe(true);
     const sender = native.window.webContents;
     return { event: { sender, senderFrame: sender.mainFrame }, shown: sender.send.mock.calls.find((call: unknown[]) => call[0] === 'quick-chat:shown') };
   }
@@ -86,12 +87,43 @@ describe('Quick Chat window lifecycle', () => {
     native.openWorkspace.mockReturnValueOnce(new Promise<boolean>(resolve => { complete = resolve; }));
     const expand = native.handlers.get('quick-chat:expand')!;
     const pending = expand(event, 'session-one');
-    await vi.waitFor(() => expect(native.openWorkspace).toHaveBeenCalledWith('session-one'));
+    await vi.waitFor(() => expect(native.openWorkspace).toHaveBeenCalledWith('session-one'), { timeout: 10000 });
     expect(native.window.isVisible()).toBe(true);
     expect(await expand(event, 'session-one')).toBe(false);
     complete(true);
     expect(await pending).toBe(true);
     expect(native.window.isVisible()).toBe(false);
+  });
+  it('does not navigate an old expansion after a newer explicit presentation', async () => {
+    const { event } = await open();
+    let resolveOld!: (value: unknown) => void;
+    native.getSession.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }));
+    const pending = native.handlers.get('quick-chat:expand')!(event, 'session-one');
+    const workspace = { sender: native.workspace, senderFrame: native.workspace.mainFrame };
+    expect(await native.handlers.get('quick-chat:open-session')!(workspace, 'session-two')).toEqual({ ok: true, data: true });
+    resolveOld({ id: 'session-one', conversationId: 'session-one' });
+    expect(await pending).toBe(false);
+    expect(native.openWorkspace).not.toHaveBeenCalled();
+    expect(native.window.isVisible()).toBe(true);
+    expect(event.sender.send).toHaveBeenCalledWith('session:write', 'session-two');
+  });
+  it.each(['explicit chat', 'hide and reopen'])('does not hide a newer presentation after dispatched navigation (%s)', async kind => {
+    const { event } = await open();
+    let complete!: (ok: boolean) => void;
+    native.openWorkspace.mockReturnValueOnce(new Promise<boolean>(resolve => { complete = resolve; }));
+    const pending = native.handlers.get('quick-chat:expand')!(event, 'session-one');
+    await vi.waitFor(() => expect(native.openWorkspace).toHaveBeenCalledWith('session-one'), { timeout: 10000 });
+    if (kind === 'explicit chat') {
+      const workspace = { sender: native.workspace, senderFrame: native.workspace.mainFrame };
+      expect(await native.handlers.get('quick-chat:open-session')!(workspace, 'session-two')).toEqual({ ok: true, data: true });
+    } else {
+      controller.toggle();
+      expect(native.window.isVisible()).toBe(false);
+      controller.toggle();
+    }
+    complete(true);
+    expect(await pending).toBe(false);
+    expect(native.window.isVisible()).toBe(true);
   });
   it('records only fixed warnings from the compact main frame', async () => {
     const { event } = await open();

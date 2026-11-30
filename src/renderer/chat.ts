@@ -10242,7 +10242,7 @@ function selectSession(id: string): void {
   void refreshInputQueue();
 }
 
-/** Open a chat from the global Scheduled list using the same selection path as the sidebar. */
+/** Open an exact chat from another surface using the same selection path as the sidebar. */
 export async function openScheduledChat(sessionId: string): Promise<void> {
   const opening = ++scheduledOpenGeneration;
   const selection = selectionGeneration;
@@ -10253,12 +10253,12 @@ export async function openScheduledChat(sessionId: string): Promise<void> {
   let summary = sessions.find(row => row.id === sessionId);
   if (!summary) {
     const detail = await run(api.getSession(sessionId, { limit: 1 }));
-    if (opening !== scheduledOpenGeneration || selection !== selectionGeneration || !detail?.summary) return;
+    if (opening !== scheduledOpenGeneration || selection !== selectionGeneration || detail?.summary?.id !== sessionId) return;
     summary = detail.summary;
-    selectedCatalogFallback = summary;
     mergeSessionRows([summary]);
   }
   if (opening !== scheduledOpenGeneration || selection !== selectionGeneration) return;
+  selectedCatalogFallback = summary;
   selectSession(summary.id);
 }
 
@@ -10692,7 +10692,19 @@ export function initChat(next: Deps): void {
     if (files.length + (imageDrafts.get(owner.key)?.length ?? 0) > 20) { toast(t('Attach up to 20 files per message')); return; }
     appendImages(owner, await run(api.dropFiles(files)));
   });
-  api.onWriteSession?.(id => { deps.palette?.showChat?.(); if (id === null) selectNewChat(); else selectSession(id); $<HTMLTextAreaElement>('chatInput').focus(); });
+  api.onWriteSession?.(id => {
+    deps.palette?.showChat?.();
+    if (id === null) selectNewChat();
+    else {
+      const summary = sessions.find(row => row.id === id);
+      if (summary) {
+        // Preserve synchronous same-session writes, including the mounted transcript and draft.
+        selectedCatalogFallback = summary;
+        selectSession(id);
+      } else void openScheduledChat(id);
+    }
+    $<HTMLTextAreaElement>('chatInput').focus();
+  });
   $('newChat').addEventListener('click', () => {
     selectNewChat();
   });

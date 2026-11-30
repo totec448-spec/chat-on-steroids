@@ -92,6 +92,19 @@ const removeRoot = (payload: unknown): Promise<any> => handlers.get('roots:remov
 const sessionEvents = (payload: unknown): Promise<any> => handlers.get('sessions:events')!(null, payload) as Promise<any>;
 const sessionList = (): Promise<any> => handlers.get('sessions:list')!(null, undefined) as Promise<any>;
 
+it('does not treat normalized Quick Chat accelerator aliases as a stale user edit', async () => {
+  const before = getConfig();
+  try {
+    await saveConfig({ ...before, ui: { ...before.ui, quickChatShortcut: 'ctrl+alt+k' } });
+    const base = getConfig();
+    await saveConfig({ ...base, ui: { ...base.ui, quickChatShortcut: 'Alt+J' } });
+    expect(await save({ ...base, ui: { ...base.ui, quickChatShortcut: 'Control+Alt+K' } }, base)).toMatchObject({ ok: true });
+    expect(getConfig().ui.quickChatShortcut).toBe('Alt+J');
+    expect(await save({ ...base, ui: { ...base.ui, quickChatShortcut: 'Control+Alt+L' } }, base)).toMatchObject({ ok: true });
+    expect(getConfig().ui.quickChatShortcut).toBe('Control+Alt+L');
+  } finally { await saveConfig(before); }
+});
+
 it('saves "Chats working at once" from Settings and refuses a value outside 0–10 (#1694)', async () => {
   const before = getConfig();
   try {

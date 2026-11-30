@@ -1063,6 +1063,17 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']):
     if (state && (!requestedSettings || requestedSettings.mcp?.suppressUnattributedNotices === patch.mcp?.suppressUnattributedNotices)) {
       $<HTMLInputElement>('mcpSuppressUnattributedNotices').checked = state.config.mcp?.suppressUnattributedNotices === true;
     }
+    if (state) {
+      if (!requestedSettings || requestedSettings.ui.quickChatShortcutEnabled === patch.ui.quickChatShortcutEnabled) {
+        $<HTMLInputElement>('quickChatShortcutEnabled').checked = state.config.ui.quickChatShortcutEnabled !== false;
+      }
+      const shortcut = $<HTMLInputElement>('quickChatShortcut');
+      if ((!requestedSettings || requestedSettings.ui.quickChatShortcut === patch.ui.quickChatShortcut) &&
+          normalizeQuickChatShortcut(shortcut.value) === patch.ui.quickChatShortcut) {
+        shortcut.value = configuredQuickChatShortcut(state.config.ui);
+      }
+      paintQuickChatShortcut(state);
+    }
     // And the secrets shield: an unticked switch left by a refused save must not turn it off later.
     if (state && (!requestedSettings || requestedSettings.ui.secretsShield === patch.ui.secretsShield)) {
       $<HTMLInputElement>('secretsShield').checked = state.config.ui.secretsShield !== false;
@@ -2014,10 +2025,13 @@ function apply(next: AppState): void {
     config.ui.minimizeToTray,
     previousState?.config.ui.minimizeToTray
   );
-  applyChecked($<HTMLInputElement>('quickChatShortcutEnabled'), config.ui.quickChatShortcutEnabled !== false,
-    previousState ? previousState.config.ui.quickChatShortcutEnabled !== false : undefined);
-  applyValue($<HTMLInputElement>('quickChatShortcut'), configuredQuickChatShortcut(config.ui),
-    previousState ? configuredQuickChatShortcut(previousState.config.ui) : undefined);
+  // Keep the latest queued choice even when it equals the last saved value.
+  if (!requestedSettings) {
+    applyChecked($<HTMLInputElement>('quickChatShortcutEnabled'), config.ui.quickChatShortcutEnabled !== false,
+      previousState ? previousState.config.ui.quickChatShortcutEnabled !== false : undefined);
+    applyValue($<HTMLInputElement>('quickChatShortcut'), configuredQuickChatShortcut(config.ui),
+      previousState ? configuredQuickChatShortcut(previousState.config.ui) : undefined);
+  }
   paintQuickChatShortcut(next);
   applyChecked(
     $<HTMLInputElement>('privacyScreenshots'),

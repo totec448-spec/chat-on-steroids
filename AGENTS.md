@@ -5125,11 +5125,16 @@ This increment does not observe or capture other applications or replace selecti
 Expand uses the exact durable session id and the workspace's existing `session:write` route.
 When Workspace is still loading, Expand waits for its main frame, bounded to ten seconds;
 failure or destruction leaves the compact panel visible. Navigation dispatch is not a provider send.
+An older expansion cannot navigate or hide a newer compact presentation after an asynchronous
+wait; if Workspace dispatch already began, only the stale compact hide is refused.
 The Workspace row menu opens the exact session in Quick Chat through the verified Workspace main
-frame, reusing `session:write` after renderer readiness and preserving the destination draft.
+frame, reusing `session:write` after renderer readiness and preserving the destination draft. Exact
+cross-surface selections retain their catalog summary even outside the bounded newest page.
 Shared chat updates are forwarded while the panel is visible. The compact window owns its own
 selection and UI drafts, does not follow the Workspace's browser tab, and does not own the outbox.
-Closing or hiding does not cancel admitted inputs. Attachment retention covers all live windows;
+Closing or hiding does not itself cancel admitted inputs while the app runs. On Windows/Linux with
+minimize-to-tray off and no Workspace, it closes the last window and quits the app, which can interrupt
+the turn. Attachment retention covers all live windows;
 staging in one must not prune files retained by a draft in another.
 Changing the selected session synchronously retires prior data/control ownership and handoff.
 Keep the last painted transcript and images inert while the destination detail loads, then
