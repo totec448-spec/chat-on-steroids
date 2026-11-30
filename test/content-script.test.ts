@@ -579,6 +579,33 @@ describe('one synchronous page snapshot per observer turn', () => {
     readable.mockResolvedValue(true);
     expect(await live.runtimeMessage({ type: 'clf-model-catalog-state' })).toEqual({ ready: true, reason: null });
   });
+  it.each(['tools', 'expiry', 'draft', 'composer replaced', 'navigation'])('separates catalog inspection from cleanup ownership (%s)', async kind => {
+    live = await harness(undefined, { model_catalog: () => ({ ok: true }) });
+    await settle();
+    const expiresAt = live.window.Date.now() + 60_000;
+    const observations: boolean[][] = [];
+    const inspect = vi.spyOn(live.window.CLF_DOM, 'inspectModelSettings').mockImplementation(async (...args: unknown[]) => {
+      const [current, , cleanup] = args as [() => boolean, unknown, () => boolean];
+      observations.push([current(), cleanup()]);
+      if (kind === 'tools') {
+        live!.reply.set('activity', () => ({ ok: true, data: { entries: [], stream: [], pendingTools: 1 } }));
+        await live!.hook.pullActivity();
+      } else if (kind === 'expiry') live!.advance(60_001);
+      else if (kind === 'draft') live!.document.querySelector('#prompt-textarea')!.textContent = 'Unsent draft';
+      else if (kind === 'composer replaced') {
+        const composer = live!.document.querySelector('#prompt-textarea')!;
+        composer.replaceWith(composer.cloneNode(true));
+      } else live!.window.history.pushState(null, '', '/c/11111111-2222-3333-4444-555555555555');
+      observations.push([current(), cleanup()]);
+      // Even if a misbehaving adapter returns data, the interrupted page cannot publish it.
+      return [{ id: 'example', label: 'Example', efforts: ['high'] }];
+    });
+    expect(await live.runtimeMessage({ type: 'clf-model-catalog', nonce: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', expiresAt })).toMatchObject({ ok: false });
+    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(observations).toEqual([[true, true], [false, kind !== 'composer replaced' && kind !== 'navigation']]);
+    expect(live.sent.filter(message => message.type === 'model_catalog')).toEqual([]);
+    if (kind === 'tools') expect(await live.runtimeMessage({ type: 'clf-model-catalog-state' })).toMatchObject({ ready: false, reason: 'input_busy' });
+  });
   it('permits closing only an exact idle document with no text or attachment draft', async () => {
     live = await harness();
     await settle();

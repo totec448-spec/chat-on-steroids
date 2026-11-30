@@ -528,6 +528,66 @@ it('reads localized nested models and future efforts from account state, exclude
   // Only restore the original High once; discovery never sweeps every power level.
   expect(f.actions.mock.calls.filter(([action]) => action === 'effort')).toHaveLength(1);
 });
+it.each(['busy', 'busy then idle', 'restore fails', 'ownership lost', 'picker replaced'] as const)('abandons interrupted inspection without publishing and cleans up only its owned picker (%s)', async kind => {
+  vi.useFakeTimers();
+  const f = fixture(), doc = page.window.document, failure = vi.fn();
+  const panel = () => doc.querySelector('[data-testid="composer-intelligence-picker-content"]');
+  let inspecting = true, owned = true, interrupted = false;
+  const escape = vi.fn();
+  doc.addEventListener('keydown', event => { if (event.key === 'Escape') escape(); });
+  f.actions.mockImplementation(action => {
+    if (action !== 'version') return;
+    if (interrupted) { if (kind === 'busy then idle') inspecting = true; return; }
+    interrupted = true;
+    // Let the native version change finish, then interrupt the inspection.
+    queueMicrotask(() => {
+      inspecting = false;
+      if (kind === 'restore fails') f.freeze();
+      if (kind === 'ownership lost') owned = false;
+      if (kind === 'picker replaced') {
+        const old = panel()!;
+        old.replaceWith(old.cloneNode(true));
+      }
+    });
+  });
+  const result = f.api.inspectModelSettings(() => inspecting && owned, failure, () => owned);
+  await vi.runAllTimersAsync();
+  expect(await result).toBeNull();
+  expect(interrupted).toBe(true);
+  if (kind === 'ownership lost' || kind === 'picker replaced') {
+    expect(escape).not.toHaveBeenCalled();
+    expect(f.actions.mock.calls).toEqual([['version']]);
+    expect(panel()).not.toBeNull();
+  } else {
+    expect(escape).toHaveBeenCalledTimes(1);
+    expect(panel()).toBeNull();
+    if (kind === 'busy' || kind === 'busy then idle') {
+      expect(f.state.selectedVersionEntry.id).toBe('latest');
+      expect(f.state.currentBucket).toBe(2);
+    } else expect(failure).toHaveBeenCalledWith('restore_failed');
+  }
+});
+it('rejects an inspection whose restored selection changes when the native picker closes', async () => {
+  const f = fixture(), failure = vi.fn();
+  page.window.document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { f.state.currentBucket = 1; f.state.currentSelection = f.selections[0]![0]!; }
+  });
+  expect(await f.api.inspectModelSettings(() => true, failure)).toBeNull();
+  expect(failure).toHaveBeenCalledWith('restore_failed');
+  expect(page.window.document.querySelector('[data-testid="composer-intelligence-picker-content"]')).toBeNull();
+});
+it.each(['medium', 'missing'] as const)('rejects a restored catalog when closed native reasoning is %s despite unchanged Fiber High', async change => {
+  const f = fixture(), failure = vi.fn(), trigger = nativeReasoningTrigger();
+  page.window.document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    if (change === 'missing') trigger.removeAttribute('data-selected-reasoning-effort');
+    else trigger.setAttribute('data-selected-reasoning-effort', change);
+  });
+  expect(await f.api.inspectModelSettings(() => true, failure)).toBeNull();
+  expect(f.state.currentBucket).toBe(2);
+  expect(failure).toHaveBeenCalledWith('restore_failed');
+  expect(page.window.document.querySelector('[data-testid="composer-intelligence-picker-content"]')).toBeNull();
+});
 it('discovers and selects version rows with the native retirement subtitle, restoring the original power', async () => {
   const f = fixture('Leaving on October 14');
   expect(await f.api.inspectModelSettings()).toHaveLength(2);
@@ -590,6 +650,7 @@ it('finds the metadata-proven picker beside an unrelated visible composer menu',
 it.each(['data-codex-intelligence-trigger', 'data-composer-navigation-target'])('reads the reported %s anchor without requiring the old menu attribute', async attribute => {
   const f = fixture(), doc = page.window.document, trigger = doc.querySelector('button')!;
   trigger.removeAttribute('aria-haspopup'); trigger.setAttribute(attribute, attribute === 'data-composer-navigation-target' ? 'reasoning' : '');
+  if (attribute === 'data-composer-navigation-target') trigger.setAttribute('data-selected-reasoning-effort', 'high');
   expect(await f.api.inspectModelSettings()).toHaveLength(2);
   expect(await f.api.selectModelSettings('future-model', 'ultra')).toBe(true);
   expect(f.api.visibleModelSelection()).toEqual({ model: 'future-model', reasoningEffort: 'ultra' });
@@ -665,7 +726,7 @@ it.each([true, false])('discovers 5.6 Pro outside Latest through the content wor
   const section = contentSource.slice(contentSource.indexOf('  function catalogPageReady('), contentSource.indexOf('  /** Popup commands target this tab'));
   const run = page.window.Function('ask', `
     const alive = true, epoch = 1, conversationId = null;
-    let desktopInputBusy = false, modelCatalogBusy = false, generating = false;
+    let desktopInputBusy = false, modelCatalogBusy = false, generating = false, pendingTools = 0;
     ${section}
     return inspectAppModelCatalog({ nonce: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', expiresAt: Date.now() + 10000 });
   `);

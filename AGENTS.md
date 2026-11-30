@@ -2859,6 +2859,11 @@ already enumerates all versions, never for an already-confirmed pair or an incom
 A non-empty model-selection diagnostic `skippedVersions` means the enumeration is incomplete:
 selection may succeed on a readable version, but no opportunistic catalog observation is published.
 This does not change explicit discovery's `versions_skipped` behavior (#2305).
+Explicit catalog inspection stops and discards its observation when readiness or request lifetime
+is lost, including local tool activity. Cleanup still restores and closes the inspected picker while
+the original document, composer and picker remain owned, even after expiry; it never reopens a
+closed picker or acts on a replacement picker or after trusted user intervention. Failed restoration
+or closure, including a different model/effort after Escape, cannot publish a catalog.
 The optional `selectionCatalog` on the existing `desktop_input` Send authorization and `/input/claim`
 request carries that evidence only from the same owned document. The bridge accepts it only on a
 successful fresh-chat Send authorization by the chosen current companion, and rechecks catalog age

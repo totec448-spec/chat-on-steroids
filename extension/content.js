@@ -14892,7 +14892,7 @@
   }
   function catalogPageBlocker() {
     if (!alive) return 'page_changed';
-    if (desktopInputBusy) return 'input_busy';
+    if (desktopInputBusy || pendingTools > 0) return 'input_busy';
     if (generating || CLF_DOM.generating()) return 'generating';
     if (!CLF_DOM.composer()) return 'composer_missing';
     if (!CLF_DOM.composerVisible()) return 'composer_hidden';
@@ -14920,7 +14920,7 @@
     if (!current() || !catalogPageReady()) return false;
     // Work swaps the composer as well as its picker. Complete that owned transition
     // before binding the exact Chat composer used by the remaining inspection.
-    const switchCurrent = () => current() && !generating && !CLF_DOM.generating() && !desktopInputBusy &&
+    const switchCurrent = () => current() && !generating && !CLF_DOM.generating() && !desktopInputBusy && pendingTools === 0 &&
       !CLF_DOM.hasComposerAttachments() && !CLF_DOM.composerText()?.trim();
     if (!await CLF_DOM.prepareChatModelSurface(switchCurrent) || !switchCurrent()) {
       if (switchCurrent()) await ask({ type: 'model_catalog', nonce: message.nonce, models: null, error: 'picker_unavailable' });
@@ -14929,11 +14929,16 @@
     if (!CLF_DOM.composer()) await waitPageView(catalogPageReady, switchCurrent, 5000);
     const composer = CLF_DOM.composer(), draftText = CLF_DOM.composerText(composer);
     const attachments = CLF_DOM.hasComposerAttachments();
-    const onTarget = () => current() && catalogPageReady() &&
-      CLF_DOM.composer() === composer && CLF_DOM.composerText(composer) === draftText && CLF_DOM.hasComposerAttachments() === attachments;
+    const route = location.pathname;
+    // Busy state and request expiry stop inspection, but do not transfer the
+    // same document's picker to another operation. The DOM adapter additionally
+    // refuses cleanup after trusted user input or a replacement picker.
+    const cleanupCurrent = () => alive && epoch === ownedEpoch && location.pathname === route && CLF_DOM.composer() === composer;
+    const onTarget = () => current() && cleanupCurrent() && catalogPageReady() &&
+      CLF_DOM.composerText(composer) === draftText && CLF_DOM.hasComposerAttachments() === attachments;
     if (!onTarget()) return false;
       let error;
-      const models = await CLF_DOM.inspectModelSettings(() => onTarget() && Date.now() < message.expiresAt, reason => { error ??= reason; }).catch(() => { error ??= 'inspection_failed'; return null; });
+      const models = await CLF_DOM.inspectModelSettings(onTarget, reason => { error ??= reason; }, cleanupCurrent).catch(() => { error ??= 'inspection_failed'; return null; });
       if (!onTarget()) return false;
       const result = await ask({ type: 'model_catalog', nonce: message.nonce, models, error });
       return result?.ok === true;
