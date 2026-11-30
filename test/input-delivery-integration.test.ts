@@ -1342,6 +1342,36 @@ it.each(['auto', 'after-turn'] as const)('reserves the failed-view five-minute w
   } finally { clock.mockRestore(); }
 });
 
+// #2284: a message typed into a Pro turn takes the tool route. That turn then ended as "stalled" (ten minutes with no
+// progress) and the message stayed queued for 8 h 38 min, because only a completed end (or a stop) released a tool-route
+// message to the browser. Once the stalled turn's activity window is over and no call runs, nothing is left to wait for.
+it('releases a message typed into a Pro turn that ended stalled once nothing is working (#2284)', async () => {
+  const bridge = await import('../src/main/bridge.js');
+  let now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    const conversationId = randomUUID();
+    const session = await createSession({ title: 'Stalled Pro turn', conversationId });
+    await post('/events', { conversationId, events: [
+      { kind: 'model_selection', model: 'gpt-6-pro', time: now },
+      { kind: 'turn_start', turnId: 'stalled-source', time: now }
+    ] });
+    await attributedMcp(conversationId);
+    const typed = await input.enqueueInput({ ...message(session.id, 'off'), automation: undefined, text: 'Try again with the smaller file', mode: 'auto' });
+    expect(typed.transportIntent).toBe('tool');
+    now += 10 * 60_000;
+    await post('/events', { conversationId, events: [{ kind: 'turn_end', turnId: 'stalled-source', outcome: 'stalled', time: now }] });
+    await bridge.sweepStaleSwarm(now);
+    input.resetInputForTests();
+    // Eight hours later nothing has changed in the chat and the message is still waiting.
+    now += 8 * 60 * 60_000;
+    await bridge.sweepStaleSwarm(now);
+    const waiting = (await input.pendingBrowserInputs()).filter(row => row.conversationId === conversationId);
+    expect(waiting.map(row => row.id)).toEqual([typed.id]);
+    expect((await post('/input/claim', { id: typed.id, owner: 'free-page', conversationId, requiresAuthorization: true })).body.input?.text).toBe(typed.text);
+  } finally { clock.mockRestore(); }
+});
+
 // Pro keeps tool injection; a GPT-5.6 turn takes the same message directly (test above).
 it.each([
   ['gpt-6-pro', false], ['gpt-6-pro', true]
