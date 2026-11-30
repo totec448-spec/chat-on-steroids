@@ -710,6 +710,14 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
     const writes = ['browser_action','browser_navigate','browser_evaluate'].includes(tool) || tool === 'browser_tabs' && ['new','close'].includes(args.action);
     if (!(writes ? policy.write : policy.read)) error('BROWSER_PERMISSION_REVOKED');
     if (tool === 'browser_tabs') {
+      // Asked by the app, never by a model (the tool schema has no such action): a finished Goal or Loop run still owns
+      // its tabs, and the next session reads them as other-owner (#2286). Only this owner's tabs are released, and only
+      // the claim: nothing is closed, navigated, focused or scripted.
+      if (args.action === 'release-owned') {
+        const finished = [...tabs.values()].filter(state => owns(state, command));
+        for (const state of finished) await release(state);
+        return { value: { released: finished.length } };
+      }
       if (args.action === 'list') {
         const list = await chrome.tabs.query({});
         const matched=list.filter(t=>(/^https?:/.test(t.url || t.pendingUrl || '') || t.url === 'about:blank')&&(!args.filter || `${t.title} ${t.url} ${t.pendingUrl || ''}`.toLowerCase().includes(args.filter.toLowerCase())));
