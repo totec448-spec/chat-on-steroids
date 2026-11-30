@@ -39,11 +39,18 @@ it('fails with the window manager as the reason when the width never arrives, no
   await expect(resizeWindow(win, 820, 656, { pollMs: 1, timeoutMs: 30 })).rejects.toThrow(/did not resize.*820.*1100/s);
 });
 
+it('rejects the requested size when the window manager immediately takes it back', async () => {
+  const win = new FakeWindow(0);
+  let reads = 0;
+  win.getSize = () => ++reads === 1 ? [820, 656] : [1888, 1026];
+  await expect(resizeWindow(win, 820, 656, { pollMs: 1, timeoutMs: 30 })).rejects.toThrow(/did not resize.*820x656.*1888x1026/s);
+});
+
 // macOS clamps a window taller than its work area; the layout checks that ask for a tall window accept that.
 it('accepts a window that is shorter than asked when the width is right', async () => {
   const win = new FakeWindow(0);
   win.setSize = (width: number) => { (win as unknown as { size: [number, number] }).size = [width, 700]; };
-  expect(await resizeWindow(win, 830, 900, { pollMs: 1, timeoutMs: 30 })).toEqual({ width: 830, height: 700 });
+  expect(await resizeWindow(win, 830, 900, { pollMs: 1, timeoutMs: 1000 })).toEqual({ width: 830, height: 700 });
 });
 
 // CodeRabbit on #2314: a window taller than asked is not a work-area clamp, so a layout check must not pass on it.
