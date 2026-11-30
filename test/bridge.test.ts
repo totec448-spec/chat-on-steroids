@@ -1932,6 +1932,28 @@ describe('observations', () => {
     expect(reply.status).toBe(413);
     expect(reply.body.error).toBe('body_too_large');
   });
+
+  // CodeRabbit on #2327: a route that reads its body without its own handler answered an over-sized one with 500.
+  it.each(['/settings', '/models', '/diagnostics'])('answers 413 to an over-sized body on %s, not 500', async route => {
+    await pair();
+    const reply = await request('POST', route, { raw: JSON.stringify({ a: 'x'.repeat(3 * 1024 * 1024) }) });
+    expect(reply.status, route).toBe(413);
+  });
+
+  // Found by fuzzing the Linux app's authenticated routes: a body that is not valid JSON, or is the JSON value `null`,
+  // answered 500 "internal" on a third of the routes, with a log line that read "Cannot read properties of null".
+  // A request the extension should not have sent is a 400, never a server fault.
+  it.each(['/events', '/closed', '/commands/ack', '/commands/redeem', '/compact', '/correlations', '/goal/open', '/settings', '/browser/web-chat-title'])(
+    'answers 400 to a body that is not JSON, and treats null as empty (%s)', async route => {
+      await pair();
+      const broken = await request('POST', route, { raw: '{bad json' });
+      expect([broken.status, broken.body?.error], route).toEqual([400, 'bad_request']);
+      // `null` carries nothing, like an empty body: the route answers as it does to `{}`, never with a server fault.
+      const nothing = await request('POST', route, { raw: 'null' });
+      const empty = await request('POST', route, { raw: '{}' });
+      expect(nothing.status, route).toBe(empty.status);
+      expect(nothing.status, route).toBeLessThan(500);
+    });
 });
 
 // ---------------------------------------------------------------- activity
@@ -3519,7 +3541,7 @@ describe('automatic compaction', () => {
     ['off', 'dispatched-unresolved', false],
     // A destination that reported its first message exists and has the brief: it is not replaced.
     ['loop', 'sent', false]
-  ] as const)('continues a %s chat from its saved summary when the new chat it opened never reports back (send %s)', async (automation, sendState, continues) => {
+  ] as const)('handles a %s chat whose new chat never reports back (send %s): continues from the saved summary %s', async (automation, sendState, continues) => {
     vi.useFakeTimers();
     try {
       await pair();
@@ -3547,11 +3569,80 @@ describe('automatic compaction', () => {
         expect(log.some(message => message.includes(`${ticket.slice(0, 8)} for ${from} opened its new chat but it never reported back; the loop chat continues in a new chat from saved summary ${saved}`))).toBe(true);
         expect(continuationByToken(ticket)?.state).toBe('aborted');
         expect(continuationForSession(sessionId)).toMatchObject({ state: 'awaiting-chat' });
+      } else if (automation === 'off' && sendState === 'dispatched-unresolved') {
+        // #2334: a Normal chat is not moved on its own, but the ticket no longer holds it for hours: the ticket ends,
+        // no successor is opened and the chat gets its messages back. The brief stays saved.
+        expect(log.some(message => message.includes(`${ticket.slice(0, 8)} does not continue from the saved summary: Goal and Loop are off for this chat`))).toBe(true);
+        // Ended, and possibly pruned by the later passes of this loop: either way it no longer holds the chat.
+        expect(continuationByToken(ticket)?.state ?? 'aborted').toBe('aborted');
+        expect(continuationForSession(sessionId)).toBeNull();
+        expect((await getSession(sessionId))).toMatchObject({ conversationId: from, lastHandoffId: saved });
+        expect(log.filter(message => message.includes(`${ticket.slice(0, 8)} for ${from} opened its new chat but it never reported back; the chat is released and keeps its saved summary`))).toHaveLength(1);
       } else {
         expect(continuationByToken(ticket)?.state).toBe('claimed');
-        if (sendState === 'dispatched-unresolved') expect(log.some(message => message.includes(`${ticket.slice(0, 8)} does not continue from the saved summary: Goal and Loop are off for this chat`))).toBe(true);
       }
     } finally { vi.useRealTimers(); }
+  });
+
+  // CodeRabbit on #2336: the saved-summary fallback runs once per ticket and marks it tried even when it refuses, so the
+  // release of a Normal chat must not wait behind that mark. A chat that was blocked when the opening pickups ran (the
+  // person's block keeps the chat as it is) is released by a later hourly pass once the block is lifted.
+  it('releases a Normal chat that was blocked when the fallback ran once the block is lifted (#2334)', async () => {
+    vi.useFakeTimers();
+    try {
+      await pair();
+      const { beginContinuationDestinationSendNow, dispatchContinuationDestinationSendNow } = await import('../src/main/session/continuation.js');
+      const from = randomUUID();
+      const { sessionId, token: ticket } = await automaticCompactedSession(from, 'TASK\n\nKeep auditing the fleet manager and fix what the audit finds.\n'.repeat(4));
+      expect(await claimContinuationNow(ticket, 'page-b')).not.toBeNull();
+      expect((await beginContinuationDestinationSendNow(ticket))?.allowed).toBe(true);
+      expect(await dispatchContinuationDestinationSendNow(ticket)).toBe(true);
+      setChatBlocked(from, true);
+      for (let pass = 0; pass < 30; pass++) {
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await sweepStaleSwarm(Date.now());
+      }
+      expect(continuationByToken(ticket)?.state, 'a blocked chat keeps its ticket').toBe('claimed');
+      // The refusal is logged once, not at every hourly pass.
+      const refusals = () => getLog().filter(entry => entry.message.includes(`${ticket.slice(0, 8)} for ${from} is not released from its silent new chat: the chat is blocked`));
+      expect(refusals()).toHaveLength(1);
+      setChatBlocked(from, false);
+      for (let pass = 0; pass < 30 && continuationByToken(ticket)?.state === 'claimed'; pass++) {
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await sweepStaleSwarm(Date.now());
+      }
+      expect(continuationByToken(ticket)?.state ?? 'aborted').toBe('aborted');
+      expect(continuationForSession(sessionId)).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  // CodeRabbit on #2336: a caller that decided from an earlier copy of the ticket must not end one whose new chat has
+  // reported its message since. The check is made under the checkpoint lock, inside the abort.
+  it('refuses a guarded abort once the new chat has reported its message', async () => {
+    await pair();
+    const { beginContinuationDestinationSendNow, dispatchContinuationDestinationSendNow, bindContinuationDestinationMessageNow, abortContinuationNow } =
+      await import('../src/main/session/continuation.js');
+    const from = randomUUID();
+    const { token: ticket } = await automaticCompactedSession(from, 'TASK\n\nKeep auditing the fleet manager and fix what the audit finds.\n'.repeat(4));
+    expect(await claimContinuationNow(ticket, 'page-b')).not.toBeNull();
+    expect((await beginContinuationDestinationSendNow(ticket))?.allowed).toBe(true);
+    expect(await dispatchContinuationDestinationSendNow(ticket)).toBe(true);
+    expect(await bindContinuationDestinationMessageNow(ticket, randomUUID(), 'm-resume-bootstrap')).toBe(true);
+    expect(continuationByToken(ticket)).toMatchObject({ destinationSend: { state: 'sent' } });
+    expect(await abortContinuationNow(ticket, 'cancelled', ['dispatched-unresolved'])).toBe(false);
+    expect(continuationByToken(ticket)?.state).toBe('claimed');
+  });
+
+  it('allows a guarded abort while the new chat has not reported its message', async () => {
+    await pair();
+    const { beginContinuationDestinationSendNow, dispatchContinuationDestinationSendNow, abortContinuationNow } = await import('../src/main/session/continuation.js');
+    const from = randomUUID();
+    const { token: ticket } = await automaticCompactedSession(from, 'TASK\n\nKeep auditing the fleet manager and fix what the audit finds.\n'.repeat(4));
+    expect(await claimContinuationNow(ticket, 'page-b')).not.toBeNull();
+    expect((await beginContinuationDestinationSendNow(ticket))?.allowed).toBe(true);
+    expect(await dispatchContinuationDestinationSendNow(ticket)).toBe(true);
+    expect(await abortContinuationNow(ticket, 'cancelled', ['dispatched-unresolved'])).toBe(true);
+    expect(continuationByToken(ticket)?.state).toBe('aborted');
   });
 
   // CodeRabbit on #2193: the old ticket ends before the saved summary opens its successor. If the app stops between the
@@ -19495,6 +19586,30 @@ describe('app requests to stop one exact active turn', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+  it('ends the turn in the record when the app gives up on a Stop and no page holds the chat (#2284)', async () => {
+    // 2026-11-29: Stop was pressed, the app restarted, and 90 s later the app gave up on the Stop. Nothing ended the turn, so
+    // five messages to the chat were never offered until a second Stop (#2291) named the turn.
+    const { stopSessionTurn, sessionControlsFor, STOP_COMMAND_TIMEOUT_MS } = await import('../src/main/bridge.js');
+    const conversationId = 'e8888888-aaaa-4bbb-8ccc-333333333333';
+    vi.useFakeTimers();
+    try {
+      const sessionId = await active(conversationId, 'given-up-turn');
+      await stopSessionTurn(sessionId, 'given-up-turn');
+      expect((await request('GET', '/status')).body.stopTurns).toHaveLength(1);
+      resetRecorderForTests(); // The restart: no page of the previous run is remembered.
+      await vi.advanceTimersByTimeAsync(STOP_COMMAND_TIMEOUT_MS + 1_000);
+      expect((await request('GET', '/status')).body.stopTurns).toEqual([]);
+      // The end is written to disk, which fake timers do not move.
+      await vi.waitFor(async () => { expect((await getSession(sessionId))?.activeTurnId).toBeNull(); }, { timeout: 10_000, interval: 50 });
+      const ended = (await readEvents(sessionId, { kinds: ['turn_end'] })).filter(event => event.kind === 'turn_end');
+      expect(ended).toEqual([expect.objectContaining({ turnId: 'given-up-turn', outcome: 'stopped', source: 'app' })]);
+      expect(await sessionControlsFor(sessionId)).toMatchObject({ activeTurnId: null, heldTurnId: null });
+      // The success line follows the end of the app's own work, after the record-side end above.
+      await vi.waitFor(() => {
+        expect(getLog().some(entry => entry.message.includes('the given-up Stop for turn given-up-turn') && entry.message.includes('ended it in the record'))).toBe(true);
+      }, { timeout: 10_000, interval: 50 });
+    } finally { vi.useRealTimers(); }
   });
   it('ends an unheld turn once when two Stops arrive together (CodeRabbit on #2291)', async () => {
     const { stopSessionTurn } = await import('../src/main/bridge.js');

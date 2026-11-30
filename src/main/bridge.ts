@@ -1930,7 +1930,8 @@ function readBody(req: http.IncomingMessage, limit = MAX_BODY_BYTES): Promise<un
     req.on('end', () => {
       if (chunks.length === 0) return resolve({});
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        // The JSON value `null` carries nothing, like an empty body, and would otherwise reach a route that reads a field of it.
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) ?? {});
       } catch {
         reject(new Error('invalid_json'));
       }
@@ -2714,6 +2715,36 @@ async function continueStuckFromSavedSummary(entry: { token: string; sessionId: 
 }
 
 /**
+ * A Normal chat (Goal and Loop off, not blocked) whose automatic ticket opened its new chat and heard nothing back is
+ * not moved on its own, but the ticket must not hold it either: a dispatched send is never replayed, and nothing else
+ * ends the ticket before it expires six hours later, while every message to the chat fails (#2334, 2026-11-29). The
+ * ticket ends and the saved brief stays, so the Compact & Resume card offers it. No timeline note: notes are English
+ * only today, and a new text needs all 12 languages. False when the chat is not such a chat or
+ * the ticket could not be ended; the ordinary hourly pickups then go on.
+ */
+async function releaseNormalChatFromSilentTicket(entry: { token: string; sessionId: string; from: string }, watch: { releaseRefused?: string }): Promise<boolean> {
+  // One log line per refusal reason and ticket: this runs at every slow pass (CodeRabbit on #2336).
+  const refuse = (why: string): false => {
+    if (watch.releaseRefused !== why) {
+      watch.releaseRefused = why;
+      logInfo(`bridge: compaction ticket ${entry.token.slice(0, 8)} for ${entry.from} is not released from its silent new chat: ${why}`);
+    }
+    return false;
+  };
+  if (goalBlockReason(entry.from)) return refuse('the chat is blocked');
+  if (goalArmedFor(entry.from) && goalSwitchFor(entry.from).enabled) return refuse('Goal or Loop is on for it');
+  // The sweep awaited since it read this ticket: cancelResumeNow ends the session's current ticket, so it must still be
+  // this one (the person may have cancelled it and started another meanwhile; CodeRabbit on #2336). No await between
+  // this check and the first read inside cancelResumeNow.
+  if ((sessionTokens.get(entry.sessionId) ?? continuationForSession(entry.sessionId)?.token) !== entry.token) return refuse('another ticket owns the chat now');
+  // The new chat may have reported its message since the sweep read the ticket: the guard reads that under the lock.
+  if (!await cancelResumeNow(entry.sessionId, ['dispatched-unresolved'])) return refuse('its ticket could not be ended, or its new chat reported meanwhile');
+  logWarn(`bridge: compaction ticket ${entry.token.slice(0, 8)} for ${entry.from} opened its new chat but it never reported back; ` +
+    'the chat is released and keeps its saved summary');
+  return true;
+}
+
+/**
  * Documents that read a chat's saved copy as missing a message the browser delivered, by chat (#2184).
  *
  * On 2026-11-14 ChatGPT stopped saving a 790k-token Goal chat after its history limit: the live page went on
@@ -2996,6 +3027,32 @@ export async function stopSessionTurn(sessionId: string, expectedTurnId: string,
     }
   }
   return sessionControlsFor(sessionId);
+}
+/**
+ * The person's Stop ran out of time without a page ending the turn (the page took it and never reported, or a restart
+ * left it with a page of the previous run): when no page holds the chat and nothing runs for it, the record's open turn
+ * would hold every later message for hours, so the Stop ends it in the record as an unheld turn's Stop does (#2284,
+ * 2026-11-29). A turn a page still holds, or that moved on, is left to that page.
+ */
+async function endTurnOfGivenUpStop(spec: Extract<CommandSpec, { type: 'stop' }>): Promise<void> {
+  try {
+    if (!await turnNoPageHolds(spec.sessionId, spec.conversationId, spec.turnId)) {
+      logInfo(`bridge: the given-up Stop for turn ${spec.turnId} in ${spec.conversationId} left the turn as it is: a page holds the chat, the turn moved on or something still runs for it`);
+      return;
+    }
+    const before = await sessionControlsFor(spec.sessionId);
+    if (!await endUnreachableTurn(spec.sessionId, spec.conversationId, spec.turnId, 'the person stopped this turn; the Stop was given up and no browser page held the chat',
+        () => chatHolders(spec.conversationId).length === 0 && runningToolCalls(spec.conversationId) === 0)) {
+      logInfo(`bridge: the given-up Stop for turn ${spec.turnId} in ${spec.conversationId} did not end it: a browser reported the chat, the turn moved on or the session changed while it was being ended`);
+      return;
+    }
+    await endOwnWorkAfterStop(spec.sessionId, spec.turnId, before, 'the app');
+    logInfo(`bridge: the given-up Stop for turn ${spec.turnId} in ${spec.conversationId} ended it in the record: no browser page held the chat`);
+    changed();
+    scheduleDeliver();
+  } catch (error) {
+    logWarn(`bridge: could not end turn ${spec.turnId} of a given-up Stop — ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 async function stopCommandCurrent(spec: Extract<CommandSpec, { type: 'stop' }>): Promise<boolean> {
   const session = await getSession(spec.sessionId);
@@ -6872,7 +6929,12 @@ function createBridgeListener(): http.Server {
     }
     handle(req, res).catch((err: Error) => {
       logWarn(`bridge request failed: ${err.message}`);
-      if (!res.headersSent) json(res, 500, { error: 'internal' }, originOf(req).origin);
+      // A body that is not JSON is the caller's fault, not a fault in the app.
+      if (!res.headersSent) {
+        if (err.message === 'invalid_json') json(res, 400, { error: 'bad_request' }, originOf(req).origin);
+        else if (err.message === 'body_too_large') tooLarge(res, originOf(req).origin);
+        else json(res, 500, { error: 'internal' }, originOf(req).origin);
+      }
     });
   });
   instance.headersTimeout = 15_000;
@@ -7722,7 +7784,7 @@ export function cancelResume(sessionId: string): boolean {
  * only then is its browser transport retired. That ordering makes a crash between the two
  * safe: restoreCommands refuses a resume whose authoritative continuation is already aborted.
  */
-export async function cancelResumeNow(sessionId: string): Promise<boolean> {
+export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: readonly ContinuationSendState[]): Promise<boolean> {
   const token = sessionTokens.get(sessionId);
   const entry = token ? continuationByToken(token) : continuationForSession(sessionId);
   const queued = commands.find((command) => command.spec.type === 'resume' && command.spec.sessionId === sessionId) ?? null;
@@ -7730,7 +7792,9 @@ export async function cancelResumeNow(sessionId: string): Promise<boolean> {
   if (entry?.state === 'committing' || entry?.state === 'committed') return false;
   let aborted = false;
   if (entry && entry.state !== 'aborted') {
-    aborted = await abortContinuationNow(entry.token, 'cancelled');
+    aborted = await abortContinuationNow(entry.token, 'cancelled', onlyWhileDestination);
+    // A guarded cancel that was refused leaves the ticket and its queued command as they are.
+    if (onlyWhileDestination && !aborted) return false;
     const afterAbort = continuationByToken(entry.token);
     if (!aborted && (afterAbort?.state === 'committing' || afterAbort?.state === 'committed')) return false;
   }
@@ -10722,7 +10786,7 @@ const COMPACTION_PICKUPS: Record<CompactionPhase, { every: number; attempts: num
   writing: { every: 5 * 60_000, attempts: 3 },
   opening: { every: 15 * 60_000, attempts: 3 }
 };
-const compactionWatch = new Map<string, { token: string; phase: CompactionPhase; nextAt: number; attempts: number; backoffs?: number; told?: boolean; slow?: boolean; slowQueuedAt?: number; confirmedAt?: number; streamLost?: boolean; continuedFromSaved?: boolean }>();
+const compactionWatch = new Map<string, { token: string; releaseRefused?: string; phase: CompactionPhase; nextAt: number; attempts: number; backoffs?: number; told?: boolean; slow?: boolean; slowQueuedAt?: number; confirmedAt?: number; streamLost?: boolean; continuedFromSaved?: boolean }>();
 /**
  * Why the source page last stopped an automatic ticket's attempt before asking (#1643), by token.
  * Kept until the next pickup lets the page try again, so the chat says it is held, not asking.
@@ -11179,8 +11243,11 @@ async function inspectOwedCompactions(now: number): Promise<boolean> {
         // The new chat's send was dispatched and nothing came back from it in all the pickups, and a dispatched send is
         // never replayed: a Goal or Loop chat goes on from its saved summary in a new chat instead of standing idle
         // until the ticket expires (#2184), once per ticket. A chat that reported its message exists and is not replaced.
-        if (entry.destinationSend.state === 'dispatched-unresolved' && !watch.continuedFromSaved &&
-            await continueStuckFromSavedSummary(entry, watch, 'opened its new chat but it never reported back', true)) continue;
+        // The release of a Normal chat is tried at every slow pass: the once-per-ticket mark below belongs to the
+        // saved-summary continuation only, and a chat that was blocked or whose ticket could not be ended is released later.
+        if (entry.destinationSend.state === 'dispatched-unresolved' &&
+            ((!watch.continuedFromSaved && await continueStuckFromSavedSummary(entry, watch, 'opened its new chat but it never reported back', true)) ||
+              await releaseNormalChatFromSilentTicket(entry, watch))) continue;
         if (!watch.told) {
           watch.told = true;
           logWarn(`bridge: compaction ticket ${entry.token.slice(0, 8)} for ${entry.from} could not open its new chat after ${schedule.attempts} pickups — trying once an hour`);
@@ -12917,6 +12984,8 @@ function drop(command: Command, why: string, options: { startTimedOut?: boolean 
   // prime is told the message it sent is still waiting to be delivered.
   if (command.spec.type === 'revive') failWorkerRevival(command.spec.agent, why, command.spec.runId);
   logWarn(`bridge: gave up on ${specKey(command.spec)} — ${why}`);
+  // A Stop the person asked for that the app gives up on must still end its turn when nothing else can (#2284).
+  if (command.spec.type === 'stop' && command.spec.rotation !== true) void endTurnOfGivenUpStop(command.spec);
   changed();
   persistCommands();
   // A timeout is another last-slot transition with no future MCP epilogue guaranteed. Once the

@@ -1703,11 +1703,14 @@ function noteAbandoned(entry: Continuation, reason: string): void {
 }
 
 /** Durable abort for user-visible cancellation paths. */
-export async function abortContinuationNow(token: string, reason: string): Promise<boolean> {
+export async function abortContinuationNow(token: string, reason: string, onlyWhileDestination?: readonly ContinuationSendState[]): Promise<boolean> {
   return withCheckpointLock(token, async () => {
     const entry = byToken.get(token);
     if (!entry || entry.state === 'committing') return false;
     if (entry.state === 'committed' || entry.state === 'aborted') return false;
+    // Read under the lock: a caller that decided from an earlier copy of the ticket must not end one whose new chat has
+    // reported its message meanwhile (#2336).
+    if (onlyWhileDestination && !onlyWhileDestination.includes(entry.destinationSend.state)) return false;
     if (entry.automatic) {
       const source = await getSession(entry.sessionId);
       // The dispatched handoff may already be a new turn. Refuse that current
