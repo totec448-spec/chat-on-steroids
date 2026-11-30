@@ -1292,6 +1292,9 @@
   let pendingObjectiveSend = null;
   /** Set while a specific goal is being saved or its opening message written. */
   let objectiveBusy = false;
+  // Off clicked while Save is in flight must win even if its first request raced ahead of Save.
+  let objectiveStopRequested = false;
+  let objectiveStopTask = null;
   /** The last specific-goal failure, in the app's words, until the next attempt replaces it. */
   let objectiveError = '';
   /**
@@ -2099,6 +2102,8 @@
     pendingObjectiveMode = 'goal';
     pendingObjectiveSend = null;
     objectiveBusy = false;
+    objectiveStopRequested = false;
+    objectiveStopTask = null;
     objectiveError = '';
     removeStagePanel();
     generating = false;
@@ -8643,10 +8648,15 @@
    * makes Off mean off here rather than deferring to the task still saved beside it.
    */
   async function setMode(next, now) {
-    if (menuBusy || next === now) return;
+    const stoppingPending = next === 'off' && (objectiveBusy || goalConfig?.objectiveSavePending === true);
+    if (menuBusy || (next === now && !stoppingPending)) return;
     if (next === 'goal') return void setSetting('goal', true);
     if (next === 'loop') return void setSetting('loop', true);
-    return void setSetting(now === 'loop' ? 'loop' : 'goal', false);
+    // The slider already paints Off for an unfinished save; clicking it must revoke the token.
+    if (stoppingPending && objectiveBusy) objectiveStopRequested = true;
+    const stop = setSetting(now === 'loop' ? 'loop' : 'goal', false);
+    if (stoppingPending && objectiveBusy) objectiveStopTask = stop;
+    return void stop;
   }
 
   function menuView() {
@@ -8726,6 +8736,8 @@
     const which = mode === 'loop' ? 'loop' : 'goal';
     const goal = String(text || '').trim();
     objectiveBusy = true;
+    objectiveStopRequested = false;
+    objectiveStopTask = null;
     objectiveError = '';
     renderMenu();
     try {
@@ -8753,6 +8765,13 @@
       if (!reply || reply.ok !== true) {
         objectiveError = replyError(reply) || t('content_app_did_not_answer_lower', 'the app did not answer');
         expediteActivityPull(); // repaint the accepted mode after a failed/superseded save
+        return;
+      }
+      if (objectiveStopRequested) {
+        // A first Off could reach the app before this Save began; reassert Off after its reply.
+        if (objectiveStopTask) await objectiveStopTask;
+        await setSetting(which, false);
+        expediteActivityPull();
         return;
       }
       const stored = reply.data && typeof reply.data.objective === 'string' ? reply.data.objective : goal;

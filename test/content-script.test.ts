@@ -24855,6 +24855,54 @@ describe('the goal loop', () => {
      * answer, or the Off somebody just chose would leave the loop running with no control left
      * anywhere in the sheet that claimed to have stopped it.
      */
+    it('sends an Off revocation when the slider already reads Off for a pending save', async () => {
+      live = await harness(`https://chatgpt.com/c/${CHAT}`, {
+        ...goalReplies(),
+        activity: () => ({ ok: true, data: {
+          entries: [], stream: [], nextSince: 0, pendingTools: 0, job: null,
+          goal: { enabled: false, own: true, mode: 'loop', hasKey: true,
+            model: MODEL, objective: 'unfinished goal', blocked: '', objectiveSavePending: true }
+        } })
+      });
+      await live.hook.pullActivity();
+      live.hook.injectControl();
+      live.hook.toggleMenu();
+      const off = live.document.querySelector('.clf-menu-mode-option[data-clf-mode="off"]') as HTMLButtonElement;
+      expect(off.getAttribute('aria-checked')).toBe('true');
+      off.click();
+      await settle();
+      expect(live.sent.filter(message => message.type === 'settings_set')).toEqual([
+        expect.objectContaining({ goal: false, conversationId: CHAT })
+      ]);
+    });
+    it('reasserts Off after a slow named save succeeds following an Off click', async () => {
+      let finishSave!: (reply: unknown) => void;
+      live = await harness(`https://chatgpt.com/c/${CHAT}`, {
+        ...goalReplies(),
+        activity: () => ({ ok: true, data: {
+          entries: [], stream: [], nextSince: 0, pendingTools: 0, job: null,
+          goal: { enabled: true, own: true, mode: 'goal', hasKey: true,
+            model: MODEL, objective: 'old task', blocked: '' }
+        } })
+      });
+      live.reply.set('goal_objective', () => new Promise(resolve => { finishSave = resolve; }));
+      await live.hook.pullActivity();
+      live.hook.injectControl();
+      live.hook.toggleMenu();
+      (live.document.querySelector('.clf-menu-goal-link') as HTMLButtonElement).click();
+      const input = live.document.querySelector('[data-clf-goal-input]') as HTMLTextAreaElement;
+      input.value = 'new task';
+      input.dispatchEvent(new live.window.Event('input', { bubbles: true }));
+      (live.document.querySelector('.clf-menu-goal-save') as HTMLButtonElement).click();
+      await settle();
+      (live.document.querySelector('.clf-menu-mode-option[data-clf-mode="off"]') as HTMLButtonElement).click();
+      await settle();
+      expect(live.sent.filter(message => message.type === 'settings_set')).toHaveLength(1);
+      finishSave({ ok: true, data: { objective: 'new task', enabled: true, mode: 'goal' } });
+      await settle();
+      expect(live.sent.filter(message => message.type === 'settings_set')).toHaveLength(2);
+      expect(live.sent.filter(message => message.type === 'goal_draft')).toHaveLength(0);
+    });
     it('offers a safe named retry from Off only for an interrupted objective save', async () => {
       await open();
       const held = { enabled: false, own: true, mode: 'loop', hasKey: true, model: MODEL,

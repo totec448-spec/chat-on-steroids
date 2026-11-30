@@ -1169,17 +1169,18 @@ export function restoreGoalSwitches(snapshot: GoalSwitchesSnapshot | null): void
   if (!snapshot || snapshot.version !== 1 || !Array.isArray(snapshot.switches)) return;
   for (const raw of snapshot.switches) {
     if (!raw || typeof raw.conversationId !== 'string' || !/^[0-9a-z-]{8,256}$/i.test(raw.conversationId)) continue;
-    if (typeof raw.enabled !== 'boolean' || (raw.mode !== 'goal' && raw.mode !== 'loop')) continue;
+    const interrupted = raw.role !== 'decision' && Object.prototype.hasOwnProperty.call(raw, 'pendingObjective');
+    // A malformed interrupted row must not lose its durable Off fence on restart.
+    if (!interrupted && (typeof raw.enabled !== 'boolean' || (raw.mode !== 'goal' && raw.mode !== 'loop'))) continue;
     const at = Number.isSafeInteger(raw.at) && raw.at > 0 ? raw.at : Date.now();
     const sourceSessionId = raw.role === 'decision' && typeof raw.sourceSessionId === 'string' && /^[\w-]{8,64}$/.test(raw.sourceSessionId)
       && ![...goalSwitches.values()].some(row => row.sourceSessionId === raw.sourceSessionId) ? raw.sourceSessionId : undefined;
     const context = sourceSessionId && raw.context && Number.isSafeInteger(raw.context.count) && raw.context.count >= 0
       && /^[a-f0-9]{64}$/.test(raw.context.hash) && /^[a-f0-9]{64}$/.test(raw.context.instructions) ? raw.context : undefined;
-    const interrupted = raw.role !== 'decision' && Object.prototype.hasOwnProperty.call(raw, 'pendingObjective');
     const validMarker = raw.pendingObjective === null || (typeof raw.pendingObjective === 'string' && /^[a-f0-9-]{36}$/i.test(raw.pendingObjective));
     // A damaged marker is not permission to resume the interrupted save.
     if (interrupted && !validMarker) logWarn('goal: invalid pending objective marker; restoring the chat Off');
-    goalSwitches.set(raw.conversationId, { enabled: raw.role === 'decision' || interrupted ? false : raw.enabled, mode: raw.mode, at,
+    goalSwitches.set(raw.conversationId, { enabled: raw.role === 'decision' || interrupted ? false : raw.enabled, mode: interrupted && raw.mode !== 'goal' && raw.mode !== 'loop' ? 'goal' : raw.mode, at,
       // No pre-restart save can finish now. Keep its fence, not its authority.
       ...(interrupted ? { pendingObjective: null } : {}),
       ...(raw.afterTurn === true && raw.role !== 'decision' ? { afterTurn: true } : {}),
@@ -1190,6 +1191,11 @@ export function restoreGoalSwitches(snapshot: GoalSwitchesSnapshot | null): void
 
 function persistGoalSwitches(): void {
   writeDurableSoon(GOAL_SWITCHES_STATE, snapshotGoalSwitches());
+}
+
+/** Await the accepted master Off ledger after any earlier in-flight On generation. */
+export function persistMasterGoalStopNow(): Promise<void> {
+  return serialGoalSwitch(() => writeDurableNow(GOAL_SWITCHES_STATE, snapshotGoalSwitches()));
 }
 
 /** This chat's switch: its own override when it has one, otherwise the app-wide setting. */

@@ -530,6 +530,22 @@ it('master Stop revokes the pending token without arming the partially saved obj
   expect((await storedControls()).switches).toContainEqual(expect.objectContaining({ conversationId: SOURCE, enabled: false }));
 });
 
+it('master Off persistence waits behind a stale in-flight named-save On write', async () => {
+  const token = await goal.beginNamedGoalSave(SOURCE, 'goal');
+  await goal.setGoalObjectiveNow(SOURCE, 'Do not resume', token);
+  const gate = delayedWrite(goal.GOAL_SWITCHES_STATE);
+  const committing = observe(goal.commitNamedGoalSave(SOURCE, token, true));
+  await gate.entered;
+  goal.clearAllGoalSwitches();
+  const stopped = goal.persistMasterGoalStopNow();
+  gate.release();
+  expect((await committing).error).toBeInstanceOf(Error);
+  await stopped;
+  const persisted = await readDurable<GoalSwitchesSnapshot>(goal.GOAL_SWITCHES_STATE);
+  expect(persisted?.switches).toContainEqual(expect.objectContaining({
+    conversationId: SOURCE, enabled: false, pendingObjective: null
+  }));
+});
 it('keeps an interrupted named save Off through master Off, On, Off, restart and explicit retry', async () => {
   const token = await goal.beginNamedGoalSave(SOURCE, 'goal');
   await goal.setGoalObjectiveNow(SOURCE, 'Partially accepted objective', token);
@@ -584,6 +600,18 @@ it('evicts ordinary preferences at capacity but never an interrupted named-save 
   expect(goal.goalArmedFor(SOURCE)).toBe(true);
 });
 
+it.each([
+  ['enabled', { enabled: 'true', mode: 'loop' }],
+  ['mode', { enabled: true, mode: 'broken' }]
+])('restores a named-save fence Off despite corrupted %s', (_field, corrupted) => {
+  goal.restoreGoalSwitches({ version: 1, savedAt: 1, switches: [
+    { conversationId: TARGET, ...corrupted, at: 2, pendingObjective: 'damaged' }
+  ] } as Parameters<typeof goal.restoreGoalSwitches>[0]);
+  expect(goal.goalSwitchFor(TARGET)).toMatchObject({ enabled: false, own: true });
+  expect(goal.snapshotGoalSwitches().switches).toContainEqual(expect.objectContaining({
+    conversationId: TARGET, enabled: false, pendingObjective: null
+  }));
+});
 it('restores legacy switch rows and fails closed on a damaged pending objective marker', () => {
   goal.restoreGoalSwitches({ version: 1, savedAt: 1, switches: [
     { conversationId: SOURCE, enabled: true, mode: 'loop', at: 1 },
