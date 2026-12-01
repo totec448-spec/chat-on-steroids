@@ -107,6 +107,35 @@ describe('durable observed ChatGPT model catalog', () => {
     expect(getChatModels().error).toBeUndefined();
     expect(getLog().some(entry => entry.message.includes(`model discovery observed id=${nonce} models=1`) && entry.message.includes('error=versions_skipped'))).toBe(true);
   });
+  it('retains resume and wake after failed refresh until fresh-chat selection observes a new catalog', async () => {
+    const oldModels = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['medium'] }];
+    const newModels = [...oldModels, { id: 'new-model', label: 'New Model', efforts: ['high'] }];
+    const requested = { model: 'gpt-example', reasoningEffort: 'high' as const };
+    const fallback = { model: requested.model, reasoningEffort: null };
+    saved.value = { observedAt: Date.now() - 3_600_001, models: oldModels };
+    await restoreChatModels();
+    expect(wantsSelectionCatalog()).toBe(true);
+    for (const select of [resumeModelSelection, wakeModelSelection]) expect(select(requested)).toEqual(fallback);
+
+    requestChatModels(false);
+    const pending = pendingChatModelRequest()!;
+    expect(pending.allowOpen).toBe(false);
+    expect(wantsSelectionCatalog()).toBe(false);
+    expect(observeSelectionCatalog(oldModels)).toBe(false); // A pending explicit refresh owns the catalog.
+    for (const select of [resumeModelSelection, wakeModelSelection]) expect(select(requested)).toEqual(requested);
+
+    expect(observeChatModels({ nonce: pending.nonce, models: null, error: 'picker_unavailable' })).toBe(true);
+    expect(getChatModels()).toMatchObject({ state: 'ready', models: oldModels, error: expect.any(String) });
+    expect(wantsSelectionCatalog()).toBe(true);
+    for (const select of [resumeModelSelection, wakeModelSelection]) expect(select(requested)).toEqual(requested);
+
+    // The authorized Send boundary is tested in input-delivery-integration; this exercises its accepted evidence.
+    expect(observeSelectionCatalog(newModels)).toBe(true);
+    expect(getChatModels()).toMatchObject({ state: 'ready', models: newModels, error: undefined });
+    expect(saved.value).toEqual({ observedAt: Date.now(), models: newModels });
+    expect(pendingChatModelRequest()).toBeNull();
+    for (const select of [resumeModelSelection, wakeModelSelection]) expect(select(requested)).toEqual(fallback);
+  });
   it('keeps usable choices through refresh and a failed refresh', () => {
     requestChatModels(); observeChatModels({ nonce: pendingChatModelRequest()!.nonce, models });
     requestChatModels();
