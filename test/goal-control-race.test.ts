@@ -474,12 +474,12 @@ it('logs turning off a Goal that only its objective armed', async () => {
     .toEqual([`goal: ${SOURCE} switched to Normal by a Stop sent by the app`]);
 });
 
-it.each(['restart', 'repeated master Off', 'another browser Off', 'another browser Save', 'resume source', 'resume destination'])('keeps a named save Off after %s and requires a current token', async scenario => {
+it.each(['restart', 'restart after stage', 'repeated master Off', 'another browser Off', 'another browser Save', 'resume source', 'resume destination'])('keeps a named save Off after %s and requires a current token', async scenario => {
   const id = scenario === 'resume destination' ? TARGET : SOURCE;
   const replacement = scenario.startsWith('resume') ? TARGET : SOURCE;
   await goal.setGoalSwitchNow(SOURCE, 'goal', true);
   const token = await goal.beginNamedGoalSave(id, 'loop');
-  await goal.setGoalObjectiveNow(id, 'new objective', token);
+  if (scenario !== 'restart after stage') await goal.setGoalObjectiveNow(id, 'new objective', token);
   let retry: string | undefined;
   if (scenario === 'repeated master Off') {
     goal.clearAllGoalSwitches();
@@ -491,7 +491,7 @@ it.each(['restart', 'repeated master Off', 'another browser Off', 'another brows
     goal.moveGoalObjective(SOURCE, TARGET); goal.moveGoalSwitch(SOURCE, TARGET);
   } else if (scenario === 'another browser Off') await goal.setGoalSwitchNow(SOURCE, 'loop', false);
   else if (scenario === 'another browser Save') retry = await goal.beginNamedGoalSave(SOURCE, 'loop');
-  if (scenario === 'restart') goal.restoreGoalSwitches({ version: 1, savedAt: 1, switches: (await storedControls()).switches });
+  if (scenario.startsWith('restart')) goal.restoreGoalSwitches({ version: 1, savedAt: 1, switches: (await storedControls()).switches });
   expect(goal.goalArmedFor(replacement)).toBe(false);
   await expect(goal.commitNamedGoalSave(id, token, true)).rejects.toThrow('conversation_changed');
   if (!retry) {
@@ -506,7 +506,6 @@ it.each(['restart', 'repeated master Off', 'another browser Off', 'another brows
   expect(goal.goalObjectiveFor(replacement)).toBe('new objective');
   expect((await storedControls()).switches.find(row => row.conversationId === replacement)?.pendingObjective).toBeUndefined();
 });
-
 it('master Off persistence waits behind a stale in-flight named-save On write', async () => {
   const token = await goal.beginNamedGoalSave(SOURCE, 'goal');
   await goal.setGoalObjectiveNow(SOURCE, 'Do not resume', token);
@@ -544,24 +543,28 @@ it.each([false, true])('protects Off objectives and fences at capacity (stage fa
     expect((await save).error).toBeInstanceOf(Error);
     const stored = await storedControls();
     expect(stored.switches.filter(row => row.conversationId !== SOURCE)).toEqual(before.switches);
-    await expect(goal.beginNamedGoalSave(TARGET, 'loop')).rejects.toThrow('goal_switch_capacity');
     goal.restoreGoalSwitches({ version: 1, savedAt: 1, switches: stored.switches });
     expect(goal.goalArmedFor(SOURCE)).toBe(false);
   }
   await goal.beginNamedGoalSave(SOURCE, 'goal');
   expect(goal.goalArmedFor('ordinary-0')).toBe(false);
   expect(goal.goalSwitchFor('ordinary-1').own).toBe(false);
+  await goal.setGoalObjectiveNow(TARGET, 'Previously saved task');
+  expect(goal.goalArmedFor(TARGET)).toBe(true);
+  const full = goal.snapshotGoalSwitches().switches;
   await expect(goal.beginNamedGoalSave(TARGET, 'loop')).rejects.toThrow('goal_switch_capacity');
+  expect(goal.goalArmedFor(TARGET)).toBe(false);
+  const persisted = await readDurable<GoalSwitchesSnapshot>(goal.GOAL_SWITCHES_STATE);
+  expect(persisted?.switches.filter(row => row.conversationId !== TARGET)).toEqual(full);
+  goal.restoreGoalSwitches(persisted);
+  expect(goal.goalArmedFor(TARGET)).toBe(false);
   await expect(goal.registerGoalDecisionChat('overflow-helper')).rejects.toThrow('goal_helper_capacity');
-  await expect(goal.setGoalSwitchNow(TARGET, 'goal', true)).rejects.toThrow('goal_switch_capacity');
-  expect(goal.goalArmedFor(SOURCE)).toBe(false);
-  expect(goal.snapshotGoalSwitches().switches).toHaveLength(400);
+  await expect(goal.setGoalSwitchNow('overflow-switch', 'goal', true)).rejects.toThrow('goal_switch_capacity');
   const retry = await goal.beginNamedGoalSave(SOURCE, 'goal');
   await goal.setGoalObjectiveNow(SOURCE, 'Finish the report', retry);
   await goal.commitNamedGoalSave(SOURCE, retry, true);
   expect(goal.goalArmedFor(SOURCE)).toBe(true);
 });
-
 it.each([{ enabled: 'true', mode: 'loop' }, { enabled: true, mode: 'broken' }, { enabled: true, mode: 'goal' }])('restores legacy rows and fails closed on a damaged fence (%j)', corrupted => {
   goal.restoreGoalSwitches({ version: 1, savedAt: 1, switches: [
     { conversationId: SOURCE, enabled: true, mode: 'loop', at: 1 },

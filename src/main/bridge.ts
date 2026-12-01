@@ -3108,7 +3108,6 @@ async function saveConversationObjective(id: string, text: string, named: 'goal'
   if (goalWorkerChat(id)) throw new Error('goal_worker_chat');
   if (text.trim() && await conversationWasSuperseded(id)) throw new Error('conversation_superseded');
   if (text.trim() && isChatBlocked(id)) throw new Error('chat_blocked');
-  let chatSwitch: { enabled: boolean; mode: 'goal' | 'loop' } | null = null;
   let staged: string | undefined;
   const on = text.trim().length > 0;
   const durable = async <T>(part: 'switch' | 'objective' | 'ticket', write: Promise<T>): Promise<T> => {
@@ -3141,7 +3140,7 @@ async function saveConversationObjective(id: string, text: string, named: 'goal'
     forgetGoalWatch(id);
   })());
   await assertSaveCurrent();
-  if (staged) chatSwitch = await durable('switch', commitNamedGoalSave(id, staged, on, from));
+  const chatSwitch = staged ? await durable('switch', commitNamedGoalSave(id, staged, on, from)) : null;
   notifyBrowserActivity(id);
   changed();
   return { objective, ...(chatSwitch ? { enabled: chatSwitch.enabled, own: true, mode: chatSwitch.mode } : {}) };

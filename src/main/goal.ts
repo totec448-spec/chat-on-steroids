@@ -700,7 +700,6 @@ export async function acceptGoalReplyNow(input: {
   /** Retain proved exhausted silence while Off without creating active debt. */
   handledOnly?: true;
   current?: () => boolean;
-  /** The deliberate named-save activation may inspect its staged after-turn preference. */
   stagedToken?: string;
 }): Promise<void> {
   if (!input.handledOnly && await astraFinishOnly(input.sessionId, input.conversationId, input.stagedToken)) return;
@@ -1140,16 +1139,14 @@ function serialGoalSwitch<T>(work: () => Promise<T>): Promise<T> {
  */
 const MAX_GOAL_SWITCHES = 400;
 
-function boundGoalSwitches(switches: Map<string, GoalSwitchRow>, target: string, error: string): void {
-  if (switches.size <= MAX_GOAL_SWITCHES) return;
+function boundGoalSwitches(switches: Map<string, GoalSwitchRow>, target: string, existing = goalSwitches.has(target)): boolean {
+  if (switches.size <= MAX_GOAL_SWITCHES) return true;
   const oldestFirst = [...switches.entries()].filter(([id, row]) => id !== target && !protectedGoalSwitch(row) && (row.enabled || !goalObjectives.has(id))).sort((a, b) => a[1].at - b[1].at);
-  if (oldestFirst.length < switches.size - MAX_GOAL_SWITCHES) {
-    if (goalSwitches.has(target)) return; // existing fences may retry without sacrificing another protected row
-    throw new Error(error);
-  }
+  if (oldestFirst.length < switches.size - MAX_GOAL_SWITCHES) return existing;
   for (const [conversationId] of oldestFirst.slice(0, switches.size - MAX_GOAL_SWITCHES)) {
     switches.delete(conversationId);
   }
+  return true;
 }
 
 function goalSwitchesSnapshot(switches: ReadonlyMap<string, GoalSwitchRow>): GoalSwitchesSnapshot {
@@ -1176,20 +1173,19 @@ export function restoreGoalSwitches(snapshot: GoalSwitchesSnapshot | null): void
   for (const raw of snapshot.switches) {
     if (!raw || typeof raw.conversationId !== 'string' || !/^[0-9a-z-]{8,256}$/i.test(raw.conversationId)) continue;
     const interrupted = raw.role !== 'decision' && Object.prototype.hasOwnProperty.call(raw, 'pendingObjective');
-    // A malformed interrupted row must not lose its durable Off fence on restart.
     if (!interrupted && (typeof raw.enabled !== 'boolean' || (raw.mode !== 'goal' && raw.mode !== 'loop'))) continue;
     const at = Number.isSafeInteger(raw.at) && raw.at > 0 ? raw.at : Date.now();
     const sourceSessionId = raw.role === 'decision' && typeof raw.sourceSessionId === 'string' && /^[\w-]{8,64}$/.test(raw.sourceSessionId)
       && ![...goalSwitches.values()].some(row => row.sourceSessionId === raw.sourceSessionId) ? raw.sourceSessionId : undefined;
     const context = sourceSessionId && raw.context && Number.isSafeInteger(raw.context.count) && raw.context.count >= 0
       && /^[a-f0-9]{64}$/.test(raw.context.hash) && /^[a-f0-9]{64}$/.test(raw.context.instructions) ? raw.context : undefined;
-    const validMarker = raw.pendingObjective === null || (typeof raw.pendingObjective === 'string' && /^[a-f0-9-]{36}$/i.test(raw.pendingObjective));
-    if (interrupted && !validMarker) logWarn('goal: invalid pending objective marker; restoring the chat Off');
+    if (interrupted && raw.pendingObjective !== null && !(typeof raw.pendingObjective === 'string' && /^[a-f0-9-]{36}$/i.test(raw.pendingObjective))) logWarn('goal: invalid pending objective marker; restoring the chat Off');
     goalSwitches.set(raw.conversationId, { enabled: raw.role === 'decision' || interrupted ? false : raw.enabled, mode: interrupted && raw.mode !== 'goal' && raw.mode !== 'loop' ? 'goal' : raw.mode, at,
       ...(interrupted ? { pendingObjective: null } : {}),
       ...(raw.afterTurn === true && raw.role !== 'decision' ? { afterTurn: true } : {}),
       ...(raw.role === 'decision' ? { role: 'decision' as const, sourceSessionId, context } : {}) });
   }
+  if (![...goalSwitches.values()].some(hasObjectiveFence)) boundGoalSwitches(goalSwitches, '');
 }
 
 function persistGoalSwitches(): void {
@@ -1232,7 +1228,7 @@ export function registerGoalDecisionChat(conversationId: string, sourceSessionId
     const next = new Map(goalSwitches);
     const row: GoalSwitchRow = { enabled: false, mode: before?.mode ?? 'goal', at: Date.now(), role: 'decision', sourceSessionId };
     next.set(targetConversationId, row);
-    boundGoalSwitches(next, targetConversationId, 'goal_helper_capacity');
+    if (!boundGoalSwitches(next, targetConversationId)) throw new Error('goal_helper_capacity');
     return { snapshot: goalSwitchesSnapshot(next), publish: () => publishGoalSwitches(next) };
   });
 }
@@ -1242,16 +1238,14 @@ export function namedGoalSaveCurrent(conversationId: string, token: string): boo
 }
 export async function beginNamedGoalSave(conversationId: string, mode: GoalMode): Promise<string> {
   const token = randomUUID();
+  let existing: boolean | undefined;
   invalidateGoalControlWrites(pendingGoalObjectives, [conversationId]);
-  return saveGoalControl(pendingGoalSwitches, conversationId, GOAL_SWITCHES_STATE, snapshotGoalSwitches, target => {
+  const result = await saveGoalControl(pendingGoalSwitches, conversationId, GOAL_SWITCHES_STATE, snapshotGoalSwitches, target => {
     const before = goalSwitches.get(target);
     if (before?.role === 'decision') throw new Error('goal_worker_chat');
-    if (!before && goalSwitches.size > MAX_GOAL_SWITCHES) throw new Error('goal_switch_capacity');
     const staged = new Map(goalSwitches);
     staged.set(target, { enabled: false, mode, afterTurn: before?.afterTurn ?? false,
       at: Math.max(Date.now(), (before?.at ?? 0) + 1), pendingObjective: token });
-    boundGoalSwitches(staged, target, 'goal_switch_capacity');
-    // Revoke only this target immediately; failed admission may retain one extra fence, never evict another row.
     goalSwitches.set(target, staged.get(target)!);
     const draft = drafts.get(target);
     if (draft) { draft.acknowledged = true; draft.abort?.abort(); drafts.delete(target); }
@@ -1259,8 +1253,12 @@ export async function beginNamedGoalSave(conversationId: string, mode: GoalMode)
     logInfo(`goal: ${target} paused for a named objective save`);
     notifyGoalChange({ conversationId: target });
     void import('./goal-reviewer.js').then(({ cancelStepReview }) => cancelStepReview(target)).catch(() => undefined);
-    return { snapshot: goalSwitchesSnapshot(staged), publish: () => { publishGoalSwitches(staged); return token; } };
+    const admitted = boundGoalSwitches(staged, target, existing ??= !!before);
+    if (!admitted) staged.get(target)!.pendingObjective = null;
+    return { snapshot: goalSwitchesSnapshot(staged), publish: () => { publishGoalSwitches(staged); return admitted ? token : null; } };
   });
+  if (!result) throw new Error('goal_switch_capacity');
+  return result;
 }
 
 export async function commitNamedGoalSave(conversationId: string, token: string, enabled: boolean, from?: string): Promise<{ enabled: boolean; mode: GoalMode }> {
@@ -1335,7 +1333,7 @@ export async function setGoalSwitchNow(
       staged.set(targetConversationId, { enabled: next.enabled, mode: next.mode,
         ...(fenced ? { pendingObjective: null } : {}),
         afterTurn: afterTurn ?? before?.afterTurn ?? false, at: Date.now() });
-      boundGoalSwitches(staged, targetConversationId, 'goal_switch_capacity');
+      if (!boundGoalSwitches(staged, targetConversationId)) throw new Error('goal_switch_capacity');
       return {
         snapshot: goalSwitchesSnapshot(staged),
         publish: () => {
@@ -1375,7 +1373,6 @@ export function clearAllGoalSwitches(): void {
   let cleared = 0;
   for (const [id, row] of goalSwitches) {
     if (hasObjectiveFence(row)) {
-      // Deleting the fence would arm a partially saved objective by inheritance.
       goalSwitches.set(id, { ...row, enabled: false, pendingObjective: null });
       invalidateGoalControlWrites(pendingGoalObjectives, [id]);
       logInfo(`goal: ${id} named objective save superseded by master Off`);

@@ -8768,7 +8768,6 @@
       }
       const stored = reply.data && typeof reply.data.objective === 'string' ? reply.data.objective : goal;
       if (!objectiveStopTask && goalConfig?.objectiveSavePending) {
-        // Only a fresh app view can distinguish our own completed save from a newer pending one.
         await pullActivity();
         if (!current() || (!objectiveStopTask && (goalConfig?.objectiveSavePending || goalConfig?.objective !== stored ||
             goalConfig?.mode !== reply.data?.mode || (goalConfig?.configuredEnabled ?? goalConfig?.enabled) !== reply.data?.enabled))) {

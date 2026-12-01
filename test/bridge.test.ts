@@ -18115,6 +18115,7 @@ describe('the goal loop over the bridge', () => {
       const saved = await request('POST', '/goal/objective', { body: { conversationId: chat, text: 'New objective', mode: 'goal' } });
       if (state !== 'observation') expect(failed).toBe(true);
       expect(saved.status).toBe(503);
+      if (state === 'observation') expect(saved.body).toMatchObject({ error: 'goal_ticket_not_durable', retryable: true });
       expect(goal.goalArmedFor(chat)).toBe(false);
       expect(goal.automaticFinishEnabled(chat)).toBe(false);
       expect(await readDurable(GOAL_SWITCHES_STATE)).toMatchObject({
