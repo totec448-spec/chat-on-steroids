@@ -1595,11 +1595,10 @@ describe('settings writes from more than one UI', () => {
     expect(getConfig().mcp.instructions).toBe('');
   });
   it('reports a failed master Off write without skipping the remaining settings steps', async () => {
-    const goal = await import('../src/main/goal.js');
     const control = await import('../src/main/control-api.js');
     const base = { ...getConfig(), goal: { ...getConfig().goal, enabled: true } };
     await saveConfig(base);
-    const stop = vi.spyOn(goal, 'persistMasterGoalStopNow').mockRejectedValue(new Error('Off write failed'));
+    const stop = vi.spyOn(await import('../src/main/goal.js'), 'persistMasterGoalStopNow').mockRejectedValue(new Error('Off write failed'));
     const start = vi.spyOn(control, 'startControlApi').mockResolvedValue(undefined);
     try {
       expect(await save({ ...base, goal: { ...base.goal, enabled: false }, controlApi: { enabled: true } }, base))
@@ -3742,8 +3741,7 @@ describe('settings backup over IPC', () => {
     await setUp('light', tunnelA, false);
     await saveConfig({ ...getConfig(), controlApi: { enabled: false, allowActions: false }, ui: { ...getConfig().ui, language: 'en' } });
     if (masterOff) await saveConfig({ ...getConfig(), goal: { ...getConfig().goal, enabled: true } });
-    const goal = await import('../src/main/goal.js');
-    const stop = vi.spyOn(goal, 'persistMasterGoalStopNow').mockRejectedValue(new Error('Off write failed'));
+    const stop = vi.spyOn(await import('../src/main/goal.js'), 'persistMasterGoalStopNow').mockRejectedValue(new Error('Off write failed'));
     const start = vi.spyOn(controlApi, 'startControlApi').mockRejectedValue(new Error('control API could not start'));
     try {
       const picked = await pick(file);

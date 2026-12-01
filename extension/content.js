@@ -8768,24 +8768,23 @@
         expediteActivityPull(); // repaint the accepted mode after a failed/superseded save
         return;
       }
+      const stored = reply.data && typeof reply.data.objective === 'string' ? reply.data.objective : goal;
+      if (!objectiveStopTask && goalConfig?.objectiveSavePending) {
+        // Only a fresh app view can distinguish our own completed save from a newer pending one.
+        await pullActivity();
+        if (!current() || (!objectiveStopTask && (goalConfig?.objectiveSavePending || goalConfig?.objective !== stored ||
+            goalConfig?.mode !== reply.data?.mode || (goalConfig?.configuredEnabled ?? goalConfig?.enabled) !== reply.data?.enabled))) {
+          expediteActivityPull();
+          return;
+        }
+      }
       if (objectiveStopTask) {
-        // A first Off could reach the app before this Save began; reassert Off after its reply.
+        // A first Off could reach the app before this Save began; reassert only within this visit.
         await objectiveStopTask;
-        // A replacement chat has no authority to repeat this visit's Off.
         if (!current()) return;
         await setSetting(which, false);
         expediteActivityPull();
         return;
-      }
-      const stored = reply.data && typeof reply.data.objective === 'string' ? reply.data.objective : goal;
-      if (goalConfig?.objectiveSavePending) {
-        // Only a fresh app view can distinguish our own completed save from a newer pending one.
-        await pullActivity();
-        if (!current() || goalConfig?.objectiveSavePending || goalConfig?.objective !== stored ||
-            goalConfig?.mode !== reply.data?.mode || (goalConfig?.configuredEnabled ?? goalConfig?.enabled) !== reply.data?.enabled) {
-          expediteActivityPull();
-          return;
-        }
       }
       // The switch the app just pinned, taken from its answer rather than assumed from the
       // button: what the sheet draws is what was actually written down.
