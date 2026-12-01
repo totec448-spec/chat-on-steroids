@@ -15324,6 +15324,57 @@ describe('unattributed activity recovery', () => {
     }
   });
 
+  // Cross-test of upstream #2361 stalled queue and #2250 opt-in closed-tab one-shot.
+  it.each(['goal', 'loop'] as const)('replaces stalled %s ticket with one manual-close reopen', async mode => {
+    const previous = getConfig();
+    vi.useFakeTimers();
+    try {
+      await pair();
+      const chat = randomUUID(), turn = 'stalled-close-turn', browser = 'crossstalledbrowser1';
+      await events(chat, [{ kind: 'model_selection', model: 'GPT-5.6 Sol', reasoningEffort: 'high', time: Date.now() }, openTurn(turn)]);
+      const sessionId = (await request('GET', '/activity?conversationId=' + chat)).body.sessionId;
+      const { setSessionAutomation, setSessionKeepRunningWhenClosed } = await import('../src/main/bridge.js');
+      const { goalPendingReplyFor } = await import('../src/main/goal.js');
+      await setSessionAutomation(sessionId, mode, true);
+      await setSessionKeepRunningWhenClosed(sessionId, true, chat);
+      await attributed(chat, false, Date.now());
+      await vi.advanceTimersByTimeAsync(1000);
+      await events(chat, [{ kind: 'assistant_message', messageId: 'cross-final', turnId: turn,
+        time: Date.now(), text: 'Still working.', final: true, state: 'final', activeNow: true, goalEligible: true },
+        endTurn(turn, 'completed')]);
+      const pending = goalPendingReplyFor(chat);
+      expect(pending).not.toBeNull();
+      const poll = async (path = '/status') => ((await request('GET', path, { browser })).body.repairs ?? []) as
+        Array<{ conversationId: string; token: string; reason: string; openOnly?: boolean; requiresClaim?: boolean }>;
+      const oldRows = ((await request('POST', '/status', { browser,
+        body: { openConversations: [chat], stalledConversations: [chat] } })).body.repairs ?? []) as
+        Array<{ conversationId: string; token: string; reason: string }>;
+      const stalled = oldRows.find(row => row.conversationId === chat);
+      expect(stalled).toMatchObject({ reason: 'stalled', conversationId: chat });
+      expect((await request('POST', '/closed', { browser, body: { conversationId: chat, manual: true } })).body.ok).toBe(true);
+      const [reopen] = (await poll()).filter(row => row.conversationId === chat);
+      expect(reopen).toMatchObject({ reason: 'no-tab', openOnly: true, requiresClaim: true });
+      if (!reopen) throw new Error('missing one-shot manual-close ticket');
+      expect(reopen.token).not.toBe(stalled!.token);
+      await poll('/status?repaired=' + encodeURIComponent(stalled!.token) + '&repairAction=reloaded');
+      expect((await request('POST', '/repairs/claim', { browser, body: { token: stalled!.token } })).body.allowed).toBe(false);
+      await request('POST', '/closed', { browser, body: { conversationId: chat, manual: true } });
+      expect((await poll()).filter(row => row.conversationId === chat))
+        .toEqual([expect.objectContaining({ token: reopen.token, reason: 'no-tab' })]);
+      const claim = () => request('POST', '/repairs/claim', { browser, body: { token: reopen.token } });
+      const open = () => request('POST', '/repairs/open', { browser, body: { token: reopen.token } });
+      expect((await claim()).body.allowed).toBe(true);
+      expect((await claim()).body.allowed).toBe(false);
+      expect((await open()).body.allowed).toBe(true);
+      expect((await open()).body.allowed).toBe(false);
+      await poll('/status?repaired=' + encodeURIComponent(reopen.token) + '&repairAction=reopened');
+      expect((await poll()).filter(row => row.conversationId === chat)).toEqual([]);
+      expect(goalPendingReplyFor(chat)).toMatchObject({ replyId: pending!.replyId });
+    } finally {
+      vi.useRealTimers();
+      await saveConfig(previous);
+    }
+  });
   it.each([
     ['goal', 'reopen'], ['loop', 'reopen'], ['goal', 'off'], ['loop', 'off'],
     ['goal', 'return'], ['loop', 'return'], ['goal', 'duplicate'], ['loop', 'duplicate'],
