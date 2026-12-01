@@ -1,6 +1,7 @@
 {
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "Über Chat On Steroids (dev)",
+  "DEV": "DEV",
   "Suppress unattributed call notices": "Hinweise zu nicht zugeordneten Aufrufen unterdrücken",
   "For standalone MCP clients: omit the informational identity notice when unattributed calls are allowed. Permissions and tool errors are unchanged.": "Für eigenständige MCP-Clients: Den informativen Identitätshinweis weglassen, wenn nicht zugeordnete Aufrufe erlaubt sind. Berechtigungen und Werkzeugfehler bleiben unverändert.",
   "Another Git operation is in progress. Try again when it finishes.": "Ein anderer Git-Vorgang läuft. Versuche es erneut, wenn er abgeschlossen ist.",
@@ -4103,5 +4104,14 @@
   "A steadier model choice": "Eine verlässlichere Modellwahl",
   "A reasoning level you ask for opens the chat directly, and a native Enter that already set it counts.": "Eine gewünschte Denkstufe öffnet den Chat direkt, und ein natives Enter, das sie schon gesetzt hat, zählt.",
   "Long recordings open fast": "Lange Aufzeichnungen öffnen schnell",
-  "A very long chat's recording opens in under a second, not minutes, and no line is dropped.": "Die Aufzeichnung eines sehr langen Chats öffnet in unter einer Sekunde statt in Minuten, und keine Zeile geht verloren."
+  "A very long chat's recording opens in under a second, not minutes, and no line is dropped.": "Die Aufzeichnung eines sehr langen Chats öffnet in unter einer Sekunde statt in Minuten, und keine Zeile geht verloren.",
+  "Linux windows that stay reachable, file names that stay whole, uploads that no longer stick, and commands that say how they ended.": "Linux-Fenster, die erreichbar bleiben, Dateinamen, die ganz bleiben, Uploads, die nicht mehr hängen, und Befehle, die sagen, wie sie endeten.",
+  "Files keep their names": "Dateien behalten ihre Namen",
+  "A backslash in a file name is kept on macOS and Linux, and one unreadable name no longer empties the Git panel.": "Ein Backslash im Dateinamen bleibt unter macOS und Linux erhalten, und ein unlesbarer Name leert das Git-Panel nicht mehr.",
+  "Uploads no longer stick": "Uploads hängen nicht mehr",
+  "A message goes out when ChatGPT renames an uploaded file, for example to report(1).md.": "Eine Nachricht geht raus, wenn ChatGPT eine hochgeladene Datei umbenennt, etwa in report(1).md.",
+  "Linux keeps the app reachable": "Linux hält die App erreichbar",
+  "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "Das Schließen des Fensters auf einem Desktop ohne Tray minimiert es, statt es zu verstecken.",
+  "Commands say how they ended": "Befehle sagen, wie sie endeten",
+  "A command killed by a signal now reports 128 plus the signal number.": "Ein von einem Signal beendeter Befehl meldet jetzt 128 plus die Signalnummer."
 }

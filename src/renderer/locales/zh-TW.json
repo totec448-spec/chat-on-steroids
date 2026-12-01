@@ -1,6 +1,7 @@
 {
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "關於 Chat On Steroids (dev)",
+  "DEV": "DEV",
   "Suppress unattributed call notices": "隱藏未歸屬呼叫提示",
   "For standalone MCP clients: omit the informational identity notice when unattributed calls are allowed. Permissions and tool errors are unchanged.": "適用於獨立 MCP 用戶端：允許未歸屬呼叫時，省略身分識別提示。權限和工具錯誤維持不變。",
   "Another Git operation is in progress. Try again when it finishes.": "另一個 Git 操作正在進行。請在完成後重試。",
@@ -4018,5 +4019,14 @@
   "A steadier model choice": "更可靠的模型選擇",
   "A reasoning level you ask for opens the chat directly, and a native Enter that already set it counts.": "所要求的推理等級會直接開啟聊天，已由原生 Enter 設定的等級也會被認可。",
   "Long recordings open fast": "長記錄開啟更快",
-  "A very long chat's recording opens in under a second, not minutes, and no line is dropped.": "超長聊天的記錄現在不到一秒即可開啟，而不是數分鐘，也不會遺失任何一行。"
+  "A very long chat's recording opens in under a second, not minutes, and no line is dropped.": "超長聊天的記錄現在不到一秒即可開啟，而不是數分鐘，也不會遺失任何一行。",
+  "Linux windows that stay reachable, file names that stay whole, uploads that no longer stick, and commands that say how they ended.": "始終可存取的 Linux 視窗、保持完整的檔名、不再卡住的上傳，以及會說明結束方式的指令。",
+  "Files keep their names": "檔案保留原名",
+  "A backslash in a file name is kept on macOS and Linux, and one unreadable name no longer empties the Git panel.": "在 macOS 和 Linux 上，檔名中的反斜線會被保留，一個無法讀取的名稱也不再讓 Git 面板變空。",
+  "Uploads no longer stick": "上傳不再卡住",
+  "A message goes out when ChatGPT renames an uploaded file, for example to report(1).md.": "當 ChatGPT 將已上傳的檔案改名（例如 report(1).md）時，訊息仍會送出。",
+  "Linux keeps the app reachable": "Linux 上應用程式始終可存取",
+  "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "在沒有系統匣的桌面上關閉視窗會將其最小化，而不是隱藏。",
+  "Commands say how they ended": "指令會說明如何結束",
+  "A command killed by a signal now reports 128 plus the signal number.": "被訊號終止的指令現在會回報 128 加訊號編號。"
 }

@@ -3091,7 +3091,10 @@ backend is statically imported by the module service worker: MV3 rejects dynamic
 Controller construction remains lazy and debugger-API-gated. Verify the production entry graph
 with `scripts/verify-browser-control-entry.mjs`; a replacement fixture worker cannot prove startup.
 Its 25-second RPCs are independent of the durable chat outbox: a dispatched action without a result
-is unconfirmed, never reissued. Browser-incarnation tab handles avoid guessing between browser
+is unconfirmed, never reissued. When a Goal or Loop run ends (switched off, or the helper says the goal is met) the app asks each
+connected browser, by the internal `browser_tabs` action `release-owned` that the tool schema does not offer a model, to release
+only that session's tab claims (#2286): nothing is closed, navigated, focused or scripted. It waits while a turn or a tool call
+still runs, and does nothing while a Compact & Resume holds the chat. Browser-incarnation tab handles avoid guessing between browser
 profiles; multiple browsers require explicit selection. Each entry of the `browser_tabs list` browsers
 list (`id`, `name`, `enabled`) also carries `host`: `cos` for the built-in browser, `browser` for an
 ordinary one, `unknown` when the extension build sent no usable `x-extension-host` (an older build). A

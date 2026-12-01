@@ -1,4 +1,4 @@
-import { readSessionUserRequests } from './session/store.js';
+import { readSessionPlan, readSessionUserRequests } from './session/store.js';
 
 /**
  * What Goal and Loop are told about steps waiting for the person (#1695): one system line, only
@@ -13,5 +13,24 @@ export async function goalUserRequestsContext(sessionId: string): Promise<string
     (open.length > 10 ? `\n- and ${open.length - 10} more` : '') +
     '\nDo not treat these steps or anything depending on them as complete, and do not ask the chat to run them itself. ' +
     'Continue with work that does not depend on them, or wait for the person.'
+  ];
+}
+
+/**
+ * What Goal is told about the chat's own plan (#2346): one system line, only while a step is unfinished. A chat that
+ * registered its plan and left every step pending had planning the work taken for having done it, and Goal ended
+ * with nothing sent. The plan is the chat's own statement of what is left, so the request is not complete while it holds
+ * an unfinished step. Completed steps are not listed.
+ */
+export async function goalPlanContext(sessionId: string): Promise<string[]> {
+  const plan = await readSessionPlan(sessionId).catch(() => null);
+  const open = plan?.plan.filter(step => step.status !== 'completed') ?? [];
+  if (!open.length) return [];
+  const listed = open.slice(0, 12).map(step => `- ${step.step} (${step.status === 'in_progress' ? 'in progress' : 'pending'})`).join('\n');
+  return [
+    'The chat registered a plan with unfinished steps:\n' + listed +
+    '\nThe request is not complete while any of these is unfinished, even when the plan itself is agreed and written down. ' +
+    'Do not answer that nothing more is needed because the plan exists. Write the message that moves the chat on to the next unfinished step, ' +
+    'unless it is waiting for the person or for a step that only the person can run.'
   ];
 }

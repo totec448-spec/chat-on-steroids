@@ -35,6 +35,25 @@ describe('browser extension release custody',()=>{
     await expect(control.execute({...inspect,tool:'browser_action',args:{tabId:18,action:'click',ref:'invented'}})).rejects.toThrow(/TAB_NOT_OWNED/);
   });
 
+  // #2286: the app releases what a finished Goal or Loop run still owns, so the next session can take the tab. Only the
+  // tabs of that one owner go, with no navigation, focus change, close or script in the page.
+  it('releases every tab of one owner and no other when the app asks for it',async()=>{
+    const {chrome,control,command}=await fixture('session:finished');
+    const asApp={...command('release-owned','session:finished'),args:{action:'release-owned'}};
+    expect(await control.execute(asApp)).toEqual({value:{released:1}});
+    await expect(control.execute({...command('release','session:finished')})).rejects.toThrow(/TAB_NOT_OWNED|DETACHED/);
+    expect(chrome.tabs.remove).not.toHaveBeenCalled();
+    expect(chrome.scripting.executeScript, 'no code runs in the page').not.toHaveBeenCalled();
+    expect(await control.execute(asApp)).toEqual({value:{released:0}});
+  });
+
+  it('leaves another session\'s tab alone when the app releases a finished owner\'s tabs',async()=>{
+    const {control,command}=await fixture('session:other');
+    expect(await control.execute({...command('release-owned','session:finished'),args:{action:'release-owned'}})).toEqual({value:{released:0}});
+    // Its owner still holds the tab: the same owner can release it itself, which a second session could not.
+    expect(await control.execute({...command('release','session:other')})).toMatchObject({value:{released:true}});
+  });
+
   it('does not detach the orchestration debugger when attachment is refused before acquisition',async()=>{
     const {chrome,control,command}=await fixture();
     await expect(control.execute({...command('attach'),args:{action:'attach',tabId:18}})).rejects.toThrow(/EXECUTOR_TAB/);

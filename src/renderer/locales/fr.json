@@ -1,6 +1,7 @@
 {
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "À propos de Chat On Steroids (dev)",
+  "DEV": "DEV",
   "Suppress unattributed call notices": "Masquer les avis de requêtes non attribuées",
   "For standalone MCP clients: omit the informational identity notice when unattributed calls are allowed. Permissions and tool errors are unchanged.": "Pour les clients MCP autonomes : omettre l’avis informatif d’identité lorsque les requêtes non attribuées sont autorisées. Les autorisations et les erreurs des outils restent inchangées.",
   "Another Git operation is in progress. Try again when it finishes.": "Une autre opération Git est en cours. Réessayez une fois celle-ci terminée.",
@@ -4188,5 +4189,14 @@
   "A steadier model choice": "Un choix de modèle plus fiable",
   "A reasoning level you ask for opens the chat directly, and a native Enter that already set it counts.": "Un niveau de raisonnement demandé ouvre directement le chat, et un Entrée natif qui l'a déjà réglé est accepté.",
   "Long recordings open fast": "Les longs enregistrements s'ouvrent vite",
-  "A very long chat's recording opens in under a second, not minutes, and no line is dropped.": "L'enregistrement d'un très long chat s'ouvre en moins d'une seconde au lieu de plusieurs minutes, sans perdre aucune ligne."
+  "A very long chat's recording opens in under a second, not minutes, and no line is dropped.": "L'enregistrement d'un très long chat s'ouvre en moins d'une seconde au lieu de plusieurs minutes, sans perdre aucune ligne.",
+  "Linux windows that stay reachable, file names that stay whole, uploads that no longer stick, and commands that say how they ended.": "Des fenêtres Linux toujours accessibles, des noms de fichier conservés, des envois qui ne se bloquent plus et des commandes qui disent comment elles ont fini.",
+  "Files keep their names": "Les fichiers gardent leur nom",
+  "A backslash in a file name is kept on macOS and Linux, and one unreadable name no longer empties the Git panel.": "Une barre oblique inverse dans un nom de fichier est conservée sous macOS et Linux, et un nom illisible ne vide plus le panneau Git.",
+  "Uploads no longer stick": "Les envois ne se bloquent plus",
+  "A message goes out when ChatGPT renames an uploaded file, for example to report(1).md.": "Un message part quand ChatGPT renomme un fichier envoyé, par exemple en report(1).md.",
+  "Linux keeps the app reachable": "Linux garde l'app accessible",
+  "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "Fermer la fenêtre sur un bureau sans zone de notification la réduit au lieu de la masquer.",
+  "Commands say how they ended": "Les commandes disent comment elles ont fini",
+  "A command killed by a signal now reports 128 plus the signal number.": "Une commande arrêtée par un signal indique désormais 128 plus le numéro du signal."
 }

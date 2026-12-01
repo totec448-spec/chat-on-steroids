@@ -34,6 +34,7 @@ const { appendEvent, createSession, observeSessionModel, initSessionStore, reset
   '../src/main/session/store.js'
 );
 const goal = await import('../src/main/goal.js');
+const { getLog } = await import('../src/main/logger.js');
 const { makeTempDir, removeTempDir } = await import('./helpers.js');
 
 let dir: string;
@@ -524,6 +525,42 @@ describe('what leaves this machine', () => {
       { role: 'user', content: 'fix the parser' },
       { role: 'assistant', content: 'parser fixed, tests are green' }
     ]);
+  });
+
+  // #2346: a chat that registered its plan with the Core plan tool and left every step pending was judged "done" by
+  // the helper, four times in a row, because planning the work looked like having done it. The plan is the chat's own
+  // statement of what is left, so the helper is told about it, and told a request with unfinished steps is not complete.
+  it.each([
+    ['pending steps', [{ step: 'Audit the importer', status: 'pending' }, { step: 'Write the migration', status: 'in_progress' }, { step: 'Plan the work', status: 'completed' }], true],
+    ['all steps completed', [{ step: 'Audit the importer', status: 'completed' }], false],
+    ['no plan', null, false]
+  ] as const)('tells the helper which plan steps are unfinished: %s (#2346)', async (_name, plan, listed) => {
+    await saveConfig({
+      ...defaultConfig(),
+      goal: { ...defaultConfig().goal, backend: 'api', loopBackend: 'api', enabled: true, model: 'deepseek/deepseek-v4-flash' }
+    });
+    const session = await createSession({ title: 'goal', conversationId: 'c-goal-plan' });
+    if (plan) {
+      const { updateSessionPlan } = await import('../src/main/session/store.js');
+      expect(await updateSessionPlan(session.id, 'c-goal-plan', { plan: [...plan] }, 1_050)).toBe(true);
+    }
+    await appendEvent(session.id, { time: 1_000, source: 'extension', kind: 'user_message', message: { text: 'migrate the importer', truncated: false, chars: 20 } });
+    await appendEvent(session.id, { time: 1_100, source: 'extension', kind: 'assistant_message', final: true, message: { text: 'Here is the plan', truncated: false, chars: 16 } });
+    let sent: any = null;
+    globalThis.fetch = (async (_url: string, init: RequestInit) => { sent = JSON.parse(String(init.body)); return decision('continue', 'start with the audit'); }) as never;
+    goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-plan', turnId: 'g-plan' });
+    await settled('c-goal-plan');
+    const system = (sent.messages as Array<{ role: string; content: string }>).filter(message => message.role === 'system').map(message => message.content).join('\n');
+    if (listed) {
+      expect(system).toContain('unfinished steps');
+      expect(system).toContain('- Audit the importer (pending)');
+      expect(system).toContain('- Write the migration (in progress)');
+      expect(system).not.toContain('Plan the work');
+      expect(system).toContain('not complete');
+      expect(getLog().some(entry => entry.message.includes("the chat's plan in c-goal-plan has unfinished steps"))).toBe(true);
+    } else {
+      expect(system).not.toContain('unfinished steps');
+    }
   });
 
   it('sends the whole conversation with the instruction in front of it', async () => {
@@ -1038,6 +1075,24 @@ describe('the reply', () => {
     const view = await settled('c-done');
     expect(view.stage).toBe('no-reply');
     expect(view.reply).toBe('');
+  });
+
+  // #2286: the run is over when the helper says the goal is met, so the app can let go of the session's browser tabs.
+  it('tells the app which session reached its goal, once, and not when it sends a message', async () => {
+    const reached: Array<string | undefined> = [];
+    const stop = goal.onGoalChange(change => { if (change?.reached) reached.push(change.reached); });
+    try {
+      const finished = await seed('c-reached');
+      globalThis.fetch = (async () => stream([delta('NO_REPLY'), 'data: [DONE]\n'])) as never;
+      goal.startGoalDraft({ sessionId: finished, conversationId: 'c-reached', turnId: 'g-1' });
+      await settled('c-reached');
+      expect(reached).toEqual([finished]);
+      const going = await seed('c-going');
+      globalThis.fetch = (async () => decision('continue', 'next step')) as never;
+      goal.startGoalDraft({ sessionId: going, conversationId: 'c-going', turnId: 'g-1' });
+      await settled('c-going');
+      expect(reached).toEqual([finished]);
+    } finally { stop(); }
   });
 
   it('keeps "the goal is met" as the run outcome for the app window after the page acts on it', async () => {

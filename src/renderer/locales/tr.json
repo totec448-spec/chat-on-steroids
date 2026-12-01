@@ -1,6 +1,7 @@
 {
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "Chat On Steroids (dev) Hakkında",
+  "DEV": "DEV",
   "Suppress unattributed call notices": "İlişkilendirilmemiş çağrı bildirimlerini gizle",
   "For standalone MCP clients: omit the informational identity notice when unattributed calls are allowed. Permissions and tool errors are unchanged.": "Bağımsız MCP istemcileri için: ilişkilendirilmemiş çağrılara izin verildiğinde bilgilendirici kimlik bildirimini atla. İzinler ve araç hataları değişmez.",
   "Another Git operation is in progress. Try again when it finishes.": "Başka bir Git işlemi sürüyor. İşlem tamamlandığında yeniden deneyin.",
@@ -4103,5 +4104,14 @@
   "A steadier model choice": "Daha güvenilir model seçimi",
   "A reasoning level you ask for opens the chat directly, and a native Enter that already set it counts.": "İstenen akıl yürütme düzeyi sohbeti doğrudan açar ve bunu zaten ayarlamış yerel bir Enter kabul edilir.",
   "Long recordings open fast": "Uzun kayıtlar hızlı açılır",
-  "A very long chat's recording opens in under a second, not minutes, and no line is dropped.": "Çok uzun bir sohbetin kaydı dakikalar yerine bir saniyeden kısa sürede açılır ve hiçbir satır kaybolmaz."
+  "A very long chat's recording opens in under a second, not minutes, and no line is dropped.": "Çok uzun bir sohbetin kaydı dakikalar yerine bir saniyeden kısa sürede açılır ve hiçbir satır kaybolmaz.",
+  "Linux windows that stay reachable, file names that stay whole, uploads that no longer stick, and commands that say how they ended.": "Erişilebilir kalan Linux pencereleri, bozulmayan dosya adları, artık takılmayan yüklemeler ve nasıl bittiğini söyleyen komutlar.",
+  "Files keep their names": "Dosyalar adlarını korur",
+  "A backslash in a file name is kept on macOS and Linux, and one unreadable name no longer empties the Git panel.": "Dosya adındaki ters eğik çizgi macOS ve Linux'ta korunur, okunamayan tek bir ad da artık Git panelini boşaltmaz.",
+  "Uploads no longer stick": "Yüklemeler artık takılmıyor",
+  "A message goes out when ChatGPT renames an uploaded file, for example to report(1).md.": "ChatGPT yüklenen bir dosyayı örneğin report(1).md olarak yeniden adlandırdığında mesaj yine gider.",
+  "Linux keeps the app reachable": "Linux uygulamayı erişilebilir tutar",
+  "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "Tepsisi olmayan bir masaüstünde pencereyi kapatmak onu gizlemek yerine küçültür.",
+  "Commands say how they ended": "Komutlar nasıl bittiğini söyler",
+  "A command killed by a signal now reports 128 plus the signal number.": "Bir sinyalle sonlandırılan komut artık 128 artı sinyal numarasını bildirir."
 }

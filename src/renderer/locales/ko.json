@@ -1,6 +1,7 @@
 {
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "Chat On Steroids (dev) 정보",
+  "DEV": "DEV",
   "Suppress unattributed call notices": "귀속되지 않은 호출 알림 생략",
   "For standalone MCP clients: omit the informational identity notice when unattributed calls are allowed. Permissions and tool errors are unchanged.": "독립형 MCP 클라이언트용: 귀속되지 않은 호출이 허용되면 식별 관련 안내를 생략합니다. 권한과 도구 오류는 변경되지 않습니다.",
   "Another Git operation is in progress. Try again when it finishes.": "다른 Git 작업이 진행 중입니다. 완료된 후 다시 시도하세요.",
@@ -4018,5 +4019,14 @@
   "A steadier model choice": "더 안정적인 모델 선택",
   "A reasoning level you ask for opens the chat directly, and a native Enter that already set it counts.": "요청한 추론 수준으로 채팅이 바로 열리고, 네이티브 Enter가 이미 설정한 경우도 인정됩니다.",
   "Long recordings open fast": "긴 기록이 빠르게 열림",
-  "A very long chat's recording opens in under a second, not minutes, and no line is dropped.": "아주 긴 채팅의 기록이 몇 분이 아니라 1초 안에 열리고, 줄이 사라지지 않습니다."
+  "A very long chat's recording opens in under a second, not minutes, and no line is dropped.": "아주 긴 채팅의 기록이 몇 분이 아니라 1초 안에 열리고, 줄이 사라지지 않습니다.",
+  "Linux windows that stay reachable, file names that stay whole, uploads that no longer stick, and commands that say how they ended.": "계속 접근할 수 있는 Linux 창, 그대로 유지되는 파일 이름, 더 이상 멈추지 않는 업로드, 어떻게 끝났는지 알려 주는 명령.",
+  "Files keep their names": "파일 이름이 그대로 유지됨",
+  "A backslash in a file name is kept on macOS and Linux, and one unreadable name no longer empties the Git panel.": "macOS와 Linux에서 파일 이름의 역슬래시가 유지되고, 읽을 수 없는 이름이 있어도 Git 패널이 비지 않습니다.",
+  "Uploads no longer stick": "업로드가 더 이상 멈추지 않음",
+  "A message goes out when ChatGPT renames an uploaded file, for example to report(1).md.": "ChatGPT가 업로드한 파일 이름을 report(1).md처럼 바꿔도 메시지가 전송됩니다.",
+  "Linux keeps the app reachable": "Linux에서도 앱에 접근 가능",
+  "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "트레이가 없는 데스크톱에서 창을 닫으면 숨기지 않고 최소화합니다.",
+  "Commands say how they ended": "명령이 종료 방식을 알려 줌",
+  "A command killed by a signal now reports 128 plus the signal number.": "시그널로 종료된 명령은 이제 128에 시그널 번호를 더한 값을 보고합니다."
 }
