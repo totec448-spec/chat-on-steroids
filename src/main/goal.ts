@@ -1185,7 +1185,10 @@ export function restoreGoalSwitches(snapshot: GoalSwitchesSnapshot | null): void
       ...(raw.afterTurn === true && raw.role !== 'decision' ? { afterTurn: true } : {}),
       ...(raw.role === 'decision' ? { role: 'decision' as const, sourceSessionId, context } : {}) });
   }
-  if (![...goalSwitches.values()].some(hasObjectiveFence)) boundGoalSwitches(goalSwitches, '');
+  // Keep interrupted-save fences, but still evict ordinary rows from an oversized
+  // restored ledger whenever there are enough safe candidates. If every excess row
+  // is protected, boundGoalSwitches leaves the snapshot intact rather than losing an Off.
+  boundGoalSwitches(goalSwitches, '');
 }
 
 function persistGoalSwitches(): void {

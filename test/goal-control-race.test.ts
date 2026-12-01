@@ -604,6 +604,28 @@ it('retains distinct capacity-refused Off fences across restore without changing
   expect(goal.goalSwitchFor('capacity-unlisted')).toMatchObject({ own: false, enabled: true });
 });
 
+it('bounds an oversized restore around interrupted fences and saved-objective Off rows', () => {
+  goal.restoreGoalObjectives({ version: 1, savedAt: 1, objectives: [
+    { conversationId: 'saved-off', objective: 'Keep this accepted task stopped' }
+  ] });
+  goal.restoreGoalSwitches({ version: 1, savedAt: 1, switches: [
+    { conversationId: 'interrupted-fence', enabled: false, mode: 'goal', at: 1, pendingObjective: null },
+    { conversationId: 'saved-off', enabled: false, mode: 'goal', at: 2 },
+    ...Array.from({ length: 399 }, (_, index) => ({
+      conversationId: `ordinary-${String(index).padStart(4, '0')}`, enabled: false, mode: 'goal' as const, at: index + 3
+    }))
+  ] });
+
+  const restored = goal.snapshotGoalSwitches().switches;
+  expect(restored).toHaveLength(400);
+  expect(restored).toContainEqual(expect.objectContaining({ conversationId: 'interrupted-fence', enabled: false, pendingObjective: null }));
+  expect(restored).toContainEqual(expect.objectContaining({ conversationId: 'saved-off', enabled: false }));
+  expect(restored.some(row => row.conversationId === 'ordinary-0000')).toBe(false);
+  expect(restored.some(row => row.conversationId === 'ordinary-0001')).toBe(true);
+  expect(goal.goalArmedFor('interrupted-fence')).toBe(false);
+  expect(goal.goalArmedFor('saved-off')).toBe(false);
+});
+
 it.each([{ enabled: 'true', mode: 'loop' }, { enabled: true, mode: 'broken' }, { enabled: true, mode: 'goal' }])('restores legacy rows and fails closed on a damaged fence (%j)', async corrupted => {
   await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: true, backend: 'templates' } });
   goal.restoreGoalSwitches({ version: 1, savedAt: 1, switches: [
