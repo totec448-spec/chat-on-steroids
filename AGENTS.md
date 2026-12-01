@@ -4784,10 +4784,7 @@ policy derives from the configured master/default and objective. Deliberate On r
 latest eligible stable reply with a new acceptance identity; Off retires that obligation and
 its pending attempt. Objective text survives Off/completion for later reuse. Repeated On → Off
 → On → Off must operate on current durable authority, not an old callback's enabled snapshot.
-Master Off clears ordinary chat overrides while keeping internal helper-role records. A staged
-named objective save is instead left explicitly Off with a durable revoked-token marker
-so repeated master stops cannot erase its fence and arm partially stored text by inheritance.
-A plain mode switch cannot lift this fence; retry the named objective save explicitly.
+Master Off clears ordinary chat overrides while keeping internal helper-role records.
 
 **Durable control publication.** `setGoalSwitchNow` and `setGoalObjectiveNow` use
 `saveGoalControl`: serialize the save, stage its snapshot outside the accepted maps, and
@@ -4799,17 +4796,14 @@ rolling memory back over newer changes. `test/goal-control-race.test.ts` covers 
 rejected renames, supersession, movement, rebasing and corrective-write failures. This is the
 per-ledger publication boundary; master/config/secret changes remain separate ledgers (§21).
 
-A named-mode objective save through either UI stages an explicit Off row with a
-`pendingObjective` token in the existing switch ledger. After the objective and any
-eligible reply debt are durably accepted, the same token may publish the requested mode.
-A master stop, restart or Compact & Resume revokes the token to `null` but keeps the
-Off fence. Malformed markers also restore Off. Only a successful named retry removes
-the fence; the editor can offer that retry without first enabling automation.
-Ordinary rows without a marker retain their previous semantics. The 400-row limit
-evicts ordinary preferences first; helper identity and interrupted-save fences are
-protected. If all 400 rows are protected, a new named save is refused rather than
-evicting a fence, but an existing fenced chat can retry. This is ordered publication,
-not cross-file rollback.
+A named save in either UI stages Off with a `pendingObjective` token in the switch ledger.
+Only after durable objective and reply acceptance may that token publish On. Master Off,
+restart and Compact & Resume revoke it to `null`, retaining Off; malformed rows restore Off too.
+Only explicit named retry removes the fence; the editor offers retry without enabling first.
+Master Off is acknowledged only after the newer Off ledger is durable; other settings steps continue on error.
+Ordinary rows keep their semantics. At 400 rows evict ordinary preferences, not helpers or fences;
+when all are protected, refuse new saves but allow existing fenced chats to retry.
+This is ordered publication, not cross-file rollback.
 
 Deliberate On files/rearms an obligation **only when the chat is idle**: a proven eligible final
 or an exhausted model-specific silence/failure window with no current work. Generating chats,

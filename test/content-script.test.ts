@@ -24875,17 +24875,22 @@ describe('the goal loop', () => {
         expect.objectContaining({ goal: false, conversationId: CHAT })
       ]);
     });
-    it('reasserts Off after a slow named save succeeds following an Off click', async () => {
+    it.each(['same chat', 'other chat', 'newer pending save', 'completed own save'])('reconciles a slow named save (%s)', async scenario => {
       let finishSave!: (reply: unknown) => void;
+      let finishOff: ((reply: unknown) => void) | undefined;
+      let pending = false;
+      let objective = 'old task';
       live = await harness(`https://chatgpt.com/c/${CHAT}`, {
         ...goalReplies(),
         activity: () => ({ ok: true, data: {
           entries: [], stream: [], nextSince: 0, pendingTools: 0, job: null,
-          goal: { enabled: true, own: true, mode: 'goal', hasKey: true,
-            model: MODEL, objective: 'old task', blocked: '' }
+          goal: { enabled: !pending, own: true, mode: 'goal', hasKey: true,
+            model: MODEL, objective, blocked: '', objectiveSavePending: pending }
         } })
       });
       live.reply.set('goal_objective', () => new Promise(resolve => { finishSave = resolve; }));
+      if (scenario === 'other chat') live.reply.set('settings_set', () =>
+        finishOff ? { ok: true, data: {} } : new Promise(resolve => { finishOff = resolve; }));
       await live.hook.pullActivity();
       live.hook.injectControl();
       live.hook.toggleMenu();
@@ -24895,12 +24900,31 @@ describe('the goal loop', () => {
       input.dispatchEvent(new live.window.Event('input', { bubbles: true }));
       (live.document.querySelector('.clf-menu-goal-save') as HTMLButtonElement).click();
       await settle();
+      if (scenario.endsWith('save')) {
+        pending = true;
+        await live.hook.pullActivity();
+        if (scenario === 'completed own save') { pending = false; objective = 'new task'; }
+        finishSave({ ok: true, data: { objective: 'new task', enabled: true, mode: 'goal' } });
+        await settle();
+        expect(live.sent.filter(message => message.type === 'goal_draft')).toHaveLength(pending ? 0 : 1);
+        expect(live.document.querySelector(`.clf-menu-mode-option[data-clf-mode="${pending ? 'off' : 'goal'}"]`)?.getAttribute('aria-checked')).toBe('true');
+        return;
+      }
       (live.document.querySelector('.clf-menu-mode-option[data-clf-mode="off"]') as HTMLButtonElement).click();
       await settle();
       expect(live.sent.filter(message => message.type === 'settings_set')).toHaveLength(1);
       finishSave({ ok: true, data: { objective: 'new task', enabled: true, mode: 'goal' } });
       await settle();
-      expect(live.sent.filter(message => message.type === 'settings_set')).toHaveLength(2);
+      if (scenario === 'other chat') {
+        live.dom.reconfigure({ url: 'https://chatgpt.com/c/bbbbbbbb-cccc-dddd-eeee-ffffffffffff' });
+        live.hook.observe(); await settle();
+        expect(finishOff).toBeTypeOf('function');
+        finishOff!({ ok: true, data: {} }); await settle();
+      }
+      expect(live.sent.filter(message => message.type === 'settings_set')).toEqual([
+        expect.objectContaining({ conversationId: CHAT, goal: false }),
+        ...(scenario === 'other chat' ? [] : [expect.objectContaining({ conversationId: CHAT, goal: false })])
+      ]);
       expect(live.sent.filter(message => message.type === 'goal_draft')).toHaveLength(0);
     });
     it('offers a safe named retry from Off only for an interrupted objective save', async () => {

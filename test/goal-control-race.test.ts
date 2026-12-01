@@ -537,7 +537,10 @@ it('master Off persistence waits behind a stale in-flight named-save On write', 
   const committing = observe(goal.commitNamedGoalSave(SOURCE, token, true));
   await gate.entered;
   goal.clearAllGoalSwitches();
-  const stopped = goal.persistMasterGoalStopNow();
+  let acknowledged = false;
+  const stopped = goal.persistMasterGoalStopNow().then(() => { acknowledged = true; });
+  await Promise.resolve();
+  expect(acknowledged).toBe(false);
   gate.release();
   expect((await committing).error).toBeInstanceOf(Error);
   await stopped;
@@ -545,6 +548,8 @@ it('master Off persistence waits behind a stale in-flight named-save On write', 
   expect(persisted?.switches).toContainEqual(expect.objectContaining({
     conversationId: SOURCE, enabled: false, pendingObjective: null
   }));
+  goal.restoreGoalSwitches(persisted);
+  expect(goal.goalArmedFor(SOURCE)).toBe(false);
 });
 it('keeps an interrupted named save Off through master Off, On, Off, restart and explicit retry', async () => {
   const token = await goal.beginNamedGoalSave(SOURCE, 'goal');

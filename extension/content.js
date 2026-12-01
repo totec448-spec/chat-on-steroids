@@ -1293,7 +1293,6 @@
   /** Set while a specific goal is being saved or its opening message written. */
   let objectiveBusy = false;
   // Off clicked while Save is in flight must win even if its first request raced ahead of Save.
-  let objectiveStopRequested = false;
   let objectiveStopTask = null;
   /** The last specific-goal failure, in the app's words, until the next attempt replaces it. */
   let objectiveError = '';
@@ -2102,7 +2101,6 @@
     pendingObjectiveMode = 'goal';
     pendingObjectiveSend = null;
     objectiveBusy = false;
-    objectiveStopRequested = false;
     objectiveStopTask = null;
     objectiveError = '';
     removeStagePanel();
@@ -8618,6 +8616,8 @@
     ) {
       return;
     }
+    const forId = conversationId, forEpoch = epoch;
+    const current = () => alive && epoch === forEpoch && conversationId === forId;
     menuBusy = true;
     renderMenu();
     try {
@@ -8625,8 +8625,8 @@
         type: 'settings_set',
         ...(conversationId ? { conversationId } : {}),
         [key]: on
-      });
-      if (reply && reply.ok === true && reply.data) {
+      }, current);
+      if (current() && reply && reply.ok === true && reply.data) {
         context = readContext(reply.data.context) || context;
         if (reply.data.goal) goalConfig = { ...(goalConfig || {}), ...reply.data.goal };
       }
@@ -8653,7 +8653,6 @@
     if (next === 'goal') return void setSetting('goal', true);
     if (next === 'loop') return void setSetting('loop', true);
     // The slider already paints Off for an unfinished save; clicking it must revoke the token.
-    if (stoppingPending && objectiveBusy) objectiveStopRequested = true;
     const stop = setSetting(now === 'loop' ? 'loop' : 'goal', false);
     if (stoppingPending && objectiveBusy) objectiveStopTask = stop;
     return void stop;
@@ -8733,10 +8732,10 @@
    */
   async function saveObjective(text, mode) {
     if (objectiveBusy) return;
+    const saveEpoch = epoch;
     const which = mode === 'loop' ? 'loop' : 'goal';
     const goal = String(text || '').trim();
     objectiveBusy = true;
-    objectiveStopRequested = false;
     objectiveStopTask = null;
     objectiveError = '';
     renderMenu();
@@ -8761,20 +8760,33 @@
         await openWithObjective(goal, which);
         return;
       }
-      const reply = await ask({ type: 'goal_objective', conversationId: where.id, text: goal, mode: which });
+      const current = () => alive && epoch === saveEpoch && conversationId === where.id && CLF_DOM.conversationId() === where.id;
+      const reply = await ask({ type: 'goal_objective', conversationId: where.id, text: goal, mode: which }, current);
+      if (!current()) return;
       if (!reply || reply.ok !== true) {
         objectiveError = replyError(reply) || t('content_app_did_not_answer_lower', 'the app did not answer');
         expediteActivityPull(); // repaint the accepted mode after a failed/superseded save
         return;
       }
-      if (objectiveStopRequested) {
+      if (objectiveStopTask) {
         // A first Off could reach the app before this Save began; reassert Off after its reply.
-        if (objectiveStopTask) await objectiveStopTask;
+        await objectiveStopTask;
+        // A replacement chat has no authority to repeat this visit's Off.
+        if (!current()) return;
         await setSetting(which, false);
         expediteActivityPull();
         return;
       }
       const stored = reply.data && typeof reply.data.objective === 'string' ? reply.data.objective : goal;
+      if (goalConfig?.objectiveSavePending) {
+        // Only a fresh app view can distinguish our own completed save from a newer pending one.
+        await pullActivity();
+        if (!current() || goalConfig?.objectiveSavePending || goalConfig?.objective !== stored ||
+            goalConfig?.mode !== reply.data?.mode || (goalConfig?.configuredEnabled ?? goalConfig?.enabled) !== reply.data?.enabled) {
+          expediteActivityPull();
+          return;
+        }
+      }
       // The switch the app just pinned, taken from its answer rather than assumed from the
       // button: what the sheet draws is what was actually written down.
       // Pinning the mode is this chat answering for itself, so the sheet stops reading the saved
@@ -8807,10 +8819,12 @@
         }
       }
     } finally {
-      objectiveBusy = false;
-      renderMenu();
-      renderControl();
-      injectStage();
+      if (epoch === saveEpoch) {
+        objectiveBusy = false;
+        renderMenu();
+        renderControl();
+        injectStage();
+      }
     }
   }
 
