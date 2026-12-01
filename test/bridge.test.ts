@@ -13293,6 +13293,44 @@ describe('unattributed activity recovery', () => {
     }
   });
 
+  // #2357: a tab whose turn never showed any sign of life was reloaded every three minutes for more than two hours,
+  // because every reload only restarted the page's ten-minute no-progress clock. The reload is owed a bounded number of
+  // times; any real activity from the revived page buys a fresh budget.
+  it('stops reloading a stalled tab whose page shows no activity after any reload, and starts over once it does', async () => {
+    vi.useFakeTimers();
+    try {
+      await saveConfig({ ...getConfig(), multiAgent: { ...getConfig().multiAgent, recoverAgentTabs: true } });
+      await pair();
+      await events(OTHER, [openTurn('turn-never-answers')]);
+      await attributed(OTHER);
+      const stalled = async () =>
+        ((await request('POST', '/status', { body: { openConversations: [OTHER], stalledConversations: [OTHER] } })).body
+          .repairs ?? []) as Array<{ conversationId: string; token: string; reason: string }>;
+      const reload = async (): Promise<boolean> => {
+        const handout = (await stalled()).find(row => row.conversationId === OTHER && row.reason === 'stalled');
+        if (!handout) return false;
+        await request('POST', `/status?repaired=${encodeURIComponent(handout.token)}&repairAction=reloaded`, {
+          body: { openConversations: [OTHER], stalledConversations: [] }
+        });
+        return true;
+      };
+      let reloads = 0;
+      for (let round = 0; round < 8; round++) {
+        await vi.advanceTimersByTimeAsync(BROWSER_RECOVERY_COOLDOWN_MS + 1_000);
+        if (await reload()) reloads++;
+      }
+      expect(reloads, 'five reloads, then the page is left alone').toBe(5);
+      // Said like every refused reload, at most once a minute.
+      expect(getLog().filter(entry => entry.message.includes('is a stalled browser tab — not reloaded: it was reloaded 5 times and its page showed no activity')).length).toBeGreaterThan(0);
+      // Real activity from the page (a new turn) buys a fresh budget.
+      await events(OTHER, [openTurn('turn-answers')]);
+      await vi.advanceTimersByTimeAsync(BROWSER_RECOVERY_COOLDOWN_MS + 1_000);
+      expect(await reload()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('leaves a stalled ordinary tab asleep when tab recovery is off for it', async () => {
     await saveConfig({ ...getConfig(), multiAgent: { ...getConfig().multiAgent, recoverAgentTabs: false } });
     await pair();
