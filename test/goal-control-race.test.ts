@@ -554,10 +554,13 @@ it.each([false, true])('protects Off objectives and fences at capacity (stage fa
   const full = goal.snapshotGoalSwitches().switches;
   await expect(goal.beginNamedGoalSave(TARGET, 'loop')).rejects.toThrow('goal_switch_capacity');
   expect(goal.goalArmedFor(TARGET)).toBe(false);
+  expect(goal.goalSwitchFor(TARGET)).toMatchObject({ own: true, enabled: false });
   const persisted = await readDurable<GoalSwitchesSnapshot>(goal.GOAL_SWITCHES_STATE);
   expect(persisted?.switches.filter(row => row.conversationId !== TARGET)).toEqual(full);
+  expect(persisted?.switches).toContainEqual(expect.objectContaining({ conversationId: TARGET, enabled: false, pendingObjective: null }));
   goal.restoreGoalSwitches(persisted);
   expect(goal.goalArmedFor(TARGET)).toBe(false);
+  expect(goal.goalSwitchFor(TARGET)).toMatchObject({ own: true, enabled: false });
   await expect(goal.registerGoalDecisionChat('overflow-helper')).rejects.toThrow('goal_helper_capacity');
   await expect(goal.setGoalSwitchNow('overflow-switch', 'goal', true)).rejects.toThrow('goal_switch_capacity');
   const retry = await goal.beginNamedGoalSave(SOURCE, 'goal');
@@ -565,7 +568,44 @@ it.each([false, true])('protects Off objectives and fences at capacity (stage fa
   await goal.commitNamedGoalSave(SOURCE, retry, true);
   expect(goal.goalArmedFor(SOURCE)).toBe(true);
 });
-it.each([{ enabled: 'true', mode: 'loop' }, { enabled: true, mode: 'broken' }, { enabled: true, mode: 'goal' }])('restores legacy rows and fails closed on a damaged fence (%j)', corrupted => {
+it('retains distinct capacity-refused Off fences across restore without changing existing decisions', async () => {
+  goal.restoreGoalSwitches({ version: 1, savedAt: 1, switches: Array.from({ length: 400 }, (_, index) => ({
+    conversationId: `protected-${String(index).padStart(3, '0')}`, enabled: false, mode: 'goal', at: index + 1,
+    pendingObjective: null
+  })) });
+  const existing = goal.snapshotGoalSwitches().switches;
+  const rejected = ['capacity-reject-0001', 'capacity-reject-0002'];
+  await goal.setGoalObjectiveNow(rejected[0]!, 'Preserve the first existing objective');
+  await goal.setGoalObjectiveNow(rejected[1]!, 'Preserve the second existing objective');
+  for (const conversationId of rejected) {
+    expect(goal.goalArmedFor(conversationId)).toBe(true);
+    await expect(goal.beginNamedGoalSave(conversationId, 'goal')).rejects.toThrow('goal_switch_capacity');
+    expect(goal.goalSwitchFor(conversationId)).toMatchObject({ own: true, enabled: false });
+    expect(goal.goalArmedFor(conversationId)).toBe(false);
+  }
+
+  await flushDurable();
+  const switches = await readDurable<GoalSwitchesSnapshot>(goal.GOAL_SWITCHES_STATE);
+  const objectives = await readDurable<GoalObjectivesSnapshot>(goal.GOAL_OBJECTIVES_STATE);
+  expect(switches?.switches).toHaveLength(402);
+  expect(switches?.switches.filter(row => !rejected.includes(row.conversationId))).toEqual(existing);
+  for (const conversationId of rejected) {
+    expect(switches?.switches).toContainEqual(expect.objectContaining({ conversationId, enabled: false, pendingObjective: null }));
+  }
+
+  // Simulate a restart, then re-enable the app-wide switch: each rejected chat remains Off.
+  goal.restoreGoalSwitches(switches);
+  goal.restoreGoalObjectives(objectives);
+  await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: true, backend: 'templates' } });
+  for (const conversationId of rejected) {
+    expect(goal.goalSwitchFor(conversationId)).toMatchObject({ own: true, enabled: false });
+    expect(goal.goalArmedFor(conversationId)).toBe(false);
+  }
+  expect(goal.goalSwitchFor('capacity-unlisted')).toMatchObject({ own: false, enabled: true });
+});
+
+it.each([{ enabled: 'true', mode: 'loop' }, { enabled: true, mode: 'broken' }, { enabled: true, mode: 'goal' }])('restores legacy rows and fails closed on a damaged fence (%j)', async corrupted => {
+  await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: true, backend: 'templates' } });
   goal.restoreGoalSwitches({ version: 1, savedAt: 1, switches: [
     { conversationId: SOURCE, enabled: true, mode: 'loop', at: 1 },
     { conversationId: TARGET, ...corrupted, at: 2, pendingObjective: 'damaged' }
@@ -573,6 +613,15 @@ it.each([{ enabled: 'true', mode: 'loop' }, { enabled: true, mode: 'broken' }, {
   expect(goal.goalSwitchFor(SOURCE)).toMatchObject({ enabled: true, own: true, mode: 'loop' });
   expect(goal.goalSwitchFor(TARGET)).toMatchObject({ enabled: false, own: true });
   expect(goal.namedGoalSaveCurrent(TARGET, 'damaged')).toBe(false);
+  await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: false, backend: 'templates' } });
   goal.clearAllGoalSwitches();
   expect(goal.snapshotGoalSwitches().switches).toContainEqual(expect.objectContaining({ conversationId: TARGET, enabled: false, pendingObjective: null }));
+  await flushDurable();
+  const persisted = await readDurable<GoalSwitchesSnapshot>(goal.GOAL_SWITCHES_STATE);
+  expect(persisted?.switches).toContainEqual(expect.objectContaining({ conversationId: TARGET, enabled: false, pendingObjective: null }));
+  goal.restoreGoalSwitches(persisted);
+  await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: true, backend: 'templates' } });
+  expect(goal.goalSwitchFor(TARGET)).toMatchObject({ enabled: false, own: true });
+  expect(goal.goalArmedFor(TARGET)).toBe(false);
+  expect(goal.goalSwitchFor(SOURCE)).toMatchObject({ enabled: true, own: false });
 });
