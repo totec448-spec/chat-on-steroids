@@ -1605,6 +1605,10 @@ describe('settings writes from more than one UI', () => {
         .toMatchObject({ ok: false, error: 'Off write failed' });
       expect(start).toHaveBeenCalledOnce();
       expect(getConfig().goal.enabled).toBe(false);
+      expect(await save(getConfig(), getConfig())).toMatchObject({ ok: false, error: 'Off write failed' });
+      expect(stop).toHaveBeenCalledTimes(2);
+      stop.mockResolvedValue(undefined);
+      expect((await save(getConfig(), getConfig())).ok).toBe(true);
     } finally { stop.mockRestore(); start.mockRestore(); }
   });
   it('starts and stops the local control API only when its switch changes, and keeps it through stale saves', async () => {
@@ -3741,7 +3745,8 @@ describe('settings backup over IPC', () => {
     await setUp('light', tunnelA, false);
     await saveConfig({ ...getConfig(), controlApi: { enabled: false, allowActions: false }, ui: { ...getConfig().ui, language: 'en' } });
     if (masterOff) await saveConfig({ ...getConfig(), goal: { ...getConfig().goal, enabled: true } });
-    const stop = vi.spyOn(await import('../src/main/goal.js'), 'persistMasterGoalStopNow').mockRejectedValue(new Error('Off write failed'));
+    const stop = vi.spyOn(await import('../src/main/goal.js'), 'persistMasterGoalStopNow');
+    if (masterOff) stop.mockRejectedValue(new Error('Off write failed'));
     const start = vi.spyOn(controlApi, 'startControlApi').mockRejectedValue(new Error('control API could not start'));
     try {
       const picked = await pick(file);

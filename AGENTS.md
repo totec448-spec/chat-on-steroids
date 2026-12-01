@@ -4799,14 +4799,11 @@ rolling memory back over newer changes. `test/goal-control-race.test.ts` covers 
 rejected renames, supersession, movement, rebasing and corrective-write failures. This is the
 per-ledger publication boundary; master/config/secret changes remain separate ledgers (§21).
 
-A named save in either UI stages Off with a `pendingObjective` token in the switch ledger.
-Only after durable objective and reply acceptance may that token publish On. Master Off,
-restart and Compact & Resume revoke it to `null`, retaining Off; malformed rows restore Off too.
-Only explicit named retry removes the fence; the editor offers retry without enabling first.
-Master Off is acknowledged only after the newer Off ledger is durable; other settings steps continue on error.
-Ordinary rows keep their semantics. At 400 rows evict ordinary preferences, not helpers or fences;
-when all are protected, refuse new saves but allow existing fenced chats to retry.
-This is ordered publication, not cross-file rollback.
+Named saves stage Off with a `pendingObjective` token; only durable objective and reply acceptance permit On.
+Master Off, restart, resume or malformed markers retain Off with a revoked (`null`) token. Only named retry removes it.
+Master Off waits for durable repair; other settings steps continue on error. Stale switch receipts have no side effects.
+At 400 rows evict ordinary preferences, never helpers or fences; refuse new protected rows if full, but allow fenced retries.
+The editor permits named retry while Off. This is ordered publication, not cross-file rollback.
 
 Deliberate On files/rearms an obligation **only when the chat is idle**: a proven eligible final
 or an exhausted model-specific silence/failure window with no current work. Generating chats,

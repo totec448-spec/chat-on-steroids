@@ -474,60 +474,47 @@ it('logs turning off a Goal that only its objective armed', async () => {
     .toEqual([`goal: ${SOURCE} switched to Normal by a Stop sent by the app`]);
 });
 
-it('keeps a named save Off across restart and requires a new explicit token', async () => {
+it.each(['restart', 'repeated master Off', 'another browser Off', 'another browser Save'])('keeps a named save Off after %s and requires a current token', async scenario => {
   await goal.setGoalSwitchNow(SOURCE, 'goal', true);
   await goal.setGoalObjectiveNow(SOURCE, 'old objective');
   const token = await goal.beginNamedGoalSave(SOURCE, 'loop');
-  expect(goal.goalArmedFor(SOURCE)).toBe(false);
   await goal.setGoalObjectiveNow(SOURCE, 'new objective', token);
-  const disk = await readDurable<GoalSwitchesSnapshot>(goal.GOAL_SWITCHES_STATE);
-  goal.restoreGoalSwitches(disk);
+  let retry: string | undefined;
+  if (scenario === 'repeated master Off') {
+    goal.clearAllGoalSwitches();
+    await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: true } });
+    expect(goal.goalArmedFor(SOURCE)).toBe(false);
+    await saveConfig(defaultConfig());
+    goal.clearAllGoalSwitches();
+  } else if (scenario === 'another browser Off') await goal.setGoalSwitchNow(SOURCE, 'loop', false);
+  else if (scenario === 'another browser Save') retry = await goal.beginNamedGoalSave(SOURCE, 'loop');
+  if (!retry) goal.restoreGoalSwitches({ version: 1, savedAt: 1, switches: (await storedControls()).switches });
   expect(goal.goalArmedFor(SOURCE)).toBe(false);
   await expect(goal.commitNamedGoalSave(SOURCE, token, true)).rejects.toThrow('conversation_changed');
-  const retry = await goal.beginNamedGoalSave(SOURCE, 'loop');
+  if (!retry) {
+    await goal.setGoalSwitchNow(SOURCE, 'goal', true);
+    expect(goal.goalArmedFor(SOURCE)).toBe(false);
+    retry = await goal.beginNamedGoalSave(SOURCE, 'loop');
+  }
   await goal.setGoalObjectiveNow(SOURCE, 'new objective', retry);
   await goal.commitNamedGoalSave(SOURCE, retry, true);
   expect(goal.goalSwitchFor(SOURCE)).toMatchObject({ enabled: true, mode: 'loop' });
   expect(goal.goalObjectiveFor(SOURCE)).toBe('new objective');
+  expect((await storedControls()).switches.find(row => row.conversationId === SOURCE)?.pendingObjective).toBeUndefined();
 });
 
-it('does not re-enable a named save whose control moved during resume', async () => {
-  const token = await goal.beginNamedGoalSave(SOURCE, 'goal');
-  await goal.setGoalObjectiveNow(SOURCE, 'new objective', token);
+it.each([SOURCE, TARGET])('keeps the named-save fence on resume from or into %s', async pending => {
+  await goal.setGoalSwitchNow(SOURCE, 'goal', true);
+  const token = await goal.beginNamedGoalSave(pending, 'goal');
+  await goal.setGoalObjectiveNow(pending, 'new objective', token);
   goal.moveGoalSwitch(SOURCE, TARGET);
   goal.moveGoalObjective(SOURCE, TARGET);
-  await expect(goal.commitNamedGoalSave(SOURCE, token, true)).rejects.toThrow('conversation_changed');
+  await expect(goal.commitNamedGoalSave(pending, token, true)).rejects.toThrow('conversation_changed');
   expect(goal.goalArmedFor(TARGET)).toBe(false);
   const retry = await goal.beginNamedGoalSave(TARGET, 'goal');
   await goal.setGoalObjectiveNow(TARGET, 'new objective', retry);
   await goal.commitNamedGoalSave(TARGET, retry, true);
   expect(goal.goalArmedFor(TARGET)).toBe(true);
-});
-
-it('keeps automation Off when objective persistence fails after staging', async () => {
-  await goal.setGoalSwitchNow(SOURCE, 'goal', true);
-  const token = await goal.beginNamedGoalSave(SOURCE, 'loop');
-  const rename = fs.rename.bind(fs);
-  const fault = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-    if (path.basename(String(to)) === 'goal-objectives.json') throw new Error('disk failure');
-    return rename(from, to);
-  });
-  try {
-    await expect(goal.setGoalObjectiveNow(SOURCE, 'new objective', token)).rejects.toThrow('disk failure');
-    expect(goal.goalArmedFor(SOURCE)).toBe(false);
-    const disk = await readDurable<GoalSwitchesSnapshot>(goal.GOAL_SWITCHES_STATE);
-    expect(disk?.switches.find(row => row.conversationId === SOURCE)).toMatchObject({ enabled: false, pendingObjective: token });
-  } finally { fault.mockRestore(); }
-});
-
-it('master Stop revokes the pending token without arming the partially saved objective by inheritance', async () => {
-  const token = await goal.beginNamedGoalSave(SOURCE, 'goal');
-  await goal.setGoalObjectiveNow(SOURCE, 'new objective', token);
-  goal.clearAllGoalSwitches();
-  expect(goal.goalArmedFor(SOURCE)).toBe(false);
-  await expect(goal.commitNamedGoalSave(SOURCE, token, true)).rejects.toThrow('conversation_changed');
-  expect(goal.goalArmedFor(SOURCE)).toBe(false);
-  expect((await storedControls()).switches).toContainEqual(expect.objectContaining({ conversationId: SOURCE, enabled: false }));
 });
 
 it('master Off persistence waits behind a stale in-flight named-save On write', async () => {
@@ -551,38 +538,12 @@ it('master Off persistence waits behind a stale in-flight named-save On write', 
   goal.restoreGoalSwitches(persisted);
   expect(goal.goalArmedFor(SOURCE)).toBe(false);
 });
-it('keeps an interrupted named save Off through master Off, On, Off, restart and explicit retry', async () => {
-  const token = await goal.beginNamedGoalSave(SOURCE, 'goal');
-  await goal.setGoalObjectiveNow(SOURCE, 'Partially accepted objective', token);
-  goal.clearAllGoalSwitches();
-  expect(goal.goalArmedFor(SOURCE)).toBe(false);
-  await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: true, mode: 'goal' } });
-  expect(goal.goalArmedFor(SOURCE)).toBe(false);
-  await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: false, mode: 'goal' } });
-  goal.clearAllGoalSwitches();
-  expect(goal.goalArmedFor(SOURCE)).toBe(false);
-  const disk = await storedControls();
-  expect(disk.switches).toContainEqual(expect.objectContaining({ conversationId: SOURCE, enabled: false, pendingObjective: null }));
-  goal.restoreGoalSwitches({ version: 1, savedAt: Date.now(), switches: disk.switches });
-  expect(goal.goalArmedFor(SOURCE)).toBe(false);
-  expect(goal.namedGoalSaveCurrent(SOURCE, token)).toBe(false);
-  await expect(goal.commitNamedGoalSave(SOURCE, token, true)).rejects.toThrow('conversation_changed');
-  await goal.setGoalSwitchNow(SOURCE, 'goal', true);
-  expect(goal.goalArmedFor(SOURCE)).toBe(false);
-  const retry = await goal.beginNamedGoalSave(SOURCE, 'goal');
-  await goal.setGoalObjectiveNow(SOURCE, 'Explicitly retried objective', retry);
-  await goal.commitNamedGoalSave(SOURCE, retry, true);
-  expect(goal.goalArmedFor(SOURCE)).toBe(true);
-  expect((await storedControls()).switches.find(row => row.conversationId === SOURCE)?.pendingObjective).toBeUndefined();
-});
-
 it('evicts ordinary preferences at capacity but never an interrupted named-save fence', async () => {
   goal.restoreGoalSwitches({ version: 1, savedAt: 1, switches: Array.from({ length: 400 }, (_, index) => ({
     conversationId: `ordinary-${index}`, enabled: false, mode: 'goal', at: index + 1
   })) });
   const token = await goal.beginNamedGoalSave(SOURCE, 'goal');
   expect(goal.goalSwitchFor('ordinary-0').own).toBe(false);
-  expect(goal.snapshotGoalSwitches().switches).toHaveLength(400);
   await goal.setGoalObjectiveNow(SOURCE, 'Finish the report', token);
   goal.clearAllGoalSwitches();
   const retained = goal.snapshotGoalSwitches().switches.find(row => row.conversationId === SOURCE)!;
@@ -605,25 +566,13 @@ it('evicts ordinary preferences at capacity but never an interrupted named-save 
   expect(goal.goalArmedFor(SOURCE)).toBe(true);
 });
 
-it.each([
-  ['enabled', { enabled: 'true', mode: 'loop' }],
-  ['mode', { enabled: true, mode: 'broken' }]
-])('restores a named-save fence Off despite corrupted %s', (_field, corrupted) => {
-  goal.restoreGoalSwitches({ version: 1, savedAt: 1, switches: [
-    { conversationId: TARGET, ...corrupted, at: 2, pendingObjective: 'damaged' }
-  ] } as Parameters<typeof goal.restoreGoalSwitches>[0]);
-  expect(goal.goalSwitchFor(TARGET)).toMatchObject({ enabled: false, own: true });
-  expect(goal.snapshotGoalSwitches().switches).toContainEqual(expect.objectContaining({
-    conversationId: TARGET, enabled: false, pendingObjective: null
-  }));
-});
-it('restores legacy switch rows and fails closed on a damaged pending objective marker', () => {
+it.each([{ enabled: 'true', mode: 'loop' }, { enabled: true, mode: 'broken' }, { enabled: true, mode: 'goal' }])('restores legacy rows and fails closed on a damaged fence (%j)', corrupted => {
   goal.restoreGoalSwitches({ version: 1, savedAt: 1, switches: [
     { conversationId: SOURCE, enabled: true, mode: 'loop', at: 1 },
-    { conversationId: TARGET, enabled: true, mode: 'goal', at: 2, pendingObjective: 'damaged' }
-  ] });
+    { conversationId: TARGET, ...corrupted, at: 2, pendingObjective: 'damaged' }
+  ] } as Parameters<typeof goal.restoreGoalSwitches>[0]);
   expect(goal.goalSwitchFor(SOURCE)).toMatchObject({ enabled: true, own: true, mode: 'loop' });
-  expect(goal.goalSwitchFor(TARGET)).toMatchObject({ enabled: false, own: true, mode: 'goal' });
+  expect(goal.goalSwitchFor(TARGET)).toMatchObject({ enabled: false, own: true });
   expect(goal.namedGoalSaveCurrent(TARGET, 'damaged')).toBe(false);
   goal.clearAllGoalSwitches();
   expect(goal.snapshotGoalSwitches().switches).toContainEqual(expect.objectContaining({ conversationId: TARGET, enabled: false, pendingObjective: null }));

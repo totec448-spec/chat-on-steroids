@@ -1112,8 +1112,7 @@ export interface GoalSwitchesSnapshot {
 type GoalSwitchRow = { enabled: boolean; mode: GoalMode; afterTurn?: boolean; at: number; pendingObjective?: string | null; role?: 'decision'; sourceSessionId?: string;
   context?: { count: number; hash: string; instructions: string } };
 const goalSwitches = new Map<string, GoalSwitchRow>();
-// A string is a live named-save token. null is a revoked token whose Off fence
-// must survive master switches, capacity pruning and restart until a named retry.
+// A string is a live named-save token; null is a revoked token retaining the Off fence.
 function hasObjectiveFence(row: GoalSwitchRow | undefined): boolean {
   return row?.pendingObjective !== undefined;
 }
@@ -1181,10 +1180,8 @@ export function restoreGoalSwitches(snapshot: GoalSwitchesSnapshot | null): void
     const context = sourceSessionId && raw.context && Number.isSafeInteger(raw.context.count) && raw.context.count >= 0
       && /^[a-f0-9]{64}$/.test(raw.context.hash) && /^[a-f0-9]{64}$/.test(raw.context.instructions) ? raw.context : undefined;
     const validMarker = raw.pendingObjective === null || (typeof raw.pendingObjective === 'string' && /^[a-f0-9-]{36}$/i.test(raw.pendingObjective));
-    // A damaged marker is not permission to resume the interrupted save.
     if (interrupted && !validMarker) logWarn('goal: invalid pending objective marker; restoring the chat Off');
     goalSwitches.set(raw.conversationId, { enabled: raw.role === 'decision' || interrupted ? false : raw.enabled, mode: interrupted && raw.mode !== 'goal' && raw.mode !== 'loop' ? 'goal' : raw.mode, at,
-      // No pre-restart save can finish now. Keep its fence, not its authority.
       ...(interrupted ? { pendingObjective: null } : {}),
       ...(raw.afterTurn === true && raw.role !== 'decision' ? { afterTurn: true } : {}),
       ...(raw.role === 'decision' ? { role: 'decision' as const, sourceSessionId, context } : {}) });
@@ -1196,7 +1193,6 @@ function persistGoalSwitches(): void {
   writeDurableSoon(GOAL_SWITCHES_STATE, snapshotGoalSwitches());
 }
 
-/** Await the accepted master Off ledger after any earlier in-flight On generation. */
 export function persistMasterGoalStopNow(): Promise<void> {
   return serialGoalSwitch(() => writeDurableNow(GOAL_SWITCHES_STATE, snapshotGoalSwitches()));
 }
@@ -1241,13 +1237,9 @@ export function registerGoalDecisionChat(conversationId: string, sourceSessionId
   });
 }
 
-/** A named objective save spans three ledgers. Its durable switch row stays
- * Off until the exact objective and ticket have both been written. A crash or
- * superseding frontend cannot turn a partially accepted intent into a send. */
 export function namedGoalSaveCurrent(conversationId: string, token: string): boolean {
   return goalSwitches.get(conversationId)?.pendingObjective === token;
 }
-
 export async function beginNamedGoalSave(conversationId: string, mode: GoalMode): Promise<string> {
   const token = randomUUID();
   invalidateGoalControlWrites(pendingGoalObjectives, [conversationId]);
@@ -1259,16 +1251,15 @@ export async function beginNamedGoalSave(conversationId: string, mode: GoalMode)
     staged.set(target, { enabled: false, mode, afterTurn: before?.afterTurn ?? false,
       at: Math.max(Date.now(), (before?.at ?? 0) + 1), pendingObjective: token });
     boundGoalSwitches(staged);
-    return { snapshot: goalSwitchesSnapshot(staged), publish: () => {
-      publishGoalSwitches(staged);
-      const draft = drafts.get(target);
-      if (draft) { draft.acknowledged = true; draft.abort?.abort(); drafts.delete(target); }
-      forgetGoalOutcome(target);
-      logInfo(`goal: ${target} paused for a named objective save`);
-      notifyGoalChange({ conversationId: target });
-      void import('./goal-reviewer.js').then(({ cancelStepReview }) => cancelStepReview(target)).catch(() => undefined);
-      return token;
-    } };
+    // Revocation is immediate; even a rejected staging write repairs from Off.
+    publishGoalSwitches(staged);
+    const draft = drafts.get(target);
+    if (draft) { draft.acknowledged = true; draft.abort?.abort(); drafts.delete(target); }
+    forgetGoalOutcome(target);
+    logInfo(`goal: ${target} paused for a named objective save`);
+    notifyGoalChange({ conversationId: target });
+    void import('./goal-reviewer.js').then(({ cancelStepReview }) => cancelStepReview(target)).catch(() => undefined);
+    return { snapshot: goalSwitchesSnapshot(staged), publish: () => token };
   });
 }
 
@@ -1320,7 +1311,7 @@ export async function setGoalSwitchNow(
   on: boolean,
   afterTurn?: boolean,
   /** Who changed it, for the log line an accepted change writes (#1882). */
-  from?: string
+  from?: string, accepted?: (current: () => boolean) => void
 ): Promise<{ enabled: boolean; mode: GoalMode }> {
   if (goalObjectiveSavePending(conversationId)) {
     invalidateGoalControlWrites(pendingGoalObjectives, [conversationId]);
@@ -1353,6 +1344,7 @@ export async function setGoalSwitchNow(
         publish: () => {
           const armedBefore = goalArmedFor(targetConversationId);
           publishGoalSwitches(staged);
+          accepted?.(() => goalSwitches.get(targetConversationId) === staged.get(targetConversationId));
           if (fenced && on) logInfo(`goal: ${targetConversationId} remains Off until its named objective is saved again`);
           const changed = was.enabled !== next.enabled || was.mode !== next.mode;
           // Only an accepted change ends the kept "goal is met"; saving it as it was does not (CodeRabbit).
@@ -1386,8 +1378,7 @@ export function clearAllGoalSwitches(): void {
   let cleared = 0;
   for (const [id, row] of goalSwitches) {
     if (hasObjectiveFence(row)) {
-      // A master stop supersedes a partial named save, but deleting its Off
-      // override would let the newly persisted objective arm the chat by inheritance.
+      // Deleting the fence would arm a partially saved objective by inheritance.
       goalSwitches.set(id, { ...row, enabled: false, pendingObjective: null });
       invalidateGoalControlWrites(pendingGoalObjectives, [id]);
       logInfo(`goal: ${id} named objective save superseded by master Off`);
@@ -1410,14 +1401,15 @@ export function moveGoalSwitch(fromConversationId: string, toConversationId: str
   if (!fromConversationId || !toConversationId || fromConversationId === toConversationId) return false;
   if (isGoalDecisionChat(fromConversationId) || isGoalDecisionChat(toConversationId)) return false;
   invalidateGoalControlWrites(pendingGoalSwitches, [fromConversationId]);
-  const row = goalSwitches.get(fromConversationId);
-  if (!row) return false;
+  const row = goalSwitches.get(fromConversationId), destination = goalSwitches.get(toConversationId);
+  if (!row && !hasObjectiveFence(destination)) return false;
   invalidateGoalControlWrites(pendingGoalSwitches, [toConversationId]);
   goalSwitches.delete(fromConversationId);
-  goalSwitches.set(toConversationId, hasObjectiveFence(row) ? { ...row, enabled: false, pendingObjective: null } : row);
+  const carried = hasObjectiveFence(destination) ? destination! : row!;
+  goalSwitches.set(toConversationId, hasObjectiveFence(carried) ? { ...carried, enabled: false, pendingObjective: null } : carried);
   persistGoalSwitches();
   // #1882: which mode the replacement chat took over, so a page that later shows another can be compared.
-  logInfo(`goal: ${fromConversationId}'s own ${row.enabled ? row.mode : 'Normal'} switch moved to ${toConversationId} (Compact & Resume)`);
+  logInfo(`goal: ${fromConversationId}'s own ${carried.enabled ? carried.mode : 'Normal'} switch moved to ${toConversationId} (Compact & Resume)${hasObjectiveFence(carried) ? '; retaining Off fence' : ''}`);
   return true;
 }
 

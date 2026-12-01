@@ -8782,7 +8782,7 @@
         // A first Off could reach the app before this Save began; reassert only within this visit.
         await objectiveStopTask;
         if (!current()) return;
-        await setSetting(which, false);
+        await ask({ type: 'settings_set', conversationId: where.id, [which]: false }, current);
         expediteActivityPull();
         return;
       }

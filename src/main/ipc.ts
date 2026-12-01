@@ -1003,8 +1003,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     // somebody wanted stopped would go on running with nowhere obvious to switch it off.
     // Turning it *on* deliberately does not reach into a chat that has said no.
     let goalStopError: unknown;
-    if (before.goal.enabled && !next.goal.enabled) {
-      clearAllGoalSwitches();
+    if (before.goal.enabled && !next.goal.enabled) clearAllGoalSwitches();
+    if (!next.goal.enabled) {
       // A pending named-save On write can still reach disk after the synchronous clear.
       // Do not acknowledge master Off until a newer Off snapshot is durably written.
       try { await persistMasterGoalStopNow(); } catch (error) { goalStopError = error instanceof Error ? error : new Error(String(error)); }

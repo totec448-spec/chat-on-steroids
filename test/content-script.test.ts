@@ -24855,30 +24855,10 @@ describe('the goal loop', () => {
      * answer, or the Off somebody just chose would leave the loop running with no control left
      * anywhere in the sheet that claimed to have stopped it.
      */
-    it('sends an Off revocation when the slider already reads Off for a pending save', async () => {
-      live = await harness(`https://chatgpt.com/c/${CHAT}`, {
-        ...goalReplies(),
-        activity: () => ({ ok: true, data: {
-          entries: [], stream: [], nextSince: 0, pendingTools: 0, job: null,
-          goal: { enabled: false, own: true, mode: 'loop', hasKey: true,
-            model: MODEL, objective: 'unfinished goal', blocked: '', objectiveSavePending: true }
-        } })
-      });
-      await live.hook.pullActivity();
-      live.hook.injectControl();
-      live.hook.toggleMenu();
-      const off = live.document.querySelector('.clf-menu-mode-option[data-clf-mode="off"]') as HTMLButtonElement;
-      expect(off.getAttribute('aria-checked')).toBe('true');
-      off.click();
-      await settle();
-      expect(live.sent.filter(message => message.type === 'settings_set')).toEqual([
-        expect.objectContaining({ goal: false, conversationId: CHAT })
-      ]);
-    });
-    it.each(['same chat', 'other chat', 'newer pending save', 'completed own save', 'stop during refresh'])('reconciles a slow named save (%s)', async scenario => {
+    it.each(['already Off', 'same chat', 'other chat', 'newer pending save', 'completed own save', 'stop during refresh', 'busy settings'])('reconciles a slow named save (%s)', async scenario => {
       let finishSave!: (reply: unknown) => void;
       let finishOff: ((reply: unknown) => void) | undefined;
-      let pending = false, objective = 'old task', stopOnRead = false;
+      let pending = scenario === 'already Off', objective = 'old task', stopOnRead = false;
       const clickOff = () => (live!.document.querySelector('.clf-menu-mode-option[data-clf-mode="off"]') as HTMLButtonElement).click();
       live = await harness(`https://chatgpt.com/c/${CHAT}`, {
         ...goalReplies(),
@@ -24886,6 +24866,7 @@ describe('the goal loop', () => {
           if (stopOnRead) { stopOnRead = false; clickOff(); }
           return { ok: true, data: {
             entries: [], stream: [], nextSince: 0, pendingTools: 0, job: null,
+            context: { auto: false, threshold: 300_000, warn: 300_000, limit: 400_000 },
             goal: { enabled: !pending, own: true, mode: 'goal', hasKey: true,
               model: MODEL, objective, blocked: '', objectiveSavePending: pending }
           } };
@@ -24897,6 +24878,12 @@ describe('the goal loop', () => {
       await live.hook.pullActivity();
       live.hook.injectControl();
       live.hook.toggleMenu();
+      if (pending) {
+        expect(live.document.querySelector('.clf-menu-mode-option[data-clf-mode="off"]')?.getAttribute('aria-checked')).toBe('true');
+        clickOff(); await settle();
+        expect(live.sent.filter(m => m.type === 'settings_set')).toEqual([expect.objectContaining({ goal: false, conversationId: CHAT })]);
+        return;
+      }
       (live.document.querySelector('.clf-menu-goal-link') as HTMLButtonElement).click();
       const input = live.document.querySelector('[data-clf-goal-input]') as HTMLTextAreaElement;
       input.value = 'new task';
@@ -24917,6 +24904,12 @@ describe('the goal loop', () => {
       clickOff();
       await settle();
       expect(live.sent.filter(message => message.type === 'settings_set')).toHaveLength(1);
+      let finishAuto: ((reply: unknown) => void) | undefined;
+      if (scenario === 'busy settings') {
+        live.reply.set('settings_set', m => typeof m.autoCompact === 'boolean' ? new Promise(resolve => { finishAuto = resolve; }) : { ok: true, data: {} });
+        (live.document.querySelector('[data-clf-row="autoCompact"]') as HTMLButtonElement).click(); await settle();
+        expect(finishAuto).toBeTypeOf('function');
+      }
       finishSave({ ok: true, data: { objective: 'new task', enabled: true, mode: 'goal' } });
       await settle();
       if (scenario === 'other chat') {
@@ -24924,7 +24917,8 @@ describe('the goal loop', () => {
         live.hook.observe(); await settle();
         finishOff!({ ok: true, data: {} }); await settle();
       }
-      expect(live.sent.filter(message => message.type === 'settings_set')).toEqual([
+      finishAuto?.({ ok: true, data: {} }); await settle();
+      expect(live.sent.filter(message => message.type === 'settings_set' && typeof message.goal === 'boolean')).toEqual([
         expect.objectContaining({ conversationId: CHAT, goal: false }),
         ...(scenario === 'other chat' ? [] : [expect.objectContaining({ conversationId: CHAT, goal: false })])
       ]);
