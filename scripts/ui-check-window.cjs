@@ -1,7 +1,16 @@
-// Wait for the requested size to hold before measuring the layout. Under
-// Hyprland/XWayland, Electron can briefly report the requested size before
-// the compositor restores the tiled size (#2233).
-// Allow macOS to clamp the height to its work area, but require the exact width.
+// Resize a UI check's window and wait until it really has that size.
+//
+// `setSize` asks the window manager; it does not promise anything. A tiling window manager (Hyprland
+// through XWayland, issues #2233 and #2234) can ignore the request or apply it late, so a check that
+// measured the layout right after the call asserted on a window that never reached its narrow
+// breakpoint, and failed on the layout instead of on the window.
+//
+// The width must arrive exactly. The height may stop short, never run over: macOS clamps a taller window to its work
+// area, and the checks that ask for one accept that. A window that settles at another width is
+// reported as that, with both sizes, so the failure names the window manager and not the page.
+//
+// Wait for the size to stay unchanged for 300 ms: under Hyprland/XWayland, Electron can briefly
+// report the requested size before the compositor restores the tiled size (#2233).
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const SETTLE_MS = 300;
 
