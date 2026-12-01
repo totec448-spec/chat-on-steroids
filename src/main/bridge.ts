@@ -285,6 +285,13 @@ export const STALE_SWARM_MS = 2 * 60_000;
  */
 /** Per-conversation floor between browser reload/open actions, regardless of why they were requested. */
 export const BROWSER_RECOVERY_COOLDOWN_MS = 3 * 60_000;
+/**
+ * How many times one chat's suspended tab is reloaded while its revived page shows no activity at all (#2357). Each reload
+ * restarts the page's own ten-minute no-progress clock, so a turn that never answers was reloaded every cooldown for hours.
+ * Real activity from the page buys a fresh budget.
+ */
+export const STALLED_RELOAD_LIMIT = 5;
+const stalledReloads = new Map<string, number>();
 /** Navigation normally settles within seconds; retry after 20 seconds without stacking reloads. */
 export const NAVIGATION_RECOVERY_COOLDOWN_MS = 20_000;
 const STALE_SWARM_SWEEP_MS = 30_000;
@@ -10019,6 +10026,8 @@ const owedContinueDeps: OwedDeps = {
  * goes on producing activity for as long as it stays broken.
  */
 function noteRecoveryActivity(conversationId: string): void {
+  // The page showed real activity: a suspended tab is owed a fresh reload budget (#2357).
+  stalledReloads.delete(conversationId);
   const held = repairsInFlight.get(conversationId);
   if (!held) return;
   if (held.reason === 'unattributed' || held.reason === 'assistant-error') return;
@@ -11513,7 +11522,10 @@ async function queueStalledTabRecovery(conversationId: string, now = Date.now())
   if (!working && !compacting && agent?.role !== 'worker' && !(goalActiveFor(conversationId) && goalPendingReplyFor(conversationId))) {
     return declined('no turn is running in it');
   }
+  const reloaded = stalledReloads.get(conversationId) ?? 0;
+  if (reloaded >= STALLED_RELOAD_LIMIT) return declined(`it was reloaded ${reloaded} times and its page showed no activity after any of them`);
   if (queueBrowserRecovery(conversationId, session.id, `stalled:${now}`, 'stalled', 0, now)) {
+    stalledReloads.set(conversationId, reloaded + 1);
     logInfo(`bridge: ${name} is a stalled browser tab — asking the browser to reload the exact chat once`);
   } else {
     declined('a browser action for it is already pending');
@@ -12466,6 +12478,7 @@ function clearUnattributedIncident(): void {
   repairsInFlight.clear();
   lastBrowserRecoveryAt.clear();
   turnRepairSpent.clear();
+  stalledReloads.clear();
   assistantRecoveryCancelled.clear();
   pagelessChats.clear();
   // The told-once set belongs to the incident state this tears down. Left behind, a give-up
