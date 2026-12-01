@@ -1292,7 +1292,6 @@
   let pendingObjectiveSend = null;
   /** Set while a specific goal is being saved or its opening message written. */
   let objectiveBusy = false;
-  // Off clicked while Save is in flight must win even if its first request raced ahead of Save.
   let objectiveStopTask = null;
   /** The last specific-goal failure, in the app's words, until the next attempt replaces it. */
   let objectiveError = '';
@@ -8652,7 +8651,6 @@
     if (menuBusy || (next === now && !stoppingPending)) return;
     if (next === 'goal') return void setSetting('goal', true);
     if (next === 'loop') return void setSetting('loop', true);
-    // The slider already paints Off for an unfinished save; clicking it must revoke the token.
     const stop = setSetting(now === 'loop' ? 'loop' : 'goal', false);
     if (stoppingPending && objectiveBusy) objectiveStopTask = stop;
     return void stop;

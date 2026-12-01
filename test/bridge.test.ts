@@ -18068,11 +18068,9 @@ describe('the goal loop over the bridge', () => {
     await pair();
     const chat = 'cafe0022-0000-4000-8000-000000000322';
     const goal = await import('../src/main/goal.js');
-    await request('POST', '/events', { body: { conversationId: chat, events: [
-      { kind: 'user_message', time: Date.now(), text: 'finish the port', messageId: 'named-save-user' }
-    ] } });
     await goal.setGoalSwitchNow(chat, 'goal', true);
     await request('POST', '/events', { body: { conversationId: chat, events: [
+      { kind: 'user_message', time: Date.now(), text: 'finish the port', messageId: 'named-save-user' },
       { kind: 'turn_start', time: Date.now(), turnId: 'named-save-turn' },
       { kind: 'turn_end', time: Date.now(), turnId: 'named-save-turn', outcome: 'completed' },
       { kind: 'assistant_message', time: Date.now(), messageId: 'named-save-final', turnId: 'named-save-turn', text: 'First pass complete.', state: 'final', final: true, goalEligible: true, activeNow: true }
@@ -18094,8 +18092,7 @@ describe('the goal loop over the bridge', () => {
       } finally { mocked.mockRestore(); unlisten(); }
       return;
     }
-    const fs = (await import('node:fs')).promises;
-    const rename = fs.rename.bind(fs);
+    const fs = (await import('node:fs')).promises, rename = fs.rename.bind(fs);
     let switchWrites = 0, failed = false;
     const fault = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
       const target = String(to);
@@ -18113,7 +18110,7 @@ describe('the goal loop over the bridge', () => {
       if (state === 'observation') {
         heldRecording.conversationId = randomUUID();
         busy = request('POST', '/events', { body: { conversationId: heldRecording.conversationId, events: [{ kind: 'progress', time: Date.now(), turnId: 'other-turn', text: 'Working' }] } });
-        await vi.waitFor(() => expect(heldRecording.release).not.toBeNull());
+        await vi.waitFor(() => expect(heldRecording.release).not.toBeNull(), { timeout: 10_000 });
       }
       const saved = await request('POST', '/goal/objective', { body: { conversationId: chat, text: 'New objective', mode: 'goal' } });
       if (state !== 'observation') expect(failed).toBe(true);

@@ -3111,12 +3111,18 @@ async function saveConversationObjective(id: string, text: string, named: 'goal'
   let chatSwitch: { enabled: boolean; mode: 'goal' | 'loop' } | null = null;
   let staged: string | undefined;
   const on = text.trim().length > 0;
+  const durable = async <T>(part: 'switch' | 'objective' | 'ticket', write: Promise<T>): Promise<T> => {
+    try { return await write; } catch (error) {
+      if (!named && part === 'objective') throw error;
+      logWarn(`goal: ${id} ${part} was not accepted: ${(error as Error).message}`);
+      throw new Error(`goal_${part}_not_durable`);
+    }
+  };
   if (named) {
     const held = goalSwitchFor(id);
     const which = on ? named : held.enabled ? held.mode : named;
     await assertCurrent();
-    try { staged = await beginNamedGoalSave(id, which); }
-    catch { logWarn(`goal: ${id} could not stage named objective save`); throw new Error('goal_switch_not_durable'); }
+    staged = await durable('switch', beginNamedGoalSave(id, which));
   }
   const assertSaveCurrent = async () => {
     await assertCurrent();
@@ -3126,28 +3132,16 @@ async function saveConversationObjective(id: string, text: string, named: 'goal'
     }
   };
   await assertSaveCurrent();
-  let objective: string;
-  try { objective = await setGoalObjectiveNow(id, text, staged); }
-  catch (error) {
-    if (!staged) throw error;
-    logWarn(`goal: ${id} named objective was not accepted; automation remains paused`);
-    throw new Error('goal_objective_not_durable');
-  }
+  const objective = await durable('objective', setGoalObjectiveNow(id, text, staged));
   await assertSaveCurrent();
-  try {
+  await durable('ticket', (async () => {
     const active = (staged ? on && !goalFencedChat(id) : goalActiveFor(id)) && getConfig().sessions.record && await goalKeyPresent(goalModeFor(id));
     await assertSaveCurrent();
     await activateConversationGoalReply(id, active, staged);
     forgetGoalWatch(id);
-  } catch (error) {
-    if (staged) logWarn(`goal: ${id} named objective ticket was not accepted: ${(error as Error).message}`);
-    throw new Error('goal_ticket_not_durable');
-  }
+  })());
   await assertSaveCurrent();
-  if (staged) {
-    try { chatSwitch = await commitNamedGoalSave(id, staged, on, from); }
-    catch { logWarn(`goal: ${id} named objective switch was not accepted`); throw new Error('goal_switch_not_durable'); }
-  }
+  if (staged) chatSwitch = await durable('switch', commitNamedGoalSave(id, staged, on, from));
   notifyBrowserActivity(id);
   changed();
   return { objective, ...(chatSwitch ? { enabled: chatSwitch.enabled, own: true, mode: chatSwitch.mode } : {}) };

@@ -4802,7 +4802,8 @@ per-ledger publication boundary; master/config/secret changes remain separate le
 Named saves stage Off with a `pendingObjective` token; only durable objective and reply acceptance permit On.
 Master Off, restart, resume or malformed markers retain Off with a revoked (`null`) token. Only named retry removes it.
 Master Off waits for durable repair; other settings steps continue on error. Stale switch receipts have no side effects.
-At 400 rows evict ordinary preferences, never helpers or fences; refuse new protected rows if full, but allow fenced retries.
+At 400 rows evict ordinary preferences only on durable acceptance, never helpers, fences or Off with objectives.
+A failed admission may retain one extra Off fence; refuse another new named save until capacity recovers, but allow retries.
 The editor permits named retry while Off. This is ordered publication, not cross-file rollback.
 
 Deliberate On files/rearms an obligation **only when the chat is idle**: a proven eligible final

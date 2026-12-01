@@ -1595,11 +1595,10 @@ describe('settings writes from more than one UI', () => {
     expect(getConfig().mcp.instructions).toBe('');
   });
   it('reports a failed master Off write without skipping the remaining settings steps', async () => {
-    const control = await import('../src/main/control-api.js');
     const base = { ...getConfig(), goal: { ...getConfig().goal, enabled: true } };
     await saveConfig(base);
     const stop = vi.spyOn(await import('../src/main/goal.js'), 'persistMasterGoalStopNow').mockRejectedValue(new Error('Off write failed'));
-    const start = vi.spyOn(control, 'startControlApi').mockResolvedValue(undefined);
+    const start = vi.spyOn(await import('../src/main/control-api.js'), 'startControlApi').mockResolvedValue(undefined);
     try {
       expect(await save({ ...base, goal: { ...base.goal, enabled: false }, controlApi: { enabled: true } }, base))
         .toMatchObject({ ok: false, error: 'Off write failed' });

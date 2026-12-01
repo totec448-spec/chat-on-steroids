@@ -24857,7 +24857,7 @@ describe('the goal loop', () => {
      */
     it.each(['already Off', 'same chat', 'other chat', 'newer pending save', 'completed own save', 'stop during refresh', 'busy settings'])('reconciles a slow named save (%s)', async scenario => {
       let finishSave!: (reply: unknown) => void;
-      let finishOff: ((reply: unknown) => void) | undefined;
+      let finishSetting: ((reply: unknown) => void) | undefined;
       let pending = scenario === 'already Off', objective = 'old task', stopOnRead = false;
       const clickOff = () => (live!.document.querySelector('.clf-menu-mode-option[data-clf-mode="off"]') as HTMLButtonElement).click();
       live = await harness(`https://chatgpt.com/c/${CHAT}`, {
@@ -24874,7 +24874,7 @@ describe('the goal loop', () => {
       });
       live.reply.set('goal_objective', () => new Promise(resolve => { finishSave = resolve; }));
       if (scenario === 'other chat') live.reply.set('settings_set', () =>
-        finishOff ? { ok: true, data: {} } : new Promise(resolve => { finishOff = resolve; }));
+        finishSetting ? { ok: true, data: {} } : new Promise(resolve => { finishSetting = resolve; }));
       await live.hook.pullActivity();
       live.hook.injectControl();
       live.hook.toggleMenu();
@@ -24904,20 +24904,18 @@ describe('the goal loop', () => {
       clickOff();
       await settle();
       expect(live.sent.filter(message => message.type === 'settings_set')).toHaveLength(1);
-      let finishAuto: ((reply: unknown) => void) | undefined;
       if (scenario === 'busy settings') {
-        live.reply.set('settings_set', m => typeof m.autoCompact === 'boolean' ? new Promise(resolve => { finishAuto = resolve; }) : { ok: true, data: {} });
+        live.reply.set('settings_set', m => typeof m.autoCompact === 'boolean' ? new Promise(resolve => { finishSetting = resolve; }) : { ok: true, data: {} });
         (live.document.querySelector('[data-clf-row="autoCompact"]') as HTMLButtonElement).click(); await settle();
-        expect(finishAuto).toBeTypeOf('function');
+        expect(finishSetting).toBeTypeOf('function');
       }
       finishSave({ ok: true, data: { objective: 'new task', enabled: true, mode: 'goal' } });
       await settle();
       if (scenario === 'other chat') {
         live.dom.reconfigure({ url: 'https://chatgpt.com/c/bbbbbbbb-cccc-dddd-eeee-ffffffffffff' });
         live.hook.observe(); await settle();
-        finishOff!({ ok: true, data: {} }); await settle();
       }
-      finishAuto?.({ ok: true, data: {} }); await settle();
+      finishSetting?.({ ok: true, data: {} }); await settle();
       expect(live.sent.filter(message => message.type === 'settings_set' && typeof message.goal === 'boolean')).toEqual([
         expect.objectContaining({ conversationId: CHAT, goal: false }),
         ...(scenario === 'other chat' ? [] : [expect.objectContaining({ conversationId: CHAT, goal: false })])

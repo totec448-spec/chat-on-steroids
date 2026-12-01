@@ -930,6 +930,7 @@ export function snapshotGoalObjectives(): GoalObjectivesSnapshot {
 }
 
 function persistGoalObjectives(): void {
+  invalidateGoalControlWrites(pendingGoalSwitches, []);
   // Capture at the serialized write boundary so a concurrent immediate save cannot make this
   // background generation preserve another conversation's stale pre-commit row.
   writeDurableSnapshotSoon(GOAL_OBJECTIVES_STATE, snapshotGoalObjectives);
@@ -1139,9 +1140,13 @@ function serialGoalSwitch<T>(work: () => Promise<T>): Promise<T> {
  */
 const MAX_GOAL_SWITCHES = 400;
 
-function boundGoalSwitches(switches = goalSwitches): void {
+function boundGoalSwitches(switches: Map<string, GoalSwitchRow>, target: string, error: string): void {
   if (switches.size <= MAX_GOAL_SWITCHES) return;
-  const oldestFirst = [...switches.entries()].filter(([, row]) => !protectedGoalSwitch(row)).sort((a, b) => a[1].at - b[1].at);
+  const oldestFirst = [...switches.entries()].filter(([id, row]) => id !== target && !protectedGoalSwitch(row) && (row.enabled || !goalObjectives.has(id))).sort((a, b) => a[1].at - b[1].at);
+  if (oldestFirst.length < switches.size - MAX_GOAL_SWITCHES) {
+    if (goalSwitches.has(target)) return; // existing fences may retry without sacrificing another protected row
+    throw new Error(error);
+  }
   for (const [conversationId] of oldestFirst.slice(0, switches.size - MAX_GOAL_SWITCHES)) {
     switches.delete(conversationId);
   }
@@ -1156,7 +1161,6 @@ function goalSwitchesSnapshot(switches: ReadonlyMap<string, GoalSwitchRow>): Goa
 }
 
 export function snapshotGoalSwitches(): GoalSwitchesSnapshot {
-  boundGoalSwitches();
   return goalSwitchesSnapshot(goalSwitches);
 }
 
@@ -1186,7 +1190,6 @@ export function restoreGoalSwitches(snapshot: GoalSwitchesSnapshot | null): void
       ...(raw.afterTurn === true && raw.role !== 'decision' ? { afterTurn: true } : {}),
       ...(raw.role === 'decision' ? { role: 'decision' as const, sourceSessionId, context } : {}) });
   }
-  boundGoalSwitches();
 }
 
 function persistGoalSwitches(): void {
@@ -1226,13 +1229,10 @@ export function registerGoalDecisionChat(conversationId: string, sourceSessionId
     if (sourceSessionId && before?.sourceSessionId && before.sourceSessionId !== sourceSessionId) throw new Error('goal_helper_wrong_source');
     if (sourceSessionId && [...goalSwitches].some(([id, row]) => id !== targetConversationId && row.sourceSessionId === sourceSessionId)) throw new Error('goal_helper_already_bound');
     if (before?.role === 'decision' && (!sourceSessionId || before.sourceSessionId === sourceSessionId)) return { result: undefined };
-    if (!protectedGoalSwitch(before) && [...goalSwitches.values()].filter(protectedGoalSwitch).length >= MAX_GOAL_SWITCHES) {
-      throw new Error('goal_helper_capacity');
-    }
     const next = new Map(goalSwitches);
     const row: GoalSwitchRow = { enabled: false, mode: before?.mode ?? 'goal', at: Date.now(), role: 'decision', sourceSessionId };
     next.set(targetConversationId, row);
-    boundGoalSwitches(next);
+    boundGoalSwitches(next, targetConversationId, 'goal_helper_capacity');
     return { snapshot: goalSwitchesSnapshot(next), publish: () => publishGoalSwitches(next) };
   });
 }
@@ -1246,20 +1246,20 @@ export async function beginNamedGoalSave(conversationId: string, mode: GoalMode)
   return saveGoalControl(pendingGoalSwitches, conversationId, GOAL_SWITCHES_STATE, snapshotGoalSwitches, target => {
     const before = goalSwitches.get(target);
     if (before?.role === 'decision') throw new Error('goal_worker_chat');
-    if (!protectedGoalSwitch(before) && [...goalSwitches.values()].filter(protectedGoalSwitch).length >= MAX_GOAL_SWITCHES) throw new Error('goal_switch_capacity');
+    if (!before && goalSwitches.size > MAX_GOAL_SWITCHES) throw new Error('goal_switch_capacity');
     const staged = new Map(goalSwitches);
     staged.set(target, { enabled: false, mode, afterTurn: before?.afterTurn ?? false,
       at: Math.max(Date.now(), (before?.at ?? 0) + 1), pendingObjective: token });
-    boundGoalSwitches(staged);
-    // Revocation is immediate; even a rejected staging write repairs from Off.
-    publishGoalSwitches(staged);
+    boundGoalSwitches(staged, target, 'goal_switch_capacity');
+    // Revoke only this target immediately; failed admission may retain one extra fence, never evict another row.
+    goalSwitches.set(target, staged.get(target)!);
     const draft = drafts.get(target);
     if (draft) { draft.acknowledged = true; draft.abort?.abort(); drafts.delete(target); }
     forgetGoalOutcome(target);
     logInfo(`goal: ${target} paused for a named objective save`);
     notifyGoalChange({ conversationId: target });
     void import('./goal-reviewer.js').then(({ cancelStepReview }) => cancelStepReview(target)).catch(() => undefined);
-    return { snapshot: goalSwitchesSnapshot(staged), publish: () => token };
+    return { snapshot: goalSwitchesSnapshot(staged), publish: () => { publishGoalSwitches(staged); return token; } };
   });
 }
 
@@ -1328,9 +1328,6 @@ export async function setGoalSwitchNow(
     (targetConversationId) => {
       const before = goalSwitches.get(targetConversationId);
       if (before?.role === 'decision') return { result: { enabled: false, mode: before.mode } };
-      if (!before && [...goalSwitches.values()].filter(protectedGoalSwitch).length >= MAX_GOAL_SWITCHES) {
-        throw new Error('goal_switch_capacity');
-      }
       const was = goalSwitchFor(targetConversationId);
       const fenced = hasObjectiveFence(before);
       const next = fenced ? { enabled: false, mode: on ? which : was.mode } : applyGoalSwitch(was, which, on);
@@ -1338,7 +1335,7 @@ export async function setGoalSwitchNow(
       staged.set(targetConversationId, { enabled: next.enabled, mode: next.mode,
         ...(fenced ? { pendingObjective: null } : {}),
         afterTurn: afterTurn ?? before?.afterTurn ?? false, at: Date.now() });
-      boundGoalSwitches(staged);
+      boundGoalSwitches(staged, targetConversationId, 'goal_switch_capacity');
       return {
         snapshot: goalSwitchesSnapshot(staged),
         publish: () => {
