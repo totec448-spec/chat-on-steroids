@@ -3703,7 +3703,7 @@ var CLF_DOM = (() => {
       // `home` is the version to come back to: with no row for it in the list there is no way back, so the
       // list is not used to leave it (#2305: a version in the "Older models" submenu has no row at all).
       async version(version, home) {
-        const before = await state(); if (!before) return null;
+        const before = await state(); if (!before || !stillCurrent()) return null;
         const versionRows = () => [...(picker()?.querySelectorAll('[role="menuitemradio"]') || [])].filter(shown);
         if (before.version === version && !versionRows().length) return before;
         const label = before.versions.find(v => v.id === version)?.label;
@@ -3714,8 +3714,8 @@ var CLF_DOM = (() => {
         // as long as a list still opening (#2305: older models sit in a submenu and have no row here).
         const listWasOpen = versionRows().length > 0;
         if (!listWasOpen) {
-          const toggle = [...picker().querySelectorAll('[role="menuitem"][aria-expanded], [role="menuitem"][data-model-picker-view-toggle]')].filter(shown);
-          if (toggle.length !== 1) return null;
+          const toggle = [...(picker()?.querySelectorAll('[role="menuitem"][aria-expanded], [role="menuitem"][data-model-picker-view-toggle]') || [])].filter(shown);
+          if (toggle.length !== 1 || !stillCurrent()) return null;
           toggle[0].click();
         }
         const homeLabel = home && home !== version ? before.versions.find(v => v.id === home)?.label : undefined;
@@ -3814,43 +3814,114 @@ var CLF_DOM = (() => {
       result.set(choice.familyId, entry);
     }
   }
-  async function inspectModelSettings(stillCurrent = () => true, failure = () => {}) {
-    const ui = modelPickerAccess(stillCurrent), original = await ui.open();
-    if (!original) { await ui.close(); failure('picker_unavailable'); return null; }
+  // A separately reported native reasoning trigger is additional proof only
+  // when MAIN has stamped it as the owner of this route. Legacy pickers have
+  // no such control, and do not require one.
+  function nativeReasoningOwned() {
+    const trigger = modelPickerTrigger();
+    return trigger?.getAttribute('data-composer-navigation-target') === 'reasoning' &&
+      trigger.getAttribute('data-clf-picker-route') === location.pathname;
+  }
+  function nativeReasoningMatches(effort, nativeOwned) {
+    // Fiber can retain High while the separate native control says Medium or
+    // disappears. Preserve the old layout and non-standard effort mappings.
+    const native = nativeOwned ? modelPickerTrigger() : null;
+    return !nativeOwned || !['none', 'low', 'medium', 'high'].includes(effort) ||
+      (native?.getAttribute('data-composer-navigation-target') === 'reasoning' &&
+        native.getAttribute('data-clf-picker-route') === location.pathname &&
+        native.getAttribute('data-selected-reasoning-effort') === effort);
+  }
+  async function inspectModelSettings(stillCurrent = () => true, failure = () => {}, cleanupCurrent = stillCurrent) {
+    let interrupted = false, cleaning = false, ownershipLost = false, inspectedPanel = null;
+    const route = location.pathname;
+    const interrupt = event => { if (event.isTrusted) ownershipLost = true; };
+    const owned = () => {
+      const panel = cleaning && document.querySelector(PICKER);
+      if (location.pathname !== route || !cleanupCurrent() || (panel && inspectedPanel && panel !== inspectedPanel)) ownershipLost = true;
+      return !ownershipLost;
+    };
+    const inspecting = () => {
+      if (!owned() || !stillCurrent()) interrupted = true;
+      return !interrupted;
+    };
+    const canTouch = () => {
+      const active = inspecting();
+      if (!cleaning) return active;
+      // Busy/expiry can revoke inspection, not cleanup of this same picker.
+      // A replacement panel or a person's native input revokes ownership instead.
+      return owned();
+    };
+    if (!inspecting()) return null;
+    let nativeOwned = nativeReasoningOwned();
+    const ui = modelPickerAccess(canTouch, () => { nativeOwned = nativeOwned || nativeReasoningOwned(); });
     const result = new Map();
-    let restored = false, closed = false;
+    let original = null, previous = null, restored = false, closed = false, skipped = 0;
+    document.addEventListener('pointerdown', interrupt, true);
+    document.addEventListener('keydown', interrupt, true);
     try {
+      original = await ui.open();
+      inspectedPanel = document.querySelector(PICKER);
+      if (!original) { failure('picker_unavailable'); return null; }
+      previous = original.choices.find(c => c.bucket === original.currentBucket);
+      if (!nativeReasoningMatches(previous.effort, nativeOwned)) { failure('restore_failed'); return null; }
       // One observation per version, not one mutation per effort. Computed choices
       // include account/workspace denials which the raw global preset list does not prove.
       // A version that cannot be read (#2305: ChatGPT's older models sit in a submenu with no row in the
       // version list) is skipped and named; one such version used to fail the whole catalog.
       // The version the picker opened on is read as it stands. Leaving it needs a row to come back to: a
       // current version with none (also in the submenu) is never left, so the picker is not moved off it.
-      let skipped = 0;
       collectModelChoices(result, original);
       for (const version of original.versions) {
+        if (!inspecting()) break;
         if (version.id === original.version) continue;
         const state = await ui.version(version.id, original.version);
+        if (!inspecting()) break;
         if (!state) { skipped += 1; continue; }
+        inspectedPanel = document.querySelector(PICKER);
         collectModelChoices(result, state);
       }
       if (!result.size) throw new Error('model_unconfirmed');
-      if (skipped) failure('versions_skipped');
     } catch { failure('model_unconfirmed'); result.clear(); }
     finally {
-      // A picker that never left the opening version is already home, whichever view it shows.
-      const at = stillCurrent() ? await ui.state() : null;
-      if (stillCurrent() && (at?.version === original.version || await ui.version(original.version))) {
-        const state = await ui.bucket(original.currentBucket);
-        const previous = original.choices.find(c => c.bucket === original.currentBucket);
+      cleaning = true;
+      const matchesOriginal = state => {
         const selected = state?.choices.find(c => c.bucket === state.currentBucket);
-        restored = selected?.id === previous.id && selected?.effort === previous.effort;
+        return state?.version === original?.version && selected && previous &&
+          selected.id === previous.id && selected.familyId === previous.familyId && selected.effort === previous.effort;
+      };
+      try {
+        if (original && canTouch()) {
+          const at = await ui.state();
+          // A picker that never left the opening version is already home. If it
+          // has been closed externally, never reopen it to repair the selection.
+          if (matchesOriginal(at)) restored = true;
+          else if (document.querySelector(PICKER) && canTouch() &&
+              (at?.version === original.version || await ui.version(original.version))) {
+            restored = Boolean(matchesOriginal(await ui.bucket(original.currentBucket)));
+          }
+        }
+      } catch { restored = false; }
+      finally {
+        try { closed = await ui.close(); }
+        catch { closed = false; }
+        try {
+          // Escape itself can change the selection (#2085). Verify the closed
+          // native state before allowing any catalog to replace the saved one.
+          if (restored && closed) restored = Boolean(canTouch() && matchesOriginal(await readPickerState()) && canTouch() &&
+            nativeReasoningMatches(previous.effort, nativeOwned || nativeReasoningOwned()));
+        } catch { restored = false; }
+        finally {
+          document.removeEventListener('pointerdown', interrupt, true);
+          document.removeEventListener('keydown', interrupt, true);
+        }
       }
-      closed = await ui.close();
     }
     if (!restored) failure('restore_failed');
     if (!closed) failure('picker_close_failed');
-    return restored && closed && stillCurrent() && result.size ? [...result.values()] : null;
+    if (!inspecting()) { failure('inspection_failed'); return null; }
+    if (!restored || !closed || !result.size) return null;
+    if (skipped) failure('versions_skipped');
+    return [...result.values()];
   }
   /**
    * Why the last model/effort selection was not confirmed, in a few words for the log and the failure
@@ -3867,7 +3938,7 @@ var CLF_DOM = (() => {
     }
     return [...byFamily].slice(0, 6).map(([key, efforts]) => `${String(key).slice(0, 24)}:${[...efforts].join('/')}`).join(' ').slice(0, 160);
   }, '');
-  async function selectModelSettings(model, effort, stillCurrent = () => true, diagnostic) {
+  async function selectModelSettings(model, effort, stillCurrent = () => true, diagnostic, onCatalog) {
     modelSelectionWhy = '';
     const started = Date.now(), pair = choice => choice ? { model: choice.id, effort: choice.effort } : null;
     const trace = { attempt: 1, phase: 'passive', outcome: 'pending', failure: null, failedPhase: null, failedVersion: null,
@@ -3898,23 +3969,6 @@ var CLF_DOM = (() => {
       if (trace.failedPhase === null) { trace.failedPhase = trace.phase; trace.failedVersion = trace.targetVersion; trace.failure = !stillCurrent() ? 'owner-lost' : code || 'unknown'; }
       return false;
     };
-    // A separately reported native reasoning trigger is additional proof only
-    // when MAIN has stamped it as the owner of this route. Legacy pickers have
-    // no such control, and do not require one.
-    const nativeReasoningOwned = () => {
-      const trigger = modelPickerTrigger();
-      return trigger?.getAttribute('data-composer-navigation-target') === 'reasoning' &&
-        trigger.getAttribute('data-clf-picker-route') === location.pathname;
-    };
-    const nativeReasoningMatches = (effort, nativeOwned) => {
-      // Fiber can retain High while the separate native control says Medium or
-      // disappears. Preserve the old layout and non-standard effort mappings.
-      const native = nativeOwned ? modelPickerTrigger() : null;
-      return !nativeOwned || !['none', 'low', 'medium', 'high'].includes(effort) ||
-        (native?.getAttribute('data-composer-navigation-target') === 'reasoning' &&
-          native.getAttribute('data-clf-picker-route') === location.pathname &&
-          native.getAttribute('data-selected-reasoning-effort') === effort);
-    };
     const confirmAfterClose = async (expected, version, nativeOwned) => {
       if (!stillCurrent()) return selectionFailed('the chat changed meanwhile', 'owner-lost');
       const after = await readPickerState(); observe(after);
@@ -3925,7 +3979,7 @@ var CLF_DOM = (() => {
         current.effort === expected.effort && nativeReasoningMatches(current.effort, nativeOwned || nativeReasoningOwned()) ||
         selectionFailed('the model or reasoning effort changed after closing the picker', 'changed');
     };
-    let result = false;
+    let result = false, discovered = null;
     const choose = async () => {
       if (!model && !effort) return true;
       let nativeOwned = nativeReasoningOwned();
@@ -3994,6 +4048,9 @@ var CLF_DOM = (() => {
         // Every available choice of the requested model, read once across versions, so the effort
         // can be resolved against what the account actually offers before anything is moved.
         const offered = [], seen = [], skipped = [];
+        const catalog = typeof onCatalog === 'function' ? new Map() : null;
+        const versions = original.versions.map(v => v.id).sort().join('\u0000');
+        let complete = true;
         // The opening version first, as it stands and without opening the version list: an exact request that it
         // already offers (a model id and effort it holds) is selected right there. Opening the list is the step that
         // can leave the picker with no row to come back by (#2305), so it is only taken when the request needs it.
@@ -4015,12 +4072,18 @@ var CLF_DOM = (() => {
           // elsewhere is refused as unreadable instead of moving the picker (Haz and CodeRabbit on #2307).
           const state = version.id === original.version ? original : await ui.version(version.id, original.version);
           if (!state) { skipped.push(version.id); continue; }
+          if (catalog) {
+            complete = complete && state.versions.map(v => v.id).sort().join('\u0000') === versions;
+            collectModelChoices(catalog, state);
+          }
           for (const choice of state.choices) {
             seen.push(choice);
             const rank = choice.available ? modelRank(choice) : 0;
             if (rank) offered.push({ version: version.id, choice, rank });
           }
         }
+        // A successful selection can still have read only part of the account catalog (#2305).
+        if (catalog && complete && !skipped.length && catalog.size) discovered = [...catalog.values()];
         /*
          * An effort the account no longer offers resolves to the nearest one it does.
          *
@@ -4103,7 +4166,11 @@ var CLF_DOM = (() => {
       if (selected && !closed) return selectionFailed('the picker did not close', 'close-failed');
       return selected && closed && confirmAfterClose(expectedChoice, expectedVersion, nativeOwned);
     };
-    try { result = await choose(); return result; }
+    try {
+      result = await choose();
+      if (result && discovered && stillCurrent()) try { onCatalog(discovered); } catch { /* Catalog collection never controls Send. */ }
+      return result;
+    }
     finally {
       if (!result && !modelSelectionWhy) selectionFailed(!stillCurrent() ? 'the chat changed meanwhile' : 'the selection was not confirmed', !stillCurrent() ? 'owner-lost' : 'unknown');
       trace.outcome = result ? 'confirmed' : 'failed';

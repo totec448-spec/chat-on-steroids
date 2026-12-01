@@ -579,6 +579,33 @@ describe('one synchronous page snapshot per observer turn', () => {
     readable.mockResolvedValue(true);
     expect(await live.runtimeMessage({ type: 'clf-model-catalog-state' })).toEqual({ ready: true, reason: null });
   });
+  it.each(['tools', 'expiry', 'draft', 'composer replaced', 'navigation'])('separates catalog inspection from cleanup ownership (%s)', async kind => {
+    live = await harness(undefined, { model_catalog: () => ({ ok: true }) });
+    await settle();
+    const expiresAt = live.window.Date.now() + 60_000;
+    const observations: boolean[][] = [];
+    const inspect = vi.spyOn(live.window.CLF_DOM, 'inspectModelSettings').mockImplementation(async (...args: unknown[]) => {
+      const [current, , cleanup] = args as [() => boolean, unknown, () => boolean];
+      observations.push([current(), cleanup()]);
+      if (kind === 'tools') {
+        live!.reply.set('activity', () => ({ ok: true, data: { entries: [], stream: [], pendingTools: 1 } }));
+        await live!.hook.pullActivity();
+      } else if (kind === 'expiry') live!.advance(60_001);
+      else if (kind === 'draft') live!.document.querySelector('#prompt-textarea')!.textContent = 'Unsent draft';
+      else if (kind === 'composer replaced') {
+        const composer = live!.document.querySelector('#prompt-textarea')!;
+        composer.replaceWith(composer.cloneNode(true));
+      } else live!.window.history.pushState(null, '', '/c/11111111-2222-3333-4444-555555555555');
+      observations.push([current(), cleanup()]);
+      // Even if a misbehaving adapter returns data, the interrupted page cannot publish it.
+      return [{ id: 'example', label: 'Example', efforts: ['high'] }];
+    });
+    expect(await live.runtimeMessage({ type: 'clf-model-catalog', nonce: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', expiresAt })).toMatchObject({ ok: false });
+    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(observations).toEqual([[true, true], [false, kind !== 'composer replaced' && kind !== 'navigation']]);
+    expect(live.sent.filter(message => message.type === 'model_catalog')).toEqual([]);
+    if (kind === 'tools') expect(await live.runtimeMessage({ type: 'clf-model-catalog-state' })).toMatchObject({ ready: false, reason: 'input_busy' });
+  });
   it('permits closing only an exact idle document with no text or attachment draft', async () => {
     live = await harness();
     await settle();
@@ -3416,6 +3443,34 @@ describe('desktop input delivery and helper ownership', () => {
     // A rejected choice carries a code the app reads in any page language (2.1.47 round).
     if (!confirmed) expect(live.sent.find(message => message.type === 'desktop_input' && message.fail)?.detail).toBe('model-unconfirmed');
     expect(live.sent.filter(message => message.type === 'desktop_input' && message.ack)).toHaveLength(confirmed ? 1 : 0);
+  });
+
+  it.each(['fresh', 'existing', 'unrequested', 'failed', 'skipped'])('forwards catalog evidence only with its owned fresh Send (%s)', async kind => {
+    const fresh = kind !== 'existing';
+    const models = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['high'] }];
+    live = await harness(fresh ? `https://chatgpt.com/?cos-input=${inputId}` : `https://chatgpt.com/c/${chatA}`, {
+      desktop_input: message => ({ ok: true, data: message.authorize || message.ack || message.fail ? { ok: true }
+        : { input: claimed({ model: 'gpt-example', reasoningEffort: 'high' }), collectSelectionCatalog: kind !== 'unrequested' } })
+    });
+    const selection = vi.fn(async (_model: string, _effort: string, _current: unknown, diagnostic?: (trace: unknown) => void, collect?: (models: unknown) => void) => {
+      if (kind === 'skipped') {
+        diagnostic?.({ phase: 'enumerate-version', outcome: 'pending' });
+        diagnostic?.({ phase: 'close', outcome: 'confirmed', skippedVersions: ['older'] });
+      } else collect?.(models);
+      return kind !== 'failed';
+    });
+    (live.window as any).CLF_DOM.selectModelSettings = selection;
+    live.document.querySelector('[data-testid="send-button"]')!.addEventListener('click', () => {
+      if (fresh) live!.dom.reconfigure({ url: `https://chatgpt.com/c/${chatA}` });
+      userTurn(live!.document, 'catalog-selection-user', text);
+      live!.document.querySelector('#prompt-textarea')!.textContent = '';
+      live!.hook.observe();
+    });
+    expect(await live.runtimeMessage({ type: 'clf-desktop-input', id: inputId, conversationId: fresh ? null : chatA })).toEqual({ ok: kind !== 'failed' });
+    const authorization = live.sent.find(message => message.type === 'desktop_input' && message.authorize);
+    expect(authorization?.selectionCatalog).toEqual(kind === 'fresh' ? models : undefined);
+    if (kind === 'skipped') expect(authorization?.selectionCatalogStatus).toBe('incomplete');
+    expect(selection.mock.calls[0]?.[4] !== undefined).toBe(fresh && kind !== 'unrequested');
   });
 
   it('preserves an attachment-only user draft and fails its owned input promptly without sending', async () => {
