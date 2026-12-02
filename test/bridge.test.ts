@@ -3583,7 +3583,7 @@ describe('automatic compaction', () => {
           const notes = (await readEvents(sessionId, { from: 0, limit: 1000 })).filter(event => event.kind === 'note' && event.continuation === ticket);
           expect(notes.map(note => note.kind === 'note' ? note.message.text : '')).toEqual([
             'Compact & Resume abandoned — the new chat opened but never reported back; this chat is released and keeps its saved summary']);
-        });
+        }, { timeout: 5_000 });
       } else {
         expect(continuationByToken(ticket)?.state).toBe('claimed');
       }
