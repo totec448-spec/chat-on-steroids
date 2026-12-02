@@ -624,6 +624,7 @@
   "HANDOFF": "ÜBERGABE",
   "RESUME": "FORTSETZUNG",
   "Failed — {0}": "Fehlgeschlagen – {0}",
+  "the new chat opened but never reported back; this chat is released and keeps its saved summary": "der neue Chat wurde geöffnet, hat sich aber nie zurückgemeldet; dieser Chat ist freigegeben und behält seine gespeicherte Zusammenfassung",
   " ({0} characters)": " ({0} Zeichen)",
   "New chat opened at {0}{1}": "Neuer Chat geöffnet um {0}{1}",
   "Summary saved{0} — opening the new chat…": "Zusammenfassung gespeichert{0} – der neue Chat wird geöffnet …",

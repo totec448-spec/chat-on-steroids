@@ -620,6 +620,7 @@
   "HANDOFF": "HANDOFF",
   "RESUME": "RESUME",
   "Failed — {0}": "Thất bại — {0}",
+  "the new chat opened but never reported back; this chat is released and keeps its saved summary": "cuộc trò chuyện mới đã mở nhưng không bao giờ phản hồi; cuộc trò chuyện này được giải phóng và giữ bản tóm tắt đã lưu",
   " ({0} characters)": " ({0} ký tự)",
   "New chat opened at {0}{1}": "Cuộc trò chuyện mới đã mở lúc {0}{1}",
   "Summary saved{0} — opening the new chat…": "Đã lưu tóm tắt{0} — đang mở cuộc trò chuyện mới…",

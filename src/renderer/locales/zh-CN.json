@@ -649,6 +649,7 @@
   "HANDOFF": "交接",
   "RESUME": "续接",
   "Failed — {0}": "失败 — {0}",
+  "the new chat opened but never reported back; this chat is released and keeps its saved summary": "新聊天已打开，但始终没有回应；此聊天已被释放，并保留已保存的摘要",
   " ({0} characters)": "（{0} 个字符）",
   "New chat opened at {0}{1}": "新聊天已于 {0} 打开{1}",
   "Summary saved{0} — opening the new chat…": "摘要已保存{0} — 正在打开新聊天…",

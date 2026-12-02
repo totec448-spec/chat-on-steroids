@@ -822,6 +822,7 @@
   "HANDOFF": "交接",
   "RESUME": "續接",
   "Failed — {0}": "失敗 — {0}",
+  "the new chat opened but never reported back; this chat is released and keeps its saved summary": "新聊天已開啟，但始終沒有回應；此聊天已被釋放，並保留已儲存的摘要",
   " ({0} characters)": "（{0} 個字元）",
   "New chat opened at {0}{1}": "新聊天已於 {0} 開啟{1}",
   "Summary saved{0} — opening the new chat…": "摘要已儲存{0} — 正在開啟新聊天…",

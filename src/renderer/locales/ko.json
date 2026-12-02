@@ -614,6 +614,7 @@
   "HANDOFF": "인수인계",
   "RESUME": "재개",
   "Failed — {0}": "실패 — {0}",
+  "the new chat opened but never reported back; this chat is released and keeps its saved summary": "새 채팅이 열렸지만 한 번도 응답하지 않았습니다. 이 채팅은 해제되었고 저장된 요약은 그대로 유지됩니다",
   " ({0} characters)": " ({0}자)",
   "New chat opened at {0}{1}": "새 채팅이 {0}{1}에 열림",
   "Summary saved{0} — opening the new chat…": "요약 저장됨{0} — 새 채팅 여는 중…",

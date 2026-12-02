@@ -3713,6 +3713,12 @@ describe('automatic compaction', () => {
         expect(continuationForSession(sessionId)).toBeNull();
         expect((await getSession(sessionId))).toMatchObject({ conversationId: from, lastHandoffId: saved });
         expect(log.filter(message => message.includes(`${ticket.slice(0, 8)} for ${from} opened its new chat but it never reported back; the chat is released and keeps its saved summary`))).toHaveLength(1);
+        // The timeline says why the ticket ended, not only that it was cancelled (#2334).
+        await vi.waitFor(async () => {
+          const notes = (await readEvents(sessionId, { from: 0, limit: 1000 })).filter(event => event.kind === 'note' && event.continuation === ticket);
+          expect(notes.map(note => note.kind === 'note' ? note.message.text : '')).toEqual([
+            'Compact & Resume abandoned — the new chat opened but never reported back; this chat is released and keeps its saved summary']);
+        }, { timeout: 5_000 });
       } else {
         expect(continuationByToken(ticket)?.state).toBe('claimed');
       }
