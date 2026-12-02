@@ -85,7 +85,7 @@
   /** ChatGPT's own turn anchors, which is where a turn's message model hangs. */
   // Shell anchors and typed items adapted from @ehkogh's #318. Keep one wire format.
   const LEGACY_TURN_SECTION = 'section[data-testid^="conversation-turn"]';
-  const SHELL_TURN = '[data-app-shell-main-surface] [data-thread-find-target="conversation"] [data-turn-key]';
+  const SHELL_TURN = ':is([data-app-shell-main-surface], [data-app-shell-focus-area="main"]) [data-thread-find-target="conversation"] [data-turn-key]';
   const SEARCH_TURN_ANCHOR = '[data-chatgpt-search-unit-key$=":user"]';
   const SEARCH_TURN_UNIT = '[data-chatgpt-search-unit-key]';
   const TURN_SECTION = `${LEGACY_TURN_SECTION}, ${SHELL_TURN}, ${SEARCH_TURN_ANCHOR}`;
