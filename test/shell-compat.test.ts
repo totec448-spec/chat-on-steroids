@@ -15,6 +15,7 @@ const TURN = '22222222-2222-4222-8222-222222222222';
 const CALL = '33333333-3333-4333-8333-333333333333';
 const ANSWER = '44444444-4444-4444-8444-444444444444';
 const OTHER = '55555555-5555-4555-8555-555555555555';
+const CONFLICT = '66666666-6666-4666-8666-666666666666';
 let page: JSDOM;
 afterEach(() => page?.window.close());
 
@@ -38,7 +39,7 @@ function fixture() {
   const queries: any[] = [];
   const cache = { getAll: () => queries };
   const top = chain({ client: { getQueryCache: () => cache } });
-  const entry = { id: TURN, conversationId: THREAD, turn: { status: 'in_progress', messageIds: [USER, CALL, ANSWER], items: [
+  const entry: any = { id: TURN, conversationId: THREAD, turn: { status: 'in_progress', messageIds: [USER, CALL, ANSWER], items: [
     { type: 'user-message', messageId: USER, serverMessageId: USER, message: 'hello' },
     { type: 'chatgpt-reasoning-group', items: [
       { type: 'reasoning', presentation: 'preamble', content: 'Commentary without a provider message id' },
@@ -470,10 +471,41 @@ it('reads a shell exchange whose native and search keys are the opening message 
   f.entry.turn.status = 'complete'; f.entry.turn.items[2].completed = true;
   expect((await f.ask()).turns).toMatchObject([{ turnId: TURN, endMessageId: ANSWER }]);
   expect(f.api.messages().map((m: any) => m.id)).toEqual([USER, ANSWER]);
-  search.setAttribute('data-content-search-turn-key', OTHER);
+  search.setAttribute('data-content-search-turn-key', CONFLICT);
   expect((await f.ask()).turns).toEqual([]);
   search.setAttribute('data-content-search-turn-key', USER);
   shell.setAttribute('data-turn-key', OTHER);
+  expect((await f.ask()).turns).toEqual([]);
+});
+it('reads a shell exchange only when all typed and DOM turnKey identities agree', async () => {
+  const f = fixture();
+  const shell = f.doc.querySelector('[data-turn-key]')!;
+  const search = shell.querySelector('[data-content-search-turn-key]')!;
+
+  // This rollout keeps the exchange id on entry.id but keys the mounted shell
+  // section and search slots by the typed turnKey instead of the opening id.
+  f.entry.id = OTHER;
+  f.entry.turnKey = TURN;
+  f.row.memoizedProps.turnKey = TURN;
+  shell.setAttribute('data-turn-key', TURN);
+  search.setAttribute('data-content-search-turn-key', TURN);
+  f.entry.turn.status = 'complete'; f.entry.turn.items[2].completed = true;
+
+  const reply = await f.ask();
+  expect(reply.turns).toMatchObject([{ turnId: OTHER, question: USER, endMessageId: ANSWER }]);
+  expect(f.api.messages().map((message: any) => message.id)).toEqual([USER, ANSWER]);
+
+  // No single conflicting anchor may be treated as proof of the same exchange.
+  f.entry.turnKey = OTHER;
+  expect((await f.ask()).turns).toEqual([]);
+  f.entry.turnKey = TURN;
+  f.row.memoizedProps.turnKey = OTHER;
+  expect((await f.ask()).turns).toEqual([]);
+  f.row.memoizedProps.turnKey = TURN;
+  shell.setAttribute('data-turn-key', OTHER);
+  expect((await f.ask()).turns).toEqual([]);
+  shell.setAttribute('data-turn-key', TURN);
+  search.setAttribute('data-content-search-turn-key', CONFLICT);
   expect((await f.ask()).turns).toEqual([]);
 });
 
@@ -1205,7 +1237,7 @@ function pairedShellCall(f: ReturnType<typeof fixture>) {
     metadata: { invoked_resource: { app_name: 'Chat On Steroids Core', resource_uri: step.invocationResourceUri } },
     content: { content_type: 'text', parts: ['PRIVATE_TOOL_RESULT'] } } };
   mapping[ANSWER].parent = resultId;
-  f.entry.turn.messageIds = f.entry.turn.messageIds.map(id => id === CALL ? resultId : id);
+  f.entry.turn.messageIds = f.entry.turn.messageIds.map((id: string) => id === CALL ? resultId : id);
   f.entry.turn.status = 'complete'; f.entry.turn.items[2].completed = true;
   // A reopened historical row can lack the live renderer's selected-path snapshot.
   delete owner.updateQueue;

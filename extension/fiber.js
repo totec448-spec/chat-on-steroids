@@ -2319,12 +2319,17 @@
     if (entry.id !== turnId) {
       // The search index can use the opening message id or a positional key
       // instead of the exchange id. Prove the mounted exchange through its own
-      // stable key and typed entry; reject a conflicting search identity.
+      // stable key and typed entry; reject a conflicting search identity. Some
+      // shell builds expose a distinct typed turnKey, accepted only when the
+      // entry, committed Fiber props and both native DOM anchors agree.
       const nativeKey = str(section.getAttribute('data-turn-key'));
-      const opening = entry.turn.items.find(item => item?.type === 'user-message');
-      const openingId = str(opening?.messageId) || str(opening?.serverMessageId);
+      const searchKey = str(section.querySelector('[data-content-search-turn-key]')?.getAttribute('data-content-search-turn-key'));
+      const openingMessage = entry.turn.items.find(item => item?.type === 'user-message');
+      const openingId = str(openingMessage?.messageId) || str(openingMessage?.serverMessageId);
+      const typedTurnKeyMatches = str(entry.turnKey) === turnId &&
+        str(entryFiber.memoizedProps?.turnKey) === turnId && nativeKey === turnId && searchKey === turnId;
       if (!nativeKey || /^fallback-turn-\d+$/.test(nativeKey) ||
-          (nativeKey !== entry.id && nativeKey !== openingId)) return null;
+          (nativeKey !== entry.id && nativeKey !== openingId && !typedTurnKeyMatches)) return null;
       if (turnId && turnId !== nativeKey && !/^fallback-turn-\d+$/.test(turnId)) return null;
     }
     const slotKey = turnId || entry.id;
