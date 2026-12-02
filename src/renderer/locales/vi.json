@@ -620,6 +620,7 @@
   "HANDOFF": "HANDOFF",
   "RESUME": "RESUME",
   "Failed — {0}": "Thất bại — {0}",
+  "the new chat opened but never reported back; this chat is released and keeps its saved summary": "cuộc trò chuyện mới đã mở nhưng không bao giờ phản hồi; cuộc trò chuyện này được giải phóng và giữ bản tóm tắt đã lưu",
   " ({0} characters)": " ({0} ký tự)",
   "New chat opened at {0}{1}": "Cuộc trò chuyện mới đã mở lúc {0}{1}",
   "Summary saved{0} — opening the new chat…": "Đã lưu tóm tắt{0} — đang mở cuộc trò chuyện mới…",
@@ -4030,5 +4031,14 @@
   "Linux keeps the app reachable": "Linux giữ ứng dụng luôn truy cập được",
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "Đóng cửa sổ trên máy tính để bàn không có khay hệ thống sẽ thu nhỏ nó thay vì ẩn đi.",
   "Commands say how they ended": "Lệnh cho biết nó kết thúc ra sao",
-  "A command killed by a signal now reports 128 plus the signal number.": "Lệnh bị một tín hiệu dừng giờ báo 128 cộng số hiệu tín hiệu."
+  "A command killed by a signal now reports 128 plus the signal number.": "Lệnh bị một tín hiệu dừng giờ báo 128 cộng số hiệu tín hiệu.",
+  "Answers recorded again on ChatGPT's new layout, queues that release sooner, endless reloads stopped, and Electron 45.": "Câu trả lời lại được ghi trên bố cục mới của ChatGPT, hàng đợi được giải phóng sớm hơn, các lần tải lại vô tận đã dừng, và Electron 45.",
+  "Answers recorded again": "Câu trả lời lại được ghi",
+  "Pages with ChatGPT's new layout no longer hide answers from the app, and Compact & Resume finishes again.": "Các trang có bố cục mới của ChatGPT không còn giấu câu trả lời khỏi ứng dụng, và Compact & Resume lại hoàn tất.",
+  "Queues release sooner": "Hàng đợi được giải phóng sớm hơn",
+  "A message waiting behind a stuck or given-up turn goes out once nothing is working.": "Tin nhắn chờ sau một lượt bị kẹt hoặc bị bỏ sẽ được gửi khi không còn gì đang chạy.",
+  "Goal and Loop let go": "Goal và Loop nhả ra",
+  "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "Một lần chạy Goal hoặc Loop đã xong sẽ nhả các tab trình duyệt của nó, và Goal không còn kết thúc khi kế hoạch còn bước chưa xong.",
+  "A newer browser engine": "Công cụ trình duyệt mới hơn",
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "Trình duyệt tích hợp giờ chạy trên Electron 45 (Chromium 156)."
 }

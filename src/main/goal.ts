@@ -417,6 +417,8 @@ const tooLongReplies = new Set<string>();
 export interface GoalChange {
   conversationId?: string;
   streaming?: boolean;
+  /** The session whose Goal run just ended because the helper said the goal is met (#2286). */
+  reached?: string;
 }
 
 const drafts = new Map<string, GoalDraft>();
@@ -1070,6 +1072,7 @@ function noteGoalMet(draft: GoalDraft): void {
   // Oldest first in insertion order.
   while (goalOutcomes.size > MAX_GOAL_OUTCOMES) goalOutcomes.delete(goalOutcomes.keys().next().value!);
   writeDurableSoon(GOAL_OUTCOMES_STATE, snapshotGoalOutcomes());
+  notifyGoalChange({ conversationId: draft.conversationId, reached: draft.sessionId });
 }
 
 function forgetGoalOutcome(conversationId: string): void {
@@ -2200,8 +2203,11 @@ async function run(draft: GoalDraft): Promise<void> {
 
   // Steps the chat handed to the person (#1695) and the person has not answered: the next
   // message must not treat them as done or ask the chat to run them instead.
-  const { goalUserRequestsContext } = await import('./goal-user-requests.js');
-  const stepsContext = await goalUserRequestsContext(draft.sessionId);
+  const { goalPlanContext, goalUserRequestsContext } = await import('./goal-user-requests.js');
+  // The chat's own plan counts for Goal only: Loop repeats its message whatever the plan says (#2346).
+  const planContext = draft.mode === 'goal' ? await goalPlanContext(draft.sessionId) : [];
+  if (planContext.length) logInfo(`goal: the chat's plan in ${draft.conversationId} has unfinished steps; ${draft.model} is told the request is not complete`);
+  const stepsContext = [...await goalUserRequestsContext(draft.sessionId), ...planContext];
   if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
 
   const abort = new AbortController();

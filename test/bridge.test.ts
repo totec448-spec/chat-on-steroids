@@ -608,6 +608,141 @@ describe('direct browser control over the paired bridge', () => {
     } finally { browserControl.reset(); await result; }
   });
 
+  // #2286: a Goal or Loop run that ended still owned its browser tabs, and the next session read them as other-owner.
+  // When the run ends the app asks every connected browser to release that session's claims, and only those.
+  describe('tab claims of a finished Goal or Loop run (#2286)', () => {
+    const ask = async (browserId: string, epoch: string) => {
+      const poll = { action: 'poll', browserId, name: 'Fixture', enabled: true };
+      const listed = await request('POST', '/browser-control', { body: poll });
+      if (!listed.body.requests?.length) return null;
+      const claimed = await request('POST', '/browser-control', { body: { action: 'claim', browserId, id: listed.body.requests[0], epoch } });
+      await request('POST', '/browser-control', { body: { action: 'result', browserId, id: listed.body.requests[0], epoch, result: { value: { released: 2 } } } });
+      return claimed.body.command ?? null;
+    };
+    const connect = async () => {
+      browserControl.reset(); await pair();
+      const browserId = randomUUID();
+      const hello = await request('POST', '/browser-control', { body: { action: 'poll', browserId, name: 'Fixture', enabled: true } });
+      return { browserId, epoch: hello.body.epoch as string };
+    };
+
+    it('asks each connected browser to release the session\'s tabs when Goal or Loop is turned off while the chat is idle', async () => {
+      const { browserId, epoch } = await connect();
+      const conversationId = randomUUID();
+      const session = await createSession({ conversationId });
+      await setSessionAutomation(session.id, 'loop');
+      await setSessionAutomation(session.id, 'off');
+      await vi.waitFor(async () => {
+        const command = await ask(browserId, epoch);
+        expect(command).toMatchObject({ tool: 'browser_tabs', owner: `session:${session.id}`, conversationId, args: { action: 'release-owned' } });
+      }, { timeout: 15_000, interval: 100 });
+      expect(getLog().some(entry => entry.message.includes(`released 2 browser tab claim(s) of ${session.id}`))).toBe(true);
+    });
+
+    it('asks nothing when Goal and Loop were not on, so an ordinary chat keeps its tabs', async () => {
+      const { browserId, epoch } = await connect();
+      const session = await createSession({ conversationId: randomUUID() });
+      await setSessionAutomation(session.id, 'off');
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(await ask(browserId, epoch)).toBeNull();
+    });
+
+    it('releases when a Goal is reached although its switch stays on, and keeps the tabs while a Compact & Resume holds the chat', async () => {
+      const { releaseTabsOfEndedRun } = await import('../src/main/bridge.js');
+      const { browserId, epoch } = await connect();
+      const conversationId = randomUUID();
+      const session = await createSession({ conversationId });
+      await setSessionAutomation(session.id, 'goal');
+      // The release waits for the browser's answer, so it is not awaited before the browser is asked.
+      void releaseTabsOfEndedRun(session.id, 'Goal reached', true);
+      await vi.waitFor(async () => {
+        expect(await ask(browserId, epoch)).toMatchObject({ owner: `session:${session.id}`, args: { action: 'release-owned' } });
+      }, { timeout: 15_000, interval: 100 });
+      const { compactSession } = await import('../src/main/bridge.js');
+      await compactSession(session.id);
+      await releaseTabsOfEndedRun(session.id, 'Goal reached', true);   // kept: returns at once, nothing is asked
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(await ask(browserId, epoch), 'the same session goes on in the new chat').toBeNull();
+      expect(getLog().some(entry => entry.message.includes(`the browser tab claims of ${session.id} are kept: a Compact & Resume is under way`))).toBe(true);
+    });
+
+    it('waits for the running turn to end before it releases', async () => {
+      const { browserId, epoch } = await connect();
+      const conversationId = randomUUID();
+      const session = await createSession({ conversationId });
+      await request('POST', '/events', { body: { conversationId, events: [{ kind: 'turn_start', turnId: 'running-turn', time: Date.now() }] } });
+      await setSessionAutomation(session.id, 'loop');
+      await setSessionAutomation(session.id, 'off');
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(await ask(browserId, epoch), 'a running turn still uses its tabs').toBeNull();
+      await request('POST', '/events', { body: { conversationId, events: [{ kind: 'turn_end', turnId: 'running-turn', outcome: 'stopped', time: Date.now() }] } });
+      await vi.waitFor(async () => {
+        expect(await ask(browserId, epoch)).toMatchObject({ owner: `session:${session.id}`, args: { action: 'release-owned' } });
+      }, { timeout: 15_000, interval: 100 });
+    });
+
+    it('releases a reached Goal\'s tabs when the running turn ends, not never (#2286)', async () => {
+      const { releaseTabsOfEndedRun } = await import('../src/main/bridge.js');
+      const { browserId, epoch } = await connect();
+      const conversationId = randomUUID();
+      const session = await createSession({ conversationId });
+      await setSessionAutomation(session.id, 'goal');
+      await request('POST', '/events', { body: { conversationId, events: [{ kind: 'turn_start', turnId: 'next-turn', time: Date.now() }] } });
+      void releaseTabsOfEndedRun(session.id, 'Goal reached', true);
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(await ask(browserId, epoch), 'the turn that started meanwhile still uses its tabs').toBeNull();
+      await request('POST', '/events', { body: { conversationId, events: [{ kind: 'turn_end', turnId: 'next-turn', outcome: 'stopped', time: Date.now() }] } });
+      await vi.waitFor(async () => {
+        expect(await ask(browserId, epoch)).toMatchObject({ owner: `session:${session.id}`, args: { action: 'release-owned' } });
+      }, { timeout: 15_000, interval: 100 });
+    });
+
+    it('releases a turn-off that waited for a tool call once that call is done, without another turn ending (#2286)', async () => {
+      const { browserId, epoch } = await connect();
+      const conversationId = randomUUID();
+      const session = await createSession({ conversationId });
+      await setSessionAutomation(session.id, 'loop');
+      const { trackInFlight, emptyEvidence } = await import('../src/main/mcp/call-context.js');
+      let finish = (): void => {};
+      const held = new Promise<void>(resolve => { finish = resolve; });
+      const call = trackInFlight({ startedAt: Date.now(), transportKey: null, agent: null,
+        caller: { transportKey: null, requestId: null, conversationId, sessionId: session.id }, outcome: null, evidence: emptyEvidence() } as never,
+        async () => { await held; });
+      try {
+        await setSessionAutomation(session.id, 'off');
+        await new Promise(resolve => setTimeout(resolve, 200));
+        expect(await ask(browserId, epoch), 'a running call keeps its tabs').toBeNull();
+      } finally { finish(); await call; }
+      await vi.waitFor(async () => {
+        expect(await ask(browserId, epoch)).toMatchObject({ args: { action: 'release-owned' } });
+      }, { timeout: 15_000, interval: 100 });
+    });
+
+    it('releases the tabs when the ChatGPT page turns a running Goal off, not only the app\'s own switch (#2286)', async () => {
+      const { browserId, epoch } = await connect();
+      const conversationId = randomUUID();
+      const session = await createSession({ conversationId });
+      await setSessionAutomation(session.id, 'goal');
+      expect((await request('POST', '/settings', { body: { conversationId, goal: false } })).status).toBe(200);
+      await vi.waitFor(async () => {
+        expect(await ask(browserId, epoch)).toMatchObject({ owner: `session:${session.id}`, args: { action: 'release-owned' } });
+      }, { timeout: 15_000, interval: 100 });
+    });
+
+    it('does not take the tabs when a new run starts before the browser claims the release', async () => {
+      const { releaseTabsOfEndedRun } = await import('../src/main/bridge.js');
+      const { browserId, epoch } = await connect();
+      const session = await createSession({ conversationId: randomUUID() });
+      await setSessionAutomation(session.id, 'loop');
+      await setSessionAutomation(session.id, 'off');
+      // The release request is queued for the browser; the person turns the run on again before the browser claims it.
+      await setSessionAutomation(session.id, 'loop');
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect(await ask(browserId, epoch), 'the new run owns its tabs').toBeNull();
+      void releaseTabsOfEndedRun;
+    });
+  });
+
   // #482: the list of browsers says which one runs inside the app. The value is the extension's own
   // `x-extension-host` header, kept per browser by the broker; a request without it is `unknown`.
   it('records the host each browser reports on its poll, and unknown when it reports none (#482)', async () => {
@@ -3578,6 +3713,12 @@ describe('automatic compaction', () => {
         expect(continuationForSession(sessionId)).toBeNull();
         expect((await getSession(sessionId))).toMatchObject({ conversationId: from, lastHandoffId: saved });
         expect(log.filter(message => message.includes(`${ticket.slice(0, 8)} for ${from} opened its new chat but it never reported back; the chat is released and keeps its saved summary`))).toHaveLength(1);
+        // The timeline says why the ticket ended, not only that it was cancelled (#2334).
+        await vi.waitFor(async () => {
+          const notes = (await readEvents(sessionId, { from: 0, limit: 1000 })).filter(event => event.kind === 'note' && event.continuation === ticket);
+          expect(notes.map(note => note.kind === 'note' ? note.message.text : '')).toEqual([
+            'Compact & Resume abandoned — the new chat opened but never reported back; this chat is released and keeps its saved summary']);
+        }, { timeout: 5_000 });
       } else {
         expect(continuationByToken(ticket)?.state).toBe('claimed');
       }
@@ -13153,6 +13294,44 @@ describe('unattributed activity recovery', () => {
       const second = (await stalled()).find((row) => row.conversationId === WORKER);
       expect(second?.reason).toBe('stalled');
       expect(second!.token).not.toBe(first!.token);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // #2357: a tab whose turn never showed any sign of life was reloaded every three minutes for more than two hours,
+  // because every reload only restarted the page's ten-minute no-progress clock. The reload is owed a bounded number of
+  // times; any real activity from the revived page buys a fresh budget.
+  it('stops reloading a stalled tab whose page shows no activity after any reload, and starts over once it does', async () => {
+    vi.useFakeTimers();
+    try {
+      await saveConfig({ ...getConfig(), multiAgent: { ...getConfig().multiAgent, recoverAgentTabs: true } });
+      await pair();
+      await events(OTHER, [openTurn('turn-never-answers')]);
+      await attributed(OTHER);
+      const stalled = async () =>
+        ((await request('POST', '/status', { body: { openConversations: [OTHER], stalledConversations: [OTHER] } })).body
+          .repairs ?? []) as Array<{ conversationId: string; token: string; reason: string }>;
+      const reload = async (): Promise<boolean> => {
+        const handout = (await stalled()).find(row => row.conversationId === OTHER && row.reason === 'stalled');
+        if (!handout) return false;
+        await request('POST', `/status?repaired=${encodeURIComponent(handout.token)}&repairAction=reloaded`, {
+          body: { openConversations: [OTHER], stalledConversations: [] }
+        });
+        return true;
+      };
+      let reloads = 0;
+      for (let round = 0; round < 8; round++) {
+        await vi.advanceTimersByTimeAsync(BROWSER_RECOVERY_COOLDOWN_MS + 1_000);
+        if (await reload()) reloads++;
+      }
+      expect(reloads, 'five reloads, then the page is left alone').toBe(5);
+      // Said like every refused reload, at most once a minute.
+      expect(getLog().filter(entry => entry.message.includes('is a stalled browser tab — not reloaded: it was reloaded 5 times and its page showed no activity')).length).toBeGreaterThan(0);
+      // Real activity from the page (a new turn) buys a fresh budget.
+      await events(OTHER, [openTurn('turn-answers')]);
+      await vi.advanceTimersByTimeAsync(BROWSER_RECOVERY_COOLDOWN_MS + 1_000);
+      expect(await reload()).toBe(true);
     } finally {
       vi.useRealTimers();
     }

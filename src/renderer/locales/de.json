@@ -624,6 +624,7 @@
   "HANDOFF": "ÜBERGABE",
   "RESUME": "FORTSETZUNG",
   "Failed — {0}": "Fehlgeschlagen – {0}",
+  "the new chat opened but never reported back; this chat is released and keeps its saved summary": "der neue Chat wurde geöffnet, hat sich aber nie zurückgemeldet; dieser Chat ist freigegeben und behält seine gespeicherte Zusammenfassung",
   " ({0} characters)": " ({0} Zeichen)",
   "New chat opened at {0}{1}": "Neuer Chat geöffnet um {0}{1}",
   "Summary saved{0} — opening the new chat…": "Zusammenfassung gespeichert{0} – der neue Chat wird geöffnet …",
@@ -4115,5 +4116,14 @@
   "Linux keeps the app reachable": "Linux hält die App erreichbar",
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "Das Schließen des Fensters auf einem Desktop ohne Tray minimiert es, statt es zu verstecken.",
   "Commands say how they ended": "Befehle sagen, wie sie endeten",
-  "A command killed by a signal now reports 128 plus the signal number.": "Ein von einem Signal beendeter Befehl meldet jetzt 128 plus die Signalnummer."
+  "A command killed by a signal now reports 128 plus the signal number.": "Ein von einem Signal beendeter Befehl meldet jetzt 128 plus die Signalnummer.",
+  "Answers recorded again on ChatGPT's new layout, queues that release sooner, endless reloads stopped, and Electron 45.": "Antworten werden auf ChatGPTs neuem Layout wieder aufgezeichnet, Warteschlangen lösen sich früher, endlose Neuladungen enden, und Electron 45.",
+  "Answers recorded again": "Antworten werden wieder aufgezeichnet",
+  "Pages with ChatGPT's new layout no longer hide answers from the app, and Compact & Resume finishes again.": "Seiten mit ChatGPTs neuem Layout verbergen Antworten nicht mehr vor der App, und Komprimieren & Fortsetzen wird wieder fertig.",
+  "Queues release sooner": "Warteschlangen lösen sich früher",
+  "A message waiting behind a stuck or given-up turn goes out once nothing is working.": "Eine Nachricht hinter einem hängenden oder aufgegebenen Zug geht raus, sobald nichts mehr arbeitet.",
+  "Goal and Loop let go": "Goal und Loop lassen los",
+  "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "Ein beendeter Goal- oder Loop-Lauf gibt seine Browser-Tabs frei, und Goal endet nicht mehr, solange der Plan offene Schritte hat.",
+  "A newer browser engine": "Eine neuere Browser-Engine",
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "Der integrierte Browser läuft jetzt auf Electron 45 (Chromium 156)."
 }

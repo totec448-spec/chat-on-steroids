@@ -17,7 +17,7 @@ import { MAX_CHATGPT_MESSAGE_CHARS, userPromptText } from '../shared/user-prompt
 import { CONVERSATION_DELETED } from '../shared/chat-error.js';
 import { prepareSessionPrompt } from './session/prompt.js';
 import { NEW_CHAT, noteAutomaticReply } from './session/automatic-replies.js';
-import { pendingChatModelRequest, observeChatModels, requestChatModels } from './chat-models.js';
+import { pendingChatModelRequest, observeChatModels, requestChatModels, wantsSelectionCatalog, observeSelectionCatalog } from './chat-models.js';
 import { resumeModelSelection, wakeModelSelection } from './resume-model.js';
 import { isDeliberateEffort, isProModel } from '../shared/chat-models.js';
 import { supportsFinishAutomation } from '../shared/finish.js';
@@ -285,6 +285,13 @@ export const STALE_SWARM_MS = 2 * 60_000;
  */
 /** Per-conversation floor between browser reload/open actions, regardless of why they were requested. */
 export const BROWSER_RECOVERY_COOLDOWN_MS = 3 * 60_000;
+/**
+ * How many times one chat's suspended tab is reloaded while its revived page shows no activity at all (#2357). Each reload
+ * restarts the page's own ten-minute no-progress clock, so a turn that never answers was reloaded every cooldown for hours.
+ * Real activity from the page buys a fresh budget.
+ */
+export const STALLED_RELOAD_LIMIT = 5;
+const stalledReloads = new Map<string, number>();
 /** Navigation normally settles within seconds; retry after 20 seconds without stacking reloads. */
 export const NAVIGATION_RECOVERY_COOLDOWN_MS = 20_000;
 const STALE_SWARM_SWEEP_MS = 30_000;
@@ -2722,6 +2729,8 @@ async function continueStuckFromSavedSummary(entry: { token: string; sessionId: 
  * only today, and a new text needs all 12 languages. False when the chat is not such a chat or
  * the ticket could not be ended; the ordinary hourly pickups then go on.
  */
+/** The timeline note's reason; the renderer translates exactly this sentence (#2334). */
+const SILENT_TICKET_RELEASED_NOTE = 'the new chat opened but never reported back; this chat is released and keeps its saved summary';
 async function releaseNormalChatFromSilentTicket(entry: { token: string; sessionId: string; from: string }, watch: { releaseRefused?: string }): Promise<boolean> {
   // One log line per refusal reason and ticket: this runs at every slow pass (CodeRabbit on #2336).
   const refuse = (why: string): false => {
@@ -2738,7 +2747,7 @@ async function releaseNormalChatFromSilentTicket(entry: { token: string; session
   // this check and the first read inside cancelResumeNow.
   if ((sessionTokens.get(entry.sessionId) ?? continuationForSession(entry.sessionId)?.token) !== entry.token) return refuse('another ticket owns the chat now');
   // The new chat may have reported its message since the sweep read the ticket: the guard reads that under the lock.
-  if (!await cancelResumeNow(entry.sessionId, ['dispatched-unresolved'])) return refuse('its ticket could not be ended, or its new chat reported meanwhile');
+  if (!await cancelResumeNow(entry.sessionId, ['dispatched-unresolved'], SILENT_TICKET_RELEASED_NOTE)) return refuse('its ticket could not be ended, or its new chat reported meanwhile');
   logWarn(`bridge: compaction ticket ${entry.token.slice(0, 8)} for ${entry.from} opened its new chat but it never reported back; ` +
     'the chat is released and keeps its saved summary');
   return true;
@@ -3127,12 +3136,75 @@ export function onSessionAutomationChange(listener: (sessionId: string, on: bool
   automationListeners.add(listener);
   return () => { automationListeners.delete(listener); };
 }
+/**
+ * Sessions whose Goal or Loop run ended while a turn or a tool call was still running: their tab claims are released when
+ * that work ends (#2286). A running turn keeps using its tabs; a claim is never taken from under it. `reached` marks a run
+ * that ended because the helper said the goal is met, whose switch stays on.
+ */
+const tabReleaseWaiting = new Map<string, { why: string; reached: boolean }>();
+/**
+ * A finished Goal or Loop run still owned the browser tabs it used, and the next session read them as `other-owner`
+ * (#2286). Asks every connected browser to release that session's claims, and only those: nothing is closed, navigated,
+ * focused or scripted. It does not run while a turn or a tool call still uses the chat (it is retried when that ends) or
+ * while a Compact & Resume holds it (the same session goes on in the new chat), and not once a new run has started. The
+ * same check is made again when each browser claims the request, so a run that starts meanwhile keeps its tabs.
+ */
+export async function releaseTabsOfEndedRun(sessionId: string, why: string, reached = false): Promise<void> {
+  try {
+    const session = await getSession(sessionId);
+    const id = session?.conversationId;
+    if (!id) return;
+    const skip = (reason: string): void => logInfo(`bridge: ${why}: the browser tab claims of ${sessionId} are kept: ${reason}`);
+    /** Why the claims cannot be released right now: 'wait' for work that ends, 'keep' for a run that owns them. */
+    const blocker = async (): Promise<{ wait: boolean; reason: string } | null> => {
+      const latest = await getSession(sessionId);
+      if (latest?.conversationId !== id) return { wait: false, reason: 'the session moved to another chat' };
+      // A new run (the switch on again, or a helper draft under way after the goal was reached) owns its tabs.
+      if (!reached && goalSwitchFor(id).enabled) return { wait: false, reason: 'Goal or Loop is on again' };
+      if (reached && goalDraftBusy(id)) return { wait: false, reason: 'a new Goal run is under way' };
+      if (continuationForSession(sessionId)) return { wait: false, reason: 'a Compact & Resume is under way' };
+      if (runningToolCalls(id) > 0 || liveConversations().some(row => row.sessionId === sessionId && row.conversationId === id && !!row.activeTurnId))
+        return { wait: true, reason: 'a turn or a tool call is still running' };
+      return null;
+    };
+    const blocked = await blocker();
+    if (blocked?.wait) {
+      if (!tabReleaseWaiting.has(sessionId)) logInfo(`bridge: ${why}: the browser tab claims of ${sessionId} are released when its turn ends`);
+      tabReleaseWaiting.set(sessionId, { why, reached });
+      return;
+    }
+    tabReleaseWaiting.delete(sessionId);
+    if (blocked) return skip(blocked.reason);
+    let released = 0;
+    for (const browser of browserControl.browsers().filter(candidate => candidate.enabled)) {
+      const result = await browserControl.execute('browser_tabs', { action: 'release-owned', browserId: browser.id }, `session:${sessionId}`, id,
+        async () => (await blocker()) === null);
+      const value = result.value as { released?: unknown } | undefined;
+      if (typeof value?.released === 'number') released += value.released;
+      else if (result.error?.startsWith('BROWSER_PERMISSION_REVOKED')) { skip('a new run or running work began before the browser took the request'); break; }
+      else if (result.error) logInfo(`bridge: ${why}: a browser did not release the tab claims of ${sessionId} (${result.error.split(':')[0]})`);
+    }
+    if (released > 0) logInfo(`bridge: ${why}: released ${released} browser tab claim(s) of ${sessionId}`);
+  } catch (error) {
+    logWarn(`bridge: ${why}: the browser tab claims of ${sessionId} could not be released: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+/** Retries the releases that waited for a turn or a tool call, for one conversation (or all, with no id). */
+function retryWaitingTabReleases(conversationId?: string): void {
+  for (const [sessionId, waiting] of [...tabReleaseWaiting]) {
+    void (async () => {
+      if (conversationId && (await getSession(sessionId))?.conversationId !== conversationId) return;
+      await releaseTabsOfEndedRun(sessionId, waiting.why, waiting.reached);
+    })();
+  }
+}
 export async function setSessionAutomation(sessionId: string, automation: SessionControlsView['automation'], afterTurn?: boolean,
   /** Who changed it, for the log (#1882). */
   from?: string): Promise<SessionControlsView> {
   const id = await controlledConversation(sessionId);
   if (automation !== 'off' && goalBlockReason(id)) throw new Error(goalWorkerChat(id) ? 'worker_goal_disabled' : 'chat_blocked');
   const mode = automation === 'off' ? goalSwitchFor(id).mode : automation;
+  const wasOn = goalSwitchFor(id).enabled;
   // The existing reply setter retires drafts and durably closes the pickup for Off.
   const held = await setGoalSwitchNow(id, mode, automation !== 'off', afterTurn, from);
   if (!loopAfterTurnFor(id) && goalPendingReplyFor(id)?.silencePro) await revokeSilenceLoop(id);
@@ -3145,6 +3217,7 @@ export async function setSessionAutomation(sessionId: string, automation: Sessio
   notifyBrowserActivity(id);
   changed();
   for (const listener of automationListeners) { try { listener(sessionId, automation !== 'off', from); } catch { /* a listener never fails a switch */ } }
+  if (automation === 'off' && wasOn) void releaseTabsOfEndedRun(sessionId, `Goal or Loop was turned off${from ? ` by ${from}` : ''}`);
   return sessionControlsFor(sessionId);
 }
 /** One ticket publication boundary shared by browser and app controls. */
@@ -3950,7 +4023,18 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       if (deferred) changed();
       return json(res, 200, { ok: deferred }, origin);
     }
-    if (body.authorize === true) return json(res, 200, { ok: await authorizeBrowserInput(body.id, body.owner, target) }, origin);
+    if (body.authorize === true) {
+      const catalogStatus = ['passive', 'picker_without_enumeration', 'incomplete'].find(status => status === body.selectionCatalogStatus);
+      const candidate = (body.selectionCatalog !== undefined || catalogStatus) && !target && !staleCompanion(req) && !notChosenBrowser(req)
+        ? (await listInputs()).find(row => row.id === body.id && row.owner === body.owner && row.state === 'browser' &&
+          row.conversationId === null && row.sendAuthorizedAt === undefined && row.requiresAuthorization === true &&
+          !row.branch && !row.lifetime && row.purpose !== 'decision' && !row.recovery) : undefined;
+      const ok = await authorizeBrowserInput(body.id, body.owner, target);
+      if (ok && candidate && body.selectionCatalog !== undefined) observeSelectionCatalog(body.selectionCatalog);
+      else if (ok && candidate && catalogStatus) logInfo(`model discovery selection observation skipped reason=${catalogStatus}`);
+      else if (body.selectionCatalog !== undefined) logInfo('model discovery selection observation skipped reason=input_not_owned_or_ineligible');
+      return json(res, 200, { ok }, origin);
+    }
     // A message for the running turn may go in while a call runs, exactly as /status offers it;
     // claimBrowserInput still requires that same turn. Everything else waits for the call.
     if (target && runningToolCalls(target) > 0 &&
@@ -4007,7 +4091,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       if (input && target) noteRouteExistingChatSend(target);
       // The app's own unsent messages for this chat, so the page can replace one left in the composer (#1922).
       const ownUnsent = input && target ? await ownUnsentTexts(target, input.id) : [];
-      return json(res, 200, { input, ...(ownUnsent.length ? { ownUnsent } : {}) }, origin);
+      const collectSelectionCatalog = input && !target && input.requiresAuthorization === true && !input.branch && !input.lifetime &&
+        input.purpose !== 'decision' && !input.recovery && (input.model || input.reasoningEffort) && wantsSelectionCatalog();
+      if (collectSelectionCatalog) logInfo('model discovery selection observation offered reason=stale catalog');
+      return json(res, 200, { input, ...(ownUnsent.length ? { ownUnsent } : {}), ...(collectSelectionCatalog ? { collectSelectionCatalog: true } : {}) }, origin);
     } finally {
       claimsInProgress--;
     }
@@ -5748,6 +5835,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // `chatSwitch.mode === which` also covers retrying the same POST after the ticket write
       // failed but the separate switch file landed. The second request must repair the ticket
       // instead of deciding there is no transition left to perform.
+      if (before !== null && !chatSwitch.enabled) {
+        // The page turned a running Goal or Loop off: the run is over, so its tab claims go too (#2286).
+        void (async () => {
+          const owner = await findSessionByConversation(settingsConversation as string, { requireUnique: true });
+          if (owner) await releaseTabsOfEndedRun(owner.id, 'Goal or Loop was turned off by the ChatGPT page');
+        })();
+      }
       if (before !== (chatSwitch.enabled ? chatSwitch.mode : null) || chatSwitch.mode === which) {
         const chatId = settingsConversation as string;
         try {
@@ -7088,6 +7182,7 @@ async function startBridgeOnce(epoch: number, prepared?: PreparedBridge): Promis
   dropGoalChangeListener?.();
   dropGoalChangeListener = onGoalChange((change) => {
     notifyBrowserActivity(change?.conversationId, change?.streaming === true);
+    if (change?.reached) void releaseTabsOfEndedRun(change.reached, 'Goal reached', true);
   });
   dropSessionChangeListener?.();
   dropSessionChangeListener = onNonExtensionSessionChange((change) => {
@@ -7104,6 +7199,8 @@ async function startBridgeOnce(epoch: number, prepared?: PreparedBridge): Promis
   dropRunningToolListener?.();
   dropRunningToolListener = onRunningToolChange((conversationId) => {
     notifyBrowserActivity(conversationId);
+    // A release that waited for the last running tool call goes ahead now (#2286).
+    if (tabReleaseWaiting.size) retryWaitingTabReleases(conversationId);
   });
   dropSpawnRequestListener?.();
   dropSpawnRequestListener = onSpawnRequest((workers) => {
@@ -7784,7 +7881,9 @@ export function cancelResume(sessionId: string): boolean {
  * only then is its browser transport retired. That ordering makes a crash between the two
  * safe: restoreCommands refuses a resume whose authoritative continuation is already aborted.
  */
-export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: readonly ContinuationSendState[]): Promise<boolean> {
+export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: readonly ContinuationSendState[],
+  /** Why the ticket ended, as the timeline's note says it. */
+  reason = 'cancelled'): Promise<boolean> {
   const token = sessionTokens.get(sessionId);
   const entry = token ? continuationByToken(token) : continuationForSession(sessionId);
   const queued = commands.find((command) => command.spec.type === 'resume' && command.spec.sessionId === sessionId) ?? null;
@@ -7792,7 +7891,7 @@ export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: 
   if (entry?.state === 'committing' || entry?.state === 'committed') return false;
   let aborted = false;
   if (entry && entry.state !== 'aborted') {
-    aborted = await abortContinuationNow(entry.token, 'cancelled', onlyWhileDestination);
+    aborted = await abortContinuationNow(entry.token, reason, onlyWhileDestination);
     // A guarded cancel that was refused leaves the ticket and its queued command as they are.
     if (onlyWhileDestination && !aborted) return false;
     const afterAbort = continuationByToken(entry.token);
@@ -9945,6 +10044,8 @@ const owedContinueDeps: OwedDeps = {
  * goes on producing activity for as long as it stays broken.
  */
 function noteRecoveryActivity(conversationId: string): void {
+  // The page showed real activity: a suspended tab is owed a fresh reload budget (#2357).
+  stalledReloads.delete(conversationId);
   const held = repairsInFlight.get(conversationId);
   if (!held) return;
   if (held.reason === 'unattributed' || held.reason === 'assistant-error') return;
@@ -10057,6 +10158,8 @@ async function noteRecoveryObservations(
       grantActivity(conversationId, sessionId, Math.min(Date.now(), activity.at ?? Date.now()), CHAT_SILENCE_MS, turn);
     }
   }
+  // A Goal or Loop run that ended while this turn ran gives its tabs up now that the turn is over (#2286).
+  if (sessionId && activity.terminal && tabReleaseWaiting.has(sessionId)) retryWaitingTabReleases(conversationId);
   const lastEnd = ended?.outcome ?? null;
   // The turn the app stopped to continue in a fresh one (`ui.rotateStopFallback`) shows stopped:
   // calls may run again, and the continue goes as an ordinary message.
@@ -11437,7 +11540,10 @@ async function queueStalledTabRecovery(conversationId: string, now = Date.now())
   if (!working && !compacting && agent?.role !== 'worker' && !(goalActiveFor(conversationId) && goalPendingReplyFor(conversationId))) {
     return declined('no turn is running in it');
   }
+  const reloaded = stalledReloads.get(conversationId) ?? 0;
+  if (reloaded >= STALLED_RELOAD_LIMIT) return declined(`it was reloaded ${reloaded} times and its page showed no activity after any of them`);
   if (queueBrowserRecovery(conversationId, session.id, `stalled:${now}`, 'stalled', 0, now)) {
+    stalledReloads.set(conversationId, reloaded + 1);
     logInfo(`bridge: ${name} is a stalled browser tab — asking the browser to reload the exact chat once`);
   } else {
     declined('a browser action for it is already pending');
@@ -12390,6 +12496,7 @@ function clearUnattributedIncident(): void {
   repairsInFlight.clear();
   lastBrowserRecoveryAt.clear();
   turnRepairSpent.clear();
+  stalledReloads.clear();
   assistantRecoveryCancelled.clear();
   pagelessChats.clear();
   // The told-once set belongs to the incident state this tears down. Left behind, a give-up

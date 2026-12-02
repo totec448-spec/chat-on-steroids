@@ -37,7 +37,7 @@ it.each([false, true])('holds cold discovery until composer hydration without a 
   const clear = vi.fn(() => true);
   const context = vm.createContext({ URL, Date, setTimeout, clearTimeout, pageViewChecks: new Set(), document: dom.window.document,
     MutationObserver: dom.window.MutationObserver, alive: true, epoch: 1, conversationId: null,
-    generating: false, desktopInputBusy: false, modelCatalogBusy: false,
+    generating: false, desktopInputBusy: false, modelCatalogBusy: false, pendingTools: 0,
     location: { pathname: '/', href: `https://chatgpt.com/?cos-model-catalog=${nonce}` }, ask,
     CLF_DOM: { composerText(box?: { textContent?: string | null } | null) { return (box === undefined ? (this as any).composer?.() : box)?.textContent ?? ''; }, prepareChatModelSurface: async () => true, composerVisible: () => !!dom.window.document.querySelector('textarea'), composer: () => dom.window.document.querySelector('textarea'), generating: () => false,
       turns: () => [], hasComposerAttachments: () => false, clearPromptExact: clear, inspectModelSettings: async () => [{ id: 'observed', label: 'Observed', efforts: ['high'] }] }
@@ -61,7 +61,7 @@ function fixture(text = '', changed = false, conversationId: string | null = nul
   const ask = vi.fn(async () => ({ ok: true }));
   const clear = vi.fn((expected: string) => { if (composer.textContent !== expected) return false; composer.textContent = ''; return true; });
   const inspect = vi.fn(async (current: () => boolean) => { if (changed) composer.textContent = 'new user text'; return current() ? [{ id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol', efforts: ['high'] }] : null; });
-  const context = vm.createContext({ URL, Date, alive: true, epoch: 1, conversationId, generating: false, desktopInputBusy: false, modelCatalogBusy: false,
+  const context = vm.createContext({ URL, Date, alive: true, epoch: 1, conversationId, generating: false, desktopInputBusy: false, modelCatalogBusy: false, pendingTools: 0,
     location: { pathname: '/', href: `https://chatgpt.com/?cos-model-catalog=${nonce}` }, ask,
     CLF_DOM: { composerText(box?: { textContent?: string | null } | null) { return (box === undefined ? (this as any).composer?.() : box)?.textContent ?? ''; }, prepareChatModelSurface: async () => true, composerVisible: () => true, composer: () => composer, generating: () => false, turns: () => [], hasComposerAttachments: () => false, clearPromptExact: clear, inspectModelSettings: inspect } });
   vm.runInContext(`${section}\nglobalThis.run = inspectAppModelCatalog;`, context);
@@ -88,11 +88,11 @@ it('inspects an idle existing conversation without clearing or sending its compo
   expect(f.clear).not.toHaveBeenCalled();
   expect(f.ask).toHaveBeenCalledWith(expect.objectContaining({ type: 'model_catalog' }));
 });
-it.each(['generating', 'draft', 'attachment'])('defers catalog discovery on a %s tab without publishing partial choices', async busy => {
+it.each(['generating', 'draft', 'attachment', 'tools'])('defers catalog discovery on a %s tab without publishing partial choices', async busy => {
   const composer = { textContent: busy === 'draft' ? 'Unsent follow-up' : '' };
   const ask = vi.fn(async () => ({ ok: true })), prepare = vi.fn(), inspect = vi.fn(), clear = vi.fn();
   const context = vm.createContext({ URL, Date, alive: true, epoch: 1, conversationId: 'existing-chat', generating: busy === 'generating',
-    desktopInputBusy: false, modelCatalogBusy: false, location: { pathname: '/c/existing-chat', href: 'https://chatgpt.com/c/existing-chat' }, ask,
+    desktopInputBusy: false, modelCatalogBusy: false, pendingTools: busy === 'tools' ? 1 : 0, location: { pathname: '/c/existing-chat', href: 'https://chatgpt.com/c/existing-chat' }, ask,
     CLF_DOM: { composerText(box?: { textContent?: string | null } | null) { return (box === undefined ? (this as any).composer?.() : box)?.textContent ?? ''; }, composerVisible: () => true, composer: () => composer, generating: () => busy === 'generating', hasComposerAttachments: () => busy === 'attachment',
       prepareChatModelSurface: prepare, inspectModelSettings: inspect, clearPromptExact: clear }
   });
@@ -110,7 +110,7 @@ it('binds discovery to the Chat composer after Work replaces its composer', asyn
   const prepare = vi.fn(async (current: () => boolean) => {
     expect(current()).toBe(true); composer = { textContent: '' }; return current();
   });
-  const context = vm.createContext({ URL, Date, alive: true, epoch: 1, conversationId: null, generating: false, desktopInputBusy: false, modelCatalogBusy: false,
+  const context = vm.createContext({ URL, Date, alive: true, epoch: 1, conversationId: null, generating: false, desktopInputBusy: false, modelCatalogBusy: false, pendingTools: 0,
     location: { pathname: '/', href: 'https://chatgpt.com/' }, ask,
     CLF_DOM: { composerText(box?: { textContent?: string | null } | null) { return (box === undefined ? (this as any).composer?.() : box)?.textContent ?? ''; }, prepareChatModelSurface: prepare, composerVisible: () => true, composer: () => composer, generating: () => false, turns: () => [], hasComposerAttachments: () => false,
       inspectModelSettings: async (current: () => boolean) => { expect(composer).not.toBe(old); expect(current()).toBe(true); return [{ id: 'observed', label: 'Observed', efforts: ['high'] }]; } }

@@ -614,6 +614,7 @@
   "HANDOFF": "인수인계",
   "RESUME": "재개",
   "Failed — {0}": "실패 — {0}",
+  "the new chat opened but never reported back; this chat is released and keeps its saved summary": "새 채팅이 열렸지만 한 번도 응답하지 않았습니다. 이 채팅은 해제되었고 저장된 요약은 그대로 유지됩니다",
   " ({0} characters)": " ({0}자)",
   "New chat opened at {0}{1}": "새 채팅이 {0}{1}에 열림",
   "Summary saved{0} — opening the new chat…": "요약 저장됨{0} — 새 채팅 여는 중…",
@@ -4030,5 +4031,14 @@
   "Linux keeps the app reachable": "Linux에서도 앱에 접근 가능",
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "트레이가 없는 데스크톱에서 창을 닫으면 숨기지 않고 최소화합니다.",
   "Commands say how they ended": "명령이 종료 방식을 알려 줌",
-  "A command killed by a signal now reports 128 plus the signal number.": "시그널로 종료된 명령은 이제 128에 시그널 번호를 더한 값을 보고합니다."
+  "A command killed by a signal now reports 128 plus the signal number.": "시그널로 종료된 명령은 이제 128에 시그널 번호를 더한 값을 보고합니다.",
+  "Answers recorded again on ChatGPT's new layout, queues that release sooner, endless reloads stopped, and Electron 45.": "ChatGPT의 새 레이아웃에서도 답변이 다시 기록되고, 대기열이 더 빨리 풀리고, 끝없는 새로고침이 멈추고, Electron 45로 올라갑니다.",
+  "Answers recorded again": "답변이 다시 기록됩니다",
+  "Pages with ChatGPT's new layout no longer hide answers from the app, and Compact & Resume finishes again.": "ChatGPT의 새 레이아웃 페이지에서도 앱이 답변을 읽을 수 있고, 압축 후 계속도 다시 끝까지 진행됩니다.",
+  "Queues release sooner": "대기열이 더 빨리 풀립니다",
+  "A message waiting behind a stuck or given-up turn goes out once nothing is working.": "멈췄거나 포기한 턴 뒤에서 기다리던 메시지는 더 이상 작업 중인 것이 없으면 바로 전송됩니다.",
+  "Goal and Loop let go": "Goal과 Loop가 놓아 줍니다",
+  "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "끝난 Goal 또는 Loop 실행은 브라우저 탭을 풀어 주고, Goal은 계획에 남은 단계가 있는 동안 끝나지 않습니다.",
+  "A newer browser engine": "더 새로운 브라우저 엔진",
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "내장 브라우저가 이제 Electron 45(Chromium 156)로 실행됩니다."
 }

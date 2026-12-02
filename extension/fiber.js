@@ -85,7 +85,7 @@
   /** ChatGPT's own turn anchors, which is where a turn's message model hangs. */
   // Shell anchors and typed items adapted from @ehkogh's #318. Keep one wire format.
   const LEGACY_TURN_SECTION = 'section[data-testid^="conversation-turn"]';
-  const SHELL_TURN = '[data-app-shell-main-surface] [data-thread-find-target="conversation"] [data-turn-key]';
+  const SHELL_TURN = ':is([data-app-shell-main-surface], [data-app-shell-focus-area="main"]) [data-thread-find-target="conversation"] [data-turn-key]';
   const SEARCH_TURN_ANCHOR = '[data-chatgpt-search-unit-key$=":user"]';
   const SEARCH_TURN_UNIT = '[data-chatgpt-search-unit-key]';
   const TURN_SECTION = `${LEGACY_TURN_SECTION}, ${SHELL_TURN}, ${SEARCH_TURN_ANCHOR}`;
@@ -2315,7 +2315,19 @@
     for (let at = fiber, up = 0; at && up < 16; up++, at = at.return) {
       if (Array.isArray(at.memoizedProps?.entry?.turn?.items)) { entry = at.memoizedProps.entry; entryFiber = at; break; }
     }
-    if (!entry || !turnId || entry.id !== turnId || entry.turn.items.length > MAX_TURN_ITEMS) return null;
+    if (!entry || !str(entry.id) || entry.turn.items.length > MAX_TURN_ITEMS) return null;
+    if (entry.id !== turnId) {
+      // The search index can use the opening message id or a positional key
+      // instead of the exchange id. Prove the mounted exchange through its own
+      // stable key and typed entry; reject a conflicting search identity.
+      const nativeKey = str(section.getAttribute('data-turn-key'));
+      const opening = entry.turn.items.find(item => item?.type === 'user-message');
+      const openingId = str(opening?.messageId) || str(opening?.serverMessageId);
+      if (!nativeKey || /^fallback-turn-\d+$/.test(nativeKey) ||
+          (nativeKey !== entry.id && nativeKey !== openingId)) return null;
+      if (turnId && turnId !== nativeKey && !/^fallback-turn-\d+$/.test(turnId)) return null;
+    }
+    const slotKey = turnId || entry.id;
     const place = shellQuestionPlace(entryFiber, entry, section);
     const messages = [], calls = [], slots = [], seen = new Set(), callSources = new Map(), executionIds = [], images = new Map(), generatedImages = [];
     let lastAnswer = null, previousId = null, unfinishedImageSkipped = false, anyImageSkipped = false;
@@ -2379,7 +2391,7 @@
           metadata: !user ? {} : previousId ? { parent_id: previousId, clf_parent_exact: true }
             : place ? { parent_id: place.parentId, clf_parent_exact: place.versioned } : {} });
         if (!final) previousId = id;
-        const key = `${turnId}:${index}:${role}`;
+        const key = `${slotKey}:${index}:${role}`;
         const nodes = [...section.querySelectorAll('[data-content-search-unit-key]')].filter(node =>
           node.closest('[data-turn-key]') === section && node.getAttribute('data-content-search-unit-key') === key);
         if (nodes.length === 1) slots.push({ node: nodes[0], id });
@@ -2512,7 +2524,7 @@
       }
       const id = section.matches?.(SHELL_TURN) ? str(section.querySelector('[data-content-search-turn-key]')?.getAttribute('data-content-search-turn-key')) : str(section.getAttribute('data-turn-id'));
       const previous = groups[groups.length - 1];
-      if (id && previous && previous.turnId === id) previous.sections.push(section);
+      if (id && previous && previous.turnId === id && !section.matches?.(SHELL_TURN) && !previous.fiberSection?.matches?.(SHELL_TURN)) previous.sections.push(section);
       else groups.push({ turnId: id, sections: [section], fiberSection: section, search: false });
     }
     // Keep the latest user/assistant boundary even while reading older history.
@@ -2608,7 +2620,7 @@
         const index = out.length;
         entry = {
           index,
-          turnId: group.turnId,
+          turnId: shell ? shell.entry.id : group.turnId,
           conversationId: conversation.conversationId,
           conversationConflict: conversation.conflict,
           ...(shell && !conversation.conversationId ? { requestOwnerRequired: true } : {}),

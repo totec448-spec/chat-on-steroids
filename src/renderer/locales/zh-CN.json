@@ -649,6 +649,7 @@
   "HANDOFF": "交接",
   "RESUME": "续接",
   "Failed — {0}": "失败 — {0}",
+  "the new chat opened but never reported back; this chat is released and keeps its saved summary": "新聊天已打开，但始终没有回应；此聊天已被释放，并保留已保存的摘要",
   " ({0} characters)": "（{0} 个字符）",
   "New chat opened at {0}{1}": "新聊天已于 {0} 打开{1}",
   "Summary saved{0} — opening the new chat…": "摘要已保存{0} — 正在打开新聊天…",
@@ -4030,5 +4031,14 @@
   "Linux keeps the app reachable": "Linux 上应用始终可访问",
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "在没有托盘的桌面上关闭窗口会将其最小化，而不是隐藏。",
   "Commands say how they ended": "命令会说明如何结束",
-  "A command killed by a signal now reports 128 plus the signal number.": "被信号终止的命令现在会报告 128 加信号编号。"
+  "A command killed by a signal now reports 128 plus the signal number.": "被信号终止的命令现在会报告 128 加信号编号。",
+  "Answers recorded again on ChatGPT's new layout, queues that release sooner, endless reloads stopped, and Electron 45.": "ChatGPT 新布局下的回答重新被记录，队列更早释放，无休止的重新加载已停止，并升级到 Electron 45。",
+  "Answers recorded again": "回答重新被记录",
+  "Pages with ChatGPT's new layout no longer hide answers from the app, and Compact & Resume finishes again.": "使用 ChatGPT 新布局的页面不再对应用隐藏回答，压缩并继续 也能再次完成。",
+  "Queues release sooner": "队列更早释放",
+  "A message waiting behind a stuck or given-up turn goes out once nothing is working.": "排在卡住或已放弃的轮次之后的消息，会在没有任何工作进行时发出。",
+  "Goal and Loop let go": "目标 和 循环 会放手",
+  "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "已结束的 目标 或 循环 运行会释放它用过的浏览器标签页，计划中仍有未完成步骤时 目标 不再结束。",
+  "A newer browser engine": "更新的浏览器引擎",
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "内置浏览器现在运行在 Electron 45（Chromium 156）上。"
 }

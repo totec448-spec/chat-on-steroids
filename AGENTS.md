@@ -2850,6 +2850,28 @@ each with its source and age; `src/main/usage-tool.ts` writes that text. Its ans
 **Intent:** make native ChatGPT observable and controllable for an exact authorized operation,
 while leaving ChatGPT's messages, model execution and account permissions with the provider.
 
+An existing account catalog at least one hour old (or future-dated) may be replaced by evidence
+already collected during the normal model selection for a fresh app-owned chat. No status poll,
+timer, tab opening, additional picker action or provider message is introduced. The optional
+`collectSelectionCatalog` flag on `/input/claim` enables the selection routine's observation
+callback only for an eligible fresh input. It collects available choices only when normal selection
+already enumerates all versions, never for an already-confirmed pair or an incomplete enumeration.
+A non-empty model-selection diagnostic `skippedVersions` means the enumeration is incomplete:
+selection may succeed on a readable version, but no opportunistic catalog observation is published.
+This does not change explicit discovery's `versions_skipped` behavior (#2305).
+Explicit catalog inspection stops and discards its observation when readiness or request lifetime
+is lost, including local tool activity. Cleanup still restores and closes the inspected picker while
+the original document, composer and picker remain owned, even after expiry; it never reopens a
+closed picker or acts on a replacement picker or after trusted user intervention. Failed restoration
+or closure, including a different model/effort after Escape, cannot publish a catalog.
+The optional `selectionCatalog` on the existing `desktop_input` Send authorization and `/input/claim`
+request carries that evidence only from the same owned document. The bridge accepts it only on a
+successful fresh-chat Send authorization by the chosen current companion, and rechecks catalog age
+and pending explicit discovery before replacing the last successful observation. Invalid evidence
+does not affect Send. Old companions ignore the optional flag. Saved data format is unchanged.
+An optional `selectionCatalogStatus` (`passive`, `picker_without_enumeration`, `incomplete`)
+on authorization records why an offered observation produced no complete catalog, without page text.
+
 A claimed message whose model or reasoning the native picker could not confirm fails as `desktop_input`
 `fail` with `error` in the page's language (`content_delivery_model_unconfirmed`) and `detail:
 'model-unconfirmed'`; `/input/fail` reads the code, not the words, to ask for the model list again
@@ -3091,7 +3113,10 @@ backend is statically imported by the module service worker: MV3 rejects dynamic
 Controller construction remains lazy and debugger-API-gated. Verify the production entry graph
 with `scripts/verify-browser-control-entry.mjs`; a replacement fixture worker cannot prove startup.
 Its 25-second RPCs are independent of the durable chat outbox: a dispatched action without a result
-is unconfirmed, never reissued. Browser-incarnation tab handles avoid guessing between browser
+is unconfirmed, never reissued. When a Goal or Loop run ends (switched off, or the helper says the goal is met) the app asks each
+connected browser, by the internal `browser_tabs` action `release-owned` that the tool schema does not offer a model, to release
+only that session's tab claims (#2286): nothing is closed, navigated, focused or scripted. It waits while a turn or a tool call
+still runs, and does nothing while a Compact & Resume holds the chat. Browser-incarnation tab handles avoid guessing between browser
 profiles; multiple browsers require explicit selection. Each entry of the `browser_tabs list` browsers
 list (`id`, `name`, `enabled`) also carries `host`: `cos` for the built-in browser, `browser` for an
 ordinary one, `unknown` when the extension build sent no usable `x-extension-host` (an older build). A
@@ -5403,6 +5428,12 @@ Past a `continued` end, a call of that request that *started*
 after the end is filed under the turn that began then, and the request's ownership moves there
 (`continuedRequestTurn` in `shared/chronology.ts`, live in `recordToolCall` and in the rebuild);
 a late result of a call that started before the end stays with the earlier turn (`turnOpenAt`).
+The shell reader (`fiber.js`, `shellTurnSource`) keeps the typed exchange id separate from
+the search index's slot key. If the search key differs from the typed exchange id, the
+mounted section's native key must identify that exchange or its opening user message;
+the search key must agree with the native key, be positional, or be absent. A positional
+key alone or a conflicting stable key is not proof of ownership. Shell sections are
+scanned individually so a repeated positional key cannot merge adjacent exchanges.
 Each shell turn descriptor names the user message that opened it (`question`, fiber.js
 `shellQuestion`); content.js sends it with `turn_trace`, and `writeTurnTrace` refuses an outline
 whose question differs from the turn's recorded question (`timelineTurns[turnId].questionId`), so

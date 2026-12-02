@@ -649,6 +649,7 @@
   "HANDOFF": "引き継ぎ",
   "RESUME": "再開",
   "Failed — {0}": "失敗 · {0}",
+  "the new chat opened but never reported back; this chat is released and keeps its saved summary": "新しいチャットは開きましたが、一度も応答がありませんでした。このチャットは解放され、保存済みの要約はそのまま残ります",
   " ({0} characters)": "（{0}文字）",
   "New chat opened at {0}{1}": "{0}に新しいチャットを開きました{1}",
   "Summary saved{0} — opening the new chat…": "要約を保存しました{0} · 新しいチャットを開いています…",
@@ -4030,5 +4031,14 @@
   "Linux keeps the app reachable": "Linux でもアプリに届く",
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "トレイのないデスクトップでウィンドウを閉じると、隠さず最小化します。",
   "Commands say how they ended": "コマンドが終了の仕方を伝える",
-  "A command killed by a signal now reports 128 plus the signal number.": "シグナルで終了したコマンドは、128 にシグナル番号を足した値を報告します。"
+  "A command killed by a signal now reports 128 plus the signal number.": "シグナルで終了したコマンドは、128 にシグナル番号を足した値を報告します。",
+  "Answers recorded again on ChatGPT's new layout, queues that release sooner, endless reloads stopped, and Electron 45.": "ChatGPT の新しいレイアウトでも回答が再び記録され、待機キューが早く解放され、終わらない再読み込みが止まり、Electron 45 に更新されました。",
+  "Answers recorded again": "回答が再び記録されます",
+  "Pages with ChatGPT's new layout no longer hide answers from the app, and Compact & Resume finishes again.": "ChatGPT の新しいレイアウトのページでも、アプリが回答を取得できるようになり、圧縮して再開 も再び完了します。",
+  "Queues release sooner": "キューが早く解放されます",
+  "A message waiting behind a stuck or given-up turn goes out once nothing is working.": "止まったターンや見切ったターンの後ろで待つメッセージは、何も動いていなくなればすぐに送信されます。",
+  "Goal and Loop let go": "ゴール と ループ が手放します",
+  "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "終了した ゴール または ループ の実行はブラウザータブを解放し、ゴール はプランに未完了のステップがある間は終了しません。",
+  "A newer browser engine": "新しいブラウザーエンジン",
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "内蔵ブラウザーは Electron 45（Chromium 156）で動作します。"
 }
