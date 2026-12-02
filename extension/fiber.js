@@ -2315,7 +2315,14 @@
     for (let at = fiber, up = 0; at && up < 16; up++, at = at.return) {
       if (Array.isArray(at.memoizedProps?.entry?.turn?.items)) { entry = at.memoizedProps.entry; entryFiber = at; break; }
     }
-    if (!entry || !turnId || entry.id !== turnId || entry.turn.items.length > MAX_TURN_ITEMS) return null;
+    if (!entry || !turnId || entry.turn.items.length > MAX_TURN_ITEMS) return null;
+    // On the current shell `data-turn-key` names the user message, while `entry.id` is a
+    // separate internal id. Join that key only through its exact user item; older shells
+    // that expose the entry id remain supported. A positional fallback-turn-N is not proof
+    // here and cannot match any user item.
+    const keyedUsers = entry.turn.items.filter(item => item?.type === 'user-message' &&
+      (str(item.messageId) || str(item.serverMessageId)) === turnId);
+    if (entry.id !== turnId && keyedUsers.length !== 1) return null;
     const place = shellQuestionPlace(entryFiber, entry, section);
     const messages = [], calls = [], slots = [], seen = new Set(), callSources = new Map(), executionIds = [], images = new Map(), generatedImages = [];
     let lastAnswer = null, previousId = null, unfinishedImageSkipped = false, anyImageSkipped = false;
@@ -2473,6 +2480,15 @@
     return false;
   }
 
+  /** The shell's turn key is the stable identity when present. Its search key may be a
+   * positional `fallback-turn-N`, so use that only when the shell has no real key. Keep this
+   * in step with chatgpt-dom.js: a disagreement here drops the Fiber transcript entirely. */
+  function shellTurnIdOf(section) {
+    const key = str(section.getAttribute('data-turn-key'));
+    if (key && !/^fallback-turn-\d+$/.test(key)) return key;
+    return str(section.querySelector('[data-content-search-turn-key]')?.getAttribute('data-content-search-turn-key'));
+  }
+
   function turnsOf(scanToken) {
     const out = [];
     let sections;
@@ -2510,7 +2526,7 @@
         groups.push({ turnId: id, sections: members, fiberSection: section, search: true });
         continue;
       }
-      const id = section.matches?.(SHELL_TURN) ? str(section.querySelector('[data-content-search-turn-key]')?.getAttribute('data-content-search-turn-key')) : str(section.getAttribute('data-turn-id'));
+      const id = section.matches?.(SHELL_TURN) ? shellTurnIdOf(section) : str(section.getAttribute('data-turn-id'));
       const previous = groups[groups.length - 1];
       if (id && previous && previous.turnId === id) previous.sections.push(section);
       else groups.push({ turnId: id, sections: [section], fiberSection: section, search: false });

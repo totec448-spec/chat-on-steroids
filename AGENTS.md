@@ -3366,12 +3366,18 @@ select it; the app offers exactly what the native picker offers and never substi
 Ambiguous triggers and unrecognized state remain unknown. MAIN helper replacement removes the
 previous listener across protocol versions, because the picker/plugin reply protocols are shared.
 The matched recorder/MAIN helper version is 22. Shell exchanges are read only under the native
-main/thread anchors. Their `entry.turn.items` supply actual user/assistant ids, public text and
-per-call completion; DOM slot keys only join those exact items to the current scan. Missing ids
-do not become invented messages. Only a completed final item in a successfully completed turn
-is proof of a final answer. A completed shell exchange without a final can close only the
-exact tool-finished Worker turn described above. Cancellation or an unknown turn status
-never acknowledges unfinished tool calls.
+main/thread anchors. Their stable `data-turn-key` is the exchange identity; the Fiber reader
+uses the search key only when that key is the positional `fallback-turn-N`. On the current
+shell that turn key is the user message id, while React's `entry.id` is separate, so the Fiber
+reader joins it through exactly one matching user item and retains the entry-id path for older
+shell data. This must stay in step with `chatgpt-dom.js`: the current shell can omit
+`data-content-search-turn-key` entirely, and a mismatch makes the Fiber reader drop the whole
+transcript. Their `entry.turn.items` supply actual user/assistant ids, public text and per-call
+completion; DOM slot keys only join those exact items to the current scan. Missing ids do not
+become invented messages. Only a completed
+final item in a successfully completed turn is proof of a final answer. A completed shell
+exchange without a final can close only the exact tool-finished Worker turn described above.
+Cancellation or an unknown turn status never acknowledges unfinished tool calls.
 Bounds on a long turn limit what is reported, never the turn's own messages (#2157): at most 200 connector
 and 200 exec calls and 400 working rows (calls and interim updates share them) are read, and the rest are
 left out; the turn's user and final items are always read (up to 5,000 items, above which the turn is not
