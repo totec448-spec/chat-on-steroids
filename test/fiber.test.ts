@@ -282,6 +282,9 @@ interface TurnEvidence {
 /** One assistant turn section, carrying its own message model the way the page does. */
 interface TurnFixture {
   id: string;
+  /** The shell's exact turn key, which can differ from its optional positional search key. */
+  turnKey?: string;
+  searchTurnKey?: string;
   messages: Message[];
   renderer?: 'search' | 'shell';
   viewItems?: any[];
@@ -329,7 +332,7 @@ async function scan(
   for (const turn of turnSections) {
     if (turn.renderer === 'search' || turn.renderer === 'shell') {
       const container = document.createElement('div');
-      container.setAttribute('data-turn-key', turn.id);
+      container.setAttribute('data-turn-key', turn.turnKey ?? turn.id);
       const user = document.createElement('div');
       user.setAttribute('data-chatgpt-search-unit-key', `${turn.id}:0:user`);
       const userItem = turn.viewItems?.find(item => item?.type === 'user-message');
@@ -350,8 +353,9 @@ async function scan(
       } satisfies Fiber;
 
       const assistant = document.createElement('div');
-      assistant.setAttribute('data-chatgpt-search-unit-key', `${turn.id}:2:assistant`);
       const assistantItem = turn.viewItems?.find(item => item?.type === 'assistant-message');
+      const assistantIndex = turn.viewItems?.findIndex(item => item?.type === 'assistant-message') ?? -1;
+      assistant.setAttribute('data-chatgpt-search-unit-key', `${turn.id}:${assistantIndex < 0 ? 2 : assistantIndex}:assistant`);
       if (typeof assistantItem?.messageId === 'string') assistant.setAttribute('data-chatgpt-search-message-ids', assistantItem.messageId);
       for (const entry of turn.rendered ?? []) {
         const block = document.createElement('div');
@@ -371,8 +375,7 @@ async function scan(
         surface.setAttribute('data-app-shell-main-surface', '');
         const thread = document.createElement('div');
         thread.setAttribute('data-thread-find-target', 'conversation');
-        user.setAttribute('data-content-search-turn-key', turn.id);
-        user.setAttribute('data-content-search-unit-key', `${turn.id}:user`);
+        if (turn.searchTurnKey) user.setAttribute('data-content-search-turn-key', turn.searchTurnKey);
         (container as unknown as Record<string, unknown>)['__reactFiber$qlrmvxwbkkq'] = {
           memoizedProps: { conversationId: THREAD, entry: { id: turn.id, conversationId: THREAD, turn: viewTurn } },
           return: null
@@ -545,6 +548,39 @@ describe('reading a row out of the page', () => {
       expect.objectContaining({ rawMessageId: 'search-assistant', role: 'assistant', rawText: 'New renderer answer' })
     ]));
     expect(JSON.stringify(result.turns)).not.toMatch(/must-not-cross-worlds|arguments/);
+  });
+
+  it('reads shell turns by their stable data-turn-key, using the search key only for positional turn keys', async () => {
+    const cases = [
+      { id: 'shell-entry-id', expectedTurnId: 'shell-user-id', userId: 'shell-user-id', turnKey: 'shell-user-id' },
+      { id: 'fallback-entry-id', expectedTurnId: 'fallback-entry-id', userId: 'shell-question-id',
+        turnKey: 'fallback-turn-0', searchTurnKey: 'fallback-entry-id' }
+    ];
+    for (const testCase of cases) {
+      const answerId = `${testCase.id}-answer`;
+      const result = await scan([], [{
+        id: testCase.id,
+        renderer: 'shell',
+        turnKey: testCase.turnKey,
+        searchTurnKey: testCase.searchTurnKey,
+        messages: [],
+        viewItems: [
+          { type: 'user-message', messageId: testCase.userId, message: 'Question' },
+          { type: 'assistant-message', messageId: answerId, content: 'Answer', completed: true, phase: 'final_answer' }
+        ],
+        viewStatus: 'complete',
+        rendered: ['Answer']
+      }]);
+      expect(result.turns).toHaveLength(1);
+      expect(result.turns[0]).toMatchObject({
+        turnId: testCase.expectedTurnId,
+        conversationId: THREAD,
+        question: testCase.userId,
+        endMessageId: answerId,
+        messagesComplete: true
+      });
+      expect(result.turns[0]!.messages.map(message => message.rawMessageId)).toEqual([testCase.userId, answerId]);
+    }
   });
 
   it.each(['complete', 'in_progress'] as const)(
