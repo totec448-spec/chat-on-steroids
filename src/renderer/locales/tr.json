@@ -4114,5 +4114,14 @@
   "Linux keeps the app reachable": "Linux uygulamayı erişilebilir tutar",
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "Tepsisi olmayan bir masaüstünde pencereyi kapatmak onu gizlemek yerine küçültür.",
   "Commands say how they ended": "Komutlar nasıl bittiğini söyler",
-  "A command killed by a signal now reports 128 plus the signal number.": "Bir sinyalle sonlandırılan komut artık 128 artı sinyal numarasını bildirir."
+  "A command killed by a signal now reports 128 plus the signal number.": "Bir sinyalle sonlandırılan komut artık 128 artı sinyal numarasını bildirir.",
+  "Answers recorded again on ChatGPT's new layout, queues that release sooner, endless reloads stopped, and Electron 45.": "Yanıtlar ChatGPT'nin yeni düzeninde yeniden kaydediliyor, kuyruklar daha erken serbest kalıyor, bitmeyen yeniden yüklemeler duruyor ve Electron 45.",
+  "Answers recorded again": "Yanıtlar yeniden kaydediliyor",
+  "Pages with ChatGPT's new layout no longer hide answers from the app, and Compact & Resume finishes again.": "ChatGPT'nin yeni düzenindeki sayfalar artık yanıtları uygulamadan gizlemiyor ve Sıkıştır ve sürdür yeniden tamamlanıyor.",
+  "Queues release sooner": "Kuyruklar daha erken serbest kalıyor",
+  "A message waiting behind a stuck or given-up turn goes out once nothing is working.": "Takılı kalmış ya da bırakılmış bir turun arkasında bekleyen mesaj, hiçbir şey çalışmadığında gönderiliyor.",
+  "Goal and Loop let go": "Hedef ve Döngü bırakıyor",
+  "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "Biten bir Hedef veya Döngü çalışması tarayıcı sekmelerini serbest bırakıyor ve Hedef, planda açık adımlar varken artık bitmiyor.",
+  "A newer browser engine": "Daha yeni bir tarayıcı motoru",
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "Yerleşik tarayıcı artık Electron 45 (Chromium 156) üzerinde çalışıyor."
 }

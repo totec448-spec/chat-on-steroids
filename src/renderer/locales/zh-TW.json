@@ -4029,5 +4029,14 @@
   "Linux keeps the app reachable": "Linux 上應用程式始終可存取",
   "Closing the window on a desktop without a tray minimizes it instead of hiding it.": "在沒有系統匣的桌面上關閉視窗會將其最小化，而不是隱藏。",
   "Commands say how they ended": "指令會說明如何結束",
-  "A command killed by a signal now reports 128 plus the signal number.": "被訊號終止的指令現在會回報 128 加訊號編號。"
+  "A command killed by a signal now reports 128 plus the signal number.": "被訊號終止的指令現在會回報 128 加訊號編號。",
+  "Answers recorded again on ChatGPT's new layout, queues that release sooner, endless reloads stopped, and Electron 45.": "ChatGPT 新版面下的回答重新被記錄，佇列更早釋放，無止盡的重新載入已停止，並升級到 Electron 45。",
+  "Answers recorded again": "回答重新被記錄",
+  "Pages with ChatGPT's new layout no longer hide answers from the app, and Compact & Resume finishes again.": "使用 ChatGPT 新版面的頁面不再對應用程式隱藏回答，壓縮並繼續 也能再次完成。",
+  "Queues release sooner": "佇列更早釋放",
+  "A message waiting behind a stuck or given-up turn goes out once nothing is working.": "排在卡住或已放棄的輪次之後的訊息，會在沒有任何工作進行時送出。",
+  "Goal and Loop let go": "目標 與 循環 會放手",
+  "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "已結束的 目標 或 循環 執行會釋放它用過的瀏覽器分頁，計畫中仍有未完成步驟時 目標 不再結束。",
+  "A newer browser engine": "更新的瀏覽器引擎",
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "內建瀏覽器現在執行於 Electron 45（Chromium 156）上。"
 }
