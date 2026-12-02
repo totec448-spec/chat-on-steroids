@@ -129,6 +129,8 @@ interface Hook {
   maybeSendGoalReply(): Promise<void>;
   /** How long a finished turn must hold still before the loop believes it. */
   GOAL_STABLE_MS: number;
+  /** The production deadline for stopping a turn or waiting for the source editor. */
+  INTERRUPT_WAIT_MS: number;
   emit(observation: Record<string, unknown>): void;
   flush(): Promise<void>;
   observe(): void;
@@ -16403,6 +16405,172 @@ describe('the Compact & resume control', () => {
     expect(live.document.querySelector('.clf-pill-text')!.textContent).toContain('clear the message box');
   });
 
+  it('sends an automatic handoff once after its permitted editor remounts', async () => {
+    const prompt = 'write the automatic handoff brief';
+    let restoreEditor = () => {};
+    live = await harness(undefined, {
+      activity: () => ({ ok: true, data: { entries: [], stream: [], nextSince: 0, pendingTools: 0, job: null } }),
+      compact: message => {
+        if (message.sourceAttempt) {
+          const detached = live!.document.querySelector('#prompt-textarea') as HTMLElement;
+          const marker = live!.document.createComment('editor remount');
+          restoreEditor = () => marker.replaceWith(detached);
+          expect(detached.textContent).toContain(prompt);
+          detached.replaceWith(marker);
+          return { ok: true, data: { allowed: true } };
+        }
+        if (message.sourceLost) return { ok: true, data: { aborted: true, job: null } };
+        return { ok: true, data: { started: true, token: 'audit-remount', prompt,
+          job: { sessionId: 'audit-session', stage: 'handoff-pending', automatic: true, busy: true, handoffId: null, error: null } } };
+      }
+    });
+    live.hook.injectControl();
+    const sends = watchSend(live.document);
+    // The harness normally fires all deadlines immediately. Keep only the editor
+    // wait deadline pending; let the test itself drive the DOM remount event.
+    const normalTimeout = live.window.setTimeout;
+    live.window.setTimeout = ((fn: TimerHandler, delay?: number, ...args: any[]) =>
+      delay === live!.hook.INTERRUPT_WAIT_MS ? 0 : normalTimeout(fn, delay, ...args)) as typeof live.window.setTimeout;
+    const compacting = live.hook.startCompact(true);
+    await vi.waitFor(() => expect(live!.sent.some(m => m.sourceAttempt)).toBe(true), { timeout: 10_000 });
+    restoreEditor();
+    await compacting;
+    expect(sends()).toBe(1);
+    expect(live.sent.filter(m => m.sourceAttempt)).toHaveLength(1);
+    expect(live.sent.filter(m => m.sourceDispatch)).toHaveLength(1);
+    expect(live.sent.some(m => m.sourceLost), 'editor remount must not retire the auto ticket').toBe(false);
+  });
+  it('reclaims a pre-dispatch automatic attempt when the page reloads during the editor-remount wait', async () => {
+    const prompt = 'write the automatic handoff brief';
+    const token = 'reload-during-remount';
+    let checkpoint = 'not-attempted';
+    const sentAcrossDocuments: Array<Record<string, any>> = [];
+    const replies = {
+      activity: () => ({ ok: true, data: { entries: [], stream: [], nextSince: 0, pendingTools: 0, job: null } }),
+      compact: (message: Record<string, any>) => {
+        if (message.sourceAttempt) {
+          expect(checkpoint).toBeOneOf(['not-attempted', 'attempted-unresolved']);
+          checkpoint = 'attempted-unresolved';
+          if (sentAcrossDocuments.filter(m => m.sourceAttempt).length === 0) {
+            live!.document.querySelector('#prompt-textarea')!.remove();
+          }
+          sentAcrossDocuments.push(message);
+          return { ok: true, data: { allowed: true, checkpoint: { state: checkpoint, messageId: null } } };
+        }
+        if (message.sourceDispatch) {
+          expect(checkpoint).toBe('attempted-unresolved');
+          checkpoint = 'dispatched-unresolved';
+          sentAcrossDocuments.push(message);
+          return { ok: true, data: { armed: true } };
+        }
+        if (message.sourceLost) sentAcrossDocuments.push(message);
+        return { ok: true, data: { started: true, token, prompt,
+          sourceSend: { state: checkpoint, messageId: null },
+          job: { sessionId: 'reload-session', stage: 'handoff-pending', automatic: true, busy: true,
+            sourceSend: { state: checkpoint, messageId: null }, handoffId: null, error: null } } };
+      }
+    };
+    live = await harness(undefined, replies);
+    live.hook.injectControl();
+    // Keep the editor-remount deadline pending until the first document disappears.
+    const first = live;
+    const originalTimeout = first.window.setTimeout;
+    first.window.setTimeout = ((fn: TimerHandler, delay?: number, ...args: any[]) =>
+      delay === first.hook.INTERRUPT_WAIT_MS ? 0 : originalTimeout(fn, delay, ...args)) as typeof first.window.setTimeout;
+    void first.hook.startCompact(true);
+    await vi.waitFor(() => expect(sentAcrossDocuments.filter(m => m.sourceAttempt)).toHaveLength(1), { timeout: 10_000 });
+    expect(checkpoint).toBe('attempted-unresolved');
+    expect(first.sent.some(m => m.sourceDispatch || m.sourceLost)).toBe(false);
+    first.close();
+
+    // The next document sees the durable WAL checkpoint, not an already-dispatched Send.
+    live = await harness(undefined, replies);
+    live.hook.injectControl();
+    const sends = watchSend(live.document);
+    await live.hook.startCompact(true);
+    expect(sentAcrossDocuments.filter(m => m.sourceAttempt)).toHaveLength(2);
+    expect(sentAcrossDocuments.filter(m => m.sourceDispatch)).toHaveLength(1);
+    expect(sentAcrossDocuments.some(m => m.sourceLost)).toBe(false);
+    expect(checkpoint).toBe('dispatched-unresolved');
+    expect(sends()).toBe(1);
+  });
+  it('preserves a user-edited draft after the permitted automatic handoff editor remounts', async () => {
+    const prompt = 'write the automatic handoff brief';
+    let restoreEditor = () => {};
+    live = await harness(undefined, {
+      activity: () => ({ ok: true, data: { entries: [], stream: [], nextSince: 0, pendingTools: 0, job: null } }),
+      compact: message => {
+        if (message.sourceAttempt) {
+          const detached = live!.document.querySelector('#prompt-textarea') as HTMLElement;
+          const marker = live!.document.createComment('editor remount');
+          detached.replaceWith(marker);
+          restoreEditor = () => { detached.textContent = 'my changed draft'; marker.replaceWith(detached); };
+          return { ok: true, data: { allowed: true } };
+        }
+        if (message.sourceLost) return { ok: true, data: { aborted: true, job: null } };
+        return { ok: true, data: { started: true, token: 'edited-remount', prompt,
+          job: { sessionId: 'edited-session', stage: 'handoff-pending', automatic: true, busy: true, handoffId: null, error: null } } };
+      }
+    });
+    live.hook.injectControl();
+    const sends = watchSend(live.document);
+    const normalTimeout = live.window.setTimeout;
+    live.window.setTimeout = ((fn: TimerHandler, delay?: number, ...args: any[]) =>
+      delay === live!.hook.INTERRUPT_WAIT_MS ? 0 : normalTimeout(fn, delay, ...args)) as typeof live.window.setTimeout;
+    const compacting = live.hook.startCompact(true);
+    await vi.waitFor(() => expect(live!.sent.some(m => m.sourceAttempt)).toBe(true), { timeout: 10_000 });
+    restoreEditor();
+    await compacting;
+    expect(composerText(live.document)).toBe('my changed draft');
+    expect(sends()).toBe(0);
+    expect(live.sent.some(m => m.sourceDispatch)).toBe(false);
+    expect(live.sent.filter(m => m.sourceLost)).toHaveLength(1);
+  });
+
+  it('keeps a pre-dispatch automatic ticket recoverable when the claimed editor never remounts', async () => {
+    const prompt = 'write the automatic handoff brief';
+    live = await harness(undefined, {
+      activity: () => ({ ok: true, data: { entries: [], stream: [], nextSince: 0, pendingTools: 0, job: null } }),
+      compact: message => {
+        if (message.sourceAttempt) {
+          live!.document.querySelector('#prompt-textarea')!.remove();
+          return { ok: true, data: { allowed: true } };
+        }
+        return { ok: true, data: { started: true, token: 'missing-remount', prompt,
+          job: { sessionId: 'missing-session', stage: 'handoff-pending', automatic: true, busy: true, handoffId: null, error: null } } };
+      }
+    });
+    live.hook.injectControl();
+    const sends = watchSend(live.document);
+    await live.hook.startCompact(true);
+    expect(sends()).toBe(0);
+    expect(live.sent.some(m => m.sourceDispatch)).toBe(false);
+    expect(live.sent.some(m => m.sourceLost)).toBe(false);
+    expect(live.document.querySelector('.clf-pill-text')!.textContent).toContain('message box changed');
+  });
+  it('does not insert an old handoff into a different chat after a source navigation', async () => {
+    const prompt = 'write the automatic handoff brief';
+    live = await harness(undefined, {
+      activity: () => ({ ok: true, data: { entries: [], stream: [], nextSince: 0, pendingTools: 0, job: null } }),
+      compact: message => {
+        if (message.sourceAttempt) {
+          live!.dom.reconfigure({ url: 'https://chatgpt.com/c/cccccccc-dddd-eeee-ffff-aaaaaaaaaaaa' });
+          const editor = live!.document.querySelector('#prompt-textarea')!;
+          editor.replaceWith(live!.document.createElement('div'));
+          return { ok: true, data: { allowed: true } };
+        }
+        return { ok: true, data: { started: true, token: 'navigated-remount', prompt,
+          job: { sessionId: 'navigated-session', stage: 'handoff-pending', automatic: true, busy: true, handoffId: null, error: null } } };
+      }
+    });
+    live.hook.injectControl();
+    const sends = watchSend(live.document);
+    await live.hook.startCompact(true);
+    expect(sends()).toBe(0);
+    expect(live.sent.some(m => m.sourceAttempt)).toBe(true);
+    expect(live.sent.some(m => m.sourceDispatch)).toBe(false);
+    expect(live.document.body.textContent).not.toContain(prompt);
+  });
   it('keeps an automatic ticket recoverable when the composer itself is transiently missing', async () => {
     const automaticJob = {
       sessionId: 's-auto-missing-composer',
