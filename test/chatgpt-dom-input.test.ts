@@ -2061,7 +2061,7 @@ describe('transport-card scan cost', () => {
       document.body.append(card);
     }
 
-    const found = api.errors();
+    const found = api.errors() as Array<{ node?: unknown }>;
     expect(found).toHaveLength(2);
     expect(found[0]!.node).not.toBe(found[1]!.node);
   });
