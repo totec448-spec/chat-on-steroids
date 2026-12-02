@@ -2044,6 +2044,28 @@ describe('transport-card scan cost', () => {
     })]);
   });
 
+  it('does not take the notice on a retained page that CSS hides for the maximum-length notice', () => {
+    const kept = document.createElement('div');
+    kept.setAttribute('data-app-shell-page-surface', 'true');
+    kept.style.display = 'none';
+    kept.innerHTML = '<p>You\u2019ve reached the maximum length for this conversation, but you can keep talking by starting a new chat.</p><button>Start new chat</button>';
+    document.body.append(kept);
+
+    expect(api.errors()).toEqual([]);
+  });
+
+  it('keeps two visible notice cards with the same sentence as two occurrences', () => {
+    for (let at = 0; at < 2; at++) {
+      const card = document.createElement('div');
+      card.innerHTML = '<p>You\u2019ve reached the maximum length for this conversation, but you can keep talking by starting a new chat.</p><button>Start new chat</button>';
+      document.body.append(card);
+    }
+
+    const found = api.errors();
+    expect(found).toHaveLength(2);
+    expect(found[0]!.node).not.toBe(found[1]!.node);
+  });
+
   it.each([
     ['the same words written in an answer', '<div class="markdown"><p>You\'ve reached the maximum length for this conversation, but you can keep talking by starting a new chat.</p><button>Start new chat</button></div>'],
     ['other words beside the button', '<p>You have reached the daily limit for this feature.</p><button>Start new chat</button>'],

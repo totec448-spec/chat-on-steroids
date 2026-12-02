@@ -1843,7 +1843,8 @@ var CLF_DOM = (() => {
   function maximumLengthNotice(button) {
     return safe(() => {
       if (!/^start new chat$/i.test((button.textContent || '').replace(/\s+/g, ' ').trim())) return null;
-      if (!displayed(button) || button.closest(`${OWN_SURFACES}, .markdown, [data-message-author-role], [hidden], [inert], [aria-hidden="true"]`)) return null;
+      if (!displayed(button) || onKeptPage(button) || button.getClientRects().length === 0 ||
+          button.closest(`${OWN_SURFACES}, .markdown, [data-message-author-role], [hidden], [inert], [aria-hidden="true"]`)) return null;
       const label = (button.innerText || button.textContent || '').replace(/\s+/g, ' ').trim();
       let node = button.parentElement;
       for (let up = 0; node && up < 6 && node !== document.body; up++, node = node.parentElement) {
@@ -1907,10 +1908,13 @@ var CLF_DOM = (() => {
         texts.add(failure.text);
         out.push({ ...failure, turnId: null, recoverable: true });
       }
+      // Each visible card is its own occurrence, as for the other failures below: two cards with one
+      // sentence are two notices, and only the same card read twice is one.
+      const noticeCards = new Set();
       for (const button of document.querySelectorAll('button')) {
         const full = maximumLengthNotice(button);
-        if (!full || texts.has(full.text)) continue;
-        texts.add(full.text);
+        if (!full || noticeCards.has(full.node)) continue;
+        noticeCards.add(full.node);
         out.push({ ...full, turnId: null, recoverable: false });
       }
       for (const turn of turns()) {
