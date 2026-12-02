@@ -13,7 +13,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { chmod, copyFile, cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { nativePrebuildDir, parseTarget, sharpPackagesFor, tarExecutableForPlatform } from './packaging-targets.mjs';
 import { fetchWithRetry } from './fetch-retry.mjs';
 
@@ -136,7 +136,7 @@ function requirePrebuild(relative) {
   if (!existsSync(target)) throw new Error(`Required native prebuild is missing: ${relative}`);
 }
 
-async function stageLinuxX64Sharp(payloadRoot, lock) {
+export async function stageLinuxX64Sharp(payloadRoot, lock, archiveCache = cacheDir) {
   const { sharp, libvipsPackage, libvips, release, integrity } = linuxX64Sharp;
   for (const [name, version] of [
     ['sharp', sharp], ['@img/sharp-linux-x64', sharp], ['@img/sharp-libvips-linux-x64', libvipsPackage]
@@ -146,7 +146,7 @@ async function stageLinuxX64Sharp(payloadRoot, lock) {
     }
   }
   const filename = `sharp-electron-${release}.tgz`;
-  const tarball = path.join(cacheDir, filename);
+  const tarball = path.join(archiveCache, filename);
   await download(`https://registry.npmjs.org/@janhapke/sharp-electron/-/${filename}`, tarball);
   if (createHash('sha512').update(await readFile(tarball)).digest('hex') !== sha512FromIntegrity(integrity)) {
     await rm(tarball, { force: true });
@@ -226,7 +226,9 @@ async function main() {
   say(`${platform}-${arch} native dependency prebuilds are ready.`);
 }
 
-main().catch((error) => {
-  process.stderr.write(`\nCould not prepare native packaging dependencies: ${error.message}\n`);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    process.stderr.write(`\nCould not prepare native packaging dependencies: ${error.message}\n`);
+    process.exit(1);
+  });
+}

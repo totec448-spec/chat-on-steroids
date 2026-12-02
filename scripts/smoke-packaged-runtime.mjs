@@ -142,6 +142,19 @@ for (const packageName of readdirSync(path.join(resourcesDir, 'app.asar.unpacked
   if (!expected.has(packageName)) throw new Error(`Packaged wrong-target Sharp payload ${packageName}`);
 }
 
+if (targetPlatform === 'linux' && targetArch === 'x64') {
+  const unpacked = path.join(resourcesDir, 'app.asar.unpacked');
+  const versions = required('app.asar.unpacked/node_modules/@img/sharp-libvips-linux-x64/versions.json');
+  const { vips } = JSON.parse(readFileSync(versions, 'utf8'));
+  const expected = path.join('node_modules', '@img', 'sharp-linux-x64', 'lib', `libvips-cpp.so.${vips}`);
+  const libraries = readdirSync(unpacked, { recursive: true })
+    .filter((entry) => /^libvips-cpp\.so(?:\.\d+)*$/.test(path.basename(entry)));
+  if (libraries.length !== 1 || libraries[0] !== expected) {
+    throw new Error(`Packaged Linux x64 requires exactly one libvips at ${expected}. Found: ${libraries.join(', ') || 'none'}`);
+  }
+  required(path.join('app.asar.unpacked', expected));
+}
+
 const koffiPackages = path.join(resourcesDir, 'app.asar.unpacked', 'node_modules', '@koromix');
 const koffiBinaries = existsSync(koffiPackages) ? readdirSync(koffiPackages).filter(name => name.startsWith('koffi-')) : [];
 if (targetPlatform === 'win32') {
@@ -218,6 +231,8 @@ const probe = String.raw`
   const jpeg = await sharp(png).resize(2, 2).jpeg().toBuffer();
   const { format, width, height } = await sharp(jpeg).metadata();
   if (format !== 'jpeg' || width !== 2 || height !== 2) throw new Error('Packaged Sharp decoded an unexpected image');
+  const pixels = await sharp(jpeg).raw().toBuffer();
+  if (pixels.length !== width * height * 3) throw new Error('Packaged Sharp decoded an unexpected JPEG pixel buffer');
   const parser = new Parser();
   parser.setLanguage(Bash);
   const tree = parser.parse('echo packaged-tree-sitter');
