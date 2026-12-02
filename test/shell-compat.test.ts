@@ -307,6 +307,19 @@ it('outlines a running turn in ChatGPT\'s order: sentences, this app\'s calls, r
   expect(JSON.stringify(trace)).not.toContain('PRIVATE_HIDDEN_GROUP');
   expect(JSON.stringify(trace)).not.toContain('NEVER_COPY_TOOL_ARGS');
 });
+it('reads the turns when the main area carries the focus-area marker instead of the main-surface one (#2362)', async () => {
+  const f = fixture();
+  // A newer ChatGPT shell layout marks its main area only as the main focus area.
+  const main = f.doc.querySelector('[data-app-shell-main-surface]')!;
+  main.removeAttribute('data-app-shell-main-surface');
+  main.setAttribute('data-app-shell-focus-area', 'main');
+  const reply = await f.ask();
+  expect(reply.turns).toHaveLength(1);
+  expect(reply.turns[0].question).toBe(USER);
+  // A conversation outside the main area is still not read.
+  main.removeAttribute('data-app-shell-focus-area');
+  expect((await f.ask()).turns).toHaveLength(0);
+});
 it('names the user message that opened each turn, so its outline is filed under the right one (#1301)', async () => {
   const f = fixture();
   expect((await f.ask()).turns[0].question).toBe(USER);
