@@ -212,7 +212,12 @@ const probe = String.raw`
     '@modelcontextprotocol/client',
     '@modelcontextprotocol/node'
   ]) appRequire(dependency);
-  const png = await sharp({ create: { width: 2, height: 2, channels: 4, background: { r: 1, g: 2, b: 3, alpha: 1 } } }).png().toBuffer();
+  // Encode and then decode compressed images. Loading Sharp alone can succeed when the
+  // first decode would cross from its private GLib into the system GLib and crash.
+  const png = await sharp({ create: { width: 4, height: 4, channels: 4, background: { r: 1, g: 2, b: 3, alpha: 1 } } }).png().toBuffer();
+  const jpeg = await sharp(png).resize(2, 2).jpeg().toBuffer();
+  const { format, width, height } = await sharp(jpeg).metadata();
+  if (format !== 'jpeg' || width !== 2 || height !== 2) throw new Error('Packaged Sharp decoded an unexpected image');
   const parser = new Parser();
   parser.setLanguage(Bash);
   const tree = parser.parse('echo packaged-tree-sitter');
@@ -245,6 +250,7 @@ const result = spawnSync(appExecutable, ['-e', probe], {
 if (result.error) throw result.error;
 if (result.stdout) process.stdout.write(result.stdout);
 if (result.stderr) process.stderr.write(result.stderr);
+if (result.signal) throw new Error(`Packaged runtime probe terminated by ${result.signal}`);
 if (result.status !== 0) process.exit(result.status ?? 1);
 const runtime = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
 if (runtime.version !== expectedVersion || runtime.electron !== expectedElectronVersion || runtime.mcp !== true || !runtime.sharp || !runtime.vips || runtime.png <= 0 || !runtime.pty || runtime.tree !== 'program' || (targetPlatform === 'darwin' && runtime.desktop !== true) || (targetPlatform === 'win32' && runtime.petFocus !== true)) {
