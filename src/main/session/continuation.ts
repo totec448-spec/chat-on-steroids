@@ -1643,7 +1643,7 @@ export async function recoverContinuationFromRecordedBootstrap(
   toConversationId: string,
   messageId: string,
   recorded: string
-): Promise<ContinuationCommitResult | null> {
+): Promise<(ContinuationCommitResult & { canonicalMessageId?: string }) | null> {
   if (!toConversationId || !messageId || messageId.length > 200 || !recorded) return null;
   const marker = continuationMarkerOf(recorded);
   if (marker?.kind !== 'RESUME') return null;
@@ -1659,6 +1659,16 @@ export async function recoverContinuationFromRecordedBootstrap(
   if ((entry.state === 'committing' || entry.state === 'committed') &&
       entry.to !== toConversationId) {
     return { status: 'rejected', reason: 'another replacement chat already owns the continuation' };
+  }
+  const checkpoint = entry.destinationSend;
+  if (entry.state === 'committed' && checkpoint.state === 'sent' &&
+      checkpoint.conversationId === toConversationId && checkpoint.messageId && checkpoint.messageId !== messageId) {
+    // The full marked prompt matched above and the destination is already committed.
+    // A second observation ID can describe that bootstrap, but cannot replace its receipt
+    // or prove a different owner. Replay it under the checkpoint ID so the journal can drain.
+    const outcome = await commitContinuationResult(marker.token, toConversationId);
+    if (outcome.status !== 'already-committed') return outcome;
+    return { ...outcome, canonicalMessageId: checkpoint.messageId };
   }
   if (!await bindContinuationDestinationMessageNow(marker.token, toConversationId, messageId)) {
     return { status: 'rejected', reason: 'the recorded resume message conflicts with the destination checkpoint' };

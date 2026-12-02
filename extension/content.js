@@ -12953,22 +12953,6 @@
     agent = boot.agent || null;
     agentCommandId = agent && typeof boot.id === 'string' ? boot.id : null;
 
-    // A resume is committed from its unique server-authored marker: refreshFiber() performs that
-    // commit before ordinary journal events, which also prevents a shadow session from claiming
-    // chat B. But that commit needs this page to find the marked message, and on 2026-09-02 it
-    // never did: the brief was sent, the prime in chat B read its predecessor session and went
-    // to work, and the marker was never redeemed — so the session stayed on chat A, chat B was
-    // refused AGENTS_BUSY as a stranger, and the loop was dead until the user noticed. So the
-    // id this send produces is reported like a worker's, below, and the app commits from the
-    // ACK exactly as it does from the marker; whichever arrives first wins, the other is
-    // already committed. The journal gate is released when the app's own feed says this chat
-    // is the resume destination — see pullActivity — not here, because this ACK's reply is the
-    // outbox's, not the app's.
-    if (boot.type === 'resume') {
-      const found = bootstrapConversation();
-      if (found) rememberResumeGoalPending(found, boot.id);
-    }
-
     // A revival already names and repeatedly proved the exact conversation before the send.
     // Once ChatGPT accepts that user message there is nothing left to discover, and waiting on
     // a 500 ms timer creates a duplicate-delivery window in background tabs: the page can reload
@@ -12994,7 +12978,25 @@
         boot.type === 'worker' ? 40000 : Math.min(40000, commandWaitMs(40000, 2_000)));
     } while (!found && boot.type === 'worker' && alive && reportingBootstrap() && Date.now() < reportBy);
     if (!found || !reportingBootstrap()) return;
-    if (boot.type === 'resume') rememberResumeGoalPending(found, boot.id);
+    if (boot.type === 'resume') {
+      rememberResumeGoalPending(found, boot.id);
+      // The exact receipt is available before the page model mounts and before the durable
+      // command ACK is delivered. Commit identity through /compact now so the new chat's
+      // first requests and journal can use the transferred session. The ACK remains the
+      // fallback if that checkpoint request is lost.
+      const current = () => reportingBootstrap() && CLF_DOM.conversationId() === found &&
+        acceptedBootstrap?.conversationId === found && acceptedBootstrap.epoch === epoch;
+      if (current()) {
+        const checkpoint = await ask({
+          type: 'compact',
+          conversationId: found,
+          token: resumeMarker[2],
+          destinationMessageId: acceptedBootstrap.messageId
+        }, current);
+        if (current() && checkpoint?.ok === true && checkpoint.data?.committed === true &&
+            checkpoint.data.conversationId === found) releaseContinuationJournal();
+      }
+    }
     const report = { type: 'ack', id: boot.id, status: 'sent', conversationId: found, agent, client: RUN_ID };
     let acknowledged = await ask(report);
     // No answer means the extension's worker did not take it (stopped or restarting), not a refusal:

@@ -6058,6 +6058,58 @@ describe('delivering a bootstrap', () => {
     )).toHaveLength(1);
   });
 
+  it('drains a committed Resume journal with another exact bootstrap ID and releases Goal', async () => {
+    await pair();
+    const from = '92929292-1111-2222-3333-555555555563';
+    const destination = '92929292-1111-2222-3333-555555555564';
+    const brief = 'continue the saved objective in the original local session';
+    const previous = getConfig();
+    await saveConfig({ ...previous, goal: { ...previous.goal, enabled: true, mode: 'goal' },
+      multiAgent: { ...previous.multiAgent, enabled: true, maxWorkers: 3, waitForSubAgents: false } });
+    const workers = Array.from({ length: 3 }, (_, index) => ({
+      task: `Worker task ${index + 1}`,
+      conversationId: `92929292-1111-2222-3333-55555555557${index}`
+    }));
+    const run = spawn({ caller: { conversationId: from }, workers });
+    workers.forEach((worker, index) =>
+      expect(bindConversation(`worker-${index + 1}`, worker.conversationId, run.runId)).toBe(true));
+    const { sessionId, token } = await compactedSession(from, brief);
+    await setSessionObjective(sessionId, 'Keep working on the goal', 'goal');
+    expect(await claimContinuationNow(token, 'resume-with-two-observed-ids')).toBeTruthy();
+    expect((await beginContinuationDestinationSendNow(token))?.allowed).toBe(true);
+    expect(await dispatchContinuationDestinationSendNow(token)).toBe(true);
+    const binding = await request('POST', '/compact', { body: {
+      conversationId: destination, token, destinationMessageId: 'native-bootstrap'
+    } });
+    expect(binding.body).toMatchObject({ committed: true, conversationId: destination });
+    expect(agentInfoForOwnedConversation(destination)?.id).toBe(PRIME_ID);
+    expect(goalObjectiveFor(destination)).toBe('Keep working on the goal');
+    for (const worker of workers) finishAgent({ conversationId: worker.conversationId }, 'Finished.');
+    const turnId = 'g-resumed-answer';
+    const text = resumeBootstrapText(`${brief}\n\n${SAMPLE_BRIEF}`, token);
+    const at = Date.now();
+    const events = [
+      { kind: 'user_message', time: at, messageId: 'journal-bootstrap', text },
+      { kind: 'user_message', time: at, messageId: 'native-bootstrap', text },
+      { kind: 'turn_start', time: at + 1, turnId },
+      { kind: 'assistant_message', time: at + 2, turnId, messageId: 'resumed-final', text: 'Work remains.',
+        state: 'final', final: true, activeNow: true, goalEligible: true },
+      { kind: 'turn_end', time: at + 3, turnId, outcome: 'completed' }
+    ];
+    const deliver = () => request('POST', '/events', { body: { conversationId: destination, events } });
+    const admitted = await deliver();
+    expect(admitted.status).toBe(200);
+    expect(admitted.body).toMatchObject({ sessionId });
+    expect((await deliver()).status).toBe(200);
+    expect((await readEvents(sessionId, { kinds: ['user_message'] })).filter(event =>
+      event.kind === 'user_message' && event.message.text === text).map(event =>
+      event.kind === 'user_message' && event.messageId)).toEqual(['native-bootstrap']);
+    expect(continuationByToken(token)?.destinationSend).toMatchObject({
+      conversationId: destination, messageId: 'native-bootstrap'
+    });
+    expect(goalPendingReplyFor(destination)).toMatchObject({ turnId, replyId: 'resumed-final' });
+  });
+
   it('does not recover a resume from a forged or edited bootstrap even when its token matches', async () => {
     await pair();
     const from = '92929292-1111-2222-3333-555555555571';

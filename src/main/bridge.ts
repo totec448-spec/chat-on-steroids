@@ -4264,10 +4264,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // checkpoint request was lost, the service worker's independently durable journal
       // may still carry the exact bootstrap. Prove it against the continuation's saved
       // handoff and dispatched send BEFORE recorder admission could invent B's owner.
+      let recoveredToken: string | null = null;
       for (const observation of observations) {
         if (observation.kind !== 'user_message' || !observation.messageId || !observation.text) continue;
         const marker = continuationMarkerOf(observation.text);
-        if (marker?.kind !== 'RESUME') continue;
+        if (marker?.kind !== 'RESUME' || (recoveredToken && marker.token !== recoveredToken)) continue;
         const outcome = await recoverContinuationFromRecordedBootstrap(id, observation.messageId, observation.text);
         if (!outcome) continue; // An unverified marker must never select a session.
         if (outcome.status === 'retryable' || outcome.status === 'rejected') {
@@ -4276,12 +4277,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           logWarn(`bridge: journal resume recovery for ${id} is ${outcome.status} — ${outcome.reason}`);
           return json(res, 503, { error: 'resume_recovery_pending', retryable: true }, origin);
         }
+        recoveredToken = marker.token;
+        if (outcome.canonicalMessageId) observation.messageId = outcome.canonicalMessageId;
         const entry = continuationByToken(marker.token);
         const resume = commands.find(command => command.spec.type === 'resume' && command.spec.token === marker.token);
         if (resume) retire(resume, 'the recorded replacement message committed the continuation');
         if (outcome.status === 'committed' && entry) armResumedChat(entry.sessionId, outcome.conversationId);
         noticeMarkedReplacement(id, marker.token, 'committed from the durable journal');
-        break;
       }
       const agent = agentForOwnedConversation(id);
       // The command acknowledgement normally supplies this origin before the worker's first

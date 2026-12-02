@@ -3725,8 +3725,12 @@ describe('desktop input delivery and helper ownership', () => {
     expect(live.sent.filter(message => message.type === 'ack' && message.id === commandId)).toContainEqual(
       expect.objectContaining({ status: 'sent', conversationId: destination })
     );
-    // The command ACK, not a guessed session merge, commits via the existing bridge owner checks.
-    expect(commits).toBe(0);
+    const checkpointAt = live.sent.findIndex(message =>
+      message.type === 'compact' && message.destinationMessageId === questionId);
+    const ackAt = live.sent.findIndex(message => message.type === 'ack' && message.id === commandId);
+    expect(commits).toBe(1);
+    expect(checkpointAt).toBeGreaterThanOrEqual(0);
+    expect(checkpointAt).toBeLessThan(ackAt);
   });
 
   it('reads canonical Markdown for a pending fresh send even when native generation already ended', async () => {
