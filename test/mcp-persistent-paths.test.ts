@@ -92,3 +92,35 @@ it('serves on the kept port when it is free, and on a fresh one when it is taken
     } finally { await taken.stop(); }
   } finally { await again.stop(); }
 });
+
+it('refuses an occupied explicitly fixed port and reuses it when released', async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'clf-manual-port-'));
+  initConfigPath(dir);
+  const cfg = defaultConfig();
+  const context = () => ({ roots: [], caps: cfg.capabilities, readOnly: true });
+  const first = await startMcpServer(context, {});
+  const port = first.port;
+  try {
+    await expect(startMcpServer(context, {}, { port, requirePort: true })).rejects.toThrow('Saved MCP port');
+  } finally { await first.stop(); }
+  const next = await startMcpServer(context, {}, { port, requirePort: true });
+  try { expect(next.port).toBe(port); }
+  finally { await next.stop(); }
+});
+
+it('persists the manual port independently of credential storage and restores it on initialization', async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'clf-manual-port-state-'));
+  const { initDurableStore, resetDurableForTests } = await import('../src/main/durable.js');
+  const { loadManualPort, rememberManualPort } = await import('../src/main/mcp/persistent-paths.js');
+  initDurableStore(dir);
+  try {
+    expect(await loadManualPort()).toBeNull();
+    available = false;
+    await rememberManualPort(34015);
+    resetDurableForTests();
+    initDurableStore(dir);
+    expect(await loadManualPort()).toBe(34015);
+    await expect(rememberManualPort(0)).rejects.toThrow('Invalid manual MCP port');
+    expect(await loadManualPort()).toBe(34015);
+  } finally { resetDurableForTests(); }
+});

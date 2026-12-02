@@ -6,7 +6,7 @@
  * Optional tunnel failures stay on their own Settings cards and cannot fail Core.
  */
 
-import { loadKeptPort, loadSurfaceTokens, rememberSurfaceTokens } from './mcp/persistent-paths.js';
+import { loadKeptPort, loadSurfaceTokens, rememberSurfaceTokens, loadManualPort, rememberManualPort } from './mcp/persistent-paths.js';
 import { connectorProof } from './connector-proof.js';
 import type { ConnectionState, ConnectionStatus, SurfaceStatus, TunnelSettings } from '../shared/types.js';
 import { requiresApprovedFilesystemRoot } from '../shared/capabilities.js';
@@ -408,7 +408,9 @@ async function connectImpl(current: () => boolean = () => true): Promise<void> {
     // Opt-in stable URLs for a tunnel of the user's own (#924): the stored tokens, else fresh ones.
     const keepUrls = getConfig().mcp?.persistentUrls === true;
     const kept = keepUrls ? await loadSurfaceTokens().catch(() => ({})) : {};
-    const keptPort = keepUrls ? await loadKeptPort().catch(() => null) : null;
+    const manual = config.tunnel.kind === 'manual';
+    const manualPort = manual ? await loadManualPort() : null;
+    const keptPort = manualPort ?? (keepUrls ? await loadKeptPort().catch(() => null) : null);
     const startedEndpoint = await startMcpServer(() => {
       const live = getConfig();
       return {
@@ -418,7 +420,14 @@ async function connectImpl(current: () => boolean = () => true): Promise<void> {
         readOnly: live.readOnly,
         privacyScreenshots: live.ui.privacyScreenshots
       };
-    }, kept, keptPort ? { port: keptPort } : {});
+    }, kept, keptPort ? { port: keptPort, ...(manual ? { requirePort: true } : {}) } : {});
+    if (manual && manualPort === null) {
+      try { await rememberManualPort(startedEndpoint.port); }
+      catch (error) {
+        await startedEndpoint.stop();
+        throw error;
+      }
+    }
     if (keepUrls && !(await rememberSurfaceTokens(startedEndpoint.urls))) {
       logWarn('connector URLs: secure storage is unavailable, so they change at the next start');
     }
