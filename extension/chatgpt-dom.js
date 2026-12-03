@@ -4017,7 +4017,7 @@ var CLF_DOM = (() => {
     }
     return [...byFamily].slice(0, 6).map(([key, efforts]) => `${String(key).slice(0, 24)}:${[...efforts].join('/')}`).join(' ').slice(0, 160);
   }, '');
-  async function selectModelSettings(model, effort, stillCurrent = () => true, diagnostic, onCatalog) {
+  async function selectModelSettings(model, effort, stillCurrent = () => true, diagnostic, onCatalog, policy = {}) {
     modelSelectionWhy = '';
     const started = Date.now(), pair = choice => choice ? { model: choice.id, effort: choice.effort } : null;
     const trace = { attempt: 1, phase: 'passive', outcome: 'pending', failure: null, failedPhase: null, failedVersion: null,
@@ -4166,7 +4166,9 @@ var CLF_DOM = (() => {
         // A successful selection can still have read only part of the account catalog (#2305).
         if (catalog && complete && !skipped.length && catalog.size) discovered = [...catalog.values()];
         /*
-         * An effort the account no longer offers resolves to the nearest one it does.
+         * Unless the caller requires an exact effort, an effort the account no longer
+         * offers resolves to the nearest one it does. A fresh worker must not start on
+         * another effort just because admission's catalog was missing or stale.
          *
          * ChatGPT's newer model picker replaced its effort ladder: measured on 2026-09-26, the thinking
          * models offer `medium`, `high` and `max`, and the step the UI now labels "Sehr hoch" is `max`.
@@ -4189,6 +4191,7 @@ var CLF_DOM = (() => {
         let wantedEffort = effort;
         if (effort && offered.length && !offered.some(entry => entry.choice.effort === effort)) {
           if (skipped.length) return unreadable();
+          if (policy.exactEffort) return selectionFailed(`${model ? `model ${String(model).slice(0, 30)}` : 'the current model'} with ${effort} is not offered; the picker offers ${offeredSummary(seen) || 'nothing readable'}`, 'not-offered');
           const ladder = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
           const target = ladder.indexOf(effort);
           const efforts = [...new Set(offered.map(entry => entry.choice.effort))].filter(value => ladder.includes(value));

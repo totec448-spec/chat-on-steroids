@@ -217,6 +217,22 @@ it.each([['xhigh', 11], ['medium', 10]] as const)('selects the nearest offered e
   expect(await f.api.selectModelSettings('future-model', effort), `${effort} refused instead of rounded`).toBe(true);
   expect(f.state.currentBucket).toBe(bucket);
 });
+it.each(['xhigh', 'medium'])('refuses an unoffered %s effort under the exact worker policy and restores the native selection', async effort => {
+  const f = fixture(), reports: any[] = [], catalog = vi.fn();
+  expect(await f.api.selectModelSettings('future-model', effort, () => true,
+    (report: any) => reports.push(report), catalog, { exactEffort: true })).toBe(false);
+  expect(f.state.selectedVersionEntry.id).toBe('latest');
+  expect(f.state.currentSelection).toBe(f.selections[0]![1]);
+  expect(reports.at(-1)).toMatchObject({ outcome: 'failed', failure: 'not-offered', resolved: null, selected: null, restore: 'confirmed', closed: true });
+  expect(catalog).not.toHaveBeenCalled();
+  expect(page.window.document.querySelector('[data-testid="composer-intelligence-picker-content"]')).toBeNull();
+});
+it('keeps catalog collection compatible with an offered exact worker effort', async () => {
+  const f = fixture(), catalog = vi.fn();
+  expect(await f.api.selectModelSettings('future-model', 'ultra', () => true, undefined, catalog, { exactEffort: true })).toBe(true);
+  expect(f.state.currentSelection).toBe(f.selections[1]![1]);
+  expect(catalog).toHaveBeenCalledOnce();
+});
 // CodeRabbit on #1972: an effort-only request (a wake keeps the chat's model) never moves to another
 // model that happens to offer that effort; it rounds within the current model.
 it('keeps an effort-only request on the current model', async () => {
