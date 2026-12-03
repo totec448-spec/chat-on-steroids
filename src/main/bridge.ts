@@ -3294,7 +3294,6 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         app: 'chat-on-steroids',
         version: APP_VERSION,
         bridge: BRIDGE_PROTOCOL,
-        activitySettlement: activitySettlement.instance,
         // Unknown, not incompatible, for a caller that states no protocol (curl in a bug report).
         compatible: extensionProtocol(req) === null ? null : protocolCompatible(req),
         paired: stored !== null && stored !== BROWSER_DISCONNECTED,
@@ -4373,6 +4372,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   // The ordinary activity feed contains only summaries of calls this app made — never the
   // argument/result previews exposed by the explicit one-call disclosure route above.
   if (route === '/activity/settlement') {
+    if (req.method === 'GET') return json(res, 200, { instance: activitySettlement.instance }, origin);
     if (req.method !== 'POST') return json(res, 405, { error: 'method_not_allowed' }, origin);
     let body: unknown;
     try { body = await readBody(req, 1024); } catch { return json(res, 400, { error: 'bad_request' }, origin); }

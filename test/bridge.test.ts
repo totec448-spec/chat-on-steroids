@@ -400,7 +400,9 @@ async function pair(): Promise<string> {
 
 it('serves authenticated terminal activity proof over the real Bridge HTTP route', async () => {
   await pair();
-  const hello = await request('GET', '/hello');
+  expect((await request('GET', '/activity/settlement', { auth: null })).status).toBe(401);
+  const capabilities = await request('GET', '/activity/settlement');
+  expect(capabilities.status).toBe(200);
   const operationId = randomUUID(), documentId = randomUUID(), conversation = randomUUID();
   const tab = 23, epoch = 4, browserNavigation = 8, issuedAt = Date.now();
   const proofKey = randomUUID(), challenge = randomUUID();
@@ -410,7 +412,7 @@ it('serves authenticated terminal activity proof over the real Bridge HTTP route
   expect((await proof(query, null)).status).toBe(401);
   expect((await proof(query)).status).toBe(409);
   const path = `/activity?conversationId=${conversation}&goalClient=${tab}`;
-  const activityOperation = JSON.stringify({ ...binding, proofKey, instance: hello.body.activitySettlement });
+  const activityOperation = JSON.stringify({ ...binding, proofKey, instance: capabilities.body.instance });
   const reply = await request('GET', path, { activityOperation });
   expect(reply.status).toBe(200);
   expect(reply.headers['x-activity-settled']).toBe(operationId);

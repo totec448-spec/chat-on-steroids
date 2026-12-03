@@ -156,7 +156,6 @@ let pairingError = null;
  * request re-checks immediately, so nothing is lost by believing a recent answer.
  */
 let portCheckedAt = 0;
-let activitySettlementInstance = null;
 let portCompatible = null;
 let appVersion = null;
 let appProtocol = null;
@@ -1176,7 +1175,7 @@ function discover(force = false) {
 async function discoverNow(force) {
   await load();
   if (port !== null && !force) {
-    if (Date.now() - portCheckedAt < PORT_TRUST_MS) return { port, paired: token !== null, compatible: portCompatible !== false, version: appVersion, bridge: appProtocol, activitySettlementInstance };
+    if (Date.now() - portCheckedAt < PORT_TRUST_MS) return { port, paired: token !== null, compatible: portCompatible !== false, version: appVersion, bridge: appProtocol };
     const body = await hello(port);
     if (body) {
       if (body.disconnected === true) await latchAppDisconnect();
@@ -1184,8 +1183,7 @@ async function discoverNow(force) {
       portCompatible = body.compatible !== false && body.bridge === BRIDGE_PROTOCOL;
       appVersion = typeof body.version === 'string' ? body.version : null;
       appProtocol = Number.isFinite(Number(body.bridge)) ? Number(body.bridge) : null;
-      activitySettlementInstance = typeof body.activitySettlement === 'string' ? body.activitySettlement : null;
-      return { port, paired: body.paired === true, compatible: portCompatible, version: appVersion, bridge: appProtocol, activitySettlementInstance };
+      return { port, paired: body.paired === true, compatible: portCompatible, version: appVersion, bridge: appProtocol };
     }
   }
   for (const candidate of PORTS) {
@@ -1198,8 +1196,7 @@ async function discoverNow(force) {
       appVersion = typeof body.version === 'string' ? body.version : null;
       appProtocol = Number.isFinite(Number(body.bridge)) ? Number(body.bridge) : null;
       await persist();
-      activitySettlementInstance = typeof body.activitySettlement === 'string' ? body.activitySettlement : null;
-      return { port: candidate, paired: body.paired === true, compatible: portCompatible, version: appVersion, bridge: appProtocol, activitySettlementInstance };
+      return { port: candidate, paired: body.paired === true, compatible: portCompatible, version: appVersion, bridge: appProtocol };
     }
   }
   port = null;
@@ -1207,7 +1204,6 @@ async function discoverNow(force) {
   portCompatible = null;
   appVersion = null;
   appProtocol = null;
-  activitySettlementInstance = null;
   await persist();
   return null;
 }
@@ -1235,6 +1231,24 @@ async function latchAppDisconnect() {
   await persist();
 }
 
+let activitySettlementDiscovery;
+function discoverActivitySettlement() {
+  const cached = activitySettlementDiscovery;
+  if (cached?.port === port && cached.checkedAt === portCheckedAt && cached.token === token) return cached.result;
+  const discovery = { port, checkedAt: portCheckedAt, token };
+  discovery.result = call('/activity/settlement', { timeoutMs: 2000 }).then(reply => {
+    if (port !== discovery.port || token !== discovery.token || portCheckedAt !== discovery.checkedAt) return null;
+    if (reply.ok && typeof reply.data?.instance === 'string') return { instance: reply.data.instance };
+    if (reply.status === 404) return { instance: null }; // Older Bridge, without settlement proof.
+    return null;
+  }).catch(() => null).then(result => {
+    if (!result && activitySettlementDiscovery === discovery) activitySettlementDiscovery = null;
+    return result;
+  });
+  activitySettlementDiscovery = discovery;
+  return discovery.result;
+}
+
 /** One authenticated request. Returns { ok, status, data } and never throws. */
 async function call(path, init = {}, retried = false) {
   await load();
@@ -1251,7 +1265,9 @@ async function call(path, init = {}, retried = false) {
     if (!got.ok) return { ok: false, status: 401, error: got.error || 'not_paired' };
   }
   const { timeoutMs = REQUEST_TIMEOUT_MS, isCurrent, activityRequest, ...rest } = init;
-  const tracked = activityRequest && found.activitySettlementInstance;
+  const settlement = activityRequest ? await discoverActivitySettlement() : null;
+  if (activityRequest && (!settlement || port !== found.port)) return { ok: false, error: 'activity_settlement_unavailable' };
+  const tracked = Boolean(settlement?.instance);
   if (isCurrent && !isCurrent()) return { ok: false, status: 0, error: 'stale_document' };
   try {
     if (activityRequest?.signal.aborted) return { ok: false, error: 'activity_cancelled' };
@@ -1265,7 +1281,7 @@ async function call(path, init = {}, retried = false) {
           ...(init.body ? { 'content-type': 'application/json' } : {}),
           ...versionHeaders(),
           ...(tracked ? { 'x-activity-operation': JSON.stringify({
-            ...activityRequest.marker, instance: found.activitySettlementInstance
+            ...activityRequest.marker, instance: settlement.instance
           }) } : {}),
           authorization: `Bearer ${token}`
         }
