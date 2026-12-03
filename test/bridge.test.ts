@@ -6058,7 +6058,7 @@ describe('delivering a bootstrap', () => {
     )).toHaveLength(1);
   });
 
-  it('drains a committed Resume journal with another exact bootstrap ID and releases Goal', async () => {
+  it('drains a committed Resume journal with another exact bootstrap ID and releases Goal', async ({ onTestFinished }) => {
     await pair();
     const from = '92929292-1111-2222-3333-555555555563';
     const destination = '92929292-1111-2222-3333-555555555564';
@@ -6074,6 +6074,7 @@ describe('delivering a bootstrap', () => {
     workers.forEach((worker, index) =>
       expect(bindConversation(`worker-${index + 1}`, worker.conversationId, run.runId)).toBe(true));
     const { sessionId, token } = await compactedSession(from, brief);
+    onTestFinished(async () => { await setSessionAutomation(sessionId, 'off'); });
     await setSessionObjective(sessionId, 'Keep working on the goal', 'goal');
     expect(await claimContinuationNow(token, 'resume-with-two-observed-ids')).toBeTruthy();
     expect((await beginContinuationDestinationSendNow(token))?.allowed).toBe(true);

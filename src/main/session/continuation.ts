@@ -1667,7 +1667,15 @@ export async function recoverContinuationFromRecordedBootstrap(
     // completion record was saved; only confirmed attachment allows the second observation
     // ID to replay under the checkpoint without replacing its receipt.
     const outcome = await commitContinuationResult(marker.token, toConversationId);
-    if (outcome.status !== 'already-committed') return outcome;
+    // A replay can join the original commit and receive its fresh result. Confirm the
+    // attachment through the same recovery path before canonicalizing that replay.
+    const confirmed = outcome.status === 'committed'
+      ? await commitContinuationResult(marker.token, toConversationId)
+      : outcome;
+    if (confirmed.status === 'committed') {
+      return { status: 'retryable', reason: 'the recorded resume message is waiting for its destination confirmation' };
+    }
+    if (confirmed.status !== 'already-committed') return confirmed;
     return { ...outcome, canonicalMessageId: checkpoint.messageId };
   }
   if (!await bindContinuationDestinationMessageNow(marker.token, toConversationId, messageId)) {
