@@ -10020,6 +10020,59 @@ describe('targeted open', () => {
     }
   );
 
+  it.each(['saved', 'failed'] as const)(
+    'opens a Resume queued during cancellation after the ledger write is %s', async mode => {
+      await pair();
+      const from = mode === 'saved'
+        ? '33333333-4444-5555-6666-77777777777a' : '33333333-4444-5555-6666-77777777777b';
+      const { sessionId, token } = await compactedSession(from, 'handoff being cancelled');
+      const first = queueResume(sessionId, token)!;
+      await waitForOpened(1, 10_000);
+
+      let entered!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>(resolve => { entered = resolve; });
+      const resumeWrite = new Promise<void>(resolve => { release = resolve; });
+      const durable = await import('../src/main/durable.js');
+      const write = durable.writeDurableNow;
+      let paused = false;
+      const mock = vi.spyOn(durable, 'writeDurableNow').mockImplementation(async (name, value) => {
+        if (!paused && name === 'bridge-commands') {
+          paused = true;
+          entered();
+          await resumeWrite;
+          if (mode === 'failed') throw new Error('injected cancellation ledger write failure');
+        }
+        return write(name, value);
+      });
+      const cancelling = cancelResumeNow(sessionId);
+      try {
+        await started;
+        expect(continuationByToken(token)?.state).toBe('aborted');
+        const nextToken = await readyContinuation(sessionId, 'new handoff during cancellation', from);
+        const next = queueResume(sessionId, nextToken)!;
+        expect(next.id).not.toBe(first.id);
+        expect(queueResume(sessionId, nextToken)?.id).toBe(next.id);
+        expect(pendingCommands().map(row => row.id)).toEqual([next.id]);
+        expect(opened).toEqual([commandUrl(first.id)]);
+
+        release();
+        expect(await cancelling).toBe(true);
+        // No poll, additional queue call, or browser event may be needed to wake this work.
+        await waitForOpened(2, 10_000);
+        expect(opened).toEqual([commandUrl(first.id), commandUrl(next.id)]);
+        await flushDurable();
+        const ledger = await readDurable<{ commands: Array<{ id: string; phase: string }> }>('bridge-commands');
+        expect(ledger?.commands).toMatchObject([{ id: next.id, phase: 'leased' }]);
+        expect((await redeem(next.id, 'next-resume-page')).text).toContain('new handoff during cancellation');
+      } finally {
+        release();
+        await cancelling;
+        mock.mockRestore();
+      }
+    }
+  );
+
   it('supersedes a queued resume in place when the same session is compacted again', async () => {
     setBrowserOpener(async (url) => {
       opened.push(url);

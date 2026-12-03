@@ -7954,9 +7954,10 @@ export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: 
       logWarn(`bridge: resume ${sessionId} was aborted but its command retirement will retry — ${err instanceof Error ? err.message : String(err)}`);
     }
     logInfo(`bridge: cancelled the queued fresh chat for ${sessionId}`);
-    scheduleDeliver();
     return true;
   }) : false;
+  // The write gate must be clear when delivery looks for the next command.
+  if (removed) scheduleDeliver();
   if (!aborted && entry?.state !== 'aborted' && !removed) return false;
   if (entry) {
     if (compactionWatch.get(entry.from)?.token === entry.token) compactionWatch.delete(entry.from);
