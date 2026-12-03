@@ -10,6 +10,7 @@
     "scripting",
     "alarms",
     "debugger",
+    "webNavigation",
     "tabs",
     "tabGroups"
   ],
