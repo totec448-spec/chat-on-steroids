@@ -28,6 +28,10 @@ test('cancellation bypasses a running operation and waits for cleanup', async ()
   });
   const signal = await started.promise;
   assert.equal(markers.has(identity.tab), true);
+  assert.deepEqual(markers.get(identity.tab), {
+    operationId, tab: identity.tab, documentId: identity.documentId,
+    conversation: identity.conversation, epoch: identity.epoch, browserNavigation: null
+  });
   assert.equal((await worker.run(identity, operationId, () => assert.fail())).ok, false);
   assert.equal((await worker.cancel({ ...identity, epoch: 2 }, operationId, 'wrong')).ok, false);
   assert.equal((await worker.cancel({ ...identity, documentId: 'other' }, operationId, 'wrong')).ok, false);
@@ -62,6 +66,8 @@ test('restart and aborted dispatched request remain blocked without desktop proo
   assert.equal((await worker.cancel(identity, operationId, 'current')).state, 'UNKNOWN');
   assert.equal((await run).state, 'UNKNOWN');
   assert.equal(markers.has(identity.tab), true);
+  assert.equal(markers.get(identity.tab).operationId, operationId);
+  assert.equal(markers.get(identity.tab).epoch, identity.epoch);
 });
 
 test('the original reply retains useful data when natural completion wins the cancellation race', async () => {

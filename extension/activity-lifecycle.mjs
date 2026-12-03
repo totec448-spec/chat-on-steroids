@@ -47,7 +47,14 @@ export function createActivityLifecycle({ readMarker, writeMarker, clearMarker,
     };
     let result = failed('activity_failed');
     try {
-      await writeMarker(identity.tab, { operationId, documentId: identity.documentId });
+      await writeMarker(identity.tab, {
+        operationId,
+        tab: identity.tab,
+        documentId: identity.documentId,
+        conversation: identity.conversation,
+        epoch: identity.epoch,
+        browserNavigation: op.browserNavigation ?? null
+      });
       if (!request.signal.aborted) result = await execute(request, op);
     } catch {
       // An exception can leave the desktop processing a dispatched request.
