@@ -19,12 +19,13 @@ export function createActivityLifecycle({ readMarker, writeMarker, clearMarker, 
   async function reconcileMarker(marker) {
     if (!marker.proofKey || !Number.isSafeInteger(marker.issuedAt) ||
         !Object.hasOwn(marker, 'browserNavigation')) return false;
+    const { proofKey, ...binding } = marker;
     const challenge = crypto.randomUUID();
-    const proof = await fetchProof({ ...marker, challenge });
+    const proof = await fetchProof({ ...binding, challenge });
     if (proof?.challenge !== challenge || !['COMPLETED', 'FAILED'].includes(proof.outcome) ||
         typeof proof.mac !== 'string' || !/^[0-9a-f]{64}$/.test(proof.mac)) return false;
     const encoder = new TextEncoder();
-    const key = await crypto.subtle.importKey('raw', encoder.encode(marker.proofKey),
+    const key = await crypto.subtle.importKey('raw', encoder.encode(proofKey),
       { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
     const payload = encoder.encode(JSON.stringify(['activity-settlement-v1', marker.operationId, marker.tab,
       marker.documentId, marker.conversation, marker.epoch, marker.browserNavigation, marker.issuedAt,

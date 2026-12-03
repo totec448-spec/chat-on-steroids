@@ -1,4 +1,4 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 
 type Binding = {
   operationId: string;
@@ -62,12 +62,10 @@ export function createActivitySettlementLedger(now = Date.now) {
   function proof(value: unknown) {
     const binding = bindingOf(value);
     if (!binding) return null;
-    const { challenge, proofKey } = value as { challenge?: unknown; proofKey?: unknown };
-    if (typeof challenge !== 'string' || !uuid.test(challenge) ||
-        typeof proofKey !== 'string' || !uuid.test(proofKey)) return null;
+    const { challenge } = value as { challenge?: unknown };
+    if (typeof challenge !== 'string' || !uuid.test(challenge)) return null;
     const entry = entries.get(binding.operationId);
     if (!entry?.outcome || entry.retainedUntil! <= now() ||
-        !timingSafeEqual(Buffer.from(entry.key), Buffer.from(proofKey)) ||
         JSON.stringify(fields(entry.binding)) !== JSON.stringify(fields(binding))) return null;
     const payload = JSON.stringify(['activity-settlement-v1', ...fields(binding), challenge, entry.outcome]);
     return { challenge, outcome: entry.outcome, mac: createHmac('sha256', entry.key).update(payload).digest('hex') };

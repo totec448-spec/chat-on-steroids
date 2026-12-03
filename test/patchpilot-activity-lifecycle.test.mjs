@@ -69,7 +69,7 @@ test('desktop ledger refuses expired, duplicate and previous-instance dispatches
   operation.settle('FAILED');
   operation.settle('COMPLETED');
   assert.equal(ledger.proof(proof).outcome, 'FAILED');
-  assert.equal(ledger.proof({ ...proof, proofKey: crypto.randomUUID() }), null);
+  assert.equal(ledger.proof({ ...proof, challenge: 'not-a-nonce' }), null);
   const restarted = createActivitySettlementLedger(() => time);
   assert.equal(restarted.admit(request, 'a', '4'), null);
   assert.equal(restarted.proof(proof), null);
@@ -92,6 +92,7 @@ test('reconciliation rejects altered, replayed and foreign proof and fences conc
     },
     fetchProof: async query => {
       attempts++;
+      assert.equal(Object.hasOwn(query, 'proofKey'), false, 'the proof lookup must not disclose the signing key');
       const proof = ledger.proof(query);
       if (mode === 'forged') return { ...proof, mac: '0'.repeat(64) };
       if (mode === 'mismatched') return ledger.proof({ ...query, browserNavigation: 8 });

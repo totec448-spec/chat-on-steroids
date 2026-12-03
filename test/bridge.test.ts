@@ -405,7 +405,7 @@ it('serves authenticated terminal activity proof over the real Bridge HTTP route
   const tab = 23, epoch = 4, browserNavigation = 8, issuedAt = Date.now();
   const proofKey = randomUUID(), challenge = randomUUID();
   const binding = { operationId, tab, documentId, conversation, epoch, browserNavigation, issuedAt };
-  const query = { ...binding, proofKey, challenge };
+  const query = { ...binding, challenge };
   const proof = (body: unknown, auth?: string | null) => request('POST', '/activity/settlement', { body, auth });
   expect((await proof(query, null)).status).toBe(401);
   expect((await proof(query)).status).toBe(409);
@@ -416,7 +416,7 @@ it('serves authenticated terminal activity proof over the real Bridge HTTP route
   expect(reply.headers['x-activity-settled']).toBe(operationId);
   expect((await request('GET', path, { activityOperation })).status).toBe(409);
   for (const altered of [{ tab: 24 }, { documentId: randomUUID() }, { epoch: 3 }, { browserNavigation: 7 },
-    { conversation: randomUUID() }, { operationId: randomUUID() }, { proofKey: randomUUID() }]) {
+    { conversation: randomUUID() }, { operationId: randomUUID() }, { challenge: 'not-a-nonce' }]) {
     expect((await proof({ ...query, ...altered })).status).toBe(409);
   }
   const payload = JSON.stringify(['activity-settlement-v1', operationId, tab, documentId, conversation, epoch,
