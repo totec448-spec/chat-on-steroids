@@ -826,6 +826,11 @@ describe('the commit lock', () => {
       });
       await expect(recoverContinuationFromRecordedBootstrap(CHAT_B, 'journal-bootstrap', bootstrap))
         .resolves.toMatchObject({ status: 'already-committed', canonicalMessageId: 'checkpoint-bootstrap' });
+      await expect(recoverContinuationFromRecordedBootstrap(CHAT_C, 'checkpoint-bootstrap', bootstrap))
+        .resolves.toMatchObject({ status: 'rejected' });
+      expect(continuationByToken(token)?.destinationSend).toMatchObject({
+        conversationId: CHAT_B, messageId: 'checkpoint-bootstrap'
+      });
       expect(spy).toHaveBeenCalledTimes(1);
       expect(await attachedChat(sessionId)).toBe(CHAT_B);
     } finally {

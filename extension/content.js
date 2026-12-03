@@ -12987,12 +12987,23 @@
       const current = () => reportingBootstrap() && CLF_DOM.conversationId() === found &&
         acceptedBootstrap?.conversationId === found && acceptedBootstrap.epoch === epoch;
       if (current()) {
-        const checkpoint = await ask({
-          type: 'compact',
-          conversationId: found,
-          token: resumeMarker[2],
-          destinationMessageId: acceptedBootstrap.messageId
-        }, current);
+        let deadline;
+        const waitForCheckpoint = new Promise(resolve => {
+          deadline = setTimeout(() => {
+            console.info('[CoS] Resume checkpoint still pending after 2 s; sending the command ACK.');
+            resolve(null);
+          }, 2_000);
+        });
+        const checkpoint = await Promise.race([
+          ask({
+            type: 'compact',
+            conversationId: found,
+            token: resumeMarker[2],
+            destinationMessageId: acceptedBootstrap.messageId
+          }, current),
+          waitForCheckpoint
+        ]).finally(() => clearTimeout(deadline));
+        if (!alive || CLF_DOM.conversationId() !== found) return;
         if (current() && checkpoint?.ok === true && checkpoint.data?.committed === true &&
             checkpoint.data.conversationId === found) releaseContinuationJournal();
       }

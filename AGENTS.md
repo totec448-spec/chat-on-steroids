@@ -4338,8 +4338,11 @@ through command custody; checkpoints also prove the exact document owner and WAL
 Attempted/ambiguous sends retain their fence. A committing transaction or failed durable
 retirement grants no immediate delivery retry. A loading destination can checkpoint only on
 its owned URL; a foreign pending route remains ineligible.
-The exact native Send receipt checkpoints the destination over `/compact` before the command
-ACK. After the same destination commits, an independent journal observation of the full
+The exact native Send receipt starts the destination checkpoint over `/compact` before the
+command ACK. After two seconds the browser sends the ACK without waiting for that result.
+The request can still finish through the same transaction. If the document reloads before
+the ACK, the stable marked message can reconcile the checkpoint without another Send.
+After the same destination commits, an independent journal observation of the full
 verified bootstrap uses the checkpoint's message ID even if the page reported another ID.
 It cannot change the checkpoint or select another conversation. The journal must admit the
 rest of that batch, including the resumed turn's final used by Goal.
