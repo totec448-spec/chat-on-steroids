@@ -9779,6 +9779,74 @@ describe('targeted open', () => {
     expect(opened).toEqual([commandUrl(first.id)]);
   });
 
+  it('delivers the next Resume while the earlier Resume receipt is being saved', async () => {
+    await pair();
+    const from = '33333333-4444-5555-6666-777777777771';
+    const middle = '33333333-4444-5555-6666-777777777772';
+    const target = '33333333-4444-5555-6666-777777777773';
+    const { sessionId, token } = await compactedSession(from, 'first handoff');
+    const first = queueResume(sessionId, token)!;
+    const client = 'first-resume-page';
+    await redeem(first.id, client);
+    const permit = (id: string, token: string, client: string, phase: string) =>
+      request('POST', '/compact', { body: { commandId: id, token, client, [phase]: true } });
+    expect((await permit(first.id, token, client, 'destinationAttempt')).body.allowed).toBe(true);
+    expect((await permit(first.id, token, client, 'destinationDispatch')).body.armed).toBe(true);
+    const checkpoint = (token: string, conversationId: string, destinationMessageId: string) =>
+      request('POST', '/compact', { body: { token, conversationId, destinationMessageId } });
+
+    let entered!: () => void;
+    let release!: () => void;
+    const enteredWrite = new Promise<void>(resolve => { entered = resolve; });
+    const resumeWrite = new Promise<void>(resolve => { release = resolve; });
+    const durable = await import('../src/main/durable.js');
+    const write = durable.writeDurableNow;
+    let paused = false;
+    const mock = vi.spyOn(durable, 'writeDurableNow').mockImplementation(async (name, value) => {
+      const ledger = value as { receipts?: Array<{ id?: string }> } | null;
+      if (!paused && name === 'bridge-commands' && ledger?.receipts?.some(row => row.id === first.id)) {
+        paused = true;
+        entered();
+        await resumeWrite;
+      }
+      return write(name, value);
+    });
+    const completing = checkpoint(token, middle, 'first-resume-marker');
+    try {
+      await enteredWrite;
+      expect((await getSession(sessionId))?.conversationId).toBe(middle);
+      const nextToken = await readyContinuation(sessionId, 'second handoff', middle);
+      const second = queueResume(sessionId, nextToken)!;
+      expect(queueResume(sessionId, nextToken)?.id).toBe(second.id);
+      release();
+      expect((await completing).body).toMatchObject({ committed: true, conversationId: middle });
+      expect(pendingCommands().map(command => command.id)).toEqual([second.id]);
+      expect(second.id).not.toBe(first.id);
+
+      const ack = await request('POST', '/commands/ack', {
+        body: { id: first.id, client, status: 'sent', conversationId: middle }
+      });
+      expect(ack.body).toMatchObject({ committed: true, conversationId: middle });
+      await waitForOpened(2);
+      expect(opened).toEqual([commandUrl(first.id), commandUrl(second.id)]);
+      await flushDurable();
+      const ledger = await readDurable<{ commands: Array<{ id: string }>; receipts: Array<{ id: string }> }>('bridge-commands');
+      expect(ledger?.commands.map(row => row.id)).toEqual([second.id]);
+      expect(ledger?.receipts.map(row => row.id)).toContain(first.id);
+      const nextClient = 'second-resume-page';
+      expect((await redeem(second.id, nextClient)).text).toContain('second handoff');
+      expect((await permit(second.id, nextToken, nextClient, 'destinationAttempt')).body.allowed).toBe(true);
+      expect((await permit(second.id, nextToken, nextClient, 'destinationDispatch')).body.armed).toBe(true);
+      expect((await checkpoint(nextToken, target, 'second-resume-marker')).body)
+        .toMatchObject({ committed: true, conversationId: target });
+      expect((await getSession(sessionId))?.conversationId).toBe(target);
+    } finally {
+      release();
+      await completing;
+      mock.mockRestore();
+    }
+  });
+
   it('supersedes a queued resume in place when the same session is compacted again', async () => {
     setBrowserOpener(async (url) => {
       opened.push(url);

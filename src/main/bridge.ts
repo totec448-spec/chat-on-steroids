@@ -7420,6 +7420,17 @@ function specKey(spec: CommandSpec): string {
   return `resume:${spec.sessionId}`;
 }
 
+function isCommittedResume(spec: CommandSpec): boolean {
+  return spec.type === 'resume' && continuationByToken(spec.token)?.state === 'committed';
+}
+
+/** A committed Resume only owes a receipt; a new handoff must not reuse that command ID. */
+function commandQueueKey(spec: CommandSpec): string {
+  return spec.type === 'resume' && isCommittedResume(spec)
+    ? `committed-resume:${spec.sessionId}:${spec.token}`
+    : specKey(spec);
+}
+
 const commandPhase = (command: Command): CommandPhase => (command.claimedAt === null ? 'queued' : 'leased');
 
 function durableCommand(command: Command): DurableCommandRecord {
@@ -7682,8 +7693,8 @@ async function finalizeCommittedResumeCommand(command: Command, conversationId: 
 }
 
 function queue(spec: CommandSpec): Command {
-  const key = specKey(spec);
-  const existing = commands.find((command) => specKey(command.spec) === key);
+  const key = commandQueueKey(spec);
+  const existing = commands.find((command) => commandQueueKey(command.spec) === key);
   if (existing) {
     // The same bootstrap arriving twice — a restart re-requesting a worker whose chat was
     // never bound, or the user pressing Compact & Resume again — is one job, not two tabs.
@@ -8044,7 +8055,8 @@ async function askForTheTabToWakeIn(command: Command, lifecycle: number): Promis
  *
  * Keyed by session, and carrying the transaction's token rather than any text: the token is
  * the single-use authority for this move, so the command cannot become a second way of
- * claiming a continuation, and a second command for the same session folds into this one.
+ * claiming a continuation. A new handoff can replace unfinished work, but not a committed
+ * command whose original browser document is still owed an ACK receipt.
  */
 export function queueResume(sessionId: string, token: string): BridgeCommand | null {
   const command = queueResumeCommand(sessionId, token);
@@ -13208,7 +13220,7 @@ function nextDeliverable(): Command | null {
   if (commandWrites.size > 0) return null;
   // A spent lease stays spent even after its deadline; only expiry settles it.
   return commands.find((command) => command.claimedAt === null &&
-    (command.spec.type === 'worker' || command.spec.type === 'resume')) ?? null;
+    (command.spec.type === 'worker' || (command.spec.type === 'resume' && !isCommittedResume(command.spec)))) ?? null;
 }
 
 /**
@@ -13521,7 +13533,7 @@ function planCommandRestore(
     }
   }
 
-  const retainedKeys = new Set(plannedCommands.map((command) => specKey(command.spec)));
+  const retainedKeys = new Set(plannedCommands.map((command) => commandQueueKey(command.spec)));
   const expiredRevivals: Array<{
     id: string;
     spec: Extract<CommandSpec, { type: 'revive' }>;
@@ -13550,7 +13562,7 @@ function planCommandRestore(
     const spec = restoredCommandSpec(version, specRaw);
     if (!spec) continue;
     const createdAt = typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
-    const key = specKey(spec);
+    const key = commandQueueKey(spec);
     // In-memory state survived a settings stop/start and is newer authority than the disk
     // snapshot it produced. A stale old durable row for the same worker must never cancel or
     // replace that newer live transport merely because both have the same friendly key.
