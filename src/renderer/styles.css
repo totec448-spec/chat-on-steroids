@@ -4454,6 +4454,14 @@ select option::checkmark { order: 1; margin-inline-start: auto; color: var(--ink
 #composerSettings > summary { gap: 6px; }
 #composerSettings > summary .ico { --ico: 17px; --glyph: 17px; }
 #composerSettings .composer-popover { width: 350px; max-width: calc(100vw - 32px); left: 0; right: auto; transform-origin: bottom left; max-height: min(520px, 70vh); overflow-y: auto; }
+/* The viewport cap alone can strand the mode menu to the right of a narrow chat panel.
+   Keep its left anchor: right-aligning this popover would hide the label under the sidebar. */
+@container chat-session (max-width: 520px) {
+  #composerSettings .composer-popover {
+    width: min(350px, calc(100cqi - 24px));
+    max-width: min(350px, calc(100cqi - 24px));
+  }
+}
 #composerSettings.mode-picker :is(#sessionControls, #loopDeliveryRow) { display: none; }
 #composerSettings:not(.mode-picker) #automationSwitch { display: none; }
 #composerSettings[data-mode]:not([data-mode=off]) > summary { color: var(--accent); background: var(--control-selected); }
