@@ -17,7 +17,7 @@ import { MAX_CHATGPT_MESSAGE_CHARS, userPromptText } from '../shared/user-prompt
 import { CONVERSATION_DELETED } from '../shared/chat-error.js';
 import { prepareSessionPrompt } from './session/prompt.js';
 import { NEW_CHAT, noteAutomaticReply } from './session/automatic-replies.js';
-import { pendingChatModelRequest, observeChatModels, requestChatModels, wantsSelectionCatalog, observeSelectionCatalog, retryPassiveCatalogOnPageReturn } from './chat-models.js';
+import { pendingChatModelRequest, observeChatModels, persistFailedChatModelRefreshNow, requestChatModels, wantsSelectionCatalog, observeSelectionCatalog, retryPassiveCatalogOnPageReturn } from './chat-models.js';
 import { resumeModelSelection, wakeModelSelection } from './resume-model.js';
 import { isDeliberateEffort, isProModel } from '../shared/chat-models.js';
 import { supportsFinishAutomation } from '../shared/finish.js';
@@ -3632,6 +3632,17 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (!reporterAtStart || !catalogReporterAllowed(req))
       return json(res, 409, { ok: false, error: 'catalog_browser_not_selected' }, origin);
     const accepted = observeChatModels(observation);
+    if (accepted && observation && typeof observation === 'object' &&
+        'models' in observation && (observation as { models: unknown }).models === null) {
+      try {
+        // Complete the crash fence before telling the extension its failed
+        // refresh was accepted. Do not publish a false durable receipt.
+        await persistFailedChatModelRefreshNow();
+      } catch {
+        logWarn('bridge: failed model refresh could not be committed to local state');
+        return json(res, 503, { ok: false, error: 'catalog_state_not_durable' }, origin);
+      }
+    }
     if (accepted) changed();
     return json(res, accepted ? 200 : 409, { ok: accepted }, origin);
   }

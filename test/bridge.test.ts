@@ -10205,6 +10205,78 @@ describe('a worker chat that never opens', () => {
     }
   });
 
+  it('persists a retained failed model Refresh before the authenticated HTTP receipt and preserves Resume/Wake after restart', async () => {
+    const catalog = await import('../src/main/chat-models.js');
+    const { resumeModelSelection, wakeModelSelection } = await import('../src/main/resume-model.js');
+    const previous = getConfig(), browser = 'c'.repeat(32);
+    const reporter = { host: 'browser' as const, browser };
+    try {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'chrome' } });
+      catalog.resetChatModelsForTests();
+      catalog.requestChatModels(false);
+      const oldModels = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['medium'] }];
+      const initial = catalog.pendingChatModelRequest()!;
+      expect((await request('POST', '/models', {
+        ...reporter, body: { nonce: initial.nonce, models: oldModels }
+      })).status).toBe(200);
+      catalog.requestChatModels(false);
+      const retry = catalog.pendingChatModelRequest()!;
+      expect((await request('POST', '/models', {
+        ...reporter, body: { nonce: retry.nonce, models: null, error: 'picker_unavailable' }
+      })).status).toBe(200);
+      const persisted = await readDurable<any>('chat-models');
+      expect(persisted).toMatchObject({ models: oldModels, refreshFailed: true });
+      catalog.resetChatModelsForTests();
+      await catalog.restoreChatModels();
+      const selected = { model: 'gpt-example', reasoningEffort: 'high' as const };
+      expect(resumeModelSelection(selected)).toEqual(selected);
+      expect(wakeModelSelection(selected)).toEqual(selected);
+      expect(catalog.pendingChatModelRequest()).toBeNull();
+    } finally {
+      catalog.resetChatModelsForTests();
+      await writeDurableNow('chat-models', null);
+      await saveConfig(previous);
+    }
+  });
+
+  it('does not acknowledge failed model Refresh as durably accepted when its immediate disk commit fails', async () => {
+    const catalog = await import('../src/main/chat-models.js');
+    const durable = await import('../src/main/durable.js');
+    const previous = getConfig(), browser = 'c'.repeat(32);
+    let restoreWrite: (() => void) | undefined;
+    try {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'chrome' } });
+      catalog.resetChatModelsForTests();
+      catalog.requestChatModels(false);
+      expect((await request('POST', '/models', { host: 'browser', browser,
+        body: { nonce: catalog.pendingChatModelRequest()!.nonce,
+          models: [{ id: 'gpt-example', label: 'GPT Example', efforts: ['medium'] }] }
+      })).status).toBe(200);
+      catalog.requestChatModels(false);
+      const nonce = catalog.pendingChatModelRequest()!.nonce;
+      const original = durable.writeDurableNow;
+      const spy = vi.spyOn(durable, 'writeDurableNow').mockImplementation(async (name, value, options) => {
+        if (name === 'chat-models') throw new Error('test: durable failed-refresh fence unavailable');
+        return original(name, value, options);
+      });
+      restoreWrite = () => spy.mockRestore();
+      const rejected = await request('POST', '/models', {
+        host: 'browser', browser, body: { nonce, models: null, error: 'picker_unavailable' }
+      });
+      expect(rejected.status).toBe(503);
+      expect(rejected.body).toMatchObject({ ok: false, error: 'catalog_state_not_durable' });
+      expect(catalog.getChatModels()).toMatchObject({ state: 'ready',
+        error: expect.any(String), models: [{ id: 'gpt-example' }] });
+    } finally {
+      restoreWrite?.();
+      catalog.resetChatModelsForTests();
+      await writeDurableNow('chat-models', null);
+      await saveConfig(previous);
+    }
+  });
+
   it('refuses an in-flight catalog report when the chosen browser changes during its body read', async () => {
     const catalog = await import('../src/main/chat-models.js');
     const previous = getConfig();

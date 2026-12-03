@@ -3,7 +3,11 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { getChatModels, requestChatModels, pendingChatModelRequest, observeChatModels, resetChatModelsForTests, configureChatModelDiscovery, startChatModelDiscovery, restoreChatModels, refreshForUnoffered, wantsSelectionCatalog, observeSelectionCatalog, retryPassiveCatalogOnPageReturn } from '../src/main/chat-models.js';
 import { resumeModelSelection, wakeModelSelection } from '../src/main/resume-model.js';
 const saved = vi.hoisted(() => ({ value: null as unknown }));
-vi.mock('../src/main/durable.js', () => ({ readDurable: async () => saved.value, writeDurableSoon: (_name: string, value: unknown) => { saved.value = structuredClone(value); } }));
+vi.mock('../src/main/durable.js', () => ({
+  readDurable: async () => saved.value,
+  writeDurableSoon: (_name: string, value: unknown) => { saved.value = structuredClone(value); },
+  writeDurableNow: async (_name: string, value: unknown) => { saved.value = structuredClone(value); }
+}));
 const models = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['none', 'medium', 'high', 'xhigh'] }];
 beforeEach(() => { resetChatModelsForTests(); saved.value = null; vi.useFakeTimers(); });
 afterEach(() => vi.useRealTimers());
@@ -106,6 +110,45 @@ describe('durable observed ChatGPT model catalog', () => {
     expect(getChatModels()).toMatchObject({ state: 'ready', models });
     expect(getChatModels().error).toBeUndefined();
     expect(getLog().some(entry => entry.message.includes(`model discovery observed id=${nonce} models=1`) && entry.message.includes('error=versions_skipped'))).toBe(true);
+  });
+  it('retains requested Resume/Wake model after a failed Refresh and app restart', async () => {
+    const oldModels = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['medium'] }];
+    const requested = { model: 'gpt-example', reasoningEffort: 'high' as const };
+    saved.value = { observedAt: Date.now() - 10_000, models: oldModels };
+    await restoreChatModels();
+    requestChatModels(false);
+    const failed = pendingChatModelRequest()!;
+    expect(observeChatModels({ nonce: failed.nonce, models: null, error: 'picker_unavailable' })).toBe(true);
+    expect(resumeModelSelection(requested)).toEqual(requested);
+    expect(wakeModelSelection(requested)).toEqual(requested);
+    expect(saved.value).toMatchObject({ models: oldModels, refreshFailed: true });
+    resetChatModelsForTests();
+    await restoreChatModels();
+    expect(getChatModels()).toMatchObject({ state: 'ready', models: oldModels, error: expect.any(String) });
+    expect(pendingChatModelRequest()).toBeNull();
+    expect(resumeModelSelection(requested)).toEqual(requested);
+    expect(wakeModelSelection(requested)).toEqual(requested);
+  });
+  it('clears persisted failed-Refresh authority only after a valid new native catalog', async () => {
+    const oldModels = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['medium'] }];
+    const requested = { model: 'gpt-example', reasoningEffort: 'high' as const };
+    saved.value = { observedAt: Date.now() - 3_600_001, models: oldModels, refreshFailed: true };
+    await restoreChatModels();
+    expect(resumeModelSelection(requested)).toEqual(requested);
+    expect(wakeModelSelection(requested)).toEqual(requested);
+    expect(observeSelectionCatalog(oldModels)).toBe(true);
+    expect(saved.value).not.toHaveProperty('refreshFailed');
+    expect(resumeModelSelection(requested)).toEqual({ ...requested, reasoningEffort: null });
+    expect(wakeModelSelection(requested)).toEqual({ ...requested, reasoningEffort: null });
+    resetChatModelsForTests();
+    await restoreChatModels();
+    expect(getChatModels().error).toBeUndefined();
+  });
+  it('does not accept malformed stored failed-refresh flags as native evidence', async () => {
+    saved.value = { observedAt: Date.now(), models, refreshFailed: 'yes' };
+    await restoreChatModels();
+    expect(getChatModels()).toMatchObject({ state: 'unknown', models: [] });
+    expect(pendingChatModelRequest()).toBeNull();
   });
   it('retains resume and wake after failed refresh until fresh-chat selection observes a new catalog', async () => {
     const oldModels = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['medium'] }];
