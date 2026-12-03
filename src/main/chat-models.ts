@@ -104,6 +104,12 @@ export function getChatModels(): ChatModelCatalog {
 export function wantsSelectionCatalog(): boolean {
   expire();
   if (request || catalog.observedAt === null || !catalog.models.length) return false;
+  // A failed native Refresh invalidates the *authority* of a formerly fresh
+  // catalog, not the models retained for display. A later authorized Send can
+  // give us positive native-picker evidence immediately, even if the retained
+  // observation is only seconds old. Without this, the 1h refresh threshold
+  // prevents that evidence from repairing the durable failure across restarts.
+  if (catalog.error) return true;
   const age = Date.now() - catalog.observedAt;
   return age < 0 || age >= 60 * 60_000;
 }

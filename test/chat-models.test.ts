@@ -129,6 +129,59 @@ describe('durable observed ChatGPT model catalog', () => {
     expect(resumeModelSelection(requested)).toEqual(requested);
     expect(wakeModelSelection(requested)).toEqual(requested);
   });
+  it('accepts an authorized fresh native selection immediately after failed Refresh restart even if the retained catalog is younger than one hour', async () => {
+    const oldModels = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['medium'] }];
+    const freshModels = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['medium', 'high'] }];
+    const requested = { model: 'gpt-example', reasoningEffort: 'high' as const };
+    saved.value = { observedAt: Date.now() - 60_000, models: oldModels, refreshFailed: true };
+    await restoreChatModels();
+    expect(resumeModelSelection(requested)).toEqual(requested);
+    expect(wakeModelSelection(requested)).toEqual(requested);
+    // The old success is only 60 s old, but a *subsequent* unsuccessful native
+    // refresh made its availability claims unsafe to rely on. The next native
+    // selection under a real authorized Send is fresh evidence and must win.
+    expect(wantsSelectionCatalog()).toBe(true);
+    expect(observeSelectionCatalog(freshModels)).toBe(true);
+    expect(saved.value).toMatchObject({ models: freshModels });
+    expect(saved.value).not.toHaveProperty('refreshFailed');
+    resetChatModelsForTests();
+    await restoreChatModels();
+    expect(getChatModels().error).toBeUndefined();
+    expect(resumeModelSelection(requested)).toEqual(requested);
+    expect(wakeModelSelection(requested)).toEqual(requested);
+  });
+  it('survives successive unsuccessful Refresh/restart cycles without accepting invalid evidence or losing High', async () => {
+    const oldModels = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['medium'] }];
+    const newerModels = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['medium', 'high'] }];
+    const high = { model: 'gpt-example', reasoningEffort: 'high' as const };
+    saved.value = { observedAt: Date.now() - 30_000, models: oldModels };
+    await restoreChatModels();
+    for (let n = 0; n < 3; n++) {
+      requestChatModels(false);
+      const current = pendingChatModelRequest();
+      expect(current?.allowOpen).toBe(false);
+      expect(observeChatModels({ nonce: current!.nonce, models: null,
+        error: n % 2 ? 'picker_close_failed' : 'picker_unavailable' })).toBe(true);
+      expect(saved.value).toMatchObject({ models: oldModels, refreshFailed: true });
+      resetChatModelsForTests();
+      await restoreChatModels();
+      expect(pendingChatModelRequest()).toBeNull();
+      expect(wantsSelectionCatalog()).toBe(true);
+      expect(resumeModelSelection(high)).toEqual(high);
+      expect(wakeModelSelection(high)).toEqual(high);
+      // A corrupted or unselected observation cannot clear the durable fence.
+      expect(observeSelectionCatalog([...oldModels, ...oldModels])).toBe(false);
+      expect(saved.value).toHaveProperty('refreshFailed', true);
+    }
+    expect(observeSelectionCatalog(newerModels)).toBe(true);
+    expect(saved.value).not.toHaveProperty('refreshFailed');
+    resetChatModelsForTests();
+    await restoreChatModels();
+    expect(getChatModels().error).toBeUndefined();
+    expect(wantsSelectionCatalog()).toBe(false);
+    expect(resumeModelSelection(high)).toEqual(high);
+    expect(wakeModelSelection(high)).toEqual(high);
+  });
   it('clears persisted failed-Refresh authority only after a valid new native catalog', async () => {
     const oldModels = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['medium'] }];
     const requested = { model: 'gpt-example', reasoningEffort: 'high' as const };

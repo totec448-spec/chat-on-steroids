@@ -831,32 +831,37 @@ it.each(['valid', 'invalid', 'explicit pending', 'fresh', 'existing', 'no eviden
 });
 
 it.each([
-  ['chromium', false],
-  ['gecko', true]
-] as const)('authorizes Send but accepts fresh-chat catalog only from selected Firefox (reporter: %s)', async (engine, chosen) => {
+  ['chromium', false, false],
+  ['gecko', true, false],
+  ['chromium', false, true],
+  ['gecko', true, true]
+] as const)('authorizes Send but accepts failed-refresh catalog only from selected Firefox (reporter: %s, recent=%s)',
+  async (engine, chosen, recent) => {
   const catalog = await import('../src/main/chat-models.js');
   const { resumeModelSelection, wakeModelSelection } = await import('../src/main/resume-model.js');
   const previous = getConfig();
   const models = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['high'] }];
   const foreignModels = [{ id: 'other-model', label: 'Other model', efforts: ['medium'] }];
   const requested = { model: 'gpt-example', reasoningEffort: 'high' as const };
-  const observedAt = Date.now() - 3_600_001;
+  const observedAt = Date.now() - (recent ? 60_000 : 3_600_001);
   catalog.resetChatModelsForTests();
   try {
     await saveConfig({ ...previous, ui: { ...previous.ui, chatBrowser: 'firefox' } });
     await writeDurableNow('chat-models', { observedAt, models });
     await catalog.restoreChatModels();
-    expect(catalog.wantsSelectionCatalog()).toBe(true);
+    expect(catalog.wantsSelectionCatalog()).toBe(!recent);
     catalog.requestChatModels(false);
     expect(catalog.observeChatModels({ nonce: catalog.pendingChatModelRequest()!.nonce,
       models: null, error: 'picker_unavailable' })).toBe(true);
     expect(catalog.getChatModels()).toMatchObject({ state: 'ready', models, error: expect.any(String) });
+    expect(catalog.wantsSelectionCatalog()).toBe(true);
     for (const select of [resumeModelSelection, wakeModelSelection]) expect(select(requested)).toEqual(requested);
     const row = await input.enqueueInput({ ...message(null, 'off'), mode: 'auto', model: 'gpt-example', reasoningEffort: 'high' });
     const body = { id: row.id, owner: 'chromium-document', conversationId: null, requiresAuthorization: true };
     const headers = { 'x-extension-host': 'browser', 'x-extension-engine': engine, 'x-extension-browser': (chosen ? 'f' : 'c').repeat(32) };
     const claimed = await post('/input/claim', body, headers);
     expect(claimed.body.input, `claim returned ${claimed.status} ${JSON.stringify(claimed.body)}`).toMatchObject({ id: row.id });
+    expect(claimed.body.collectSelectionCatalog).toBe(true);
     // Sending may proceed from another paired browser, but only selected-browser evidence updates the account.
     expect((await post('/input/claim', { ...body, authorize: true, selectionCatalog: foreignModels }, headers)).body.ok).toBe(true);
     expect(catalog.getChatModels()).toMatchObject({ state: 'ready', models: chosen ? foreignModels : models });
