@@ -6401,6 +6401,23 @@ describe('delivering a bootstrap', () => {
     ).toBe(true);
     expect((await request('GET', '/status')).body.recoveryMonitoring).toBe(true);
 
+    // The marker can beat the browser's ACK. Only the original document in B
+    // can replay the committed receipt, including when its first reply is lost.
+    const ackBody = { id: command.id, client: 'tab-b2', status: 'sent', conversationId: chatB };
+    const ack = () => request('POST', '/commands/ack', { body: ackBody });
+    const first = await ack();
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({ ok: true, final: true, committed: true, conversationId: chatB });
+    expect((await ack()).body).toEqual(first.body);
+    for (const [body, error] of [
+      [{ ...ackBody, client: 'another-tab' }, 'receipt_client_changed'],
+      [{ ...ackBody, conversationId: chatA }, 'receipt_conversation_changed']
+    ] as const) {
+      const wrong = await request('POST', '/commands/ack', { body });
+      expect(wrong.status).toBe(409);
+      expect(wrong.body.error).toBe(error);
+    }
+
     // Idempotent re-reads of the marked message (a reloaded B) do not arm it a second time.
     const again = await request('POST', '/compact', {
       body: { conversationId: chatB, token, destinationMessageId: 'm-b2-marked-resume' }

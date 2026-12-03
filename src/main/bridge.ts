@@ -5214,8 +5214,26 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const command = commands.find(
         (candidate) => candidate.spec.type === 'resume' && candidate.spec.token === checkpointToken
       );
-      if (command) retire(command, 'the marked replacement message committed the continuation');
       if (result.status === 'committed') armResumedChat(entry.sessionId, result.conversationId);
+      if (command) {
+        // The checkpoint can beat the browser ACK. Retire atomically with a
+        // receipt so only the same document in the committed chat can replay it.
+        const receipt: CommandReceipt = {
+          id: command.id,
+          client: command.owner,
+          conversationId: result.conversationId,
+          outcome: 'committed',
+          committed: true,
+          error: null,
+          completedAt: Date.now()
+        };
+        if (await finalizeCommand(command, receipt)) {
+          logInfo(`bridge: ${specKey(command.spec)} completed with ${receipt.outcome}`);
+          scheduleDeliver();
+        }
+        // On a storage failure, keep the command for the ordinary ACK or expiry
+        // to finalize; the continuation itself has already committed.
+      }
       noticeMarkedReplacement(id, checkpointToken, 'committed');
       return json(
         res,
