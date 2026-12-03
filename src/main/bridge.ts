@@ -7922,9 +7922,11 @@ export function cancelResume(sessionId: string): boolean {
  */
 export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: readonly ContinuationSendState[],
   /** Why the ticket ended, as the timeline's note says it. */
-  reason = 'cancelled'): Promise<boolean> {
-  const token = sessionTokens.get(sessionId);
+  reason = 'cancelled',
+  expectedToken?: string): Promise<boolean> {
+  const token = expectedToken ?? sessionTokens.get(sessionId);
   const entry = token ? continuationByToken(token) : continuationForSession(sessionId);
+  if (expectedToken && entry?.sessionId !== sessionId) return false;
   const targetToken = entry?.token ?? token;
 
   if (entry?.state === 'committing' || entry?.state === 'committed') return false;
@@ -8069,11 +8071,19 @@ async function askForTheTabToWakeIn(command: Command, lifecycle: number): Promis
  */
 export function queueResume(sessionId: string, token: string): BridgeCommand | null {
   const command = queueResumeCommand(sessionId, token);
+  if (!command) return null;
   void deliver();
   return describe(command, null);
 }
 
-function queueResumeCommand(sessionId: string, token: string): Command {
+function queueResumeCommand(sessionId: string, token: string): Command | null {
+  const state = continuationByToken(token)?.state;
+  if (state === 'committed' || state === 'aborted') {
+    // Capture retries can retrieve a stored handoff after its transport is gone.
+    // Keep an existing ACK owed to the original page, but never queue or select it again.
+    logInfo(`bridge: skipped queueing Resume for ${sessionId} — its continuation is already ${state}`);
+    return null;
+  }
   rememberToken(sessionId, token);
   const command = queue({ type: 'resume', sessionId, token });
   changed();
@@ -8290,11 +8300,12 @@ async function captureCompactionBrief(
   // continuation holds one, a retry's text is discarded in favour of it, so
   // refusing that text would refuse a capture that already succeeded.
   const source = known ?? (await getSession(sessionId));
-  const shortfall = entry.handoffId ? null : briefShortfall(brief, source?.estimatedTokens ?? 0);
+  const shortfall = (entry.handoffId || continuationByToken(token)?.handoffId)
+    ? null : briefShortfall(brief, source?.estimatedTokens ?? 0);
   if (shortfall) {
     logWarn(`bridge: refused the compaction brief for ${sessionId} — ${shortfall}`);
     try {
-      await cancelResumeNow(sessionId);
+      await cancelResumeNow(sessionId, undefined, 'cancelled', token);
     } catch (err) {
       // The semantic refusal is terminal only once its matching abort is durable. Returning
       // 409 here used to make content.js discard the generation-bound brief even though the
@@ -8348,16 +8359,17 @@ async function captureCompactionBrief(
   // This request is chat A's own page asking for the handoff it is in the middle of, so the
   // reply below can hand it the successor to open. Delivery may hold the OS opener back for
   // exactly as long as that is true — see offerPlacement.
-  placementCollector = conversationId;
-  // The command's leased phase is a crash boundary: do not tell the page capture is fully
-  // accepted until the attempt we are about to open is durable. This also makes the HTTP
-  // response and the browser-open side effect deterministically ordered for callers.
-  try {
-    await deliver();
-  } finally {
-    placementCollector = null;
+  if (command) {
+    placementCollector = conversationId;
+    // The command's leased phase is a crash boundary: do not tell the page capture is fully
+    // accepted until the attempt we are about to open is durable.
+    try {
+      await deliver();
+    } finally {
+      placementCollector = null;
+    }
+    logInfo(`bridge: captured the compaction brief for ${sessionId}; opening the replacement chat`);
   }
-  logInfo(`bridge: captured the compaction brief for ${sessionId}; opening the replacement chat`);
   return {
     status: 200,
     body: {
@@ -8367,7 +8379,7 @@ async function captureCompactionBrief(
       commandId: command?.id ?? null,
       // Chat B, for A's own browser to open in A's own window. Null whenever delivery
       // already opened it through the OS, which is every path that has no page to tell.
-      placement: collectPlacement ? pendingBrowserPlacement(conversationId) : null,
+      placement: command && collectPlacement ? pendingBrowserPlacement(conversationId) : null,
       job: resumeJobFor(sessionId)
     }
   };
@@ -13570,6 +13582,9 @@ function planCommandRestore(
     if (!specRaw || typeof raw.id !== 'string' || raw.id.length === 0 || raw.id.length > 64) continue;
     const spec = restoredCommandSpec(version, specRaw);
     if (!spec) continue;
+    // A committed but never-leased Resume cannot owe a browser ACK. Versions
+    // with an explicit phase can distinguish stale capture replays from real leases.
+    if (version !== 1 && raw.phase !== 'leased' && isCommittedResume(spec)) continue;
     const createdAt = typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
     const key = commandQueueKey(spec);
     // In-memory state survived a settings stop/start and is newer authority than the disk

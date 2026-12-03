@@ -9531,6 +9531,121 @@ ${SAMPLE_BRIEF}` }
     ]);
   });
 
+  it.each(['saved receipt', 'pending receipt'] as const)(
+    'acknowledges a retried capture without queueing a committed Resume (%s)', async mode => {
+      await pair();
+      const from = mode === 'saved receipt' ? 'c0c0c0c0-1111-4222-8333-000000000b0e' : 'c0c0c0c0-1111-4222-8333-000000000b0a';
+      const destination = mode === 'saved receipt' ? 'c0c0c0c0-1111-4222-8333-000000000b09' : 'c0c0c0c0-1111-4222-8333-000000000b0b';
+      const stored = await captureFrom(from);
+      const { sessionId, handoffId, commandId } = stored.body;
+      const token = stored.body.job.token as string;
+      const capture = (conversationId: string) => request('POST', '/compact', {
+        body: { conversationId, token, summary: 'a replay of a brief already stored' }
+      });
+      const whileOpen = await capture(from);
+      expect(whileOpen.status).toBe(200);
+      expect(whileOpen.body).toMatchObject({ stored: true, sessionId, handoffId, commandId });
+      expect(whileOpen.body.placement).toBeNull();
+
+      const client = 'capture-retry-page';
+      await redeem(commandId, client);
+      const permit = (phase: string) => request('POST', '/compact', {
+        body: { token, commandId, client, [phase]: true }
+      });
+      expect((await permit('destinationAttempt')).body.allowed).toBe(true);
+      expect((await permit('destinationDispatch')).body.armed).toBe(true);
+
+      const durable = await import('../src/main/durable.js');
+      const write = durable.writeDurableNow;
+      let failReceipt = mode === 'pending receipt';
+      const mock = vi.spyOn(durable, 'writeDurableNow').mockImplementation(async (name, value) => {
+        const ledger = value as { receipts?: Array<{ id?: string }> } | null;
+        if (failReceipt && name === 'bridge-commands' && ledger?.receipts?.some(row => row.id === commandId)) {
+          failReceipt = false;
+          throw new Error('injected receipt write failure');
+        }
+        return write(name, value);
+      });
+      try {
+        expect((await request('POST', '/compact', {
+          body: { token, conversationId: destination, destinationMessageId: 'replayed-capture-resume' }
+        })).body).toMatchObject({ committed: true, conversationId: destination });
+        const before = mode === 'pending receipt' ? [commandId] : [];
+        expect(pendingCommands().map(row => row.id)).toEqual(before);
+
+        // A late capture acknowledges the existing handoff, even once the source no longer
+        // owns the session. It must not publish a second placement or requeue the old token.
+        const late = await capture(destination);
+        expect(late.status).toBe(200);
+        expect(late.body).toMatchObject({ stored: true, sessionId, handoffId, placement: null, commandId: null });
+        expect(pendingCommands().map(row => row.id)).toEqual(before);
+
+        const successorToken = await readyContinuation(sessionId, 'a newer handoff', destination);
+        const successor = queueResume(sessionId, successorToken)!;
+        const replay = await capture(destination);
+        expect(replay.body).toMatchObject({ stored: true, handoffId, placement: null, commandId: null,
+          job: { token: successorToken } });
+        expect(pendingCommands().map(row => row.id)).toEqual([...before, successor.id]);
+
+        const ack = await request('POST', '/commands/ack', {
+          body: { id: commandId, client, status: 'sent', conversationId: destination }
+        });
+        expect(ack.body).toMatchObject({ final: true, committed: true, conversationId: destination });
+        expect(pendingCommands().map(row => row.id)).toEqual([successor.id]);
+        expect(await cancelResumeNow(sessionId)).toBe(true);
+        expect(pendingCommands()).toEqual([]);
+        if (mode === 'saved receipt') {
+          // A previous app build could have persisted this bogus, never-leased replay.
+          await flushDurable();
+          const saved = await readDurable<{ version: number; commands: unknown[]; receipts: Array<{ id: string }> }>('bridge-commands');
+          expect(saved?.receipts.map(row => row.id)).toContain(commandId);
+          await writeDurableNow('bridge-commands', { ...saved, commands: [{
+            id: 'legacy-capture-ghost', spec: { type: 'resume', sessionId, token },
+            phase: 'queued', claimedAt: null, owner: null, createdAt: Date.now(), lastError: null
+          }] });
+          await restoreCommands();
+          expect(pendingCommands()).toEqual([]);
+          const after = await readDurable<{ commands: unknown[]; receipts: Array<{ id: string }> }>('bridge-commands');
+          expect(after?.commands).toEqual([]);
+          expect(after?.receipts.map(row => row.id)).toContain(commandId);
+        }
+      } finally {
+        mock.mockRestore();
+      }
+    }
+  );
+
+  it.each(['incomplete', 'saved'] as const)(
+    'does not disturb a newer Resume when an older %s capture is retried', async mode => {
+      await pair();
+      const conversationId = mode === 'incomplete'
+        ? 'c0c0c0c0-1111-4222-8333-000000000b0c' : 'c0c0c0c0-1111-4222-8333-000000000b0d';
+      const recorded = await request('POST', '/events', { body: { conversationId, events: [
+        { kind: 'user_message', time: Date.now(), text: 'continue working', messageId: 'stale-capture-source' }
+      ] } });
+      const sessionId = recorded.body.sessionId as string;
+      const prior = await openContinuationNow(sessionId, conversationId);
+      const summary = mode === 'saved' ? SAMPLE_BRIEF : 'Incomplete.';
+      const oldHandoff = mode === 'saved' ? await attachSummary(prior.token, summary) : null;
+      expect(await cancelResumeNow(sessionId)).toBe(true);
+      const token = await readyContinuation(sessionId, 'the newer handoff', conversationId);
+      const newer = queueResume(sessionId, token)!;
+
+      const stale = await request('POST', '/compact', {
+        body: { conversationId, token: prior.token, summary }
+      });
+      if (mode === 'saved') {
+        expect(stale.status).toBe(200);
+        expect(stale.body).toMatchObject({ stored: true, handoffId: oldHandoff?.id, commandId: null, placement: null });
+      } else {
+        expect(stale.status).toBe(409);
+      }
+      expect(pendingCommands().map(row => row.id)).toEqual([newer.id]);
+      expect(continuationByToken(token)?.state).toBe('awaiting-chat');
+      expect(stale.body.job).toMatchObject({ token });
+    }
+  );
+
   it('spends the placement on the reply that carries it, so one handoff is one tab', async () => {
     await pair();
     const stored = await captureFrom(HOME);
