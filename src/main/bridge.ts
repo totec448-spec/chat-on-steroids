@@ -16,6 +16,7 @@ import { goalErrorKey, goalErrorMessage } from '../shared/goal-errors.js';
 import { MAX_CHATGPT_MESSAGE_CHARS, userPromptText } from '../shared/user-prompt.js';
 import { CONVERSATION_DELETED } from '../shared/chat-error.js';
 import { prepareSessionPrompt } from './session/prompt.js';
+import { createActivitySettlementLedger } from './activity-settlement.js';
 import { NEW_CHAT, noteAutomaticReply } from './session/automatic-replies.js';
 import { pendingChatModelRequest, observeChatModels, requestChatModels } from './chat-models.js';
 import { resumeModelSelection, wakeModelSelection } from './resume-model.js';
@@ -1720,6 +1721,10 @@ function goalJson(res: http.ServerResponse, status: number, body: unknown, origi
   json(res, status, body, origin);
 }
 
+const activitySettlement = createActivitySettlementLedger();
+const trackedActivity = new WeakMap<http.ServerResponse, NonNullable<ReturnType<typeof activitySettlement.admit>>>();
+const bridgeCorsHeaders = 'authorization, content-type, x-extension-version, x-extension-protocol, x-extension-build, x-extension-browser, x-extension-host, x-extension-engine, x-activity-operation';
+
 function json(res: http.ServerResponse, status: number, body: unknown, origin: string | null): void {
   const payload = JSON.stringify(body);
   const headers: Record<string, string> = {
@@ -1729,8 +1734,16 @@ function json(res: http.ServerResponse, status: number, body: unknown, origin: s
   };
   if (origin) {
     headers['access-control-allow-origin'] = origin;
-    headers['access-control-allow-headers'] = 'authorization, content-type, x-extension-version, x-extension-protocol, x-extension-build, x-extension-browser, x-extension-host, x-extension-engine';
+    headers['access-control-allow-headers'] = bridgeCorsHeaders;
     headers['access-control-allow-methods'] = 'GET, POST, OPTIONS';
+  }
+  const operation = trackedActivity.get(res);
+  if (operation) {
+    // All tracked activity work has returned or thrown before the terminal response.
+    operation.settle(status < 400 ? 'COMPLETED' : 'FAILED');
+    trackedActivity.delete(res);
+    headers['x-activity-settled'] = operation.operationId;
+    if (origin) headers['access-control-expose-headers'] = 'x-activity-settled';
   }
   res.writeHead(status, headers);
   res.end(payload);
@@ -3257,7 +3270,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (!origin) return json(res, 403, { error: 'forbidden_origin' }, null);
     res.writeHead(204, {
       'access-control-allow-origin': origin,
-      'access-control-allow-headers': 'authorization, content-type, x-extension-version, x-extension-protocol, x-extension-build, x-extension-browser, x-extension-host, x-extension-engine',
+      'access-control-allow-headers': bridgeCorsHeaders,
       'access-control-allow-methods': 'GET, POST, OPTIONS',
       // Chrome asks for this before letting an extension reach a loopback address.
       'access-control-allow-private-network': 'true',
@@ -3281,6 +3294,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         app: 'chat-on-steroids',
         version: APP_VERSION,
         bridge: BRIDGE_PROTOCOL,
+        activitySettlement: activitySettlement.instance,
         // Unknown, not incompatible, for a caller that states no protocol (curl in a bug report).
         compatible: extensionProtocol(req) === null ? null : protocolCompatible(req),
         paired: stored !== null && stored !== BROWSER_DISCONNECTED,
@@ -4358,11 +4372,29 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
 
   // The ordinary activity feed contains only summaries of calls this app made — never the
   // argument/result previews exposed by the explicit one-call disclosure route above.
+  if (route === '/activity/settlement') {
+    if (req.method !== 'POST') return json(res, 405, { error: 'method_not_allowed' }, origin);
+    let body: unknown;
+    try { body = await readBody(req, 1024); } catch { return json(res, 400, { error: 'bad_request' }, origin); }
+    const proof = activitySettlement.proof(body);
+    return proof
+      ? json(res, 200, proof, origin)
+      : json(res, 409, { error: 'activity_settlement_unavailable' }, origin);
+  }
+
   if (route === '/activity') {
     const id = conversationId(url.searchParams.get('conversationId'));
     const since = Number(url.searchParams.get('since') ?? 0);
     const goalClient = (url.searchParams.get('goalClient') ?? '').slice(0, 100);
     if (!id) return json(res, 400, { error: 'bad_conversation_id' }, origin);
+    const envelope = req.headers['x-activity-operation'];
+    if (envelope !== undefined) {
+      const operation = req.method === 'GET' && typeof envelope === 'string'
+        ? activitySettlement.admit(envelope, id, goalClient)
+        : null;
+      if (!operation) return json(res, 409, { error: 'activity_operation_unavailable' }, origin);
+      trackedActivity.set(res, operation);
+    }
     // A page asking about this chat is the one thing that disproves the no-page verdict, and it
     // is the only thing that lifts it.
     pagelessChats.delete(id);
@@ -4391,9 +4423,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const approvalResult = parseApprovalResult(url.searchParams.get('approvalResult'));
     if (approvalResult && settleApprovalAnswer(id, approvalResult.token, approvalResult.outcome))
       logInfo(`bridge: ${id} approval card answer ${approvalResult.outcome}`);
-    if (pageApproval === '1' || pageApproval === '0')
-      void noteApprovalCard(id, pageApproval === '1', astraSession?.id ?? null, approvalWaitDeps, Date.now(),
+    if (pageApproval === '1' || pageApproval === '0') {
+      const approvalUpdate = noteApprovalCard(id, pageApproval === '1', astraSession?.id ?? null, approvalWaitDeps, Date.now(),
         pageApproval === '1' ? parseApprovalCard(url.searchParams.get('approvalCard')) : null).catch(() => undefined);
+      if (trackedActivity.has(res)) await approvalUpdate;
+    }
     // An answer waits here for this chat's page, which presses it only on the same card.
     const approvalReply = (): { approvalAnswer?: NonNullable<ReturnType<typeof approvalAnswerFor>> } => {
       const answer = approvalAnswerFor(id);

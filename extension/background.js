@@ -156,6 +156,7 @@ let pairingError = null;
  * request re-checks immediately, so nothing is lost by believing a recent answer.
  */
 let portCheckedAt = 0;
+let activitySettlementInstance = null;
 let portCompatible = null;
 let appVersion = null;
 let appProtocol = null;
@@ -1175,7 +1176,7 @@ function discover(force = false) {
 async function discoverNow(force) {
   await load();
   if (port !== null && !force) {
-    if (Date.now() - portCheckedAt < PORT_TRUST_MS) return { port, paired: token !== null, compatible: portCompatible !== false, version: appVersion, bridge: appProtocol };
+    if (Date.now() - portCheckedAt < PORT_TRUST_MS) return { port, paired: token !== null, compatible: portCompatible !== false, version: appVersion, bridge: appProtocol, activitySettlementInstance };
     const body = await hello(port);
     if (body) {
       if (body.disconnected === true) await latchAppDisconnect();
@@ -1183,7 +1184,8 @@ async function discoverNow(force) {
       portCompatible = body.compatible !== false && body.bridge === BRIDGE_PROTOCOL;
       appVersion = typeof body.version === 'string' ? body.version : null;
       appProtocol = Number.isFinite(Number(body.bridge)) ? Number(body.bridge) : null;
-      return { port, paired: body.paired === true, compatible: portCompatible, version: appVersion, bridge: appProtocol };
+      activitySettlementInstance = typeof body.activitySettlement === 'string' ? body.activitySettlement : null;
+      return { port, paired: body.paired === true, compatible: portCompatible, version: appVersion, bridge: appProtocol, activitySettlementInstance };
     }
   }
   for (const candidate of PORTS) {
@@ -1196,7 +1198,8 @@ async function discoverNow(force) {
       appVersion = typeof body.version === 'string' ? body.version : null;
       appProtocol = Number.isFinite(Number(body.bridge)) ? Number(body.bridge) : null;
       await persist();
-      return { port: candidate, paired: body.paired === true, compatible: portCompatible, version: appVersion, bridge: appProtocol };
+      activitySettlementInstance = typeof body.activitySettlement === 'string' ? body.activitySettlement : null;
+      return { port: candidate, paired: body.paired === true, compatible: portCompatible, version: appVersion, bridge: appProtocol, activitySettlementInstance };
     }
   }
   port = null;
@@ -1204,6 +1207,7 @@ async function discoverNow(force) {
   portCompatible = null;
   appVersion = null;
   appProtocol = null;
+  activitySettlementInstance = null;
   await persist();
   return null;
 }
@@ -1247,6 +1251,7 @@ async function call(path, init = {}, retried = false) {
     if (!got.ok) return { ok: false, status: 401, error: got.error || 'not_paired' };
   }
   const { timeoutMs = REQUEST_TIMEOUT_MS, isCurrent, activityRequest, ...rest } = init;
+  const tracked = activityRequest && found.activitySettlementInstance;
   if (isCurrent && !isCurrent()) return { ok: false, status: 0, error: 'stale_document' };
   try {
     if (activityRequest?.signal.aborted) return { ok: false, error: 'activity_cancelled' };
@@ -1259,13 +1264,18 @@ async function call(path, init = {}, retried = false) {
         headers: {
           ...(init.body ? { 'content-type': 'application/json' } : {}),
           ...versionHeaders(),
+          ...(tracked ? { 'x-activity-operation': JSON.stringify({
+            ...activityRequest.marker, instance: found.activitySettlementInstance
+          }) } : {}),
           authorization: `Bearer ${token}`
         }
       },
       timeoutMs,
       activityRequest ? async response => {
         const body = await response.text();
-        activityRequest.received();
+        if (!tracked || response.headers.get('x-activity-settled') === activityRequest.marker.operationId) {
+          activityRequest.received();
+        }
         let data;
         try { data = JSON.parse(body); } catch { data = {}; }
         return { ok: response.ok, status: response.status, activityBody: data };
@@ -5681,10 +5691,21 @@ function publishCompanionDiagnostics(changed = false) {
 }
 
 const activityMarker = tab => 'activityOperation:' + tab;
+const activityReceipt = tab => 'activitySettlement:' + tab;
 const activityOperations = createActivityLifecycle({
   readMarker: async tab => (await chrome.storage.session.get(activityMarker(tab)))[activityMarker(tab)],
+  readReceipt: async tab => (await chrome.storage.session.get(activityReceipt(tab)))[activityReceipt(tab)],
   writeMarker: (tab, marker) => chrome.storage.session.set({ [activityMarker(tab)]: marker }),
-  clearMarker: tab => chrome.storage.session.remove(activityMarker(tab))
+  settleMarker: ({ proofKey: _key, ...receipt }) => chrome.storage.session.set({
+    [activityMarker(receipt.tab)]: null,
+    [activityReceipt(receipt.tab)]: receipt
+  }),
+  fetchProof: async query => {
+    const reply = await call('/activity/settlement', {
+      method: 'POST', body: JSON.stringify(query), timeoutMs: 2000
+    });
+    return reply.ok ? reply.data : null;
+  }
 });
 const activityNavigations = new Map();
 const activityContentEpochs = new Map();
@@ -5718,6 +5739,12 @@ async function dispatchActivity(message, sender) {
     }
     return activityOperations.cancel(identity, message.operationId, message.cancellationId);
   }
+  if (message.type === 'activity_reconcile') {
+    await load();
+    if (sender.id !== chrome.runtime.id || !ownsDocument(identity) ||
+        typeof message.operationId !== 'string') return { ok: false, error: 'activity_identity_invalid' };
+    return activityOperations.reconcile(identity, message.operationId);
+  }
   const browserNavigation = activityNavigations.get(tab);
   const stillOnDocument = () => ownsDocument(identity) && conversationFromUrl(sender.url) === conversation &&
     activityNavigations.get(tab) === browserNavigation;
@@ -5743,7 +5770,7 @@ async function dispatchActivity(message, sender) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (['activity_reserve', 'activity', 'activity_cancel'].includes(message?.type)) {
+  if (['activity_reserve', 'activity', 'activity_cancel', 'activity_reconcile'].includes(message?.type)) {
     dispatchActivity(message, sender).then(sendResponse, () => sendResponse({ ok: false, error: 'activity_unavailable' }));
     return true;
   }

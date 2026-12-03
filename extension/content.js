@@ -7494,10 +7494,14 @@
       const reply = await Promise.race([activity, cancellation]);
       settled = reply?.operationId === operationId && reply.state === 'SETTLED';
       if (!settled) {
-        // An IPC error or an UNKNOWN marker is not proof the desktop stopped.
-        // Keep listening for a matching terminal cancellation acknowledgement.
-        await cancellation;
-        settled = true;
+        // Retain the guard while asking the worker for authoritative settlement.
+        while (alive && !settled) {
+          const proof = await Promise.race([cancellation, sendToWorker({
+            type: 'activity_reconcile', ...identity, operationId
+          })]);
+          settled = proof?.ok === true && proof.operationId === operationId && proof.state === 'SETTLED';
+          if (!settled) await new Promise(resolve => setTimeout(resolve, 2000));
+        }
         return;
       }
       if (reply.cancellationId || !current()) return;
