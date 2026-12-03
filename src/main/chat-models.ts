@@ -42,6 +42,10 @@ let catalog: ChatModelCatalog = { state: 'unknown', requestedAt: null, observedA
 let request: { nonce: string; expiresAt: number; allowOpen: boolean } | null = null;
 let deadline: ReturnType<typeof setTimeout> | null = null;
 let launch: { nonce: string; allowOpen: boolean; work: Promise<void> } | null = null;
+// The browser must never inspect a retained catalog until an unfinished native
+// Refresh is durably marked unverified. A pending request is process-local; only
+// the failure fence is restored, never the nonce or browser-open permission.
+let refreshFence: { nonce: string; ready: boolean; work: Promise<boolean> } | null = null;
 // A missing-page startup may exhaust the first passive inspection before any ChatGPT
 // document exists. Once a chosen open page reports itself, allow exactly one more
 // non-opening inspection in that failure episode, not a wake/reconnect retry loop.
@@ -148,6 +152,42 @@ export function requestChatModels(allowOpen = true): ChatModelCatalog {
   }
   return getChatModels();
 }
+function prepareRefreshFence(): { nonce: string; ready: boolean; work: Promise<boolean> } | null {
+  if (!request || catalog.observedAt === null || !catalog.models.length) return null;
+  if (refreshFence?.nonce === request.nonce) return refreshFence;
+  const nonce = request.nonce;
+  const entry: { nonce: string; ready: boolean; work: Promise<boolean> } = {
+    nonce, ready: false, work: Promise.resolve(false)
+  };
+  const retained = { observedAt: catalog.observedAt, models: catalog.models, refreshFailed: true };
+  entry.work = writeDurableNow('chat-models', retained).then(() => {
+    entry.ready = true;
+    if (request?.nonce === nonce) { changed(); wakeBrowserWork(); }
+    return true;
+  }, () => {
+    // No browser could have received this nonce through /status or the wake
+    // dispatch. Revoke it rather than opening the native picker without a fence.
+    if (request?.nonce === nonce) {
+      request = null;
+      if (deadline) clearTimeout(deadline); deadline = null;
+      failed('Model refresh could not start because the local state was not saved. Retry after restoring local storage.');
+      changed(); wakeBrowserWork();
+    }
+    return false;
+  });
+  refreshFence = entry;
+  return entry;
+}
+/** A /status reply never offers a Refresh nonce until its retained catalog has
+ * a committed crash fence. Disk I/O stays off the maintenance response path.
+ */
+export function offerPendingChatModelRequest(): { nonce: string; expiresAt: number; allowOpen: boolean } | null {
+  expire();
+  const current = request;
+  if (!current) return null;
+  const fence = prepareRefreshFence();
+  return !fence || (fence.nonce === current.nonce && fence.ready) ? { ...current } : null;
+}
 /** An explicit UI request starts only the local browser bridge, never MCP/tunnel exposure. */
 export async function startChatModelDiscovery(allowOpen = true): Promise<ChatModelCatalog> {
   // Showing an existing app window is neither a refresh nor permission to open Chrome.
@@ -161,6 +201,8 @@ export async function startChatModelDiscovery(allowOpen = true): Promise<ChatMod
       try {
         if (previous) await previous;
         if (request?.nonce !== nonce) return;
+        const fence = prepareRefreshFence();
+        if (fence && (!await fence.work || request?.nonce !== nonce)) return;
         if (!wake) throw new Error('Model discovery is not ready');
         await wake(nonce, attempt.allowOpen);
         // Wake dispatch is separate from the exact model_catalog completion receipt.
@@ -234,7 +276,7 @@ export function observeChatModels(raw: unknown): boolean {
 }
 export function resetChatModelsForTests(): void {
   if (deadline) clearTimeout(deadline); deadline = null; launch = null;
-  request = null; lastProblem = null; unavailablePageReturnRetried = false; unofferedAsked.clear(); catalog = { state: 'unknown', requestedAt: null, observedAt: null, models: [] };
+  request = null; refreshFence = null; lastProblem = null; unavailablePageReturnRetried = false; unofferedAsked.clear(); catalog = { state: 'unknown', requestedAt: null, observedAt: null, models: [] };
 }
 
 /**

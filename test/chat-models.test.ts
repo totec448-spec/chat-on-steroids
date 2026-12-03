@@ -12,6 +12,32 @@ const models = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['none', 'me
 beforeEach(() => { resetChatModelsForTests(); saved.value = null; vi.useFakeTimers(); });
 afterEach(() => vi.useRealTimers());
 describe('durable observed ChatGPT model catalog', () => {
+  it('does not dispatch a native refresh before the previous catalog is durably fenced', async () => {
+    const durable = await import('../src/main/durable.js');
+    const oldModels = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['medium'] }];
+    saved.value = { observedAt: Date.now() - 1000, models: oldModels };
+    await restoreChatModels();
+    const wake = vi.fn(async () => {});
+    configureChatModelDiscovery({ wake, changed: () => {} });
+    let release!: () => void;
+    let entered!: () => void;
+    const writeEntered = new Promise<void>(resolve => { entered = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const write = vi.spyOn(durable, 'writeDurableNow').mockImplementation(async (name, value) => {
+      if (name === 'chat-models') { entered(); await held; saved.value = structuredClone(value); }
+    });
+    try {
+      await startChatModelDiscovery(true);
+      await Promise.resolve();
+      expect(wake, 'native discovery must not begin before the crash-recovery marker is on disk').not.toHaveBeenCalled();
+      expect(saved.value).toEqual({ observedAt: Date.now() - 1000, models: oldModels });
+      release();
+      await writeEntered;
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      expect(saved.value).toMatchObject({ models: oldModels, refreshFailed: true });
+      expect(wake).toHaveBeenCalledTimes(1);
+    } finally { release(); write.mockRestore(); }
+  });
   it.each([-1, 0, 3_599_999, 3_600_000])('reuses a stored catalog at the exact freshness boundary (age %s)', async age => {
     saved.value = { observedAt: Date.now() - age, models };
     await restoreChatModels();

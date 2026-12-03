@@ -10240,6 +10240,149 @@ describe('a worker chat that never opens', () => {
     }
   });
 
+  it('withholds a native Refresh from /status until its crash fence reaches disk, then restores High after an interrupted inspection', async () => {
+    const catalog = await import('../src/main/chat-models.js');
+    const durable = await import('../src/main/durable.js');
+    const { resumeModelSelection, wakeModelSelection } = await import('../src/main/resume-model.js');
+    const previous = getConfig(), browser = 'c'.repeat(32);
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    let entered!: () => void;
+    const entering = new Promise<void>(resolve => { entered = resolve; });
+    let restoreWrite: (() => void) | undefined;
+    try {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'chrome' } });
+      catalog.resetChatModelsForTests();
+      const oldModels = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['medium'] }];
+      catalog.requestChatModels(false);
+      expect(catalog.observeChatModels({ nonce: catalog.pendingChatModelRequest()!.nonce, models: oldModels })).toBe(true);
+      await flushDurable();
+      const initial = await readDurable<any>('chat-models');
+      expect(initial).toMatchObject({ models: oldModels });
+      expect(initial.refreshFailed).toBeUndefined();
+      catalog.requestChatModels(false);
+      const nonce = catalog.pendingChatModelRequest()!.nonce;
+      const original = durable.writeDurableNow;
+      const spy = vi.spyOn(durable, 'writeDurableNow').mockImplementation(async (name, value, options) => {
+        if (name === 'chat-models') { entered(); await blocked; }
+        return original(name, value, options);
+      });
+      restoreWrite = () => spy.mockRestore();
+      const reporter = { host: 'browser' as const, browser };
+      const first = await request('GET', '/status', reporter);
+      expect(first.status).toBe(200);
+      expect(first.body.modelCatalogRequest).toBeNull();
+      await entering;
+      expect((await readDurable<any>('chat-models')).refreshFailed).toBeUndefined();
+      // A pending nonce is not browser authority while its durable fence is blocked.
+      expect((await request('GET', '/status', reporter)).body.modelCatalogRequest).toBeNull();
+      release();
+      await vi.waitFor(async () => expect((await readDurable<any>('chat-models')).refreshFailed).toBe(true));
+      expect((await request('GET', '/status', reporter)).body.modelCatalogRequest).toMatchObject({ nonce });
+      catalog.resetChatModelsForTests();
+      await catalog.restoreChatModels();
+      const requested = { model: 'gpt-example', reasoningEffort: 'high' as const };
+      expect(catalog.pendingChatModelRequest()).toBeNull();
+      expect(catalog.getChatModels().error).toBeTruthy();
+      expect(resumeModelSelection(requested)).toEqual(requested);
+      expect(wakeModelSelection(requested)).toEqual(requested);
+    } finally {
+      release(); restoreWrite?.();
+      catalog.resetChatModelsForTests();
+      await writeDurableNow('chat-models', null);
+      await saveConfig(previous);
+    }
+  });
+
+  it('revokes an uncommitted Refresh without exposing its nonce when local storage rejects the fence', async () => {
+    const catalog = await import('../src/main/chat-models.js');
+    const durable = await import('../src/main/durable.js');
+    const previous = getConfig(), browser = 'c'.repeat(32);
+    let restoreWrite: (() => void) | undefined;
+    try {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'chrome' } });
+      catalog.resetChatModelsForTests();
+      catalog.requestChatModels(false);
+      expect(catalog.observeChatModels({ nonce: catalog.pendingChatModelRequest()!.nonce,
+        models: [{ id: 'gpt-example', label: 'GPT Example', efforts: ['medium'] }] })).toBe(true);
+      await flushDurable();
+      catalog.requestChatModels(false);
+      const original = durable.writeDurableNow;
+      const spy = vi.spyOn(durable, 'writeDurableNow').mockImplementation(async (name, value, options) => {
+        if (name === 'chat-models') throw new Error('test: denied catalog write');
+        return original(name, value, options);
+      });
+      restoreWrite = () => spy.mockRestore();
+      expect((await request('GET', '/status', { host: 'browser', browser })).body.modelCatalogRequest).toBeNull();
+      await vi.waitFor(() => expect(catalog.pendingChatModelRequest()).toBeNull());
+      expect(catalog.getChatModels().error).toMatch(/local state was not saved/);
+      expect((await request('GET', '/status', { host: 'browser', browser })).body.modelCatalogRequest).toBeNull();
+    } finally {
+      restoreWrite?.();
+      catalog.resetChatModelsForTests();
+      await writeDurableNow('chat-models', null);
+      await saveConfig(previous);
+    }
+  });
+
+  it('does not let an older failed Refresh commit overwrite newer authorized picker evidence during concurrent disk rename', async () => {
+    const catalog = await import('../src/main/chat-models.js');
+    const { promises: fs } = await import('node:fs');
+    const previous = getConfig(), browser = 'c'.repeat(32);
+    const oldModels = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['medium'] }];
+    const freshModels = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['medium', 'high'] }];
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let entering!: () => void;
+    const reachedRename = new Promise<void>(resolve => { entering = resolve; });
+    let restoreRename: (() => void) | undefined;
+    let posted: Promise<{ status: number; body: any }> | undefined;
+    try {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'chrome' } });
+      catalog.resetChatModelsForTests();
+      await writeDurableNow('chat-models', { observedAt: Date.now() - 1000, models: oldModels });
+      await catalog.restoreChatModels();
+      catalog.requestChatModels(false);
+      const nonce = catalog.pendingChatModelRequest()!.nonce;
+      const originalRename = fs.rename;
+      let intercepted = false;
+      const spy = vi.spyOn(fs, 'rename').mockImplementation(async (source, target) => {
+        if (!intercepted && String(target).endsWith('chat-models.json')) {
+          intercepted = true;
+          entering();
+          await held;
+        }
+        return originalRename(source, target);
+      });
+      restoreRename = () => spy.mockRestore();
+      posted = request('POST', '/models', { host: 'browser', browser,
+        body: { nonce, models: null, error: 'picker_unavailable' } });
+      await reachedRename;
+      expect(catalog.getChatModels().error).toBeTruthy();
+      expect(catalog.observeSelectionCatalog(freshModels)).toBe(true);
+      expect(catalog.getChatModels().error).toBeUndefined();
+      release();
+      expect((await posted).status).toBe(200);
+      await flushDurable();
+      expect(await readDurable<any>('chat-models')).toMatchObject({ models: freshModels });
+      expect((await readDurable<any>('chat-models')).refreshFailed).toBeUndefined();
+      catalog.resetChatModelsForTests();
+      await catalog.restoreChatModels();
+      expect(catalog.getChatModels()).toMatchObject({ state: 'ready', models: freshModels });
+      expect(catalog.getChatModels().error).toBeUndefined();
+    } finally {
+      release();
+      await posted?.catch(() => undefined);
+      restoreRename?.();
+      catalog.resetChatModelsForTests();
+      await writeDurableNow('chat-models', null);
+      await saveConfig(previous);
+    }
+  });
+
   it('does not acknowledge failed model Refresh as durably accepted when its immediate disk commit fails', async () => {
     const catalog = await import('../src/main/chat-models.js');
     const durable = await import('../src/main/durable.js');

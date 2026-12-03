@@ -17,7 +17,7 @@ import { MAX_CHATGPT_MESSAGE_CHARS, userPromptText } from '../shared/user-prompt
 import { CONVERSATION_DELETED } from '../shared/chat-error.js';
 import { prepareSessionPrompt } from './session/prompt.js';
 import { NEW_CHAT, noteAutomaticReply } from './session/automatic-replies.js';
-import { pendingChatModelRequest, observeChatModels, persistFailedChatModelRefreshNow, requestChatModels, wantsSelectionCatalog, observeSelectionCatalog, retryPassiveCatalogOnPageReturn } from './chat-models.js';
+import { offerPendingChatModelRequest, observeChatModels, persistFailedChatModelRefreshNow, requestChatModels, wantsSelectionCatalog, observeSelectionCatalog, retryPassiveCatalogOnPageReturn } from './chat-models.js';
 import { resumeModelSelection, wakeModelSelection } from './resume-model.js';
 import { isDeliberateEffort, isProModel } from '../shared/chat-models.js';
 import { supportsFinishAutomation } from '../shared/finish.js';
@@ -3900,7 +3900,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         appearance: extensionAppearance(),
         browserPreferences: getConfig().ui.browserPreferences ?? null,
         // Read current authority after the last asynchronous response field.
-        modelCatalogRequest: catalogReporterAllowed(req) ? pendingChatModelRequest() : null
+        modelCatalogRequest: catalogReporterAllowed(req) ? offerPendingChatModelRequest() : null
       },
       origin
     );
