@@ -1661,11 +1661,11 @@ export async function recoverContinuationFromRecordedBootstrap(
     return { status: 'rejected', reason: 'another replacement chat already owns the continuation' };
   }
   const checkpoint = entry.destinationSend;
-  if (entry.state === 'committed' && checkpoint.state === 'sent' &&
+  if ((entry.state === 'committing' || entry.state === 'committed') && checkpoint.state === 'sent' &&
       checkpoint.conversationId === toConversationId && checkpoint.messageId && checkpoint.messageId !== messageId) {
-    // The full marked prompt matched above and the destination is already committed.
-    // A second observation ID can describe that bootstrap, but cannot replace its receipt
-    // or prove a different owner. Replay it under the checkpoint ID so the journal can drain.
+    // The full prompt matched above. Reconcile a commit whose session moved before its
+    // completion record was saved; only confirmed attachment allows the second observation
+    // ID to replay under the checkpoint without replacing its receipt.
     const outcome = await commitContinuationResult(marker.token, toConversationId);
     if (outcome.status !== 'already-committed') return outcome;
     return { ...outcome, canonicalMessageId: checkpoint.messageId };

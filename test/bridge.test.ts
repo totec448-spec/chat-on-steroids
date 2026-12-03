@@ -6160,6 +6160,64 @@ describe('delivering a bootstrap', () => {
     expect((await getSession(sessionId))?.conversationId).toBe(destination);
   });
 
+  it('repairs a partial Resume commit from journal replay when the completion write and ACK were lost', async () => {
+    await pair();
+    const from = '92929292-1111-2222-3333-555555555583';
+    const destination = '92929292-1111-2222-3333-555555555584';
+    const foreign = '92929292-1111-2222-3333-555555555585';
+    const brief = 'continue only in the destination that owns the committed session';
+    const { sessionId, token } = await compactedSession(from, brief);
+    expect(await claimContinuationNow(token, 'partial-commit-page')).toBeTruthy();
+    expect((await beginContinuationDestinationSendNow(token))?.allowed).toBe(true);
+    expect(await dispatchContinuationDestinationSendNow(token)).toBe(true);
+
+    const durable = await import('../src/main/durable.js');
+    const write = durable.writeDurableNow;
+    const failed = vi.spyOn(durable, 'writeDurableNow').mockImplementation(async (name, value) => {
+      if (name === CONTINUATIONS_STATE && (value as ContinuationSnapshot).entries.some(
+        entry => entry.token === token && entry.state === 'committed'
+      )) throw new Error('test completion record write failed');
+      return write(name, value);
+    });
+    try {
+      const checkpoint = await request('POST', '/compact', { body: {
+        conversationId: destination, token, destinationMessageId: 'native-partial-resume'
+      } });
+      expect(checkpoint.body).toMatchObject({ committed: true, conversationId: destination });
+      expect((await getSession(sessionId))?.conversationId).toBe(destination);
+      expect(continuationByToken(token)).toMatchObject({
+        state: 'committing', to: destination, destinationSend: { state: 'sent', messageId: 'native-partial-resume' }
+      });
+    } finally {
+      failed.mockRestore();
+    }
+
+    // The command ACK never arrives. Only the exact bootstrap and later events are replayed.
+    const events = [
+      { kind: 'user_message', time: Date.now(), messageId: 'journal-partial-resume',
+        text: resumeBootstrapText(`${brief}\n\n${SAMPLE_BRIEF}`, token) },
+      { kind: 'user_message', time: Date.now() + 1, messageId: 'next-resumed-question', text: 'Keep going.' }
+    ];
+    const replay = (conversationId: string) => request('POST', '/events', { body: { conversationId, events } });
+    expect((await replay(foreign)).status).toBe(503);
+    expect(await findSessionByConversation(foreign)).toBeNull();
+    expect(continuationByToken(token)?.state).toBe('committing');
+
+    const recovered = await replay(destination);
+    expect(recovered.status).toBe(200);
+    expect(recovered.body).toMatchObject({ sessionId, stored: 2 });
+    expect(continuationByToken(token)).toMatchObject({
+      state: 'committed', to: destination, destinationSend: { state: 'sent', messageId: 'native-partial-resume' }
+    });
+    expect((await replay(destination)).body).toMatchObject({ sessionId, stored: 0 });
+    const saved = await readEvents(sessionId, { kinds: ['user_message'] });
+    expect(saved).toEqual(expect.arrayContaining([
+      expect.objectContaining({ messageId: 'native-partial-resume' }),
+      expect.objectContaining({ messageId: 'next-resumed-question' })
+    ]));
+    expect(saved).not.toContainEqual(expect.objectContaining({ messageId: 'journal-partial-resume' }));
+  });
+
   it('refuses journal-based reassignment if the marked replacement chat is already owned', async () => {
     await pair();
     const from = '92929292-1111-2222-3333-555555555591';
