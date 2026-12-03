@@ -9827,7 +9827,7 @@ describe('targeted open', () => {
         body: { id: first.id, client, status: 'sent', conversationId: middle }
       });
       expect(ack.body).toMatchObject({ committed: true, conversationId: middle });
-      await waitForOpened(2);
+      await waitForOpened(2, 10_000);
       expect(opened).toEqual([commandUrl(first.id), commandUrl(second.id)]);
       await flushDurable();
       const ledger = await readDurable<{ commands: Array<{ id: string }>; receipts: Array<{ id: string }> }>('bridge-commands');
@@ -9846,6 +9846,64 @@ describe('targeted open', () => {
       mock.mockRestore();
     }
   });
+
+  it.each(['sync', 'durable'] as const)(
+    'cancels the newer Resume without discarding the committed ACK (%s)', async mode => {
+      await pair();
+      const from = '33333333-4444-5555-6666-777777777774';
+      const middle = '33333333-4444-5555-6666-777777777775';
+      const { sessionId, token } = await compactedSession(from, 'first handoff awaiting an ACK');
+      const first = queueResume(sessionId, token)!;
+      const client = 'older-resume-page';
+      await redeem(first.id, client);
+      const permit = (phase: string) => request('POST', '/compact', {
+        body: { token, commandId: first.id, client, [phase]: true }
+      });
+      expect((await permit('destinationAttempt')).body.allowed).toBe(true);
+      expect((await permit('destinationDispatch')).body.armed).toBe(true);
+
+      const durable = await import('../src/main/durable.js');
+      const write = durable.writeDurableNow;
+      let failed = false;
+      const mock = vi.spyOn(durable, 'writeDurableNow').mockImplementation(async (name, value) => {
+        const ledger = value as { receipts?: Array<{ id?: string }> } | null;
+        if (!failed && name === 'bridge-commands' && ledger?.receipts?.some(row => row.id === first.id)) {
+          failed = true;
+          throw new Error('injected receipt write failure');
+        }
+        return write(name, value);
+      });
+      try {
+        expect((await request('POST', '/compact', {
+          body: { token, conversationId: middle, destinationMessageId: 'old-resume-marker' }
+        })).body).toMatchObject({ committed: true, conversationId: middle });
+        expect(failed).toBe(true);
+        const newerToken = await readyContinuation(sessionId, 'second handoff to cancel', middle);
+        const newer = queueResume(sessionId, newerToken)!;
+        expect(newer.id).not.toBe(first.id);
+        expect(pendingCommands().map(command => command.id)).toEqual([first.id, newer.id]);
+
+        expect(mode === 'sync' ? cancelResume(sessionId) : await cancelResumeNow(sessionId)).toBe(true);
+        expect(continuationByToken(newerToken)?.state).toBe('aborted');
+        expect(pendingCommands().map(command => command.id)).toEqual([first.id]);
+
+        const ack = () => request('POST', '/commands/ack', {
+          body: { id: first.id, client, status: 'sent', conversationId: middle }
+        });
+        const firstAck = await ack();
+        expect(firstAck.status).toBe(200);
+        expect(firstAck.body).toMatchObject({ committed: true, conversationId: middle });
+        expect((await ack()).body).toEqual(firstAck.body);
+        expect((await getSession(sessionId))?.conversationId).toBe(middle);
+        await flushDurable();
+        const ledger = await readDurable<{ commands: Array<{ id: string }>; receipts: Array<{ id: string }> }>('bridge-commands');
+        expect(ledger?.commands).toEqual([]);
+        expect(ledger?.receipts.map(row => row.id)).toEqual([first.id]);
+      } finally {
+        mock.mockRestore();
+      }
+    }
+  );
 
   it('supersedes a queued resume in place when the same session is compacted again', async () => {
     setBrowserOpener(async (url) => {

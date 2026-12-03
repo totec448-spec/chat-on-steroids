@@ -7824,12 +7824,17 @@ function rememberToken(sessionId: string, token: string): void {
   }
 }
 
+function resumeCommandFor(sessionId: string, token: string | undefined): Command | undefined {
+  if (!token) return undefined;
+  return commands.find(({ spec }) => spec.type === 'resume' && spec.sessionId === sessionId && spec.token === token);
+}
+
 /** The job for a session, if there is one worth telling the page about. */
 export function resumeJobFor(sessionId: string): ResumeJobView | null {
   const token = sessionTokens.get(sessionId);
   const entry = (token ? continuationByToken(token) : null) ?? continuationForSession(sessionId);
   if (!entry) return null;
-  const command = commands.find((cmd) => cmd.spec.type === 'resume' && cmd.spec.sessionId === sessionId);
+  const command = resumeCommandFor(sessionId, entry.token);
   const stage: ResumeStage =
     entry.state === 'committed'
       ? 'done'
@@ -7890,7 +7895,7 @@ export function cancelResume(sessionId: string): boolean {
   const token = sessionTokens.get(sessionId);
   const entry = token ? continuationByToken(token) : continuationForSession(sessionId);
   const aborted = entry ? abortContinuation(entry.token, 'cancelled') : false;
-  const queued = commands.find((command) => command.spec.type === 'resume' && command.spec.sessionId === sessionId);
+  const queued = resumeCommandFor(sessionId, entry?.token ?? token);
   const afterAbort = entry ? continuationByToken(entry.token) : null;
   if (!aborted && (afterAbort?.state === 'committing' || afterAbort?.state === 'committed')) {
     // The durable transaction crossed its abort boundary. Removing its transport here would
@@ -7920,7 +7925,7 @@ export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: 
   reason = 'cancelled'): Promise<boolean> {
   const token = sessionTokens.get(sessionId);
   const entry = token ? continuationByToken(token) : continuationForSession(sessionId);
-  const queued = commands.find((command) => command.spec.type === 'resume' && command.spec.sessionId === sessionId) ?? null;
+  const targetToken = entry?.token ?? token;
 
   if (entry?.state === 'committing' || entry?.state === 'committed') return false;
   let aborted = false;
@@ -7931,22 +7936,26 @@ export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: 
     const afterAbort = continuationByToken(entry.token);
     if (!aborted && (afterAbort?.state === 'committing' || afterAbort?.state === 'committed')) return false;
   }
-  if (!entry && !queued) return false;
-
-  if (queued) {
+  const queued = resumeCommandFor(sessionId, targetToken);
+  const removed = queued ? await writeCommandTransition(queued, async () => {
+    // The command can be replaced while the abort or an earlier ledger write is pending.
+    if (resumeCommandFor(sessionId, targetToken) !== queued) return false;
     if (queued.timer) clearTimeout(queued.timer);
     queued.timer = null;
+    // Unlink only this aborted command before taking the snapshot so a newer handoff
+    // queued during the write gets its own ID rather than reusing the retiring object.
+    commands = commands.filter((command) => command !== queued);
     try {
-      await writeDurableNow(COMMANDS_STATE, commandSnapshot({ removeCommandId: queued.id }));
+      await writeDurableNow(COMMANDS_STATE, commandSnapshot());
     } catch (err) {
-      // The semantic abort already landed. Keeping the failed removal generation queued for
-      // durable.ts retry is safe, and the in-memory transport must still disappear immediately.
+      // The abort already landed; durable.ts will retry persisting its retirement.
       logWarn(`bridge: resume ${sessionId} was aborted but its command retirement will retry — ${err instanceof Error ? err.message : String(err)}`);
     }
-    commands = commands.filter((command) => command !== queued);
     logInfo(`bridge: cancelled the queued fresh chat for ${sessionId}`);
-  }
-  if (!aborted && entry?.state !== 'aborted' && !queued) return false;
+    scheduleDeliver();
+    return true;
+  }) : false;
+  if (!aborted && entry?.state !== 'aborted' && !removed) return false;
   if (entry) {
     if (compactionWatch.get(entry.from)?.token === entry.token) compactionWatch.delete(entry.from);
     const repair = repairsInFlight.get(entry.from);
