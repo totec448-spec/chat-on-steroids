@@ -2264,6 +2264,8 @@
   "Chat deleted in ChatGPT": "已在 ChatGPT 中删除的聊天",
   "ChatGPT no longer has this chat, so nothing more can be sent to it.": "ChatGPT 中已没有此聊天，因此无法再向其发送任何内容。",
   "Start a new chat to continue. This history stays in the app.": "请新建聊天以继续。此历史记录会保留在应用中。",
+  "Conversation at its maximum length": "对话已达到最大长度",
+  "ChatGPT says this conversation reached its maximum length and accepts no more messages.": "ChatGPT 提示此对话已达到最大长度，不再接受新消息。",
   "ChatGPT Projects for your projects, workers in their own Git copy, and steadier long runs.": "为项目创建 ChatGPT 项目、子智能体使用各自的 Git 副本，长时间运行更稳定。",
   "Projects in ChatGPT": "ChatGPT 中的项目",
   "New projects get their own ChatGPT Project, and their new chats open inside it.": "新项目会获得自己的 ChatGPT 项目，其新对话会在其中打开。",

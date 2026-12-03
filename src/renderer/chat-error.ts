@@ -1,6 +1,6 @@
 import type { SessionEvent } from '../shared/session.js';
 import { positionOf } from '../shared/chronology.js';
-import { chatErrorDisplayText, chatErrorMessageKey, CONVERSATION_DELETED } from '../shared/chat-error.js';
+import { chatErrorDisplayText, chatErrorMessageKey, CONVERSATION_DELETED, MAXIMUM_LENGTH_NOTICE } from '../shared/chat-error.js';
 import { currentLanguage, t } from './i18n.js';
 
 type ChatError = Extract<SessionEvent, { kind: 'chat_error' }>;
@@ -42,6 +42,9 @@ export function chatErrorPresentation(error: ChatError, history: readonly Sessio
   const text = error.message.text.trim();
   if (text === CONVERSATION_DELETED) return { title: t('Chat deleted in ChatGPT'),
     message: t('ChatGPT no longer has this chat, so nothing more can be sent to it.'),
+    next: t('Start a new chat to continue. This history stays in the app.'), resolved: false, reloaded: false };
+  if (MAXIMUM_LENGTH_NOTICE.test(text)) return { title: t('Conversation at its maximum length'),
+    message: t('ChatGPT says this conversation reached its maximum length and accepts no more messages.'),
     next: t('Start a new chat to continue. This history stays in the app.'), resolved: false, reloaded: false };
   const thinking = text === 'Thinking failed';
   const stalled = text.startsWith('No visible progress for ten minutes.');

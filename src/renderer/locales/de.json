@@ -2300,6 +2300,8 @@
   "Chat deleted in ChatGPT": "Chat in ChatGPT gelöscht",
   "ChatGPT no longer has this chat, so nothing more can be sent to it.": "ChatGPT hat diesen Chat nicht mehr, daher kann nichts mehr an ihn gesendet werden.",
   "Start a new chat to continue. This history stays in the app.": "Starte einen neuen Chat, um weiterzumachen. Dieser Verlauf bleibt in der App.",
+  "Conversation at its maximum length": "Unterhaltung hat die maximale Länge erreicht",
+  "ChatGPT says this conversation reached its maximum length and accepts no more messages.": "ChatGPT meldet, dass diese Unterhaltung ihre maximale Länge erreicht hat und keine weiteren Nachrichten annimmt.",
   "ChatGPT Projects for your projects, workers in their own Git copy, and steadier long runs.": "ChatGPT-Projekte für deine Projekte, Worker in eigener Git-Kopie und stabilere lange Läufe.",
   "Projects in ChatGPT": "Projekte in ChatGPT",
   "New projects get their own ChatGPT Project, and their new chats open inside it.": "Neue Projekte bekommen ein eigenes ChatGPT-Projekt, und ihre neuen Chats öffnen sich darin.",
