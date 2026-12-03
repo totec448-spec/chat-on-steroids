@@ -4268,7 +4268,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       for (const observation of observations) {
         if (observation.kind !== 'user_message' || !observation.messageId || !observation.text) continue;
         const marker = continuationMarkerOf(observation.text);
-        if (marker?.kind !== 'RESUME' || (recoveredToken && marker.token !== recoveredToken)) continue;
+        if (marker?.kind !== 'RESUME') continue;
+        if (recoveredToken && marker.token !== recoveredToken) {
+          logInfo('bridge: journal resume recovery skipped — a different Resume token already recovered in this batch');
+          continue;
+        }
         const outcome = await recoverContinuationFromRecordedBootstrap(id, observation.messageId, observation.text);
         if (!outcome) continue; // An unverified marker must never select a session.
         if (outcome.status === 'retryable' || outcome.status === 'rejected') {
@@ -4281,8 +4285,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         if (outcome.canonicalMessageId) observation.messageId = outcome.canonicalMessageId;
         const entry = continuationByToken(marker.token);
         const resume = commands.find(command => command.spec.type === 'resume' && command.spec.token === marker.token);
-        if (resume) retire(resume, 'the recorded replacement message committed the continuation');
         if (outcome.status === 'committed' && entry) armResumedChat(entry.sessionId, outcome.conversationId);
+        if (resume) await finalizeCommittedResumeCommand(resume, outcome.conversationId);
         noticeMarkedReplacement(id, marker.token, 'committed from the durable journal');
       }
       const agent = agentForOwnedConversation(id);
@@ -5215,25 +5219,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         (candidate) => candidate.spec.type === 'resume' && candidate.spec.token === checkpointToken
       );
       if (result.status === 'committed') armResumedChat(entry.sessionId, result.conversationId);
-      if (command) {
-        // The checkpoint can beat the browser ACK. Retire atomically with a
-        // receipt so only the same document in the committed chat can replay it.
-        const receipt: CommandReceipt = {
-          id: command.id,
-          client: command.owner,
-          conversationId: result.conversationId,
-          outcome: 'committed',
-          committed: true,
-          error: null,
-          completedAt: Date.now()
-        };
-        if (await finalizeCommand(command, receipt)) {
-          logInfo(`bridge: ${specKey(command.spec)} completed with ${receipt.outcome}`);
-          scheduleDeliver();
-        }
-        // On a storage failure, keep the command for the ordinary ACK or expiry
-        // to finalize; the continuation itself has already committed.
-      }
+      if (command) await finalizeCommittedResumeCommand(command, result.conversationId);
       noticeMarkedReplacement(id, checkpointToken, 'committed');
       return json(
         res,
@@ -7676,6 +7662,23 @@ async function finalizeCommand(command: Command, receipt: CommandReceipt): Promi
     changed();
     return true;
   });
+}
+
+/** A proven Resume can beat its ACK through either the checkpoint or the journal. */
+async function finalizeCommittedResumeCommand(command: Command, conversationId: string): Promise<void> {
+  const receipt: CommandReceipt = {
+    id: command.id,
+    client: command.owner,
+    conversationId,
+    outcome: 'committed',
+    committed: true,
+    error: null,
+    completedAt: Date.now()
+  };
+  // On write failure keep the command for journal replay, the ACK, or expiry.
+  if (!await finalizeCommand(command, receipt)) return;
+  logInfo(`bridge: ${specKey(command.spec)} completed with ${receipt.outcome}`);
+  scheduleDeliver();
 }
 
 function queue(spec: CommandSpec): Command {

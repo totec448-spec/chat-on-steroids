@@ -6051,12 +6051,79 @@ describe('delivering a bootstrap', () => {
     expect(continuationByToken(continuation)).toMatchObject({ state: 'committed', to: destination });
     expect((await getSession(sessionId))?.conversationId).toBe(destination);
     expect((await findSessionByConversation(destination))?.id).toBe(sessionId);
-    expect((await request('POST', '/events', { body: { conversationId: destination, events } })).body)
-      .toMatchObject({ sessionId, stored: 0 });
+    const otherToken = 'ffffffffffffffffffffffffffffffff';
+    const logged = new Set(getLog());
+    const mixed = await request('POST', '/events', { body: { conversationId: destination, events: [
+      ...events,
+      { kind: 'user_message', time: Date.now() + 1, messageId: 'other-resume-marker',
+        text: resumeBootstrapText('another marker', otherToken) }
+    ] } });
+    expect(mixed.body).toMatchObject({ sessionId, stored: 1 });
+    const decisions = getLog().filter(entry => !logged.has(entry) && entry.message.includes('journal resume recovery skipped'));
+    expect(decisions.map(entry => entry.message)).toEqual([
+      'bridge: journal resume recovery skipped — a different Resume token already recovered in this batch'
+    ]);
+    expect(decisions[0]?.message).not.toContain(otherToken);
+    expect(decisions[0]?.message).not.toContain(continuation);
     expect((await readEvents(sessionId, { kinds: ['user_message'] })).filter(
       (item) => item.kind === 'user_message' && item.messageId === 'journalled-resume-bootstrap'
     )).toHaveLength(1);
   });
+
+  it.each(['lost checkpoint', 'failed receipt writes'] as const)(
+    'preserves the ACK receipt during Resume journal recovery (%s)', async mode => {
+      await pair();
+      const from = '92929292-1111-2222-3333-555555555565';
+      const destination = '92929292-1111-2222-3333-555555555566';
+      const brief = 'Recover the original session and acknowledge its command.';
+      const { sessionId, token } = await compactedSession(from, brief);
+      const command = queueResume(sessionId, token)!;
+      const client = 'resume-journal-owner';
+      await redeem(command.id, client);
+      expect((await request('POST', '/compact', {
+        body: { token, commandId: command.id, client, destinationAttempt: true }
+      })).body.allowed).toBe(true);
+      expect((await request('POST', '/compact', {
+        body: { token, commandId: command.id, client, destinationDispatch: true }
+      })).body.armed).toBe(true);
+
+      const durable = await import('../src/main/durable.js');
+      const write = durable.writeDurableNow;
+      let failWrites = mode === 'failed receipt writes';
+      const failure = vi.spyOn(durable, 'writeDurableNow').mockImplementation(async (name, value) => {
+        if (failWrites && name === 'bridge-commands') throw new Error('injected receipt write failure');
+        return write(name, value);
+      });
+      try {
+        if (failWrites) {
+          expect((await request('POST', '/compact', {
+            body: { token, conversationId: destination, destinationMessageId: 'native-journal-recovery' }
+          })).body).toMatchObject({ committed: true, conversationId: destination });
+        }
+        const text = resumeBootstrapText(brief + '\n\n' + SAMPLE_BRIEF, token);
+        const events = [{ kind: 'user_message', time: Date.now(), messageId: 'native-journal-recovery', text }];
+        const deliver = () => request('POST', '/events', { body: { conversationId: destination, events } });
+        expect((await deliver()).body).toMatchObject({ sessionId, stored: 1 });
+        if (failWrites) {
+          expect(pendingCommands().some(entry => entry.id === command.id)).toBe(true);
+          failWrites = false;
+          expect((await deliver()).body).toMatchObject({ sessionId, stored: 0 });
+        }
+        expect(pendingCommands().some(entry => entry.id === command.id)).toBe(false);
+
+        const ack = (patch = {}) => request('POST', '/commands/ack', {
+          body: { id: command.id, client, status: 'sent', conversationId: destination, ...patch }
+        });
+        expect((await ack({ client: 'different-page' })).status).toBe(409);
+        const first = await ack();
+        expect(first.status).toBe(200);
+        expect(first.body).toMatchObject({ final: true, committed: true, conversationId: destination });
+        expect((await ack()).body).toEqual(first.body);
+      } finally {
+        failure.mockRestore();
+      }
+    }
+  );
 
   it('drains a committed Resume journal with another exact bootstrap ID and releases Goal', async ({ onTestFinished }) => {
     await pair();
