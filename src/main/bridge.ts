@@ -4278,8 +4278,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         }
         const entry = continuationByToken(marker.token);
         const resume = commands.find(command => command.spec.type === 'resume' && command.spec.token === marker.token);
-        if (resume) retire(resume, 'the recorded replacement message committed the continuation');
         if (outcome.status === 'committed' && entry) armResumedChat(entry.sessionId, outcome.conversationId);
+        if (resume) await finalizeCommittedResumeCommand(resume, outcome.conversationId);
         noticeMarkedReplacement(id, marker.token, 'committed from the durable journal');
         break;
       }
@@ -7681,8 +7681,7 @@ async function finalizeCommittedResumeCommand(command: Command, conversationId: 
     completedAt: Date.now()
   };
   // On write failure keep the command for journal replay, the ACK, or expiry.
-  if (!await finalizeCommand(command, receipt)) return;
-  logInfo(`bridge: ${specKey(command.spec)} completed with ${receipt.outcome}`);
+  if (await finalizeCommand(command, receipt)) logInfo(`bridge: ${specKey(command.spec)} completed with ${receipt.outcome}`);
   scheduleDeliver();
 }
 
@@ -13733,7 +13732,10 @@ export async function restoreCommands(): Promise<void> {
       void armRotationFence(command.spec.conversationId, command.spec.turnId, command.createdAt + FENCE_MS - Date.now());
   }
   commandReceipts = plan.receipts;
-  for (const token of plan.resumeTokens) rememberToken(token.sessionId, token.token);
+  for (const { sessionId, token } of plan.resumeTokens) {
+    // An older command can owe an ACK without being the session's active Resume.
+    rememberToken(sessionId, continuationForSession(sessionId)?.token ?? token);
+  }
   rearmRetainedCommandDeadlines();
   if (plan.restored > 0) {
     logInfo(`bridge: restored ${plan.restored} chat command(s) from the previous run`);

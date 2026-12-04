@@ -9716,11 +9716,10 @@ describe('targeted open', () => {
     expect(opened).toEqual([commandUrl(first.id)]);
   });
 
-  it('delivers the next Resume while the earlier Resume receipt is being saved', async () => {
+  it.each(['saved', 'failed'])('delivers the next Resume when the earlier receipt write is %s', async mode => {
     await pair();
-    const from = '33333333-4444-5555-6666-777777777771';
-    const middle = '33333333-4444-5555-6666-777777777772';
-    const target = '33333333-4444-5555-6666-777777777773';
+    const convo = (saved: string, failed: string) => '33333333-4444-5555-6666-77777777777' + (mode === 'saved' ? saved : failed);
+    const from = convo('1', 'c'), middle = convo('2', 'd'), target = convo('3', 'e');
     const { sessionId, token } = await compactedSession(from, 'first handoff');
     const first = queueResume(sessionId, token)!;
     const client = 'first-resume-page';
@@ -9745,26 +9744,27 @@ describe('targeted open', () => {
         paused = true;
         entered();
         await resumeWrite;
+        if (mode === 'failed') throw new Error('injected receipt write failure');
       }
       return write(name, value);
     });
     const completing = checkpoint(token, middle, 'first-resume-marker');
     try {
-      await enteredWrite;
+      await Promise.race([enteredWrite, completing.then(() => { throw new Error('missing checkpoint receipt write'); })]);
       expect((await getSession(sessionId))?.conversationId).toBe(middle);
       const nextToken = await readyContinuation(sessionId, 'second handoff', middle);
       const second = queueResume(sessionId, nextToken)!;
       expect(queueResume(sessionId, nextToken)?.id).toBe(second.id);
       release();
       expect((await completing).body).toMatchObject({ committed: true, conversationId: middle });
-      expect(pendingCommands().map(command => command.id)).toEqual([second.id]);
+      await waitForOpened(2, 10_000);
+      expect(pendingCommands().map(command => command.id)).toEqual(mode === 'saved' ? [second.id] : [first.id, second.id]);
       expect(second.id).not.toBe(first.id);
 
       const ack = await request('POST', '/commands/ack', {
         body: { id: first.id, client, status: 'sent', conversationId: middle }
       });
       expect(ack.body).toMatchObject({ committed: true, conversationId: middle });
-      await waitForOpened(2, 10_000);
       expect(opened).toEqual([commandUrl(first.id), commandUrl(second.id)]);
       await flushDurable();
       const ledger = await readDurable<{ commands: Array<{ id: string }>; receipts: Array<{ id: string }> }>('bridge-commands');
@@ -9779,8 +9779,7 @@ describe('targeted open', () => {
       expect((await getSession(sessionId))?.conversationId).toBe(target);
     } finally {
       release();
-      await completing;
-      mock.mockRestore();
+      try { await completing; } finally { mock.mockRestore(); }
     }
   });
 
@@ -9792,7 +9791,7 @@ describe('targeted open', () => {
       const { sessionId, token } = await compactedSession(from, 'first handoff awaiting an ACK');
       const first = queueResume(sessionId, token)!;
       const client = 'older-resume-page';
-      await redeem(first.id, client);
+      const bootstrap = (await redeem(first.id, client)).text;
       const permit = (phase: string) => request('POST', '/compact', {
         body: { token, commandId: first.id, client, [phase]: true }
       });
@@ -9801,11 +9800,11 @@ describe('targeted open', () => {
 
       const durable = await import('../src/main/durable.js');
       const write = durable.writeDurableNow;
-      let failed = false;
+      let failures = mode === 'durable' ? 2 : 1;
       const mock = vi.spyOn(durable, 'writeDurableNow').mockImplementation(async (name, value) => {
         const ledger = value as { receipts?: Array<{ id?: string }> } | null;
-        if (!failed && name === 'bridge-commands' && ledger?.receipts?.some(row => row.id === first.id)) {
-          failed = true;
+        if (failures > 0 && name === 'bridge-commands' && ledger?.receipts?.some(row => row.id === first.id)) {
+          failures--;
           throw new Error('injected receipt write failure');
         }
         return write(name, value);
@@ -9814,8 +9813,17 @@ describe('targeted open', () => {
         expect((await request('POST', '/compact', {
           body: { token, conversationId: middle, destinationMessageId: 'old-resume-marker' }
         })).body).toMatchObject({ committed: true, conversationId: middle });
-        expect(failed).toBe(true);
+        if (mode === 'durable') {
+          const replay = await request('POST', '/events', { body: { conversationId: middle, events: [{
+            kind: 'user_message', time: Date.now(), messageId: 'old-resume-marker', text: bootstrap
+          }] } });
+          expect(replay.status).toBe(200);
+          expect(pendingCommands().map(row => row.id)).toEqual([first.id]);
+        }
+        expect(failures).toBe(0);
         const newerToken = await readyContinuation(sessionId, 'second handoff to cancel', middle);
+        await restoreCommands();
+        expect(resumeJobFor(sessionId)?.token).toBe(newerToken);
         const newer = queueResume(sessionId, newerToken)!;
         expect(newer.id).not.toBe(first.id);
         expect(pendingCommands().map(command => command.id)).toEqual([first.id, newer.id]);
@@ -9869,7 +9877,7 @@ describe('targeted open', () => {
       });
       const cancelling = cancelResumeNow(sessionId);
       try {
-        await started;
+        await Promise.race([started, cancelling.then(() => { throw new Error('missing cancellation ledger write'); })]);
         expect(continuationByToken(token)?.state).toBe('aborted');
         const nextToken = await readyContinuation(sessionId, 'new handoff during cancellation', from);
         const next = queueResume(sessionId, nextToken)!;
@@ -9889,8 +9897,7 @@ describe('targeted open', () => {
         expect((await redeem(next.id, 'next-resume-page')).text).toContain('new handoff during cancellation');
       } finally {
         release();
-        await cancelling;
-        mock.mockRestore();
+        try { await cancelling; } finally { mock.mockRestore(); }
       }
     }
   );
