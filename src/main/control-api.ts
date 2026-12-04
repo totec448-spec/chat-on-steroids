@@ -18,7 +18,8 @@ import { actionsAllowed, isActionPath, serveAction } from './control-actions.js'
 import { RequestError, serveRead } from './control-reads.js';
 import { getStatus } from './connection.js';
 import { logInfo, logWarn, redact } from './logger.js';
-import { inFlightMcpRequests, inFlightToolCalls, runningToolCalls, settlingToolCalls } from './mcp/call-context.js';
+import { inFlightMcpRequests, inFlightToolCalls, runningToolCalls, runningToolSnapshot, settlingToolCalls } from './mcp/call-context.js';
+import { redactSecretText } from './redaction.js';
 import { pluginManager } from './plugins/manager.js';
 import { updateStatus } from './update.js';
 import { APP_VERSION } from './version.js';
@@ -450,7 +451,8 @@ async function read(route: string, params: URLSearchParams): Promise<unknown> {
       running: runningToolCalls(null),
       settling: settlingToolCalls(null),
       inFlight: inFlightToolCalls(null),
-      inFlightMcpRequests: inFlightMcpRequests()
+      inFlightMcpRequests: inFlightMcpRequests(),
+      active: runningToolSnapshot()
     }
   });
 }
@@ -544,6 +546,16 @@ export function projectStatus(sources: StatusSources): ControlApiStatus {
       error: text(update.error),
       checkedAt: update.checkedAt
     },
-    toolCalls: { ...sources.toolCalls }
+    toolCalls: {
+      running: sources.toolCalls.running,
+      settling: sources.toolCalls.settling,
+      inFlight: sources.toolCalls.inFlight,
+      inFlightMcpRequests: sources.toolCalls.inFlightMcpRequests,
+      active: sources.toolCalls.active.slice(0, 100).map(call => ({
+        name: call.name === null ? null : redactSecretText(call.name).slice(0, 200),
+        startedAt: call.startedAt,
+        conversationId: call.conversationId
+      }))
+    }
   };
 }

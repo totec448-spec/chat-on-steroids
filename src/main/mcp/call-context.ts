@@ -84,6 +84,8 @@ export interface CallContext {
   publication?: OutputPublication;
   /** Wall-clock start of this MCP request, shared by identity-sensitive handlers. */
   startedAt: number;
+  /** Name of the dispatched tool, for local monitoring (never derived from its arguments). */
+  tool?: string;
   /** Present-tense caption for the chat while this call runs, with the kind of its finished row. */
   activity?: Omit<RunningToolActivity, 'since'>;
   /** Stable per-conversation key when the transport offers one, else null. */
@@ -224,6 +226,13 @@ export function runningToolActivity(conversationIds: readonly string[]): Running
     .filter(call => { const owner = call.activity ? exactOwner(call) : null; return owner !== null && conversationIds.includes(owner); })
     .sort((a, b) => a.startedAt - b.startedAt)
     .map(call => ({ ...call.activity!, since: call.startedAt }));
+}
+
+/** Global running-call snapshot for the trusted local control API, including unproven owners. */
+export function runningToolSnapshot(): Array<{ name: string | null; startedAt: number; conversationId: string | null }> {
+  return [...running]
+    .sort((a, b) => a.startedAt - b.startedAt)
+    .map(call => ({ name: call.tool ?? null, startedAt: call.startedAt, conversationId: exactOwner(call) }));
 }
 
 /** Finished tool work whose unattributed durable record is still landing. */
