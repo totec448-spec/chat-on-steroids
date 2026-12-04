@@ -18760,11 +18760,13 @@ describe('the fresh chat the app opened', () => {
     const parent = editor.parentElement!;
     editor.remove();
     try {
-      // The first bound is about 10 s of page time (100 ms here); the composer comes at 150 ms, inside what the
-      // `composer` report grants (about 40 s) and past what the page redeemed with.
+      // The first bound is about 10 s of page time (100 ms here) and the `composer` report grants about 40 s (400 ms).
+      // The composer comes at 250 ms: 150 ms past the first bound and 150 ms inside the granted one, so a slow
+      // runner that runs the page's timers late by tens of milliseconds cannot move it across either (it came at
+      // 150 ms, 50 ms past the bound, and failed that way on a loaded macOS runner on 2026-12-02).
       release({ ok: true, command: { id: 'cmd-late-composer', type: 'worker', text: 'Worker task for a late composer',
         agent: 'worker-1', expiresAt: live.window.Date.now() + 30_000 } });
-      globalThis.setTimeout(() => parent.prepend(editor), 150);
+      globalThis.setTimeout(() => parent.prepend(editor), 250);
       await vi.waitFor(() => expect(live!.sent.filter((message) => message.type === 'ack')).toContainEqual(expect.objectContaining({
         id: 'cmd-late-composer', status: granted ? 'sent' : 'failed' })), { timeout: 10_000, interval: 20 });
       expect(submitted === 'Worker task for a late composer').toBe(granted);
