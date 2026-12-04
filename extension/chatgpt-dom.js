@@ -2113,7 +2113,7 @@ var CLF_DOM = (() => {
     }
     // Another app's chip left in the text: its label must not pass for a connector name once ours is gone (CodeRabbit on #2185).
     if (!removed || clone.querySelector(APP_MENTION_CHIP)) return null;
-    return compactDraft(editorText(clone));
+    return compactDraft(editorLines(clone));
   }
 
   /**
@@ -2129,7 +2129,7 @@ var CLF_DOM = (() => {
       if (!composerWritable()) return 'readonly';
       if (generating() || stopButton()) return 'busy';
       if (hasComposerAttachments()) return 'attachment';
-      const text = compactDraft(editorText(box));
+      const text = compactDraft(editorLines(box));
       if (!text) return 'empty';
       const kind = residueKind(text);
       if (!kind) return 'other';
@@ -2227,7 +2227,10 @@ var CLF_DOM = (() => {
     return safe(() => {
       const box = composer();
       if (!composerWritable() || generating() || stopButton() || hasComposerAttachments()) return false;
-      const text = compactDraft(editorText(box));
+      // With its line breaks, as the brief was typed (#2379): compactDraft drops a backslash only when a line
+      // break follows it, and textContent has none, so a line ending in a backslash (a shell continuation)
+      // read as a different text and the app's own handoff counted as foreign.
+      const text = compactDraft(editorLines(box));
       if (!text || !pattern.test(text)) return false;
       if (!owned(text)) {
         const bare = withoutOwnMentions(box);

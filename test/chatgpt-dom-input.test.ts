@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const source = readFileSync(new URL('../extension/chatgpt-dom.js', import.meta.url), 'utf8');
 interface DomApi {
   insertPrompt(text: string, mode?: boolean | 'append', failure?: (reason: string) => void): boolean;
+  clearResumeResidue(): boolean;
   enterProject(entry: { id: string; sourceConversationId: string }, current?: () => boolean,
     failure?: (reason: string) => void): Promise<boolean>;
   setConnectorApps(value: { core?: Array<{ appId: string; linkId: string | null; name: string | null }> } | null): boolean;
@@ -128,6 +129,44 @@ it('reads the September search-unit renderer without legacy message attributes',
     expect.objectContaining({ id: 'search-user', role: 'user', text: 'Search unit question', turnId: 'search-turn' }),
     expect.objectContaining({ id: 'search-assistant', role: 'assistant', text: 'Search unit answer', turnId: 'search-turn' })
   ]);
+});
+
+describe('a restored handoff the app typed itself (#2379)', () => {
+  beforeEach(() => {
+    document.execCommand = (command, _ui, value) => {
+      const selection = document.getSelection();
+      if (document.activeElement !== box || !selection?.rangeCount) return false;
+      const range = selection.getRangeAt(0);
+      if (command === 'delete') { range.deleteContents(); return true; }
+      if (command !== 'insertHTML') return false;
+      range.deleteContents();
+      const template = document.createElement('template');
+      template.innerHTML = value || '';
+      range.insertNode(template.content);
+      return true;
+    };
+  });
+  // A handoff holds shell commands, and a line that ends in a backslash is a line continuation. The editor shows
+  // the line break as <br>, which textContent drops, so the backslash lost the newline it was written before.
+  it.each([
+    ['a line that ends in a backslash', 'Run the build:\nnpm run build \\\n  --watch\n\nDone.'],
+    ['two lines and a backslash at the end of the first', 'First line \\\nSecond line'],
+    ['plain paragraphs', 'First paragraph.\n\nSecond paragraph.']
+  ])('clears its own handoff with %s', (_name, body) => {
+    const handoff = `[[CLF-HANDOFF:abcdefghijklmnopqrst]]\n\n${body}`;
+    expect(api.insertPrompt(handoff, true)).toBe(true);
+    expect(box.textContent).not.toBe('');
+    expect(api.clearResumeResidue()).toBe(true);
+    expect(box.textContent).toBe('');
+  });
+
+  it('keeps a handoff that a person added to', () => {
+    const handoff = '[[CLF-HANDOFF:abcdefghijklmnopqrst]]\n\nnpm run build \\\n  --watch';
+    expect(api.insertPrompt(handoff, true)).toBe(true);
+    box.append(' And one more thing.');
+    expect(api.clearResumeResidue()).toBe(false);
+    expect(box.textContent).toContain('And one more thing.');
+  });
 });
 
 describe('one native HTML edit for prepared text', () => {
