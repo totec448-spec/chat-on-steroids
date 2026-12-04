@@ -9,6 +9,7 @@ import { getLog } from '../src/main/logger.js';
 import {
   inFlightToolCalls,
   runningToolCalls,
+  runningToolSnapshot,
   settlingToolCalls
 } from '../src/main/mcp/call-context.js';
 import { startMcpServer, type McpEndpoint } from '../src/main/mcp/server.js';
@@ -18,6 +19,7 @@ import { benchmarkMcpLatency } from '../scripts/benchmark-mcp-latency.mjs';
 
 /** What the counter said while the call was being recorded, i.e. after its handler returned. */
 let duringRecord: number | null = null;
+let runningNamesDuringRecord: Array<string | null> = [];
 /** Held open to stand in for the grace window an unattributed record can spend waiting. */
 let releaseRecord: (() => void) | null = null;
 
@@ -30,6 +32,7 @@ vi.mock('../src/main/session/recorder.js', async (importOriginal) => {
     ...actual,
     recordToolCall: async (...args: Parameters<typeof actual.recordToolCall>) => {
       duringRecord = inFlightToolCalls(null);
+      runningNamesDuringRecord = runningToolSnapshot().map(call => call.name);
       if (releaseRecord !== null) {
         await new Promise<void>((resolve) => {
           const previous = releaseRecord;
@@ -53,6 +56,7 @@ afterEach(async () => {
   if (endpoint) await endpoint.stop().catch(() => undefined);
   endpoint = null;
   duringRecord = null;
+  runningNamesDuringRecord = [];
   resetSessionStoreForTests();
   unsetSessionRootForTests();
   resetDurableForTests();
@@ -113,6 +117,7 @@ it('counts a call as running until its whole request is done, not just its handl
   expect(getLog().some((entry) => /request POST mcp\/core.*calls=1 ingress_ms=\d+ identity_ms=\d+ handler_ms=\d+ delivery_ms=\d+ recorder_ms=\d+ response_tail_ms=\d+/.test(entry.message))).toBe(true);
 
   expect(duringRecord).toBe(1);
+  expect(runningNamesDuringRecord).toEqual(['read']);
   // And released once it has: this call was never attributed, so it is held through its own
   // record landing — see the test below, which is about exactly that window.
   const settled = Date.now();

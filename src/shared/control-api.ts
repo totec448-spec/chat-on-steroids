@@ -92,7 +92,20 @@ export interface ControlApiStatus {
   };
   plugins: Array<{ id: string; name: string; enabled: boolean; status: string; enabledTools: number; error: string | null }>;
   update: { current: string; latest: string | null; stage: string; error: string | null; checkedAt: number | null };
-  toolCalls: { running: number; settling: number; inFlight: number; inFlightMcpRequests: number };
+  toolCalls: {
+    running: number;
+    settling: number;
+    inFlight: number;
+    inFlightMcpRequests: number;
+    /** Up to 100 oldest running calls, excluding calls only settling their recorded result. */
+    active: Array<{
+      name: string | null;
+      /** Unix time in milliseconds. */
+      startedAt: number;
+      /** Exact proven chat owner; null while no owner is proven. */
+      conversationId: string | null;
+    }>;
+  };
 }
 
 /**

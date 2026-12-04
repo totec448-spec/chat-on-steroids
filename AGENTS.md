@@ -6410,6 +6410,12 @@ its process. It binds 127.0.0.1 on an ephemeral port
 and writes a per-launch token to `userData/control-api/`. The token is never issued over HTTP.
 It refuses any Origin and requires its own Host. Reads are GET only, without a body. Status is an
 allowlisted projection of the connection, bridge, plugin, updater and call-context owners.
+Its `toolCalls.active` lists up to 100 oldest running dispatches, including unattributed ones:
+tool name (bounded and redacted), start time in Unix milliseconds, and the same exact chat
+owner used by `runningToolActivity` (null until proven). The existing `running` count is the
+uncapped total. Settling-only calls are not active. Argument-derived captions, raw arguments,
+results, transport/request keys and permission state are not part of this snapshot. Reading it
+does not change attribution or tool lifetime accounting.
 Local and public URLs, tunnel ids and plugin sources/config never appear; free text passes
 `redact()`. It holds no background timer, retry or recovery authority; the one timer it uses is
 one per read, cleared when the request is answered.
