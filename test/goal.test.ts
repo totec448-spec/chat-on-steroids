@@ -1072,6 +1072,8 @@ describe('the reply', () => {
     // keep writing "wait for the owner" instructions; no message to the executor can carry that step.
     for (const trailer of [prompts.GOAL_SYSTEM_TRAILER, prompts.GOAL_OBJECTIVE_TRAILER]) {
       expect(trailer).toMatch(/only the user can take/i);
+      // The closing reminder says it is the one exception to the stored Goal rule, so the two never disagree.
+      expect(trailer).toMatch(/one exception to the Goal rule/i);
       expect(trailer).toMatch(/NO_REPLY/);
     }
     // Loop never answers NO_REPLY, so its reminder is unchanged.
