@@ -1130,12 +1130,10 @@ function serialGoalSwitch<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /**
- * As many chats as anyone plausibly drives, and no more.
- *
- * The ledger is per conversation and never expires — an override is a decision, not an
- * observation, so it may not quietly lapse the way a reply obligation does. The cap is what
- * keeps that from being unbounded; oldest ordinary preferences go first. Helper roles
- * never lapse: when they fill the ledger, new helper registration fails before send ACK.
+ * The 400-row target bounds ordinary admission, not durable safety fences or helper roles.
+ * Never evict interrupted/rejected named-save Off or a saved objective's Off to fit: a chat could restart On.
+ * Distinct capacity-rejected targets may grow the ledger without a hard ceiling; one target replaces its row.
+ * Ordinary preferences are evictable; new helper admission fails before send ACK at capacity.
  */
 const MAX_GOAL_SWITCHES = 400;
 
@@ -1257,6 +1255,7 @@ export async function beginNamedGoalSave(conversationId: string, mode: GoalMode)
     notifyGoalChange({ conversationId: target });
     void import('./goal-reviewer.js').then(({ cancelStepReview }) => cancelStepReview(target)).catch(() => undefined);
     const admitted = boundGoalSwitches(staged, target, existing ??= !!before);
+    // Persist the rejected target Off even above capacity: refusal must survive restart.
     if (!admitted) staged.get(target)!.pendingObjective = null;
     return { snapshot: goalSwitchesSnapshot(staged), publish: () => { publishGoalSwitches(staged); return admitted ? token : null; } };
   });
