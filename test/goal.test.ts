@@ -1067,6 +1067,19 @@ describe('the reply', () => {
     expect(goal.goalDraftBusy(id)).toBe(false);
   });
 
+  it('tells the helper that NO_REPLY also fits work only the person can do (#2357)', () => {
+    // A Goal whose last open step needs a human action (a manual switch, an approval) had the helper
+    // keep writing "wait for the owner" instructions; no message to the executor can carry that step.
+    for (const trailer of [prompts.GOAL_SYSTEM_TRAILER, prompts.GOAL_OBJECTIVE_TRAILER]) {
+      expect(trailer).toMatch(/only the user can take/i);
+      // The closing reminder says it is the one exception to the stored Goal rule, so the two never disagree.
+      expect(trailer).toMatch(/one exception to the Goal rule/i);
+      expect(trailer).toMatch(/NO_REPLY/);
+    }
+    // Loop never answers NO_REPLY, so its reminder is unchanged.
+    expect(prompts.GOAL_LOOP_TRAILER).not.toMatch(/only the user can take/i);
+  });
+
   it('sends nothing when the model says the goal is met', async () => {
     const sessionId = await seed('c-done');
     globalThis.fetch = (async () => stream([delta('NO_REPLY'), 'data: [DONE]\n'])) as never;
