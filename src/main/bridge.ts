@@ -5212,8 +5212,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const command = commands.find(
         (candidate) => candidate.spec.type === 'resume' && candidate.spec.token === checkpointToken
       );
-      if (command) retire(command, 'the marked replacement message committed the continuation');
       if (result.status === 'committed') armResumedChat(entry.sessionId, result.conversationId);
+      if (command) await finalizeCommittedResumeCommand(command, result.conversationId);
       noticeMarkedReplacement(id, checkpointToken, 'committed');
       return json(
         res,
@@ -7414,6 +7414,17 @@ function specKey(spec: CommandSpec): string {
   return `resume:${spec.sessionId}`;
 }
 
+function isCommittedResume(spec: CommandSpec): boolean {
+  return spec.type === 'resume' && continuationByToken(spec.token)?.state === 'committed';
+}
+
+/** A committed Resume only owes a receipt; a new handoff must not reuse that command ID. */
+function commandQueueKey(spec: CommandSpec): string {
+  return spec.type === 'resume' && isCommittedResume(spec)
+    ? `committed-resume:${spec.sessionId}:${spec.token}`
+    : specKey(spec);
+}
+
 const commandPhase = (command: Command): CommandPhase => (command.claimedAt === null ? 'queued' : 'leased');
 
 function durableCommand(command: Command): DurableCommandRecord {
@@ -7658,9 +7669,26 @@ async function finalizeCommand(command: Command, receipt: CommandReceipt): Promi
   });
 }
 
+/** A proven Resume can beat its ACK through either the checkpoint or the journal. */
+async function finalizeCommittedResumeCommand(command: Command, conversationId: string): Promise<void> {
+  const receipt: CommandReceipt = {
+    id: command.id,
+    client: command.owner,
+    conversationId,
+    outcome: 'committed',
+    committed: true,
+    error: null,
+    completedAt: Date.now()
+  };
+  // On write failure keep the command for journal replay, the ACK, or expiry.
+  if (!await finalizeCommand(command, receipt)) return;
+  logInfo(`bridge: ${specKey(command.spec)} completed with ${receipt.outcome}`);
+  scheduleDeliver();
+}
+
 function queue(spec: CommandSpec): Command {
-  const key = specKey(spec);
-  const existing = commands.find((command) => specKey(command.spec) === key);
+  const key = commandQueueKey(spec);
+  const existing = commands.find((command) => commandQueueKey(command.spec) === key);
   if (existing) {
     // The same bootstrap arriving twice — a restart re-requesting a worker whose chat was
     // never bound, or the user pressing Compact & Resume again — is one job, not two tabs.
@@ -7790,12 +7818,17 @@ function rememberToken(sessionId: string, token: string): void {
   }
 }
 
+function resumeCommandFor(sessionId: string, token: string | undefined): Command | undefined {
+  if (!token) return undefined;
+  return commands.find(({ spec }) => spec.type === 'resume' && spec.sessionId === sessionId && spec.token === token);
+}
+
 /** The job for a session, if there is one worth telling the page about. */
 export function resumeJobFor(sessionId: string): ResumeJobView | null {
   const token = sessionTokens.get(sessionId);
   const entry = (token ? continuationByToken(token) : null) ?? continuationForSession(sessionId);
   if (!entry) return null;
-  const command = commands.find((cmd) => cmd.spec.type === 'resume' && cmd.spec.sessionId === sessionId);
+  const command = resumeCommandFor(sessionId, entry.token);
   const stage: ResumeStage =
     entry.state === 'committed'
       ? 'done'
@@ -7856,7 +7889,7 @@ export function cancelResume(sessionId: string): boolean {
   const token = sessionTokens.get(sessionId);
   const entry = token ? continuationByToken(token) : continuationForSession(sessionId);
   const aborted = entry ? abortContinuation(entry.token, 'cancelled') : false;
-  const queued = commands.find((command) => command.spec.type === 'resume' && command.spec.sessionId === sessionId);
+  const queued = resumeCommandFor(sessionId, entry?.token ?? token);
   const afterAbort = entry ? continuationByToken(entry.token) : null;
   if (!aborted && (afterAbort?.state === 'committing' || afterAbort?.state === 'committed')) {
     // The durable transaction crossed its abort boundary. Removing its transport here would
@@ -7883,10 +7916,12 @@ export function cancelResume(sessionId: string): boolean {
  */
 export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: readonly ContinuationSendState[],
   /** Why the ticket ended, as the timeline's note says it. */
-  reason = 'cancelled'): Promise<boolean> {
-  const token = sessionTokens.get(sessionId);
+  reason = 'cancelled',
+  expectedToken?: string): Promise<boolean> {
+  const token = expectedToken ?? sessionTokens.get(sessionId);
   const entry = token ? continuationByToken(token) : continuationForSession(sessionId);
-  const queued = commands.find((command) => command.spec.type === 'resume' && command.spec.sessionId === sessionId) ?? null;
+  if (expectedToken && entry?.sessionId !== sessionId) return false;
+  const targetToken = entry?.token ?? token;
 
   if (entry?.state === 'committing' || entry?.state === 'committed') return false;
   let aborted = false;
@@ -7897,22 +7932,27 @@ export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: 
     const afterAbort = continuationByToken(entry.token);
     if (!aborted && (afterAbort?.state === 'committing' || afterAbort?.state === 'committed')) return false;
   }
-  if (!entry && !queued) return false;
-
-  if (queued) {
+  const queued = resumeCommandFor(sessionId, targetToken);
+  const removed = queued ? await writeCommandTransition(queued, async () => {
+    // The command can be replaced while the abort or an earlier ledger write is pending.
+    if (resumeCommandFor(sessionId, targetToken) !== queued) return false;
     if (queued.timer) clearTimeout(queued.timer);
     queued.timer = null;
+    // Unlink only this aborted command before taking the snapshot so a newer handoff
+    // queued during the write gets its own ID rather than reusing the retiring object.
+    commands = commands.filter((command) => command !== queued);
     try {
-      await writeDurableNow(COMMANDS_STATE, commandSnapshot({ removeCommandId: queued.id }));
+      await writeDurableNow(COMMANDS_STATE, commandSnapshot());
     } catch (err) {
-      // The semantic abort already landed. Keeping the failed removal generation queued for
-      // durable.ts retry is safe, and the in-memory transport must still disappear immediately.
+      // The abort already landed; durable.ts will retry persisting its retirement.
       logWarn(`bridge: resume ${sessionId} was aborted but its command retirement will retry — ${err instanceof Error ? err.message : String(err)}`);
     }
-    commands = commands.filter((command) => command !== queued);
     logInfo(`bridge: cancelled the queued fresh chat for ${sessionId}`);
-  }
-  if (!aborted && entry?.state !== 'aborted' && !queued) return false;
+    return true;
+  }) : false;
+  // The write gate must be clear when delivery looks for the next command.
+  if (removed) scheduleDeliver();
+  if (!aborted && entry?.state !== 'aborted' && !removed) return false;
   if (entry) {
     if (compactionWatch.get(entry.from)?.token === entry.token) compactionWatch.delete(entry.from);
     const repair = repairsInFlight.get(entry.from);
@@ -8021,15 +8061,24 @@ async function askForTheTabToWakeIn(command: Command, lifecycle: number): Promis
  *
  * Keyed by session, and carrying the transaction's token rather than any text: the token is
  * the single-use authority for this move, so the command cannot become a second way of
- * claiming a continuation, and a second command for the same session folds into this one.
+ * claiming a continuation. A new handoff can replace unfinished work, but not a committed
+ * command whose original browser document is still owed an ACK receipt.
  */
 export function queueResume(sessionId: string, token: string): BridgeCommand | null {
   const command = queueResumeCommand(sessionId, token);
+  if (!command) return null;
   void deliver();
   return describe(command, null);
 }
 
-function queueResumeCommand(sessionId: string, token: string): Command {
+function queueResumeCommand(sessionId: string, token: string): Command | null {
+  const state = continuationByToken(token)?.state;
+  if (state === 'committed' || state === 'aborted') {
+    // Capture retries can retrieve a stored handoff after its transport is gone.
+    // Keep an existing ACK owed to the original page, but never queue or select it again.
+    logInfo(`bridge: skipped queueing Resume for ${sessionId} — its continuation is already ${state}`);
+    return null;
+  }
   rememberToken(sessionId, token);
   const command = queue({ type: 'resume', sessionId, token });
   changed();
@@ -8246,11 +8295,12 @@ async function captureCompactionBrief(
   // continuation holds one, a retry's text is discarded in favour of it, so
   // refusing that text would refuse a capture that already succeeded.
   const source = known ?? (await getSession(sessionId));
-  const shortfall = entry.handoffId ? null : briefShortfall(brief, source?.estimatedTokens ?? 0);
+  const shortfall = (entry.handoffId || continuationByToken(token)?.handoffId)
+    ? null : briefShortfall(brief, source?.estimatedTokens ?? 0);
   if (shortfall) {
     logWarn(`bridge: refused the compaction brief for ${sessionId} — ${shortfall}`);
     try {
-      await cancelResumeNow(sessionId);
+      await cancelResumeNow(sessionId, undefined, 'cancelled', token);
     } catch (err) {
       // The semantic refusal is terminal only once its matching abort is durable. Returning
       // 409 here used to make content.js discard the generation-bound brief even though the
@@ -8304,16 +8354,17 @@ async function captureCompactionBrief(
   // This request is chat A's own page asking for the handoff it is in the middle of, so the
   // reply below can hand it the successor to open. Delivery may hold the OS opener back for
   // exactly as long as that is true — see offerPlacement.
-  placementCollector = conversationId;
-  // The command's leased phase is a crash boundary: do not tell the page capture is fully
-  // accepted until the attempt we are about to open is durable. This also makes the HTTP
-  // response and the browser-open side effect deterministically ordered for callers.
-  try {
-    await deliver();
-  } finally {
-    placementCollector = null;
+  if (command) {
+    placementCollector = conversationId;
+    // The command's leased phase is a crash boundary: do not tell the page capture is fully
+    // accepted until the attempt we are about to open is durable.
+    try {
+      await deliver();
+    } finally {
+      placementCollector = null;
+    }
+    logInfo(`bridge: captured the compaction brief for ${sessionId}; opening the replacement chat`);
   }
-  logInfo(`bridge: captured the compaction brief for ${sessionId}; opening the replacement chat`);
   return {
     status: 200,
     body: {
@@ -8323,7 +8374,7 @@ async function captureCompactionBrief(
       commandId: command?.id ?? null,
       // Chat B, for A's own browser to open in A's own window. Null whenever delivery
       // already opened it through the OS, which is every path that has no page to tell.
-      placement: collectPlacement ? pendingBrowserPlacement(conversationId) : null,
+      placement: command && collectPlacement ? pendingBrowserPlacement(conversationId) : null,
       job: resumeJobFor(sessionId)
     }
   };
@@ -13185,7 +13236,7 @@ function nextDeliverable(): Command | null {
   if (commandWrites.size > 0) return null;
   // A spent lease stays spent even after its deadline; only expiry settles it.
   return commands.find((command) => command.claimedAt === null &&
-    (command.spec.type === 'worker' || command.spec.type === 'resume')) ?? null;
+    (command.spec.type === 'worker' || (command.spec.type === 'resume' && !isCommittedResume(command.spec)))) ?? null;
 }
 
 /**
@@ -13498,7 +13549,7 @@ function planCommandRestore(
     }
   }
 
-  const retainedKeys = new Set(plannedCommands.map((command) => specKey(command.spec)));
+  const retainedKeys = new Set(plannedCommands.map((command) => commandQueueKey(command.spec)));
   const expiredRevivals: Array<{
     id: string;
     spec: Extract<CommandSpec, { type: 'revive' }>;
@@ -13526,8 +13577,11 @@ function planCommandRestore(
     if (!specRaw || typeof raw.id !== 'string' || raw.id.length === 0 || raw.id.length > 64) continue;
     const spec = restoredCommandSpec(version, specRaw);
     if (!spec) continue;
+    // A committed but never-leased Resume cannot owe a browser ACK. Versions
+    // with an explicit phase can distinguish stale capture replays from real leases.
+    if (version !== 1 && raw.phase !== 'leased' && isCommittedResume(spec)) continue;
     const createdAt = typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
-    const key = specKey(spec);
+    const key = commandQueueKey(spec);
     // In-memory state survived a settings stop/start and is newer authority than the disk
     // snapshot it produced. A stale old durable row for the same worker must never cancel or
     // replace that newer live transport merely because both have the same friendly key.
