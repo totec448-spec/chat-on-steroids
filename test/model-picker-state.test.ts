@@ -1480,6 +1480,58 @@ it.each([false, true])('re-acquires the model trigger remounted during the final
   expect(doc.querySelector('[data-testid="composer-intelligence-picker-content"]')).toBeNull();
 });
 
+it('preserves the native action sequence on an unchanged legacy Chat composer', async () => {
+  const f = fixture(), doc = page.window.document;
+  doc.body.insertAdjacentHTML('afterbegin', '<button role="radio" data-tpp-toggle-value="chatgpt" aria-checked="true">Chat</button><button role="radio" data-tpp-toggle-value="work" aria-checked="false">Work</button>');
+  const trigger = doc.querySelector('button[aria-haspopup="menu"]')!;
+  const actions: string[] = [];
+  doc.addEventListener('click', event => {
+    const target = event.target as HTMLElement;
+    actions.push('click:' + (target === trigger ? 'trigger' : target.getAttribute('data-tpp-toggle-value') ?? target.getAttribute('role') ?? target.tagName));
+  }, true);
+  doc.addEventListener('keydown', event => {
+    const target = event.target as HTMLElement;
+    actions.push(event.key + ':' + (target === trigger ? 'trigger' : target.getAttribute('role') ?? target.tagName));
+  }, true);
+  expect(await f.api.selectModelSettings('gpt-5-6-thinking', 'high')).toBe(true);
+  expect(actions).toEqual([]);
+  expect(await f.api.selectModelSettings('future-model', 'ultra')).toBe(true);
+  // Native trace observed on the unchanged legacy picker before the composer fix.
+  expect(actions).toEqual(['Enter:trigger', 'click:menuitem', 'Enter:menuitemradio', 'ArrowRight:menuitem', 'Escape:DIV']);
+});
+
+it.each([false, true])('does not act on a remounted trigger after cancelling its pending selection (modern=%s)', async modern => {
+  vi.useFakeTimers();
+  const f = fixture(), win = page.window, doc = win.document;
+  const trigger = doc.querySelector('button')!;
+  if (modern) trigger.setAttribute('data-composer-navigation-target', 'reasoning');
+  const replacement = trigger.cloneNode(true) as HTMLButtonElement;
+  (replacement as any).__reactFiber$test = (trigger as any).__reactFiber$test;
+  const input = vi.fn(), focus = vi.fn();
+  for (const node of [trigger, replacement]) {
+    node.addEventListener('keydown', input);
+    node.addEventListener('click', input);
+    node.addEventListener('focus', focus);
+  }
+  let reads = 0, current = true;
+  win.addEventListener('message', event => {
+    if (event.data?.source !== 'clf-picker-ask' || ++reads !== 4) return;
+    // The original MAIN-world read has happened, but its asynchronous reply
+    // is still in flight when React replaces the trigger and the request is cancelled.
+    trigger.replaceWith(replacement);
+    current = false;
+  });
+  const result = f.api.selectModelSettings('future-model', 'low', () => current);
+  await vi.runAllTimersAsync();
+  expect(replacement.isConnected).toBe(true);
+  expect(await result).toBe(false);
+  expect(input).not.toHaveBeenCalled();
+  expect(focus).not.toHaveBeenCalled();
+  expect(f.actions).not.toHaveBeenCalled();
+  expect(f.state.currentSelection).toBe(f.selections[0]![1]);
+  expect(doc.querySelector('[data-testid="composer-intelligence-picker-content"]')).toBeNull();
+});
+
 it('re-acquires a remounted model trigger when the first trigger fails to open the picker', async () => {
   vi.useFakeTimers();
   const f = fixture();
