@@ -22,6 +22,7 @@
 
 import { createBrowserControl } from './browser-control.js';
 import { createActiveTabs } from './active-tabs.js';
+import { createActivityLifecycle } from './activity-lifecycle.mjs';
 // Side-effect import: CLF_I18N serves catalogs to content scripts, which cannot read them.
 import './i18n.js';
 
@@ -1027,7 +1028,7 @@ async function deliverConversationJournal(conversationId) {
 
 // -------------------------------------------------------------------- transport
 
-async function fetchBounded(url, init = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
+async function fetchBounded(url, init = {}, timeoutMs = REQUEST_TIMEOUT_MS, consume = response => response) {
   const controller = new AbortController();
   const external = init.signal;
   const abort = () => controller.abort();
@@ -1038,7 +1039,7 @@ async function fetchBounded(url, init = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
   // used to put on screen in place of anything a reader could act on.
   const timer = setTimeout(() => controller.abort(new Error(TIMED_OUT)), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await consume(await fetch(url, { ...init, signal: controller.signal }));
   } finally {
     clearTimeout(timer);
     if (external && typeof external.removeEventListener === 'function') external.removeEventListener('abort', abort);
@@ -1230,6 +1231,24 @@ async function latchAppDisconnect() {
   await persist();
 }
 
+let activitySettlementDiscovery;
+function discoverActivitySettlement() {
+  const cached = activitySettlementDiscovery;
+  if (cached?.port === port && cached.checkedAt === portCheckedAt && cached.token === token) return cached.result;
+  const discovery = { port, checkedAt: portCheckedAt, token };
+  discovery.result = call('/activity/settlement', { timeoutMs: 2000 }).then(reply => {
+    if (port !== discovery.port || token !== discovery.token || portCheckedAt !== discovery.checkedAt) return null;
+    if (reply.ok && typeof reply.data?.instance === 'string') return { instance: reply.data.instance };
+    if (reply.status === 404) return { instance: null }; // Older Bridge, without settlement proof.
+    return null;
+  }).catch(() => null).then(result => {
+    if (!result && activitySettlementDiscovery === discovery) activitySettlementDiscovery = null;
+    return result;
+  });
+  activitySettlementDiscovery = discovery;
+  return discovery.result;
+}
+
 /** One authenticated request. Returns { ok, status, data } and never throws. */
 async function call(path, init = {}, retried = false) {
   await load();
@@ -1245,9 +1264,14 @@ async function call(path, init = {}, retried = false) {
     const got = await provision();
     if (!got.ok) return { ok: false, status: 401, error: got.error || 'not_paired' };
   }
-  const { timeoutMs = REQUEST_TIMEOUT_MS, isCurrent, ...rest } = init;
+  const { timeoutMs = REQUEST_TIMEOUT_MS, isCurrent, activityRequest, ...rest } = init;
+  const settlement = activityRequest ? await discoverActivitySettlement() : null;
+  if (activityRequest && (!settlement || port !== found.port)) return { ok: false, error: 'activity_settlement_unavailable' };
+  const tracked = Boolean(settlement?.instance);
   if (isCurrent && !isCurrent()) return { ok: false, status: 0, error: 'stale_document' };
   try {
+    if (activityRequest?.signal.aborted) return { ok: false, error: 'activity_cancelled' };
+    activityRequest?.dispatched();
     const response = await fetchBounded(
       `http://127.0.0.1:${found.port}${path}`,
       {
@@ -1256,12 +1280,24 @@ async function call(path, init = {}, retried = false) {
         headers: {
           ...(init.body ? { 'content-type': 'application/json' } : {}),
           ...versionHeaders(),
+          ...(tracked ? { 'x-activity-operation': JSON.stringify({
+            ...activityRequest.marker, instance: settlement.instance
+          }) } : {}),
           authorization: `Bearer ${token}`
         }
       },
-      timeoutMs
+      timeoutMs,
+      activityRequest ? async response => {
+        const body = await response.text();
+        if (!tracked || response.headers.get('x-activity-settled') === activityRequest.marker.operationId) {
+          activityRequest.received();
+        }
+        let data;
+        try { data = JSON.parse(body); } catch { data = {}; }
+        return { ok: response.ok, status: response.status, activityBody: data };
+      } : undefined
     );
-    const data = await response.json().catch(() => ({}));
+    const data = activityRequest ? response.activityBody : await response.json().catch(() => ({}));
     if (response.status === 401) {
       if (data && data.error === 'browser_disconnected') {
         await latchAppDisconnect();
@@ -1284,6 +1320,7 @@ async function call(path, init = {}, retried = false) {
     return { ok: response.ok, status: response.status, data };
   } catch (err) {
     const detail = String(err && err.message ? err.message : err);
+    if (activityRequest?.signal.aborted) return { ok: false, error: 'activity_cancelled' };
     // A deadline disproves nothing about where the app is. It answered on this port, and the
     // request simply outlived the wait — so keep the port, and say so in a way the caller can
     // act on. Dropping it here made every slow answer cost a rediscovery as well.
@@ -5130,11 +5167,11 @@ const HANDLERS = {
       ? { ...result, data: { ...result.data, projectBound: binding.projectBound } }
       : result;
   },
-  async activity(message, _sender, source) {
+  async activity(message, _sender, source, activityRequest, isNavigationCurrent) {
     await load();
-    if (!ownsDocument(source)) return { ok: false, error: 'stale_document' };
+    if (activityRequest.signal.aborted || !isNavigationCurrent()) return { ok: false, error: 'stale_navigation' };
     await noteTabConversation(source, message.conversationId);
-    if (!ownsDocument(source)) return { ok: false, error: 'stale_document' };
+    if (activityRequest.signal.aborted || !isNavigationCurrent()) return { ok: false, error: 'stale_navigation' };
     // Goal drafts are conversation-scoped in the app but browser writes are tab-scoped. Tell
     // the app which tab is polling so two tabs showing the same chat cannot both receive and
     // submit one ready Goal draft.
@@ -5147,16 +5184,19 @@ const HANDLERS = {
       (typeof message.generating === 'boolean' ? `&generating=${message.generating ? 1 : 0}` : '') +
       (typeof message.approval === 'boolean' ? `&approval=${message.approval ? 1 : 0}` : '') +
       approvalQuery(message);
-    const result = await call(`/activity${query}`);
-    if (ownsDocument(source) && result.ok && result.data && await acceptBrowserRevivals(result.data)) {
+    const result = await call(`/activity${query}`, {
+      activityRequest, signal: activityRequest.signal, isCurrent: isNavigationCurrent
+    });
+    if (!isNavigationCurrent()) return { ok: false, error: 'stale_navigation' };
+    if (result.ok && result.data && await acceptBrowserRevivals(result.data) && isNavigationCurrent()) {
       await recoverDeferredRevivals();
     }
     // A fresh chat the app wants opened beside this one. Offered only to the home chat's own
     // poll, so the window this tab is in is the window its successor is created in.
-    if (ownsDocument(source) && result.ok && result.data && result.data.placement) {
+    if (isNavigationCurrent() && result.ok && result.data && result.data.placement) {
       await placeSuccessorChat(result.data.placement, source.tab);
     }
-    return ownsDocument(source) ? result : { ok: false, error: 'stale_document' };
+    return isNavigationCurrent() ? result : { ok: false, error: 'stale_navigation' };
   },
   /** Reads one already-recorded call only for the exact currently bound page document. */
   async activity_detail(message, _sender, source) {
@@ -5671,7 +5711,90 @@ function publishCompanionDiagnostics(changed = false) {
   return work;
 }
 
+const activityMarker = tab => 'activityOperation:' + tab;
+const activityReceipt = tab => 'activitySettlement:' + tab;
+const activityOperations = createActivityLifecycle({
+  readMarker: async tab => (await chrome.storage.session.get(activityMarker(tab)))[activityMarker(tab)],
+  readReceipt: async tab => (await chrome.storage.session.get(activityReceipt(tab)))[activityReceipt(tab)],
+  writeMarker: (tab, marker) => chrome.storage.session.set({ [activityMarker(tab)]: marker }),
+  settleMarker: ({ proofKey: _key, ...receipt }) => chrome.storage.session.set({
+    [activityMarker(receipt.tab)]: null,
+    [activityReceipt(receipt.tab)]: receipt
+  }),
+  fetchProof: async query => {
+    const reply = await call('/activity/settlement', {
+      method: 'POST', body: JSON.stringify(query), timeoutMs: 2000
+    });
+    return reply.ok ? reply.data : null;
+  }
+});
+const activityNavigations = new Map();
+const activityContentEpochs = new Map();
+let nextActivityNavigation = 0;
+function noteActivityNavigation(details) {
+  if (details.frameId !== 0 || !isChatGptUrl(details.url)) return;
+  activityNavigations.set(details.tabId, ++nextActivityNavigation);
+}
+const activityNavigationFilter = {
+  url: ['chatgpt.com', 'chat.openai.com'].map(hostEquals => ({ hostEquals, schemes: ['https'] }))
+};
+chrome.webNavigation?.onCommitted.addListener(noteActivityNavigation, activityNavigationFilter);
+chrome.webNavigation?.onHistoryStateUpdated.addListener(noteActivityNavigation, activityNavigationFilter);
+chrome.tabs.onRemoved.addListener(tab => {
+  activityNavigations.delete(tab);
+  activityContentEpochs.delete(tab);
+});
+
+async function dispatchActivity(message, sender) {
+  const tab = tabId(sender), documentId = senderDocument(sender);
+  const conversation = cleanConversationId(message.conversationId);
+  if (tab === null || !documentId || sender.frameId !== 0 || !isChatGptUrl(sender.url) || !conversation ||
+      !Number.isSafeInteger(message.activityEpoch) || message.activityEpoch < 0) {
+    return { ok: false, error: 'activity_identity_invalid' };
+  }
+  const identity = { tab, documentId, conversation, epoch: message.activityEpoch };
+  if (message.type === 'activity_cancel') {
+    // Cleanup binds to the original sender, without advancing its recorder epoch.
+    if (typeof message.cancellationId !== 'string' || !/^[0-9a-f-]{36}$/.test(message.cancellationId)) {
+      return { ok: false, error: 'activity_cancellation_invalid' };
+    }
+    return activityOperations.cancel(identity, message.operationId, message.cancellationId);
+  }
+  if (message.type === 'activity_reconcile') {
+    await load();
+    if (sender.id !== chrome.runtime.id || !ownsDocument(identity) ||
+        typeof message.operationId !== 'string') return { ok: false, error: 'activity_identity_invalid' };
+    return activityOperations.reconcile(identity, message.operationId);
+  }
+  const browserNavigation = activityNavigations.get(tab);
+  const stillOnDocument = () => ownsDocument(identity) && conversationFromUrl(sender.url) === conversation &&
+    activityNavigations.get(tab) === browserNavigation;
+  if (message.type === 'activity_reserve') {
+    await load();
+    return activityOperations.reserve({ ...identity, browserNavigation }, () => {
+      const previous = activityContentEpochs.get(tab);
+      if (!stillOnDocument() || (previous?.documentId === documentId && previous.epoch > identity.epoch)) return false;
+      activityContentEpochs.set(tab, identity);
+      return true;
+    });
+  }
+  return activityOperations.run(identity, message.operationId, (request, reservation) => serializeTab(tab, async () => {
+    if (request.signal.aborted || !stillOnDocument() || browserNavigation !== reservation.browserNavigation) {
+      return { ok: false, error: 'activity_stale_or_cancelled' };
+    }
+    const source = await authorizeDocument(sender, message);
+    if (!source.ok) return source;
+    const current = () => stillOnDocument() && ownsDocument(source);
+    if (request.signal.aborted || !current()) return { ok: false, error: 'activity_stale_or_cancelled' };
+    return HANDLERS.activity(message, sender, source, request, current);
+  }));
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (['activity_reserve', 'activity', 'activity_cancel', 'activity_reconcile'].includes(message?.type)) {
+    dispatchActivity(message, sender).then(sendResponse, () => sendResponse({ ok: false, error: 'activity_unavailable' }));
+    return true;
+  }
   const handler = message && typeof message.type === 'string' ? HANDLERS[message.type] : null;
   if (!handler) {
     sendResponse({ ok: false, error: 'unknown_message' });
@@ -5693,7 +5816,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     'usage_observation',
     'events',
     'bind',
-    'activity',
     'activity_detail',
     'correlate',
     'closed',

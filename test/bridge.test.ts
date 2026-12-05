@@ -9,7 +9,7 @@
 
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
@@ -292,7 +292,7 @@ interface Reply {
 function request(
   method: string,
   path: string,
-  options: { body?: unknown; origin?: string | null; auth?: string | null; raw?: string; extensionVersion?: string; protocol?: number; extensionBuild?: string; browser?: string; host?: string; engine?: string; userAgent?: string } = {}
+  options: { body?: unknown; origin?: string | null; auth?: string | null; raw?: string; extensionVersion?: string; protocol?: number; extensionBuild?: string; browser?: string; host?: string; engine?: string; userAgent?: string; activityOperation?: string } = {}
 ): Promise<Reply> {
   const url = new URL(path, base);
   const payload = options.raw ?? (options.body === undefined ? null : JSON.stringify(options.body));
@@ -307,6 +307,7 @@ function request(
   if (options.host) headers['x-extension-host'] = options.host;
   if (options.engine) headers['x-extension-engine'] = options.engine;
   if (options.userAgent) headers['user-agent'] = options.userAgent;
+  if (options.activityOperation) headers['x-activity-operation'] = options.activityOperation;
   if (payload !== null) {
     headers['content-type'] = 'application/json';
     headers['content-length'] = String(Buffer.byteLength(payload));
@@ -396,6 +397,36 @@ async function pair(): Promise<string> {
   token = reply.body.token as string;
   return token;
 }
+
+it('serves authenticated terminal activity proof over the real Bridge HTTP route', async () => {
+  await pair();
+  expect((await request('GET', '/activity/settlement', { auth: null })).status).toBe(401);
+  const capabilities = await request('GET', '/activity/settlement');
+  expect(capabilities.status).toBe(200);
+  const operationId = randomUUID(), documentId = randomUUID(), conversation = randomUUID();
+  const tab = 23, epoch = 4, browserNavigation = 8, issuedAt = Date.now();
+  const proofKey = randomUUID(), challenge = randomUUID();
+  const binding = { operationId, tab, documentId, conversation, epoch, browserNavigation, issuedAt };
+  const query = { ...binding, challenge };
+  const proof = (body: unknown, auth?: string | null) => request('POST', '/activity/settlement', { body, auth });
+  expect((await proof(query, null)).status).toBe(401);
+  expect((await proof(query)).status).toBe(409);
+  const path = `/activity?conversationId=${conversation}&goalClient=${tab}`;
+  const activityOperation = JSON.stringify({ ...binding, proofKey, instance: capabilities.body.instance });
+  const reply = await request('GET', path, { activityOperation });
+  expect(reply.status).toBe(200);
+  expect(reply.headers['x-activity-settled']).toBe(operationId);
+  expect((await request('GET', path, { activityOperation })).status).toBe(409);
+  for (const altered of [{ tab: 24 }, { documentId: randomUUID() }, { epoch: 3 }, { browserNavigation: 7 },
+    { conversation: randomUUID() }, { operationId: randomUUID() }, { challenge: 'not-a-nonce' }]) {
+    expect((await proof({ ...query, ...altered })).status).toBe(409);
+  }
+  const payload = JSON.stringify(['activity-settlement-v1', operationId, tab, documentId, conversation, epoch,
+    browserNavigation, issuedAt, challenge, 'COMPLETED']);
+  const terminal = await proof(query);
+  expect(terminal.status).toBe(200);
+  expect(terminal.body).toEqual({ challenge, outcome: 'COMPLETED', mac: createHmac('sha256', proofKey).update(payload).digest('hex') });
+});
 
 beforeAll(async () => {
   dir = await makeTempDir('clf-bridge-');
