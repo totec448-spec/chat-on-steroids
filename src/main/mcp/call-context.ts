@@ -46,6 +46,8 @@ export interface CallEvidence {
 export interface CallCaller {
   /** Native request anchoring a host conversation-metadata proof, when used. */
   providerSessionAnchor?: string;
+  /** Hashed, host-provided conversation principal; distinct from a page-proven conversation id. */
+  providerSessionKey?: string | null;
   transportKey: string | null;
   /**
    * Local Setup profile that owns the MCP endpoint generation which accepted this call.

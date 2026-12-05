@@ -29,7 +29,7 @@ import { logError, logInfo, logWarn } from '../logger.js';
 import { buildServer, resetToolClock, type ToolContext } from './tools.js';
 import { SURFACE_IDS, configuredConnectorName, type SurfaceId } from './surfaces.js';
 import { noteRouteRequestArrived } from '../tunnel/route-settle.js';
-import { providerSessionKey } from './provider-session.js';
+import { providerSessionDiagnostic, providerSessionKey } from './provider-session.js';
 import { observeProviderSessionRequest } from '../session/correlation.js';
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
@@ -463,20 +463,25 @@ export async function startMcpServer(
       };
       res.once('finish', release);
       res.once('close', release);
+      let providerKey: string | null = null;
       if ((body as { method?: unknown } | undefined)?.method === 'tools/call' && !selfTest && !tunnelProbe) {
-        const providerKey = providerSessionKey(route.id, providerProfileId, req.headers, body);
+        providerKey = providerSessionKey(route.id, providerProfileId, req.headers, body);
+        const diagnostic = providerSessionDiagnostic(route.id, body, requestId, providerKey);
+        if (diagnostic) logInfo(diagnostic);
         if (requestId && providerKey) {
           try {
             // A conflicting provider key supplies no identity. The registry logs the
             // conflict once; ordinary dispatch still uses any native request proof.
-            await observeProviderSessionRequest(requestId, providerKey);
+            const admission = await observeProviderSessionRequest(requestId, providerKey);
+            if (admission === 'refused') providerKey = null;
           } catch {
             logWarn(`MCP provider session binding ignored surface=${route.id} request=${requestId}; durable correlation unavailable; dispatch uses existing request identity`);
+            providerKey = null;
           }
         }
       }
       if (res.destroyed) return;
-      withInboundRequestId(requestId, () => void route.handler(req, res, body), timing, publication, !selfTest && !tunnelProbe);
+      withInboundRequestId(requestId, () => void route.handler(req, res, body), timing, publication, !selfTest && !tunnelProbe, providerKey);
     };
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       void readBoundedJsonBody(req).then((parsed) => {
