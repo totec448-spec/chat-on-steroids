@@ -11,7 +11,8 @@ const notices = [
   'CoS remains MIT licensed; see LICENSE. This inventory preserves the license and notice texts',
   'of the production npm components present when this build was prepared. Platform-specific',
   'Electron/Chromium, native image libraries, ripgrep and tunnel-client notices also accompany',
-  'their respective packaged binaries. Optional packages for other targets are supplied by',
+  'their respective packaged binaries. Linux image processing uses Sharp’s official WebAssembly',
+  'backend; Windows and macOS retain their platform-native Sharp packages. Optional packages for other targets are supplied by',
   'the packaging pipeline together with their notices.',
   '',
   'Catalog artwork: Copyright (c) 2026 Chat On Steroids contributors. MIT licensed, see LICENSE.',
@@ -27,6 +28,10 @@ notices.push('='.repeat(80), 'OpenAI Codex — adapted coding instructions and u
 for (const file of ['LICENSE', 'NOTICE']) {
   notices.push(`--- Codex ${file} ---`, await fs.readFile(path.join(root, 'docs/licenses/codex', file), 'utf8'), '');
 }
+notices.push('='.repeat(80), 'MCP Bundles (MCPB) — manifest schemas and launch-config resolution',
+  'Source: https://github.com/modelcontextprotocol/mcpb/tree/2a788100a60db19a6b1c018fb1cf84ae85de9537 (@anthropic-ai/mcpb 2.1.2)',
+  'CoS ports the v0.1–v0.4 manifest schemas and getMcpConfigForManifest to its own Zod 4 in src/main/plugins/mcpb-manifest.ts; the npm package is not bundled.', '');
+notices.push('--- MCPB LICENSE ---', await fs.readFile(path.join(root, 'docs/licenses/mcpb/LICENSE'), 'utf8'), '');
 notices.push('='.repeat(80), 'Phosphor Icons — interface icons (Regular and Fill weights)',
   'Source: https://www.npmjs.com/package/@phosphor-icons/core/v/2.1.1',
   'CoS embeds the SVG paths of the icons it uses in its renderer sprite, scaled to a 24-unit grid.', '');
