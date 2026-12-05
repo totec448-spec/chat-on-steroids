@@ -4517,6 +4517,20 @@ select option::checkmark { order: 1; margin-inline-start: auto; color: var(--ink
 .generated-image-frame { width: 100%; max-height: 17rem; display: grid; place-items: center; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
 .generated-image-frame.is-unavailable { aspect-ratio: auto !important; min-height: 100px; padding: 14px 10px; align-content: center; gap: 8px; }
 .generated-image-frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.recorded-image-clickable { cursor: zoom-in; }
+.recorded-image-clickable:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.recorded-image-viewer-off .recorded-image-clickable { cursor: default; }
+.recorded-image-dialog { position: fixed; inset: 0; margin: auto; width: min(1180px, calc(100vw - 32px)); height: min(840px, calc(100vh - 32px)); max-width: none; max-height: none; padding: 0; border: 1px solid var(--line); border-radius: 16px; color: var(--ink); background: var(--card); box-shadow: 0 24px 120px #0009; -webkit-app-region: no-drag; }
+.recorded-image-dialog[open] { display: flex; flex-direction: column; }
+.recorded-image-dialog::backdrop { background: #000c; }
+.recorded-image-toolbar { display: flex; flex: 0 0 auto; gap: 6px; align-items: center; flex-wrap: wrap; padding: 10px 12px; border-bottom: 1px solid var(--line); -webkit-app-region: no-drag; }
+.recorded-image-toolbar .btn { min-height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 8px 12px; -webkit-app-region: no-drag; }
+.recorded-image-title { font-weight: 650; margin-right: auto; }
+.recorded-image-zoom { min-width: 40px; text-align: center; font-variant-numeric: tabular-nums; }
+.recorded-image-viewport { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; background: #111; }
+.recorded-image-stage { display: grid; place-items: center; }
+.recorded-image-stage img { max-width: none; max-height: none; display: block; object-fit: contain; user-select: none; }
+@media (max-width: 700px) { .recorded-image-title { width: 100%; } .recorded-image-toolbar .btn span { font-size: 12px; } }
 .generated-image-frame .meta { margin: 0; padding: 12px; text-align: center; }
 .generated-image-frame.is-unavailable .meta { padding: 0; }
 .image-storage-dialog { width: min(500px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; margin: auto; padding: 24px; border: 1px solid var(--edge); border-radius: var(--r-xl); background: var(--card); color: var(--ink); box-shadow: 0 24px 90px #0006; }

@@ -15,6 +15,7 @@ import { CONNECTOR_SUFFIX_MAX, CONNECTOR_SUFFIX_PATTERN } from '../shared/connec
 import { displayLocalServer } from './local-url.js';
 import { paintPluginRefreshReminder } from './plugin-refresh-reminder.js';
 import { initRecordingStorageSetting, paintRecordingStorageNotice, paintRecordingStorageUsage } from './image-storage.js';
+import { setImageViewerEnabled } from './image-viewer.js';
 import { paintAutomaticPause } from './automatic-pause.js';
 import { paintCredentialsNotice } from './credentials-notice.js';
 import { paintPluginRefreshOffer } from './plugin-refresh-offer.js';
@@ -953,6 +954,7 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
       chatWritingStyle: chatStyleDraft('chatWritingStyle', DEFAULT_CHAT_WRITING_STYLE),
       sendCheckUrl: sendCheckDraft(previous),
       followOutput: $<HTMLInputElement>('followOutput').checked,
+      imageViewerEnabled: $<HTMLInputElement>('imageViewerEnabled').checked,
       showMessageTimes: $<HTMLInputElement>('showMessageTimes').checked,
       mentionCore: $<HTMLInputElement>('mentionCore').checked,
       mentionPlugins: $<HTMLInputElement>('mentionPlugins').checked,
@@ -1053,6 +1055,9 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']):
     // And message times: a switch left on after a failed save would show what the setting hides.
     if (state && (!requestedSettings || requestedSettings.ui.showMessageTimes === patch.ui.showMessageTimes)) {
       $<HTMLInputElement>('showMessageTimes').checked = state.config.ui.showMessageTimes === true;
+    }
+    if (state && (!requestedSettings || requestedSettings.ui.imageViewerEnabled === patch.ui.imageViewerEnabled)) {
+      $<HTMLInputElement>('imageViewerEnabled').checked = state.config.ui.imageViewerEnabled !== false;
     }
     if (state && (!requestedSettings || requestedSettings.projects?.codeCheckpoints === patch.projects?.codeCheckpoints)) {
       $<HTMLInputElement>('codeCheckpoints').checked = state.config.projects?.codeCheckpoints === true;
@@ -1981,6 +1986,8 @@ function apply(next: AppState): void {
     applyValue(sendCheckField, config.ui.sendCheckUrl ?? '', previousState ? previousState.config.ui.sendCheckUrl ?? '' : undefined);
   sendCheckValid();
   applyChecked($<HTMLInputElement>('followOutput'), config.ui.followOutput !== false, previousState?.config.ui.followOutput);
+  applyChecked($<HTMLInputElement>('imageViewerEnabled'), config.ui.imageViewerEnabled !== false, previousState?.config.ui.imageViewerEnabled);
+  setImageViewerEnabled(config.ui.imageViewerEnabled !== false);
   applyChecked($<HTMLInputElement>('showMessageTimes'), config.ui.showMessageTimes === true, previousState?.config.ui.showMessageTimes === true);
   // Every chat row carries its time; the stylesheet shows it above each message only while this is on.
   document.documentElement.classList.toggle('show-message-times', config.ui.showMessageTimes === true);
@@ -3120,6 +3127,7 @@ for (const id of [
   'playfulContinue',
   'announceTurns',
   'followOutput',
+  'imageViewerEnabled',
   'showMessageTimes',
   'followUp',
   'enterSends',

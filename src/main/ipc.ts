@@ -35,6 +35,7 @@ import { GOAL_MARKER_INSTRUCTION } from '../shared/goal-templates.js';
 import { validateInputImages } from './session/input-images.js';
 import { stageInputAttachment, stageInputAttachments, type AttachmentSource } from './session/input-attachments.js';
 import { recordDeliveredInput, recordedInputImage } from './session/input-history.js';
+import { saveRecordedSessionImage } from './session-image-save.js';
 import { UI_BASE_ZOOM } from './window-layout.js';
 import { paintWindowTheme } from './theme.js';
 import { usageOverview } from './session/usage.js';
@@ -2172,6 +2173,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   handle('sessions:image', async (payload) => {
     const { id, assetId } = z.object({ id: sessionIdSchema, assetId: z.string().max(100).regex(/^[a-f0-9]{8,64}\.(?:bin|png|jpg)$/) }).parse(payload);
     return recordedInputImage(id, assetId);
+  });
+  handle('sessions:saveImage', async (payload) => {
+    const { id, assetId } = z.object({ id: sessionIdSchema, assetId: z.string().max(100).regex(/^[a-f0-9]{8,64}\.(?:bin|png|jpg)$/) }).parse(payload);
+    return saveRecordedSessionImage(id, assetId, getWindow());
   });
   handle('sessions:imageStorage', async (payload) => {
     const { id } = payload === undefined ? {} : z.object({ id: sessionIdSchema.optional() }).parse(payload);

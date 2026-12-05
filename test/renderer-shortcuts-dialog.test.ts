@@ -56,6 +56,11 @@ it('opens with Ctrl+/, lists only the keys the app handles as this keyboard prin
       ['Copy the selection', ['Ctrl+Shift+C']],
       ['Send to chat', ['Ctrl+Shift+Enter']]
     ]],
+    ['Image viewer', [
+      ['Zoom in', ['+', '=']],
+      ['Zoom out', ['-']],
+      ['Fit image', ['0']]
+    ]],
     ['Message box', [
       ['Send', ['Enter']],
       ['New line', ['Shift+Enter']],
@@ -155,6 +160,8 @@ it('has a row for every file that handles modifier keys, so a new shortcut canno
   await mount({ platform: 'Win32' });
   const { shortcutGroups } = await import('../src/renderer/shortcuts-dialog.js');
   const rows = shortcutGroups(() => true).flatMap(group => group.rows);
+  expect(rows.filter(row => row.source === 'renderer/image-viewer.ts').map(row => row.keys()))
+    .toEqual([['+', '='], ['-'], ['0']]);
   const sources = new Set(rows.map(row => row.source));
   for (const source of sources) {
     const code = readFileSync(new URL(`../src/${source}`, import.meta.url), 'utf8');
