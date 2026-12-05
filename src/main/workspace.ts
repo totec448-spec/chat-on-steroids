@@ -74,6 +74,9 @@ function workspaceKeys(): string[] {
   if (!call) return [];
   const keys: string[] = [];
   if (call.caller.conversationId) keys.push(`chat:${call.caller.conversationId}`);
+  if (typeof call.caller.providerSessionKey === 'string' && /^[0-9a-f]{64}$/.test(call.caller.providerSessionKey)) {
+    keys.push(`provider:${call.caller.providerSessionKey}`);
+  }
   if (call.allowUnattributed && call.caller.requestId) keys.push(`request:${call.caller.requestId}`);
   // Transport-only callers are rare, but the explicit opt-in still grants them ordinary
   // operations. Keep them apart from identified chats while preserving the legacy behavior.
@@ -172,7 +175,10 @@ function stagedAgentKey(agentId: string, runId?: string | null): string | null {
 export function inheritWorkspace(toAgent: string, primeConversationId: string | null, runId?: string, requestId?: string): boolean {
   const key = stagedAgentKey(toAgent, runId);
   if (!key) return false;
-  const held = primeWorkspace(primeConversationId) ?? (requestId ? workspaces.get(`request:${requestId}`) : undefined);
+  const providerKey = currentCall()?.caller.providerSessionKey;
+  const held = primeWorkspace(primeConversationId) ??
+    (providerKey ? workspaces.get(`provider:${providerKey}`) : undefined) ??
+    (requestId ? workspaces.get(`request:${requestId}`) : undefined);
   if (!held) { workspaces.delete(key); return false; }
   setWorkspaceFor(key, { virtual: held.virtual, real: held.real });
   return true;

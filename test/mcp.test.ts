@@ -892,6 +892,81 @@ describe('surface boundaries', () => {
       providerSessionAnchor: anchor });
   });
 
+  it('keeps an agents family across ChatGPT MCP requests using only the provider-session principal', async () => {
+    const { getLog } = await import('../src/main/logger.js');
+    everything();
+    resetAgentsForTests();
+    onSwarmPersistNow(async () => undefined);
+    onSpawnRequest(() => undefined);
+    getConfig().multiAgent.enabled = true;
+    getConfig().multiAgent.maxWorkers = 3;
+    getConfig().multiAgent.allowUnattributedCalls = false;
+    const before = getLog().length;
+    const session = 'opaque-private-desktop-session';
+    const subject = 'opaque-private-desktop-subject';
+    const send = (requestId: string, arguments_: Record<string, unknown>, userAgent: string) => rawPost(endpoint.urls.core,
+      JSON.stringify({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name: 'agents', arguments: arguments_, _meta: {
+        'openai/session': session, 'openai/subject': subject, 'openai/userAgent': userAgent
+      } } }), { 'x-request-id': requestId });
+
+    const spawnedResponse = await send('provider-diagnostic-spawn', { action: 'spawn', workers: [{ task: 'Read the parser' }] },
+      'ChatGPT/26.1120.50957 (Linux; x86_64)');
+    expect(spawnedResponse.status).toBe(200);
+    const spawnedBody = decode(spawnedResponse);
+    expect(failed({ body: spawnedBody })).toBe(false);
+    expect(JSON.stringify(spawnedBody)).not.toContain('AGENTS_NO_CHAT');
+    const runId = spawnedBody.result?.structuredContent?.run_id;
+    expect(runId).toBeTruthy();
+
+    // A new request id and a different best-effort userAgent hint still belong to the same
+    // provider session. The hint is diagnostic only and never part of the owner key.
+    const statusResponse = await send('provider-diagnostic-status', { action: 'status' }, 'Codex/1.0');
+    expect(failed({ body: decode(statusResponse) })).toBe(false);
+    expect(decode(statusResponse).result?.structuredContent).toMatchObject({
+      run_id: runId, self: 'prime', identity_mode: 'provider-session', conversation_id_available: false
+    });
+
+    // A second conversation under the same anonymized user cannot inspect this family.
+    const foreign = await rawPost(endpoint.urls.core, JSON.stringify({ jsonrpc: '2.0', id: nextId++, method: 'tools/call',
+      params: { name: 'agents', arguments: { action: 'status' }, _meta: {
+        'openai/session': 'another-private-session', 'openai/subject': subject, 'openai/userAgent': 'ChatGPT/1.0'
+      } } }), { 'x-request-id': 'provider-diagnostic-foreign' });
+    expect(failed({ body: decode(foreign) })).toBe(false);
+    expect(decode(foreign).result?.structuredContent).toMatchObject({
+      run_id: null, self: null, identity_mode: 'provider-session', conversation_id_available: false
+    });
+    expect(JSON.stringify(decode(foreign).result?.structuredContent)).not.toContain('Read the parser');
+
+    const lines = getLog().slice(before).filter(row => row.message.startsWith('MCP agents identity diagnostic:')).map(row => row.message);
+    expect(lines.length).toBeGreaterThanOrEqual(3);
+    expect(lines[0]).toContain('surface=core request_id=present openai_session=present openai_subject=present');
+    expect(lines[0]).toContain('provider_key=valid user_agent_hint=chatgpt');
+    expect(lines[1]).toContain('provider_key=valid user_agent_hint=codex');
+    expect(lines[0]).toContain('provider session is a scoped principal, not a transcript mapping');
+    for (const raw of [session, subject, 'provider-diagnostic-spawn', 'provider-diagnostic-status']) {
+      expect(lines.join('\n')).not.toContain(raw);
+    }
+    expect(requestCorrelation('provider-diagnostic-spawn')).toBeNull();
+    expect(requestCorrelation('provider-diagnostic-status')).toBeNull();
+    resetAgentsForTests();
+  });
+
+  it('does not let a provider-session principal bypass the strict chat allowlist', async () => {
+    ctx.agentTools = true;
+    ctx.readOnly = false;
+    getConfig().multiAgent.enabled = true;
+    getConfig().multiAgent.allowUnattributedCalls = false;
+    getConfig().multiAgent.strictChatAllowlist = true;
+    const response = await rawPost(endpoint.urls.core, JSON.stringify({ jsonrpc: '2.0', id: nextId++, method: 'tools/call',
+      params: { name: 'agents', arguments: { action: 'status' }, _meta: {
+        'openai/session': 'strict-provider-session', 'openai/subject': 'strict-provider-subject'
+      } } }), { 'x-request-id': 'strict-provider-request' });
+    expect(response.status).toBe(200);
+    const body = decode(response);
+    expect(failed({ body })).toBe(true);
+    expect(JSON.stringify(body)).toContain('CHAT_NOT_TRUSTED');
+  });
+
   /** Turns everything on, so each surface advertises the most it ever can. */
   const everything = (): void => {
     ctx.caps = allCaps();
