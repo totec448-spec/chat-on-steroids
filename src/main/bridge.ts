@@ -30,7 +30,7 @@ import { checkAutomaticSend, SEND_CHECK_RETRY_MS } from './send-check.js';
 import { publishBrowserDecision, authorizeBrowserInput, sessionInputPolicy, collectRecordedBrowserDecision, fileRotationInput, fileRotationContinueAfterStop, rotationDelivery, withdrawUnsentRotation, type InputActivity } from './session/input.js';
 import { afterCallsAnswered, callHoldOpen, holdCalls } from './rotation-hold.js';
 import { authorizedPluginRefreshPublications, hasRequestedPluginRefresh, pendingPluginRefreshes, claimPluginRefresh, requireManualPluginRefresh, completePluginRefresh, failPluginRefresh } from './plugin-refresh.js';
-import { attachBrowserWake, wakeActivityWork, wakeBrowserWork } from './browser-wake.js';
+import { attachBrowserWake, wakeActivityWork, wakeBrowserWork, type WakeHost } from './browser-wake.js';
 import { noteRouteExistingChatSend, tunnelRouteSettling } from './tunnel/route-settle.js';
 import { noteChatgptProjects } from './chatgpt-project-catalog.js';
 import { armProjectCreate, bindChatToLinkedProject, claimProjectCreate, completeProjectCreate, failProjectCreate, getProject, markProjectGone, pendingProjectCreates } from './projects.js';
@@ -1342,7 +1342,7 @@ export function browserPresent(): boolean {
 }
 
 /** Recent HTTP presence cannot prove that an explicit desktop send can wake Chrome now. */
-export function browserWakeConnected(): boolean { return browserWake?.connected() === true; }
+export function browserWakeConnected(host?: WakeHost): boolean { return browserWake?.connected(host) === true; }
 
 const ACTIVITY_WAKE_INTERVAL_MS = 200;
 const ACTIVITY_STREAM_WAKE_CAP = 64;
