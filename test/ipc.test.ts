@@ -1594,6 +1594,22 @@ describe('settings writes from more than one UI', () => {
     expect((await save({ ...current, mcp: { instructions: 'x'.repeat(4001) } }, current)).ok).toBe(false);
     expect(getConfig().mcp.instructions).toBe('');
   });
+  it('reports a failed master Off write without skipping the remaining settings steps', async () => {
+    const base = { ...getConfig(), goal: { ...getConfig().goal, enabled: true } };
+    await saveConfig(base);
+    const stop = vi.spyOn(await import('../src/main/goal.js'), 'persistMasterGoalStopNow').mockRejectedValue(new Error('Off write failed'));
+    const start = vi.spyOn(await import('../src/main/control-api.js'), 'startControlApi').mockResolvedValue(undefined);
+    try {
+      expect(await save({ ...base, goal: { ...base.goal, enabled: false }, controlApi: { enabled: true } }, base))
+        .toMatchObject({ ok: false, error: 'Off write failed' });
+      expect(start).toHaveBeenCalledOnce();
+      expect(getConfig().goal.enabled).toBe(false);
+      expect(await save(getConfig(), getConfig())).toMatchObject({ ok: false, error: 'Off write failed' });
+      expect(stop).toHaveBeenCalledTimes(2);
+      stop.mockResolvedValue(undefined);
+      expect((await save(getConfig(), getConfig())).ok).toBe(true);
+    } finally { stop.mockRestore(); start.mockRestore(); }
+  });
   it('starts and stops the local control API only when its switch changes, and keeps it through stale saves', async () => {
     const controlApi = await import('../src/main/control-api.js');
     controlApi.initControlApiPath(dir);
@@ -3716,7 +3732,7 @@ describe('settings backup over IPC', () => {
     } finally { read.mockRestore(); }
   });
 
-  it('finishes an import whose settings were saved even when a later step of the save fails, and says what failed', async () => {
+  it.each([false, true])('finishes an import after a later step fails (master Off=%s)', async masterOff => {
     const { setSecret, clearSecret, getSecret } = await import('../src/main/secrets.js');
     const controlApi = await import('../src/main/control-api.js');
     await setUp('dark', tunnelA, false);
@@ -3727,14 +3743,18 @@ describe('settings backup over IPC', () => {
     await clearSecret('openaiApiKey');
     await setUp('light', tunnelA, false);
     await saveConfig({ ...getConfig(), controlApi: { enabled: false, allowActions: false }, ui: { ...getConfig().ui, language: 'en' } });
+    if (masterOff) await saveConfig({ ...getConfig(), goal: { ...getConfig().goal, enabled: true } });
+    const stop = vi.spyOn(await import('../src/main/goal.js'), 'persistMasterGoalStopNow');
+    if (masterOff) stop.mockRejectedValue(new Error('Off write failed'));
     const start = vi.spyOn(controlApi, 'startControlApi').mockRejectedValue(new Error('control API could not start'));
     try {
       const picked = await pick(file);
       const applied = await apply({ token: picked.data.token, includeKeys: true, passphrase: 'correct horse battery' });
-      expect(applied).toMatchObject({ ok: true, data: { keyCount: 1, warnings: ['control API could not start'] } });
+      expect(applied).toMatchObject({ ok: true, data: { keyCount: 1, warnings: [masterOff ? 'Off write failed' : 'control API could not start'] } });
+      expect(start).toHaveBeenCalledOnce();
       expect(getConfig()).toMatchObject({ controlApi: { enabled: true }, ui: { theme: 'dark', language: 'de' } });
       expect(await getSecret('openaiApiKey')).toBe(key);
-    } finally { start.mockRestore(); await saveConfig({ ...getConfig(), controlApi: { enabled: false, allowActions: false } }); }
+    } finally { stop.mockRestore(); start.mockRestore(); await saveConfig({ ...getConfig(), controlApi: { enabled: false, allowActions: false } }); }
   });
 
   it('puts back a switch that was never changed when the backup was made', async () => {
