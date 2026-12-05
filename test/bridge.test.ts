@@ -115,6 +115,7 @@ const {
   stopBridge,
   sweepStaleSwarm,
   cancelResumeNow,
+  cancelSessionCompaction,
   pickupNow,
   noteRecoverySweepTick,
   resumeFromRecordedHistory,
@@ -3536,6 +3537,52 @@ describe('automatic compaction', () => {
       // The new run has its summary already: nothing is offered any more.
       expect((await sessionControlsFor(session.id)).lastSummary).toBeNull();
     } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['desktop', 'browser'] as const)('explicit %s Cancel abandons a confirmed source handoff before the replacement is sent', async surface => {
+    await pair();
+    const chat = randomUUID();
+    const session = await createSession({ conversationId: chat });
+    await compactSession(session.id);
+    const ticket = continuationForSession(session.id)!;
+    expect((await beginContinuationSourceSendNow(ticket.token))?.allowed).toBe(true);
+    expect(await dispatchContinuationSourceSendNow(ticket.token, 'source-message')).toBe(true);
+    expect(await bindContinuationSourceMessageNow(ticket.token, 'handoff-message')).toBe(true);
+    if (surface === 'desktop') await cancelSessionCompaction(session.id);
+    else expect((await request('POST', '/compact', { body: { conversationId: chat, cancel: true } })).body.cancelled).toBe(true);
+    expect(continuationByToken(ticket.token)?.state).toBe('aborted');
+    expect(await attachSummary(ticket.token, SAMPLE_BRIEF)).toBeNull();
+    expect((await getSession(session.id))?.conversationId).toBe(chat);
+  });
+
+  it.each(['desktop', 'browser'] as const)('explicit %s Cancel releases a silent dispatched replacement without letting a late receipt move the session', async surface => {
+    await pair();
+    const from = randomUUID(), to = randomUUID();
+    const { sessionId, token } = await automaticCompactedSession(from, 'Continue the original task.');
+    const { bindContinuationDestinationMessageNow } = await import('../src/main/session/continuation.js');
+    expect(await claimContinuationNow(token, 'page-b')).not.toBeNull();
+    expect((await beginContinuationDestinationSendNow(token))?.allowed).toBe(true);
+    expect(await dispatchContinuationDestinationSendNow(token)).toBe(true);
+    if (surface === 'desktop') await cancelSessionCompaction(sessionId);
+    else expect((await request('POST', '/compact', { body: { conversationId: from, cancel: true } })).body.cancelled).toBe(true);
+    expect(continuationByToken(token)?.state).toBe('aborted');
+    expect(await bindContinuationDestinationMessageNow(token, to, 'late-message')).toBe(false);
+    expect(await commitContinuation(token, to)).toBe(false);
+    expect((await getSession(sessionId))?.conversationId).toBe(from);
+  });
+
+  it('reports explicit cancellation refusal once the destination receipt is confirmed', async () => {
+    await pair();
+    const from = randomUUID();
+    const { sessionId, token } = await automaticCompactedSession(from, 'Continue the original task.');
+    const { bindContinuationDestinationMessageNow } = await import('../src/main/session/continuation.js');
+    expect(await claimContinuationNow(token, 'page-b')).not.toBeNull();
+    expect((await beginContinuationDestinationSendNow(token))?.allowed).toBe(true);
+    expect(await dispatchContinuationDestinationSendNow(token)).toBe(true);
+    expect(await bindContinuationDestinationMessageNow(token, randomUUID(), 'confirmed-message')).toBe(true);
+    await expect(cancelSessionCompaction(sessionId)).rejects.toThrow('replacement message was confirmed');
+    expect((await request('POST', '/compact', { body: { conversationId: from, cancel: true } })).status).toBe(409);
+    expect(continuationByToken(token)?.state).toBe('claimed');
   });
 
   it('starts a same-session local-history continuation when a maximum-length chat has no prior handoff', async () => {

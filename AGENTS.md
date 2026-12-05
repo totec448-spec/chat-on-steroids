@@ -4265,8 +4265,12 @@ mean ordinary compaction. Prepared handoff identity is stable per continuation a
 still requires the WAL checkpoint. Exact source repair authorization (`/repairs/authorize`, with
 token, session, conversation, episode, browser and document/tab identity where applicable) fences
 source actions against local takeover. A committed recovery may finish delivery after Auto Off;
-immediate cancellation respects irreversible Send checkpoints. The existing exhausted ordinary
-watchdog may retire only its exact ordinary ticket. Destination election, project association,
+Stop, Auto Off and summary switching respect irreversible Send checkpoints. Explicit Cancel
+instead abandons the exact current ticket even if a source or destination Send is unresolved;
+it cannot retract a native click already granted, but a late receipt cannot bind or revive the
+aborted continuation. A confirmed destination receipt or committing transaction refuses Cancel
+visibly. The existing exhausted ordinary watchdog may retire only its exact ordinary ticket.
+Destination election, project association,
 rebind and history publication remain the existing Compact & Resume transaction.
 
 **Reopening from a saved summary (#1215).** A run abandoned after step 3 keeps its handoff on

@@ -3580,8 +3580,7 @@ async function inspectRecordedRecoveries(): Promise<boolean> {
 
 export async function cancelSessionCompaction(sessionId: string): Promise<SessionControlsView> {
   const id = await controlledConversation(sessionId);
-  const beforeDispatch: readonly ContinuationSendState[] = ['not-attempted', 'attempted-unresolved'];
-  await cancelResumeNow(sessionId, beforeDispatch, 'cancelled', beforeDispatch);
+  if (!await cancelExplicitCompactionNow(sessionId, id)) throw new Error('This compaction has already moved or its replacement message was confirmed. Refresh the chat before trying again.');
   notifyBrowserActivity(id);
   changed();
   return sessionControlsFor(sessionId);
@@ -5653,12 +5652,14 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (body['cancel'] === true) {
       let cancelled = false;
       try {
-        const beforeDispatch: readonly ContinuationSendState[] = ['not-attempted', 'attempted-unresolved'];
-        cancelled = await cancelResumeNow(sessionId, beforeDispatch, 'cancelled', beforeDispatch);
+        cancelled = await cancelExplicitCompactionNow(sessionId, id);
       } catch (err) {
         logWarn(`bridge: could not durably cancel Compact & Resume for ${sessionId} — ${err instanceof Error ? err.message : String(err)}`);
         return json(res, 503, { error: 'resume_cancel_not_durable', retryable: true, sessionId }, origin);
       }
+      if (!cancelled) return json(res, 409, { error: 'resume_cancel_too_late',
+        message: 'This compaction has already moved or its replacement message was confirmed. Refresh the chat before trying again.',
+        sessionId, job: resumeJobFor(sessionId) }, origin);
       return json(res, 200, { cancelled, sessionId, job: resumeJobFor(sessionId) }, origin);
     }
 
@@ -8275,8 +8276,9 @@ export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: 
   reason = 'cancelled', onlyWhileSource?: readonly ContinuationSendState[],
   expected?: Pick<ContinuationView, 'token' | 'state' | 'handoffReason'>): Promise<boolean> {
   const token = sessionTokens.get(sessionId);
-  const entry = token ? continuationByToken(token) : continuationForSession(sessionId);
-  const queued = commands.find((command) => command.spec.type === 'resume' && command.spec.sessionId === sessionId) ?? null;
+  const entry = continuationForSession(sessionId) ?? (token ? continuationByToken(token) : null);
+  const queued = commands.find((command) => command.spec.type === 'resume' && command.spec.sessionId === sessionId &&
+    (!entry || command.spec.token === entry.token)) ?? null;
 
   if (expected && (!entry || entry.token !== expected.token || entry.state !== expected.state ||
       entry.handoffReason !== expected.handoffReason)) return false;
@@ -8312,6 +8314,20 @@ export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: 
   }
   changed();
   return true;
+}
+
+/** Explicit Cancel is the user's escape hatch, not automatic Stop or Auto Off.
+ * Abandon even an ambiguous native send, but never undo a confirmed destination
+ * receipt or commit. A click already granted may still reach the provider; the
+ * aborted token cannot bind a late receipt or reopen the destination. */
+async function cancelExplicitCompactionNow(sessionId: string, conversationId: string): Promise<boolean> {
+  const entry = continuationForSession(sessionId);
+  if (!entry) return (await getSession(sessionId))?.conversationId === conversationId;
+  if (entry.from !== conversationId) return false;
+  const cancelled = await cancelResumeNow(sessionId,
+    ['not-attempted', 'attempted-unresolved', 'dispatched-unresolved'], 'cancelled', undefined, entry);
+  if (!cancelled) logInfo(`bridge: explicit compaction cancellation refused for ${sessionId}: ticket advanced or replacement receipt confirmed`);
+  return cancelled;
 }
 
 /** Stop, Auto Off and switching summaries must not revoke a native Send that has
