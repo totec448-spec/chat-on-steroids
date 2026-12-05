@@ -411,13 +411,15 @@ const META_HISTORY_SEQ = '__historySeq';
 // their duplicate token/event contributions have already been removed from metadata.
 const META_CANONICAL_PROJECTION = '__canonicalProjection';
 const META_TOKEN_ESTIMATE = '__tokenEstimate';
-type PersistedSummary = SessionSummary & { [META_HISTORY_SEQ]?: number; [META_CANONICAL_PROJECTION]?: number; [META_TOKEN_ESTIMATE]?: number };
+const META_CONTEXT_ESTIMATE = '__contextEstimate';
+type PersistedSummary = SessionSummary & { [META_HISTORY_SEQ]?: number; [META_CANONICAL_PROJECTION]?: number; [META_TOKEN_ESTIMATE]?: number; [META_CONTEXT_ESTIMATE]?: number };
 interface MetaCheckpoint {
   summary: SessionSummary;
   /** Null means metadata written by a version that did not yet persist a history watermark. */
   historySeq: number | null;
   canonicalProjectionCurrent: boolean;
   tokenEstimateCurrent: boolean;
+  contextEstimateCurrent: boolean;
   /** Derived migration signal; never persisted. */
   outcomeCountersMissing: boolean;
   /** Derived final-message activity boundary was added after the original summaries. */
@@ -488,6 +490,7 @@ function emptySummary(id: string, title: string, conversationId: string | null):
     maximumLengthNotice: null,
     estimatedTokens: 0,
     contextTokens: 0,
+    contextStartSeq: 0,
     lastHandoffId: null,
     lastHandoffAt: null,
     lastCommittedResumeHandoffId: null,
@@ -529,7 +532,7 @@ async function writeSummary(summary: SessionSummary, historySeq: number): Promis
   const target = path.join(dir, 'meta.json');
   const backup = path.join(dir, 'meta.backup.json');
   const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
-  const persisted: PersistedSummary = { ...summary, [META_HISTORY_SEQ]: historySeq, [META_CANONICAL_PROJECTION]: 1, [META_TOKEN_ESTIMATE]: 1 };
+  const persisted: PersistedSummary = { ...summary, [META_HISTORY_SEQ]: historySeq, [META_CANONICAL_PROJECTION]: 1, [META_TOKEN_ESTIMATE]: 1, [META_CONTEXT_ESTIMATE]: 1 };
   await fs.mkdir(dir, { recursive: true });
   try {
     await writeFileDurably(tmp, JSON.stringify(persisted, null, 2));
@@ -910,6 +913,37 @@ async function writeCanonicalMessage(id: string, key: string, event: CanonicalEv
   }
 }
 
+/** Infer an old attachment boundary only from the current frontend's exact opening question. */
+function recoverContextStart(summary: SessionSummary, messages: Iterable<CanonicalEvent>): number | undefined {
+  if (summary.contextStartSeq !== undefined) return summary.contextStartSeq;
+  if (summary.chatIds.length <= 1) return 0;
+  let opening: Extract<SessionEvent, { kind: 'user_message' }> | undefined;
+  for (const event of messages) {
+    if (event.kind !== 'user_message' || event.conversationId !== summary.conversationId) continue;
+    if (!opening || positionOf(event) < positionOf(opening)) opening = event;
+  }
+  return opening && continuationMarkerOf(opening.message.text)?.kind === 'RESUME' ? positionOf(opening) : undefined;
+}
+
+/** Context is a frontend-local estimate, not lifetime Usage. Raw tool arguments can
+ * contain bulk generated payloads; bound their pressure just as for tool returns. */
+function contextWeight(summary: SessionSummary, event: SessionEvent): number {
+  const owner = event.kind === 'tool_call' ? event.call.conversationId :
+    'conversationId' in event ? event.conversationId : undefined;
+  if (owner && summary.conversationId && owner !== summary.conversationId && summary.chatIds.length > 1) return 0;
+  const turn = event.turnId ? summary.timelineTurns?.[event.turnId] : undefined;
+  if (summary.contextStartSeq !== undefined) {
+    if (positionOf(event) < summary.contextStartSeq || (turn && turn.origin < summary.contextStartSeq)) return 0;
+  } else if (summary.chatIds.length > 1) {
+    // Legacy rebinds without an exact opening identity still have a durable retirement clock.
+    const retiredAt = Math.max(0, ...Object.values(summary.retiredChatAt ?? {}));
+    if (retiredAt && owner !== summary.conversationId && (event.time < retiredAt || (turn && turn.time < retiredAt))) return 0;
+  }
+  const tokens = eventTokens(event);
+  return event.kind === 'tool_call' && event.call.nested !== true
+    ? tokens - Math.max(0, storedTextTokens(event.call.args) - MAX_TOOL_RESULT_TOKENS) : tokens;
+}
+
 /**
  * Explicit slow-path reconstruction from the durable journal plus canonical message shards.
  *
@@ -927,6 +961,8 @@ async function rebuildSummaryFromHistory(
   migrateTokenEstimate = false
 ): Promise<SessionSummary> {
   const rebuilt = emptySummary(id, 'Recovered session', null);
+  const scope = checkpoint ? { ...checkpoint, contextStartSeq: recoverContextStart(checkpoint, messages.values()) } : null;
+  let scopedContext = 0;
   let sawProjected = false;
   let historicalReturnReduction = 0;
   const canonicalKeys = new Set(messages.keys());
@@ -974,6 +1010,7 @@ async function rebuildSummaryFromHistory(
         historicalReturnReduction += Math.max(0, storedTextTokens(event.call.result) - MAX_TOOL_RESULT_TOKENS);
       }
       applyToSummary(rebuilt, event, 'in-place');
+      if (scope) scopedContext += contextWeight(scope, event);
       collectIdentity(event);
       sawProjected = true;
     } catch {
@@ -1012,6 +1049,7 @@ async function rebuildSummaryFromHistory(
       rebuilt.updatedAt = message.time;
     }
     applyToSummary(rebuilt, message, 'in-place');
+    if (scope) scopedContext += contextWeight(scope, message);
     collectIdentity(message);
     sawProjected = true;
   }
@@ -1048,11 +1086,12 @@ async function rebuildSummaryFromHistory(
         maximumLengthNotice: rebuilt.maximumLengthNotice?.conversationId === checkpoint.conversationId
           ? rebuilt.maximumLengthNotice : null,
         estimatedTokens: rebuilt.estimatedTokens,
-        // `contextTokens` may have been reset by a durable rebind, which is metadata-only and
-        // therefore cannot be reconstructed from the event log. Every history mutation changes
-        // lifetime/context token totals by the same delta, so applying the rebuilt lifetime delta
-        // to the checkpoint preserves that reset while still recovering message revisions exactly.
-        contextTokens: Math.max(0, checkpoint.contextTokens + (rebuilt.estimatedTokens - checkpoint.estimatedTokens) + historicalReturnReduction),
+        // Recompute the current frontend independently of lifetime revisions. Only when
+        // an old multi-chat checkpoint has no boundary evidence at all retain its legacy delta.
+        contextStartSeq: scope?.contextStartSeq,
+        contextTokens: scope && (scope.contextStartSeq !== undefined || Object.values(scope.retiredChatAt ?? {}).some(at => at > 0))
+          ? Math.max(0, scopedContext)
+          : Math.max(0, checkpoint.contextTokens + (rebuilt.estimatedTokens - checkpoint.estimatedTokens) + historicalReturnReduction),
         lastHandoffId: rebuilt.lastHandoffId,
         lastHandoffAt: rebuilt.lastHandoffAt,
         lastTurnOutcome: rebuilt.lastTurnOutcome,
@@ -1092,6 +1131,7 @@ async function readDurableSnapshot(id: string): Promise<DurableSessionSnapshot |
     if (
       checkpoint?.historySeq === historySeq &&
       checkpoint.tokenEstimateCurrent &&
+      checkpoint.contextEstimateCurrent &&
       (!aliasesCollapsed || checkpoint.canonicalProjectionCurrent) &&
       !checkpoint.outcomeCountersMissing &&
       !checkpoint.activityBoundaryMissing &&
@@ -1246,7 +1286,7 @@ function applyToSummary(summary: SessionSummary, event: SessionEvent, identity: 
   const tokens = eventTokens(event);
   summary.estimatedTokens += tokens;
   // What the attached chat is carrying. Reset by a compaction rebind; see rebindSession.
-  summary.contextTokens += tokens;
+  summary.contextTokens += contextWeight(summary, event);
   if (event.kind === 'user_message') summary.userMessages += 1;
   if (event.kind === 'tool_call') {
     summary.toolCalls += 1;
@@ -1365,6 +1405,13 @@ export function automaticCompactionAllowed(summary?: SessionSummary | null): boo
     !(selected?.conversationId === summary?.conversationId && isProModel(selected?.model, selected?.reasoningEffort));
 }
 
+/** Estimated pressure is not a provider limit. Give a committed replacement a
+ * short settling interval before another estimate-triggered compaction. */
+export function autoCompactionCoolingDown(summary?: SessionSummary | null): boolean {
+  const retiredAt = Math.max(0, ...Object.values(summary?.retiredChatAt ?? {}));
+  return !!summary?.lastCommittedResumeHandoffId && retiredAt > 0 && Date.now() - retiredAt < 5 * 60_000;
+}
+
 export function autoCompactionReady(
   summary: SessionSummary | null | undefined,
   /**
@@ -1397,6 +1444,10 @@ export function autoCompactionReady(
   if (refusal?.conversationId === summary.conversationId &&
       (summary.activeTurnId ? summary.activeTurnId === refusal.turnId : !working)) return false;
   const config = getConfig().compaction;
+  // The estimate is deliberately approximate. Prevent a burst of large connector calls
+  // from rotating a just-resumed chat again immediately. Explicit and hard-limit recovery
+  // do not use this heuristic gate.
+  if (autoCompactionCoolingDown(summary)) return false;
   return automaticCompactionAllowed(summary) && config.autoTokens > 0 && summary.contextTokens >= config.autoTokens;
 }
 
@@ -1789,7 +1840,7 @@ export function upsertMessageEvent(
         // replace what the previous snapshot contributed to the session projection.
         const delta = eventTokens(full) - eventTokens(previous);
         entry.summary.estimatedTokens = Math.max(0, entry.summary.estimatedTokens + delta);
-        entry.summary.contextTokens = Math.max(0, entry.summary.contextTokens + delta);
+        entry.summary.contextTokens = Math.max(0, entry.summary.contextTokens + contextWeight(entry.summary, full) - contextWeight(entry.summary, previous));
         entry.summary.updatedAt = Math.max(entry.summary.updatedAt, nextEvent.time);
         noteFinishWork(entry.summary, full);
         // The worker dock's answer line follows the newest final answer: when this message becomes final
@@ -1899,7 +1950,7 @@ export async function retractTurnStreamingMessages(
       entry.nextSeq += 1;
       entry.messages.set(key, retracted);
       entry.summary.estimatedTokens = Math.max(0, entry.summary.estimatedTokens - removedTokens);
-      entry.summary.contextTokens = Math.max(0, entry.summary.contextTokens - removedTokens);
+      entry.summary.contextTokens = Math.max(0, entry.summary.contextTokens - contextWeight(entry.summary, event));
       entry.historySeq = retracted.seq;
     }
     scheduleMeta(entry);
@@ -2103,8 +2154,7 @@ export async function completeProcessCall(sessionId: string, callId: string, com
     entry.historySeq = full.seq;
     const delta = eventTokens(full) - eventTokens(previous);
     entry.summary.estimatedTokens = Math.max(0, entry.summary.estimatedTokens + delta);
-    if (full.call.conversationId === entry.summary.conversationId)
-      entry.summary.contextTokens = Math.max(0, entry.summary.contextTokens + delta);
+    entry.summary.contextTokens = Math.max(0, entry.summary.contextTokens + contextWeight(entry.summary, full) - contextWeight(entry.summary, previous));
     scheduleMeta(entry);
   });
 }
@@ -2117,6 +2167,35 @@ export interface ReadOptions {
   limit?: number;
   kinds?: readonly SessionEvent['kind'][];
   agent?: string;
+}
+
+/** Derive folding identity before a timeline page loses its original question.
+ * Never infer ownership from summary wording, length, or an adjacent turn. */
+function projectCompactionRows(page: SessionEvent[], turns: TimelineTurns | undefined,
+  messages: Iterable<SessionEvent>): SessionEvent[] {
+  if (!turns || !page.some(event => ['assistant_message', 'turn_start', 'turn_end', 'progress', 'page_tool'].includes(event.kind))) return page;
+  const questions = new Map<string, string | null>();
+  for (const event of messages) {
+    if (event.kind !== 'user_message' || !event.messageId) continue;
+    const marker = continuationMarkerOf(event.message.text);
+    const token = marker?.kind === 'HANDOFF' ? marker.token : null;
+    if (!questions.has(event.messageId)) questions.set(event.messageId, token);
+    else if (questions.get(event.messageId) !== token) questions.set(event.messageId, null);
+  }
+  const byOrigin = new Map<number, string | null>();
+  for (const turn of Object.values(turns)) {
+    if (!turn.questionId || !questions.has(turn.questionId)) continue;
+    const token = questions.get(turn.questionId)!;
+    if (!byOrigin.has(turn.origin)) byOrigin.set(turn.origin, token);
+    else if (byOrigin.get(turn.origin) !== token) byOrigin.set(turn.origin, null);
+  }
+  return page.map(event => {
+    if (!['assistant_message', 'turn_start', 'turn_end', 'progress', 'page_tool'].includes(event.kind)) return event;
+    const own = event.turnId ? turns[event.turnId] : undefined;
+    const token = own?.questionId ? questions.get(own.questionId) :
+      typeof event.turnOrigin === 'number' ? byOrigin.get(event.turnOrigin) : undefined;
+    return token !== undefined ? { ...event, compactionToken: token } : event;
+  });
 }
 
 /**
@@ -2150,7 +2229,7 @@ export async function readEvents(sessionId: string, options: ReadOptions = {}): 
       // presentation chronology inside that bounded page; otherwise chronology may move a later
       // row ahead of an earlier seq at the slice boundary and advancing the cursor would skip it.
       const page = cached.sort((left, right) => left.seq - right.seq).slice(0, limit);
-      return chronological(projectTimeline(page, timeline?.timelineTurns, timeline?.requestTurns, active.messages.values()));
+      return projectCompactionRows(chronological(projectTimeline(page, timeline?.timelineTurns, timeline?.requestTurns, active.messages.values())), timeline?.timelineTurns, active.messages.values());
     }
   }
   const journal: SessionEvent[] = [];
@@ -2201,9 +2280,9 @@ export async function readEvents(sessionId: string, options: ReadOptions = {}): 
   // transcript order everywhere.
   if (options.from !== undefined) {
     const page = out.sort((left, right) => left.seq - right.seq).slice(0, limit);
-    return chronological(projectTimeline(page, timeline?.timelineTurns, timeline?.requestTurns, messages.values()));
+    return projectCompactionRows(chronological(projectTimeline(page, timeline?.timelineTurns, timeline?.requestTurns, messages.values())), timeline?.timelineTurns, messages.values());
   }
-  return chronological(projectTimeline(out, timeline?.timelineTurns, timeline?.requestTurns, messages.values())).slice(0, limit);
+  return projectCompactionRows(chronological(projectTimeline(out, timeline?.timelineTurns, timeline?.requestTurns, messages.values())).slice(0, limit), timeline?.timelineTurns, messages.values());
 }
 
 /** A bounded line scan, including torn/oversized legacy lines and UTF-8 split across blocks. */
@@ -2947,7 +3026,7 @@ async function readRecentEventsFromDisk(
   const selected = candidates;
   reportUnreadableRecentEvents(sessionId, damaged, cursor === 0 && scanning());
   const timeline = active?.summary ?? (await readDurableSnapshot(sessionId))?.summary;
-  return chronological(projectTimeline(selected, timeline?.timelineTurns, timeline?.requestTurns, messages.values()));
+  return projectCompactionRows(chronological(projectTimeline(selected, timeline?.timelineTurns, timeline?.requestTurns, messages.values())), timeline?.timelineTurns, messages.values());
 }
 
 /** Browser projection joins committed writes without forcing the debounced metadata to disk.
@@ -3167,6 +3246,7 @@ export async function rewriteUnattributedToolCalls(
       errors: 0,
       estimatedTokens: 0,
       contextTokens: 0,
+      contextStartSeq: 0,
       lastHandoffId: null,
       lastHandoffAt: null,
       lastCommittedResumeHandoffId: null,
@@ -3202,8 +3282,9 @@ function normalizeSummary(id: string, raw: string): MetaCheckpoint | null {
       Number.isSafeInteger(parsed[META_HISTORY_SEQ]) && (parsed[META_HISTORY_SEQ] as number) >= 0
         ? (parsed[META_HISTORY_SEQ] as number)
         : null;
-    const { [META_HISTORY_SEQ]: _historySeq, [META_CANONICAL_PROJECTION]: canonicalProjection, [META_TOKEN_ESTIMATE]: tokenEstimate, ...publicFields } = parsed;
+    const { [META_HISTORY_SEQ]: _historySeq, [META_CANONICAL_PROJECTION]: canonicalProjection, [META_TOKEN_ESTIMATE]: tokenEstimate, [META_CONTEXT_ESTIMATE]: contextEstimate, ...publicFields } = parsed;
     const publicSummary = publicFields as SessionSummary;
+    if (!Number.isSafeInteger(publicSummary.contextStartSeq) || publicSummary.contextStartSeq! < 0) delete publicSummary.contextStartSeq;
     const lengthNotice = publicSummary.maximumLengthNotice;
     if (lengthNotice && (lengthNotice.conversationId !== publicSummary.conversationId ||
         !Number.isSafeInteger(lengthNotice.seq) || lengthNotice.seq <= 0 ||
@@ -3273,6 +3354,7 @@ function normalizeSummary(id: string, raw: string): MetaCheckpoint | null {
       historySeq,
       canonicalProjectionCurrent: canonicalProjection === 1,
       tokenEstimateCurrent: tokenEstimate === 1,
+      contextEstimateCurrent: contextEstimate === 1,
       outcomeCountersMissing,
       activityBoundaryMissing,
       workerLineMissing,
@@ -3416,7 +3498,7 @@ async function readCatalogSummary(id: string): Promise<SessionSummary | null> {
   try {
     const metadata = await fs.stat(path.join(dir, 'meta.json'));
     const checkpoint = normalizeSummary(id, await fs.readFile(path.join(dir, 'meta.json'), 'utf8'));
-    if (checkpoint && checkpoint.historySeq !== null && checkpoint.canonicalProjectionCurrent && checkpoint.tokenEstimateCurrent &&
+    if (checkpoint && checkpoint.historySeq !== null && checkpoint.canonicalProjectionCurrent && checkpoint.tokenEstimateCurrent && checkpoint.contextEstimateCurrent &&
         !checkpoint.outcomeCountersMissing && !checkpoint.activityBoundaryMissing && !checkpoint.workerLineMissing &&
         checkpoint.summary.finishTurn !== undefined && !legacyContextTitle(checkpoint.summary) &&
         // Old Plan helpers and project page titles are repaired by the full read below, once.
@@ -4492,6 +4574,7 @@ export async function rebindSession(
         ? [...entry.summary.chatIds]
         : [...entry.summary.chatIds, toConversationId],
       contextTokens: 0,
+      contextStartSeq: entry.nextSeq,
       activeTurnId: null,
       finishTurn: null,
       maximumLengthNotice: null,

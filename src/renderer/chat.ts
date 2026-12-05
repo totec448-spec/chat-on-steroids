@@ -6550,7 +6550,7 @@ function timelineItems(source: SessionEvent[]): TimelineItem[] {
       const block = blockFor(marker.token, event);
       if (marker.kind === 'HANDOFF') {
         block.prompt = event;
-        block.turnId = event.turnId ?? null;
+        block.turnId ??= event.turnId ?? null;
         open = block;
         // Chronology puts a turn's start before the message that opened it, so the request
         // turn's own start row is already on the list; it belongs to the card like the rest.
@@ -6579,6 +6579,21 @@ function timelineItems(source: SessionEvent[]): TimelineItem[] {
     // names the run, so it belongs to that row rather than standing alone (#1215).
     if (event.kind === 'handoff' && event.continuation) {
       blockFor(event.continuation, event).handoff = event;
+      continue;
+    }
+    // Exact recorded question ownership survives pagination, delayed canonical
+    // revisions and a later resume. It must not depend on the open card pointer.
+    if (event.compactionToken && ['assistant_message', 'turn_start', 'turn_end', 'progress', 'page_tool'].includes(event.kind)) {
+      const block = blockFor(event.compactionToken, event);
+      if (event.kind === 'assistant_message') {
+        if (!block.brief || event.final || !block.brief.final) block.brief = event;
+      } else if (event.kind === 'turn_end') block.end = event;
+      if (event.turnId) block.turnId = event.turnId;
+      continue;
+    }
+    if (event.compactionToken === null) {
+      // A proven ordinary question must not be absorbed by an unrelated open handoff.
+      items.push({ kind: 'event', event });
       continue;
     }
     if (open) {
@@ -6703,6 +6718,13 @@ function compactionRow(block: CompactionBlock, previous?: HTMLElement, latest = 
   }
   if (block.resume) {
     const resumed = block.resume;
+    if (!block.brief) {
+      // Local recovery and pages that no longer hold the source answer still
+      // have the bootstrap. Keep its recorded text inside the disclosure.
+      const prompt = userPromptText(resumed.message.text) ?? resumed.message.text;
+      const brief = prompt.replace(continuationMarkerOf(prompt)?.marker ?? '', '').trimStart();
+      raw.append(el('h4', '', () => t("Summary")), textBlock('pre', brief, resumed.message.truncated, resumed.message.chars));
+    }
     raw.append(
       el(
         'p',

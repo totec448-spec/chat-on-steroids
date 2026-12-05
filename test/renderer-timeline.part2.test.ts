@@ -1174,6 +1174,35 @@ it('folds a whole Compact & Resume into one row that says the new chat opened', 
   expect(card.textContent).toContain('Bootstrap sent into the new chat');
 });
 
+it('folds a late handoff answer whose original question and turn start are outside the page', async () => {
+  const [, , brief, end, handoff, resume] = compaction(2);
+  const ordinary = { ...brief!, seq: 9, turnId: 'ordinary', messageId: 'ordinary-answer',
+    message: text('Actual conversation reply'), compactionToken: null } as SessionEvent;
+  const { w, append } = await boot([{ ...(handoff as Extract<SessionEvent, { kind: 'handoff' }>), continuation: TOKEN }, resume!, ordinary]);
+  const card = w.document.querySelector<HTMLDetailsElement>('details.compaction')!;
+  expect(card.open).toBe(false);
+  await append([{ ...brief!, seq: 10, compactionToken: TOKEN }, { ...end!, seq: 11, compactionToken: TOKEN }]);
+  expect(w.document.querySelectorAll('details.compaction')).toHaveLength(1);
+  expect(w.document.querySelector('details.compaction')).toBe(card);
+  expect(card.open).toBe(false);
+  expect(card.textContent).toContain('Goal: keep the loop running.');
+  const replies = [...w.document.querySelectorAll('.ev-assistant_message')];
+  expect(replies).toHaveLength(1);
+  expect(replies[0]!.textContent).toContain('Actual conversation reply');
+  expect(w.document.querySelector('.ev-user_message')).toBeNull();
+});
+
+it('shows recorded-history recovery text inside the collapsed handoff even without a source answer', async () => {
+  const [, , , , handoff, resume] = compaction(2);
+  const recovery = { ...resume!, message: text(`[[CLF-RESUME:${TOKEN}]]\n\nRECOVERY SOURCE: preserve this task`) } as SessionEvent;
+  const { w } = await boot([{ ...(handoff as Extract<SessionEvent, { kind: 'handoff' }>), reason: 'maximum length recovery', continuation: TOKEN }, recovery]);
+  const card = w.document.querySelector<HTMLDetailsElement>('details.compaction')!;
+  expect(card.open).toBe(false);
+  expect(card.textContent).toContain('RECOVERY SOURCE: preserve this task');
+  expect(card.textContent).not.toContain('[[CLF-RESUME:');
+  expect(w.document.querySelector('.ev-user_message')).toBeNull();
+});
+
 it('folds a Compact & Resume whose marker ChatGPT escaped as Markdown', async () => {
   // Same fold, same assertions, but the two prompts are recorded the way the composer has
   // written them since 2026-09-16. Every reader of the shared marker regex reads text that

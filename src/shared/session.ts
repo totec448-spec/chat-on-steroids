@@ -400,6 +400,8 @@ interface BaseEvent {
   authoredAt?: number;
   /** Read projection: owning start outside this page, or null for an unowned row. */
   turnOrigin?: number | null;
+  /** Read-only presentation link from a recorded turn's exact handoff question. */
+  compactionToken?: string | null;
   source: EventSource;
   /** Multi-agent attribution. Absent when no swarm is running. */
   agent?: string;
@@ -822,6 +824,8 @@ export interface SessionSummary {
    * compaction immediately after every compaction.
    */
   contextTokens: number;
+  /** First journal sequence of the currently attached frontend; persisted with rebind. */
+  contextStartSeq?: number;
   /** Id of the newest stored handoff, or null when the session was never compacted. */
   lastHandoffId: string | null;
   lastHandoffAt: number | null;

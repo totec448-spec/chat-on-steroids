@@ -852,6 +852,24 @@ describe('session store', () => {
     }
   });
 
+  it.each([false, true])('projects exact handoff ownership even when the question lies outside the bounded page (%s)', async restart => {
+    const session = await createSession({ title: 'handoff page', conversationId: 'handoff-page-chat' });
+    const text = (value: string) => ({ text: value, chars: value.length, truncated: false });
+    const token = 'handoff_token_0123456789';
+    await upsertMessageEvent(session.id, { kind: 'user_message', messageId: 'handoff-request', time: 10, source: 'extension', message: text(`[[CLF-HANDOFF:${token}]] Write the brief`) });
+    await appendEvent(session.id, { kind: 'turn_start', turnId: 'brief-turn', time: 20, source: 'extension' });
+    const brief = await upsertMessageEvent(session.id, { kind: 'assistant_message', messageId: 'brief', turnId: 'brief-turn', time: 30, source: 'extension', final: true, message: text('Saved brief') });
+    await appendEvent(session.id, { kind: 'turn_end', turnId: 'brief-turn', time: 40, source: 'extension', outcome: 'completed' });
+    await upsertMessageEvent(session.id, { kind: 'user_message', messageId: 'ordinary-request', time: 50, source: 'extension', message: text('Actual request') });
+    await appendEvent(session.id, { kind: 'turn_start', turnId: 'ordinary-turn', time: 60, source: 'extension' });
+    const reply = await upsertMessageEvent(session.id, { kind: 'assistant_message', messageId: 'ordinary-reply', turnId: 'ordinary-turn', time: 70, source: 'extension', final: true, message: text('Actual reply') });
+    await flushSessions();
+    if (restart) resetSessionStoreForTests();
+    expect(await readEvents(session.id, { from: brief.event.seq, limit: 1 })).toEqual([expect.objectContaining({ compactionToken: token, messageId: 'brief' })]);
+    expect(await readRecentEvents(session.id, 1, { before: brief.event.seq + 1, kinds: ['assistant_message'] })).toEqual([expect.objectContaining({ compactionToken: token })]);
+    expect(await readEvents(session.id, { from: reply.event.seq, limit: 1 })).toEqual([expect.objectContaining({ compactionToken: null, messageId: 'ordinary-reply' })]);
+  });
+
   it.each([false, true])('keeps recovered replies in their original turn across bounded reads and legacy restart (%s)', async restart => {
     const session = await createSession({ title: 'paged turn boundaries', conversationId: 'timeline-boundaries' });
     const text = (value: string) => ({ text: value, chars: value.length, truncated: false });
@@ -1135,7 +1153,7 @@ describe('session store', () => {
     const recovered = await getSession(summary.id);
     const expectedTokens = baseline.estimatedTokens - eventTokens(first.event) + eventTokens(terminal);
     expect(recovered).toMatchObject({ events: baseline.events, estimatedTokens: expectedTokens,
-      contextTokens: Math.max(0, expectedTokens - 1) });
+      contextTokens: expectedTokens });
     const rows = await readEvents(summary.id, { kinds: ['assistant_message'], from: 21 });
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ messageId: 'first', time: 100, origin: first.event.origin,
@@ -2243,6 +2261,52 @@ describe('session store', () => {
     expect(listed?.events).toBe(1);
     expect(listed?.estimatedTokens).toBe(eventTokens(revised.event));
     expect(listed?.contextTokens).toBe(eventTokens(revised.event));
+  });
+
+  it('keeps retired revisions out of replacement pressure, including after a stale metadata restart', async () => {
+    const s = await createSession({ conversationId: 'context-old', title: 'frontend pressure' });
+    const text = (value: string) => ({ text: value, chars: value.length, truncated: false });
+    const old = { kind: 'assistant_message' as const, messageId: 'old-reply', time: 10, source: 'extension' as const, final: true, message: text('old') };
+    await upsertMessageEvent(s.id, old);
+    expect(await rebindSession(s.id, 'context-old', 'context-new', 'handoff123456')).toBe(true);
+    const fresh = await upsertMessageEvent(s.id, { kind: 'user_message', messageId: 'bootstrap', time: Date.now(), source: 'extension', conversationId: 'context-new', message: text('[[CLF-RESUME:context_token_012345]] New task') });
+    await flushSessions();
+    const late = await upsertMessageEvent(s.id, { ...old, message: text('x'.repeat(120000)) });
+    expect((await getSession(s.id))?.contextTokens).toBe(eventTokens(fresh.event));
+    resetSessionStoreForTests();
+    const repaired = (await getSession(s.id))!;
+    expect(repaired.contextTokens).toBe(eventTokens(fresh.event));
+    expect(repaired.estimatedTokens).toBe(eventTokens(late.event) + eventTokens(fresh.event));
+    const metaFile = path.join(sessionsRoot(), s.id, 'meta.json');
+    const meta = JSON.parse(await fs.readFile(metaFile, 'utf8'));
+    delete meta.contextStartSeq; delete meta.__contextEstimate;
+    meta.contextTokens = 999999;
+    await fs.writeFile(metaFile, JSON.stringify(meta));
+    resetSessionStoreForTests();
+    expect(await getSession(s.id)).toMatchObject({ contextStartSeq: fresh.event.origin, contextTokens: eventTokens(fresh.event) });
+  });
+
+  it('bounds bulk argument pressure without changing full lifetime accounting and gates immediate automatic re-compaction', async () => {
+    const s = await createSession({ conversationId: 'bulk-source', title: 'bulk pressure' });
+    const config = defaultConfig();
+    await saveConfig({ ...config, compaction: { ...config.compaction, auto: true, autoTokens: 10000 } });
+    try {
+      expect(await rebindSession(s.id, 'bulk-source', 'bulk-dest', 'handoff123456')).toBe(true);
+      const call = await appendEvent(s.id, { time: Date.now(), source: 'mcp', kind: 'tool_call', call: {
+        callId: 'bulk-call', conversationId: 'bulk-dest', requestId: 'bulk-request', tool: 'apply_patch', attribution: 'request_id', attributionMethod: 'request_id',
+        args: { text: 'preview', chars: 100000, truncated: true }, result: { text: 'ok', chars: 2, truncated: false },
+        outcome: 'ok', durationMs: 1, summary: { title: 'Patch', tone: 'neutral', kind: 'edit' }
+      } });
+      const current = (await getSession(s.id))!;
+      expect(current.estimatedTokens).toBe(eventTokens(call));
+      expect(current.contextTokens).toBe(eventTokens(call) - 15000);
+      expect(autoCompactionReady(current, true)).toBe(false);
+      await flushSessions(); resetSessionStoreForTests();
+      const restarted = (await getSession(s.id))!;
+      expect(restarted.contextTokens).toBe(current.contextTokens);
+      expect(autoCompactionReady(restarted, true)).toBe(false);
+      expect(autoCompactionReady({ ...restarted, retiredChatAt: { 'bulk-source': Date.now() - 301000 } }, true)).toBe(true);
+    } finally { await enableRecording(); }
   });
 
   it.each([false, true])('migrates legacy return estimates once while preserving frontend resets (rebound=%s)', async rebound => {

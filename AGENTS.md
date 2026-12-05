@@ -2734,12 +2734,21 @@ Session `contextTokens` estimates current frontend pressure and resets at durabl
 Lifetime `estimatedTokens` retains historical work. These are app estimates, not ChatGPT's
 private context meter; the composer ring must say so. Exact Pro has a static pressure display
 and is excluded from automatic compaction; manual compaction remains a separate action.
+The rebind commits `contextStartSeq` with the new attachment, so canonical revisions of a
+retired message and late calls from a retired frontend cannot refill the current meter.
+The context-estimate migration recomputes the current frontend from its durable boundary,
+or the exact current opening resume question for old metadata; retirement timestamps are
+the legacy fallback. Only unscoped legacy history with no boundary retains the previous
+checkpoint delta. Current pressure independently caps bulk MCP arguments at 10,000 estimated
+tokens per call; the original argument length and lifetime Usage remain intact. Estimate-only
+automatic compaction waits five minutes after a committed resume, including new browser
+tickets; manual compaction, existing tickets and exact hard-limit recovery are not delayed.
 
 Each MCP return contributes at most **10,000 estimated tokens**, using its original recorded
 text length before applying that cap. Arguments and the activity title retain their separate
-estimates; authored messages are not capped by this rule. This is local estimation policy,
+lifetime estimates; authored messages are not capped by this rule. This is local estimation policy,
 not independently verified provider truncation. `shared/session.ts::eventTokens()` owns the
-rule for context and Usage. Existing metadata and Usage caches invalidate their old estimates;
+return rule for context and Usage; the store scopes and bounds current context pressure. Existing metadata and Usage caches invalidate their old estimates;
 reconstruction preserves rebind resets, applying old-frontend return reductions only to lifetime
 totals. Recorded results, overflow assets and actual MCP responses retain their existing bounds.
 Code-mode children are recorded with dispatcher-proven `nested: true`: they remain audit/tool

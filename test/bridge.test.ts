@@ -3769,6 +3769,11 @@ describe('automatic compaction', () => {
       expect(await commitContinuation(first.token, chatB)).toBe(true);
       const saved = (await findSessionByConversation(chatB))!.lastHandoffId!;
       if (automation !== 'off') await setSessionAutomation(session.id, 'loop');
+      const early = await request('POST', '/compact', { body: { conversationId: chatB, ticket: true, automatic: true } });
+      expect(early.status).toBe(409);
+      expect(early.body.error).toBe('automatic_compaction_cooldown');
+      expect(continuationForSession(session.id)).toBeNull();
+      vi.setSystemTime(Date.now() + 5 * 60_000);
       const filed = await request('POST', '/compact', { body: { conversationId: chatB, ticket: true, automatic: true } });
       const ticket = filed.body.token as string;
       // A refused filing would make every case below pass for the wrong reason.
@@ -3825,6 +3830,7 @@ describe('automatic compaction', () => {
       await request('POST', '/events', {
         body: { conversationId: chatB, events: [{ kind: 'user_message', time: Date.now(), text: 'keep going', messageId: `m-${chatB}` }] }
       });
+      vi.setSystemTime(Date.now() + 5 * 60_000);
       const filed = await request('POST', '/compact', { body: { conversationId: chatB, ticket: true, automatic: true } });
       const ticket = filed.body.token as string;
       expect(ticket, JSON.stringify(filed.body)).toEqual(expect.any(String));
@@ -3869,6 +3875,7 @@ describe('automatic compaction', () => {
       await request('POST', '/events', {
         body: { conversationId: chatB, events: [{ kind: 'user_message', time: Date.now(), text: 'keep going', messageId: `m-${chatB}` }] }
       });
+      vi.setSystemTime(Date.now() + 5 * 60_000);
       const filed = await request('POST', '/compact', { body: { conversationId: chatB, ticket: true, automatic: true } });
       const ticket = filed.body.token as string;
       expect((await request('POST', '/compact', { body: { conversationId: chatB, token: ticket, sourceAttempt: true } })).body.allowed).toBe(true);
@@ -4192,6 +4199,7 @@ describe('automatic compaction', () => {
       await request('POST', '/events', {
         body: { conversationId: chatB, events: [{ kind: 'user_message', time: Date.now(), text: 'keep going', messageId: `m-${chatB}` }] }
       });
+      vi.setSystemTime(Date.now() + 5 * 60_000);
       const filed = await request('POST', '/compact', { body: { conversationId: chatB, ticket: true, automatic: true } });
       const ticket = filed.body.token as string;
       expect((await request('POST', '/compact', { body: { conversationId: chatB, token: ticket, sourceAttempt: true } })).body.allowed).toBe(true);

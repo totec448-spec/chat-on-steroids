@@ -147,6 +147,7 @@ import { approvalAnswerFor, approvalCardWaiting, noteApprovalCard, parseApproval
 import { APPROVAL_PROGRESS_PREFIX, APPROVAL_REPAIR_DEFERRED_TEXT, APPROVAL_WAITING_TEXT } from '../shared/approval-wait.js';
 import {
   autoCompactionReady,
+  autoCompactionCoolingDown,
   automaticCompactionAllowed,
   conversationWasSuperseded,
   findSessionByConversation,
@@ -3233,8 +3234,10 @@ async function fileCompactionTicket(sessionId: string, id: string, automatic = f
   if (await controlledConversation(sessionId) !== id) throw new Error('conversation_changed');
   if (goalWorkerChat(id)) throw new Error('worker_compaction_disabled');
   if (isChatBlocked(id)) throw new Error('chat_blocked');
-  if (automatic && !automaticCompactionAllowed(await getSession(sessionId))) throw new Error('automatic_compaction_disabled');
+  const summary = automatic ? await getSession(sessionId) : null;
+  if (automatic && !automaticCompactionAllowed(summary)) throw new Error('automatic_compaction_disabled');
   const existing = continuationForSession(sessionId);
+  if (automatic && !existing && autoCompactionCoolingDown(summary)) throw new Error('automatic_compaction_cooldown');
   const opened = existing ?? await openContinuationNow(sessionId, id, automatic);
   rememberToken(sessionId, opened.token);
   notifyBrowserActivity(id);
@@ -5681,6 +5684,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       try {
         ticket = await fileCompactionTicket(sessionId, id, body['automatic'] === true);
       } catch (err) {
+        if (err instanceof Error && err.message === 'automatic_compaction_cooldown') {
+          return json(res, 409, { error: 'automatic_compaction_cooldown', sessionId, job: resumeJobFor(sessionId) }, origin);
+        }
         logWarn(`bridge: could not durably file Compact & Resume for ${sessionId} — ${err instanceof Error ? err.message : String(err)}`);
         return json(res, 503, { error: 'continuation_not_durable', retryable: true, sessionId }, origin);
       }
