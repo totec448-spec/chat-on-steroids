@@ -1587,15 +1587,26 @@ describe('exact chat recovery from a fresh Chrome tab scan', () => {
           trace.push('claim');
           if (mode === 'navigated-during-claim') navigated = true;
           expect(init.method).toBe('POST');
-          expect(JSON.parse(String(init.body))).toEqual({ token: 'attribution-attempt' });
+          expect(JSON.parse(String(init.body))).toEqual(reason === 'compaction'
+            ? { token: 'attribution-attempt', conversationId: CHAT, sessionId: 'repair-session',
+                episode: 'compaction:source:asking:manual', tabId: 21, documentId: 'document-21-0' }
+            : { token: 'attribution-attempt' });
           return mode === 'claim-unavailable' ? response(503, {}) : response(200, { allowed: !resolved });
+        }
+        if (url.pathname === '/repairs/authorize') {
+          expect(reason).toBe('compaction');
+          expect(JSON.parse(String(init.body))).toEqual({ token: 'attribution-attempt', conversationId: CHAT,
+            sessionId: 'repair-session', episode: 'compaction:source:asking:manual',
+            tabId: 21, documentId: 'document-21-0', action: 'resume' });
+          return response(200, { allowed: true, action: 'resume' });
         }
         if (url.pathname === '/status') {
           if (url.searchParams.has('repaired')) trace.push('repaired');
           if (armed && !handed) {
             handed = true;
             trace.push('handout');
-            return response(200, { repairs: [{ conversationId: CHAT, token: 'attribution-attempt', reason, requiresClaim: true }] });
+            return response(200, { repairs: [{ conversationId: CHAT, token: 'attribution-attempt', reason, requiresClaim: true,
+              sessionId: 'repair-session', episode: 'compaction:source:asking:manual' }] });
           }
           return response(200, { repairs: [] });
         }
@@ -1633,6 +1644,72 @@ describe('exact chat recovery from a fresh Chrome tab scan', () => {
       expect(worker.tabsCreate).not.toHaveBeenCalled();
     }
   );
+
+  it.each(['deny-resume', 'deny-reload', 'retired-page', 'navigation-during-grant', 'allow-reload',
+    'deny-reopen', 'allow-reopen', 'tab-appeared', 'tab-appeared-during-grant', 'legacy-handout'] as const)(
+    'fences the last compaction browser action: %s', async scenario => {
+      const target = !['deny-reopen', 'allow-reopen', 'tab-appeared', 'tab-appeared-during-grant', 'legacy-handout'].includes(scenario);
+      const identity = { token: 'repair-token', conversationId: CHAT, sessionId: 'repair-session',
+        episode: 'compaction:source:asking:manual', tabId: target ? 21 : null,
+        documentId: target ? 'document-21-0' : null };
+      let armed = false, handed = false, claimed = false, moved = false, resumeCalls = 0;
+      const grants: string[] = [], receipts: string[] = [];
+      const tab = () => ({ id: 21, url: `https://chatgpt.com/c/${moved ? OTHER : CHAT}` });
+      const fetch = vi.fn(async (input: string, init: Record<string, unknown> = {}) => {
+        const url = new URL(input);
+        if (url.pathname === '/hello') return response(200, { app: 'chat-on-steroids', paired: true });
+        if (url.pathname === '/repairs/claim') {
+          expect(JSON.parse(String(init.body))).toEqual(identity);
+          claimed = true;
+          return response(200, { allowed: true });
+        }
+        if (url.pathname === '/repairs/authorize') {
+          const body = JSON.parse(String(init.body));
+          expect(body).toEqual({ ...identity, action: body.action });
+          expect(claimed).toBe(true);
+          grants.push(body.action);
+          if (scenario === 'navigation-during-grant') moved = true;
+          const allowed = scenario !== `deny-${body.action}`;
+          return response(200, { allowed, ...(allowed ? { action: body.action } : {}) });
+        }
+        if (url.pathname === '/status') {
+          if (url.searchParams.has('repaired')) receipts.push(String(url.searchParams.get('repairAction')));
+          if (armed && !handed) {
+            handed = true;
+            return response(200, { repairs: [{ conversationId: CHAT, token: identity.token, reason: 'compaction',
+              ...(scenario === 'legacy-handout' ? {} : { requiresClaim: true, sessionId: identity.sessionId, episode: identity.episode }) }] });
+          }
+          return response(200, { repairs: [] });
+        }
+        return response(200, {});
+      });
+      const worker = loadWorker({ local: new FakeStorageArea(paired), session: new FakeStorageArea(), fetch,
+        tabsQuery: async () => target || (scenario === 'tab-appeared' && claimed) ||
+          (scenario === 'tab-appeared-during-grant' && grants.includes('reopen')) ? [tab()] : [],
+        tabsGet: async () => tab(),
+        tabsSendMessage: async (_id, message) => {
+          if (message.type === 'clf-repair-check') return { safe: true, revision: 1, turnId: 'source', questionId: 'question' };
+          if (message.type === 'clf-resume-compaction') {
+            resumeCalls++;
+            return scenario === 'retired-page' ? { accepted: false, retired: true } : { accepted: false };
+          }
+          return { ok: true };
+        } });
+      if (target) {
+        await worker.registerTab(21);
+        await worker.send({ type: 'bind', conversationId: CHAT }, 21);
+      }
+      await worker.fireAlarm();
+      armed = true;
+      await worker.fireAlarm();
+      expect(grants).toEqual(target
+        ? ['deny-reload', 'allow-reload'].includes(scenario) ? ['resume', 'reload'] : ['resume']
+        : ['deny-reopen', 'allow-reopen', 'tab-appeared-during-grant'].includes(scenario) ? ['reopen'] : []);
+      expect(resumeCalls).toBe(target && !['deny-resume', 'navigation-during-grant'].includes(scenario) ? 1 : 0);
+      expect(worker.tabsReload).toHaveBeenCalledTimes(scenario === 'allow-reload' ? 1 : 0);
+      expect(worker.tabsCreate).toHaveBeenCalledTimes(scenario === 'allow-reopen' ? 1 : 0);
+      expect(receipts).toEqual(scenario === 'allow-reload' ? ['reloaded'] : scenario === 'allow-reopen' ? ['reopened'] : []);
+    });
 
   // 2026-11-01, the maintainer's Mac: a Loop chat's repairs were handed out ten times and never claimed, twice,
   // and the app stopped recovering it. Each status pass waited for the rendering leases (a debugger command to
@@ -1862,17 +1939,18 @@ describe('exact chat recovery from a fresh Chrome tab scan', () => {
   it.each(['empty', 'draft-before-claim', 'draft-after-claim', 'question-after-claim', 'unresponsive'] as const)(
     'preserves the compaction draft at the browser claim boundary: %s', async scenario => {
       let armed = false, handed = false, claimed = false, repaired = 0, failed = 0;
-      const fetch = vi.fn(async (input: string) => {
+      const fetch = vi.fn(async (input: string, init: Record<string, unknown> = {}) => {
         const url = new URL(input);
         if (url.pathname === '/hello') return response(200, { app: 'chat-on-steroids', paired: true });
         if (url.pathname === '/repairs/claim') { claimed = true; return response(200, { allowed: true }); }
+        if (url.pathname === '/repairs/authorize') return response(200, { allowed: true, action: JSON.parse(String(init.body)).action });
         if (url.pathname === '/status') {
           if (url.searchParams.has('repaired')) repaired++;
           if (url.searchParams.has('repairFailed')) failed++;
           if (armed && !handed) {
             handed = true;
             return response(200, { repairs: [{ conversationId: CHAT, token: 'compaction-draft',
-              reason: 'compaction', requiresClaim: true }] });
+              reason: 'compaction', requiresClaim: true, sessionId: 'repair-session', episode: 'compaction:source:asking:manual' }] });
           }
           return response(200, { repairs: [] });
         }
@@ -1909,15 +1987,17 @@ describe('exact chat recovery from a fresh Chrome tab scan', () => {
     // The page may take seconds to answer the resume ask. The earlier check of the tab is older than
     // that, so the reload that follows a declined ask looks at the tab again.
     let armed = false, handed = false, moved = false, failed: string[] = [];
-    const fetch = vi.fn(async (input: string) => {
+    const fetch = vi.fn(async (input: string, init: Record<string, unknown> = {}) => {
       const url = new URL(input);
       if (url.pathname === '/hello') return response(200, { app: 'chat-on-steroids', paired: true });
       if (url.pathname === '/repairs/claim') return response(200, { allowed: true });
+      if (url.pathname === '/repairs/authorize') return response(200, { allowed: true, action: JSON.parse(String(init.body)).action });
       if (url.pathname === '/status') {
         if (url.searchParams.has('repairFailed')) failed.push(`${url.searchParams.get('why')}:${url.searchParams.get('detail')}`);
         if (armed && !handed) {
           handed = true;
-          return response(200, { repairs: [{ conversationId: CHAT, token: 'compaction-moved', reason: 'compaction', requiresClaim: true }] });
+          return response(200, { repairs: [{ conversationId: CHAT, token: 'compaction-moved', reason: 'compaction', requiresClaim: true,
+            sessionId: 'repair-session', episode: 'compaction:source:asking:manual' }] });
         }
         return response(200, { repairs: [] });
       }

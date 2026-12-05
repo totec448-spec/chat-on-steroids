@@ -115,8 +115,10 @@ const {
   stopBridge,
   sweepStaleSwarm,
   cancelResumeNow,
+  cancelSessionCompaction,
   pickupNow,
   noteRecoverySweepTick,
+  resumeFromRecordedHistory,
   unpair,
   workerBriefForTests, forgetPickupWatchesForTests, commandExpiryReasonForTests, expediteCompactionPickupForTests } = await import('../src/main/bridge.js');
 const { flushDurable, initDurableStore, readDurable, writeDurableNow, writeDurableSoon } = await import('../src/main/durable.js');
@@ -142,7 +144,7 @@ const { completeProcessCall, createSession, deleteSession, findSessionByConversa
 );
 const sessionStoreModule = await import('../src/main/session/store.js');
 const { noteServedRequest, resetConnectorIdentityForTests } = await import('../src/main/connector-identity.js');
-const { closeConversation, liveConversations, noteChatOrigin, recordChatObservations, recordProgress, recordToolCall, REQUEST_ID_GRACE_MS, resetRecorderForTests } = await import('../src/main/session/recorder.js');
+const { closeConversation, liveConversations, noteChatOrigin, recordChatObservations, recordProgress, recordToolCall, rebindConversation, REQUEST_ID_GRACE_MS, resetRecorderForTests } = await import('../src/main/session/recorder.js');
 const { requestCorrelation, resetCorrelationRegistryForTests, restoreRequestCorrelations } = await import('../src/main/session/correlation.js');
 const { readSessionList } = await import('../src/main/session/read-model.js');
 const { resetBlockedChatsForTests, setChatBlocked } = await import('../src/main/session/blocked-chats.js');
@@ -150,12 +152,15 @@ const {
   CONTINUATIONS_STATE,
   abortContinuation,
   attachSummary,
+  beginContinuationSourceSendNow,
   beginContinuationDestinationSendNow,
+  bindContinuationSourceMessageNow,
   claimContinuationNow,
   commitContinuation,
   continuationByToken,
   continuationForSession,
   dispatchContinuationDestinationSendNow,
+  dispatchContinuationSourceSendNow,
   openContinuationNow,
   setContinuationRecoveryHooks,
   restoreContinuations
@@ -338,6 +343,17 @@ function request(
     req.on('error', reject);
     if (payload !== null) req.write(payload);
     req.end();
+  });
+}
+
+/** Use the same exact compaction repair identity as the companion. Other repairs retain their
+ * existing token-only protocol. A null document represents a tab that has to be reopened. */
+function claimRepair(repair: { token: string; reason?: string; conversationId?: string; sessionId?: string; episode?: string }, options: { browser?: string; host?: string } = {}) {
+  if (repair.reason !== 'compaction') return request('POST', '/repairs/claim', { body: { token: repair.token }, ...options });
+  return request('POST', '/repairs/claim', {
+    browser: 'a'.repeat(32), ...options,
+    body: { token: repair.token, conversationId: repair.conversationId, sessionId: repair.sessionId,
+      episode: repair.episode, tabId: null, documentId: null }
   });
 }
 
@@ -2249,7 +2265,7 @@ describe('activity feed', () => {
       const fromBuiltIn = ((await status(builtIn, 'cos', [])).body.repairs ?? [])
         .find((row: { conversationId: string }) => row.conversationId === conversationId);
       expect(fromBuiltIn).toMatchObject({ reason: 'compaction' });
-      expect((await request('POST', '/repairs/claim', { body: { token: fromBuiltIn.token }, browser: builtIn, host: 'cos' })).body.allowed).toBe(true);
+      expect((await claimRepair(fromBuiltIn, { browser: builtIn, host: 'cos' })).body.allowed).toBe(true);
     } finally {
       await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: before } });
     }
@@ -3523,6 +3539,221 @@ describe('automatic compaction', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each(['desktop', 'browser'] as const)('explicit %s Cancel abandons a confirmed source handoff before the replacement is sent', async surface => {
+    await pair();
+    const chat = randomUUID();
+    const session = await createSession({ conversationId: chat });
+    await compactSession(session.id);
+    const ticket = continuationForSession(session.id)!;
+    expect((await beginContinuationSourceSendNow(ticket.token))?.allowed).toBe(true);
+    expect(await dispatchContinuationSourceSendNow(ticket.token, 'source-message')).toBe(true);
+    expect(await bindContinuationSourceMessageNow(ticket.token, 'handoff-message')).toBe(true);
+    if (surface === 'desktop') await cancelSessionCompaction(session.id);
+    else expect((await request('POST', '/compact', { body: { conversationId: chat, cancel: true } })).body.cancelled).toBe(true);
+    expect(continuationByToken(ticket.token)?.state).toBe('aborted');
+    expect(await attachSummary(ticket.token, SAMPLE_BRIEF)).toBeNull();
+    expect((await getSession(session.id))?.conversationId).toBe(chat);
+  });
+
+  it.each(['desktop', 'browser'] as const)('explicit %s Cancel releases a silent dispatched replacement without letting a late receipt move the session', async surface => {
+    await pair();
+    const from = randomUUID(), to = randomUUID();
+    const { sessionId, token } = await automaticCompactedSession(from, 'Continue the original task.');
+    const { bindContinuationDestinationMessageNow } = await import('../src/main/session/continuation.js');
+    expect(await claimContinuationNow(token, 'page-b')).not.toBeNull();
+    expect((await beginContinuationDestinationSendNow(token))?.allowed).toBe(true);
+    expect(await dispatchContinuationDestinationSendNow(token)).toBe(true);
+    if (surface === 'desktop') await cancelSessionCompaction(sessionId);
+    else expect((await request('POST', '/compact', { body: { conversationId: from, cancel: true } })).body.cancelled).toBe(true);
+    expect(continuationByToken(token)?.state).toBe('aborted');
+    expect(await bindContinuationDestinationMessageNow(token, to, 'late-message')).toBe(false);
+    expect(await commitContinuation(token, to)).toBe(false);
+    expect((await getSession(sessionId))?.conversationId).toBe(from);
+  });
+
+  it('reports explicit cancellation refusal once the destination receipt is confirmed', async () => {
+    await pair();
+    const from = randomUUID();
+    const { sessionId, token } = await automaticCompactedSession(from, 'Continue the original task.');
+    const { bindContinuationDestinationMessageNow } = await import('../src/main/session/continuation.js');
+    expect(await claimContinuationNow(token, 'page-b')).not.toBeNull();
+    expect((await beginContinuationDestinationSendNow(token))?.allowed).toBe(true);
+    expect(await dispatchContinuationDestinationSendNow(token)).toBe(true);
+    expect(await bindContinuationDestinationMessageNow(token, randomUUID(), 'confirmed-message')).toBe(true);
+    await expect(cancelSessionCompaction(sessionId)).rejects.toThrow('replacement message was confirmed');
+    expect((await request('POST', '/compact', { body: { conversationId: from, cancel: true } })).status).toBe(409);
+    expect(continuationByToken(token)?.state).toBe('claimed');
+  });
+
+  it('starts a same-session local-history continuation when a maximum-length chat has no prior handoff', async () => {
+    await pair();
+    const chat = randomUUID();
+    const session = await createSession({ title: 'maximum-length recovery', conversationId: chat });
+    await recordChatObservations(chat, [
+      { kind: 'user_message', time: Date.now(), messageId: 'original-task', text: 'Implement the feature, preserve the project constraints, and run the focused tests.' },
+      { kind: 'chat_error', time: Date.now() + 1,
+        text: "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.", recoverable: false }
+    ]);
+
+    const controls = await resumeFromRecordedHistory(session.id, chat);
+    const continuation = continuationForSession(session.id)!;
+    expect(continuation).toMatchObject({ from: chat, state: 'awaiting-chat', handoffId: expect.any(String) });
+    expect((await readEvents(session.id, { kinds: ['handoff'] })).at(-1)).toMatchObject({
+      kind: 'handoff', reason: 'maximum length recovery', continuation: continuation.token
+    });
+    expect(pendingCommands().some(command => /resume/i.test(command.what))).toBe(true);
+    expect(controls.sessionId).toBe(session.id);
+  });
+
+  it('automatically continues a maximum-length chat from a durable notice without duplicating the handoff', async () => {
+    await pair();
+    const chat = randomUUID();
+    const session = await createSession({ title: 'automatic maximum-length recovery', conversationId: chat });
+    const notice = "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.";
+    await request('POST', '/events', { body: { conversationId: chat, events: [
+      { kind: 'user_message', time: Date.now(), messageId: 'automatic-task', text: 'Finish implementing the feature and verify every requirement.' },
+      { kind: 'chat_error', time: Date.now() + 1, text: notice, recoverable: false }
+    ] } });
+    const ticket = continuationForSession(session.id)!;
+    expect(ticket).toMatchObject({ from: chat, state: 'awaiting-chat', automatic: true, handoffReason: 'maximum length recovery' });
+    await request('POST', '/events', { body: { conversationId: chat, events: [
+      { kind: 'chat_error', time: Date.now() + 2, text: notice, recoverable: false }
+    ] } });
+    await sweepStaleSwarm();
+    expect(continuationForSession(session.id)?.token).toBe(ticket.token);
+    expect(await readEvents(session.id, { kinds: ['handoff'] })).toHaveLength(1);
+    expect(await readEvents(session.id, { kinds: ['chat_error'] })).toHaveLength(1);
+  });
+
+  it('recovers a durable maximum-length notice on a later sweep, but respects Auto Off', async () => {
+    await pair();
+    const config = getConfig();
+    const chat = randomUUID();
+    const session = await createSession({ conversationId: chat });
+    try {
+      await saveConfig({ ...config, compaction: { ...config.compaction, auto: false } });
+      await request('POST', '/events', { body: { conversationId: chat, events: [
+        { kind: 'user_message', time: Date.now(), messageId: 'durable-task', text: 'Continue the implementation from the saved source and complete all verification.' },
+        { kind: 'chat_error', time: Date.now() + 1, text: "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.", recoverable: false }
+      ] } });
+      expect((await getSession(session.id))?.maximumLengthNotice?.conversationId).toBe(chat);
+      await sweepStaleSwarm();
+      expect(continuationForSession(session.id)).toBeNull();
+      await saveConfig({ ...config, compaction: { ...config.compaction, auto: true } });
+      await sweepStaleSwarm();
+      expect(continuationForSession(session.id)).toMatchObject({ from: chat, state: 'awaiting-chat', automatic: true, handoffReason: 'maximum length recovery' });
+      expect(await readEvents(session.id, { kinds: ['handoff'] })).toHaveLength(1);
+    } finally { await saveConfig(config); }
+  });
+
+  it('allows delivery of a saved automatic maximum-length recovery after Auto Off', async () => {
+    await pair();
+    const config = getConfig();
+    const chat = randomUUID();
+    const session = await createSession({ conversationId: chat });
+    try {
+      await request('POST', '/events', { body: { conversationId: chat, events: [
+        { kind: 'user_message', time: Date.now(), messageId: 'recover-after-off', text: 'Finish the original work and verify it.' },
+        { kind: 'chat_error', time: Date.now() + 1, text: "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.", recoverable: false }
+      ] } });
+      const ticket = continuationForSession(session.id)!;
+      expect(ticket).toMatchObject({ state: 'awaiting-chat', automatic: true, handoffReason: 'maximum length recovery' });
+      const command = queueResume(session.id, ticket.token)!;
+      await redeem(command.id, 'recovery-page');
+      expect((await request('POST', '/settings', { body: { conversationId: chat, autoCompact: false } })).status).toBe(200);
+      expect(continuationForSession(session.id)?.token).toBe(ticket.token);
+      const body = { token: ticket.token, commandId: command.id, client: 'recovery-page' };
+      expect((await request('POST', '/compact', { body: { ...body, destinationAttempt: true } })).body.allowed).toBe(true);
+      expect((await request('POST', '/compact', { body: { ...body, destinationDispatch: true } })).body.armed).toBe(true);
+      expect(continuationByToken(ticket.token)?.destinationSend.state).toBe('dispatched-unresolved');
+      const { endOwnWorkAfterStop } = await import('../src/main/bridge.js');
+      expect((await endOwnWorkAfterStop(session.id, 'retired-source-turn')).resumeGoesOn).toBe(true);
+      expect(continuationForSession(session.id)?.token).toBe(ticket.token);
+      expect(continuationByToken(ticket.token)?.destinationSend.state).toBe('dispatched-unresolved');
+    } finally { await saveConfig(config); }
+  });
+
+  it('reuses an in-flight Compact & Resume ticket and retires its old source repair after local recovery', async () => {
+    await pair();
+    const chat = randomUUID();
+    const session = await createSession({ title: 'in-flight maximum-length recovery', conversationId: chat });
+    await request('POST', '/events', { body: { conversationId: chat, events: [
+      { kind: 'user_message', time: Date.now(), messageId: 'in-flight-task', text: 'Finish the current implementation and verify it.' },
+      { kind: 'turn_start', time: Date.now() + 1, turnId: 'interrupted-source-turn' },
+    ] } });
+    await request('POST', '/events', { body: { conversationId: chat, events: [
+      { kind: 'chat_error', time: Date.now() + 2, turnId: 'interrupted-source-turn', reason: 'stream_gone', recoverable: true,
+        text: 'Connection interrupted. Waiting for the complete answer' }
+    ] } });
+    await settled();
+    expect((await request('GET', '/status')).body.repairs.some((repair: { conversationId: string; reason: string }) =>
+      repair.conversationId === chat && repair.reason === 'assistant-error')).toBe(true);
+    await recordChatObservations(chat, [
+      { kind: 'turn_end', time: Date.now() + 3, turnId: 'interrupted-source-turn', outcome: 'failed' }
+    ]);
+    await settled();
+    await compactSession(session.id);
+    const ticket = continuationForSession(session.id)!;
+    const before = await request('GET', '/status');
+    const oldRepair = before.body.repairs.find((repair: { conversationId: string; reason: string }) =>
+      repair.conversationId === chat && repair.reason === 'compaction');
+    expect(oldRepair).toBeDefined();
+    expect((await beginContinuationSourceSendNow(ticket.token))?.allowed).toBe(true);
+    expect(await dispatchContinuationSourceSendNow(ticket.token, 'in-flight-task')).toBe(true);
+    await recordChatObservations(chat, [{ kind: 'chat_error', time: Date.now() + 4,
+      text: "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.", recoverable: false }]);
+
+    await expect(resumeFromRecordedHistory(session.id, chat)).rejects.toThrow('previous Compact & Resume send is still being reconciled');
+    expect(continuationByToken(ticket.token)).toMatchObject({ sourceSend: { state: 'dispatched-unresolved' } });
+    expect(continuationForSession(session.id)?.token).toBe(ticket.token);
+    expect(await bindContinuationSourceMessageNow(ticket.token, 'max-length-handoff')).toBe(true);
+
+    await resumeFromRecordedHistory(session.id, chat);
+    expect(continuationForSession(session.id)?.token).toBe(ticket.token);
+    expect(continuationByToken(ticket.token)).toMatchObject({ state: 'awaiting-chat', sourceSend: { state: 'sent', messageId: 'max-length-handoff' }, handoffReason: 'maximum length recovery' });
+    expect((await readEvents(session.id, { kinds: ['handoff'] })).at(-1)).toMatchObject({ reason: 'maximum length recovery' });
+    expect((await request('GET', '/status')).body.repairs.map((repair: { conversationId: string }) => repair.conversationId)).not.toContain(chat);
+    if (oldRepair) expect((await request('POST', '/repairs/claim', { body: { token: oldRepair.token } })).body.allowed).toBe(false);
+  });
+
+  it('does not reuse a maximum-length notice from a retired conversation', async () => {
+    const chatA = randomUUID(), chatB = randomUUID();
+    const session = await createSession({ title: 'stale maximum-length notice', conversationId: chatA });
+    await recordChatObservations(chatA, [
+      { kind: 'user_message', time: Date.now(), messageId: 'old-task', text: 'Continue the old task.' },
+      { kind: 'chat_error', time: Date.now() + 1,
+        text: "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.", recoverable: false }
+    ]);
+    expect(await sessionStoreModule.rebindSession(session.id, chatA, chatB)).toBe(true);
+    rebindConversation(session.id, chatA, chatB);
+    await expect(resumeFromRecordedHistory(session.id, chatB)).rejects.toThrow('maximum-length notice');
+    expect(continuationForSession(session.id)).toBeNull();
+  });
+
+  it('refuses local-history recovery while the source turn is still active or after a newer user message', async () => {
+    const activeChat = randomUUID();
+    const activeSession = await createSession({ conversationId: activeChat });
+    await recordChatObservations(activeChat, [
+      { kind: 'user_message', time: Date.now(), messageId: 'active-task', text: 'Keep working.' },
+      { kind: 'turn_start', time: Date.now() + 1, turnId: 'active-turn' },
+      { kind: 'chat_error', time: Date.now() + 2,
+        text: "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.", recoverable: false }
+    ]);
+    await expect(resumeFromRecordedHistory(activeSession.id, activeChat)).rejects.toThrow('still working or has running tools');
+    expect(continuationForSession(activeSession.id)).toBeNull();
+
+    const laterChat = randomUUID();
+    const laterSession = await createSession({ conversationId: laterChat });
+    await recordChatObservations(laterChat, [
+      { kind: 'user_message', time: Date.now(), messageId: 'first-task', text: 'Start the task.' },
+      { kind: 'chat_error', time: Date.now() + 1,
+        text: "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.", recoverable: false },
+      { kind: 'user_message', time: Date.now() + 2, messageId: 'later-task', text: 'A newer authored message.' }
+    ]);
+    await expect(resumeFromRecordedHistory(laterSession.id, laterChat)).rejects.toThrow('maximum-length notice');
+    expect(continuationForSession(laterSession.id)).toBeNull();
+  });
+
   // The unattended case (2026-11-01): a Loop chat ran on with nobody watching, and its automatic
   // compaction could never ask ChatGPT for a summary. After a slowed burst too failed, it continues from
   // the last saved summary in a new chat of the same session, by itself.
@@ -3538,6 +3769,11 @@ describe('automatic compaction', () => {
       expect(await commitContinuation(first.token, chatB)).toBe(true);
       const saved = (await findSessionByConversation(chatB))!.lastHandoffId!;
       if (automation !== 'off') await setSessionAutomation(session.id, 'loop');
+      const early = await request('POST', '/compact', { body: { conversationId: chatB, ticket: true, automatic: true } });
+      expect(early.status).toBe(409);
+      expect(early.body.error).toBe('automatic_compaction_cooldown');
+      expect(continuationForSession(session.id)).toBeNull();
+      vi.setSystemTime(Date.now() + 5 * 60_000);
       const filed = await request('POST', '/compact', { body: { conversationId: chatB, ticket: true, automatic: true } });
       const ticket = filed.body.token as string;
       // A refused filing would make every case below pass for the wrong reason.
@@ -3552,7 +3788,7 @@ describe('automatic compaction', () => {
         const repair = ((await request('GET', '/status')).body.repairs as Array<{ conversationId: string; reason: string; token: string }> | undefined)
           ?.find(row => row.conversationId === chatB && row.reason === 'compaction');
         if (repair) {
-          await request('POST', '/repairs/claim', { body: { token: repair.token } });
+          await claimRepair(repair);
           await request('GET', `/status?repaired=${encodeURIComponent(repair.token)}&repairAction=reloaded`);
         }
         const now = continuationForSession(session.id);
@@ -3594,6 +3830,7 @@ describe('automatic compaction', () => {
       await request('POST', '/events', {
         body: { conversationId: chatB, events: [{ kind: 'user_message', time: Date.now(), text: 'keep going', messageId: `m-${chatB}` }] }
       });
+      vi.setSystemTime(Date.now() + 5 * 60_000);
       const filed = await request('POST', '/compact', { body: { conversationId: chatB, ticket: true, automatic: true } });
       const ticket = filed.body.token as string;
       expect(ticket, JSON.stringify(filed.body)).toEqual(expect.any(String));
@@ -3606,7 +3843,7 @@ describe('automatic compaction', () => {
         const repair = ((await request('GET', '/status')).body.repairs as Array<{ conversationId: string; reason: string; token: string }> | undefined)
           ?.find(row => row.conversationId === chatB && row.reason === 'compaction');
         if (repair) {
-          await request('POST', '/repairs/claim', { body: { token: repair.token } });
+          await claimRepair(repair);
           await request('GET', `/status?repaired=${encodeURIComponent(repair.token)}&repairAction=reloaded`);
         }
         const now = continuationForSession(session.id);
@@ -3638,6 +3875,7 @@ describe('automatic compaction', () => {
       await request('POST', '/events', {
         body: { conversationId: chatB, events: [{ kind: 'user_message', time: Date.now(), text: 'keep going', messageId: `m-${chatB}` }] }
       });
+      vi.setSystemTime(Date.now() + 5 * 60_000);
       const filed = await request('POST', '/compact', { body: { conversationId: chatB, ticket: true, automatic: true } });
       const ticket = filed.body.token as string;
       expect((await request('POST', '/compact', { body: { conversationId: chatB, token: ticket, sourceAttempt: true } })).body.allowed).toBe(true);
@@ -3652,7 +3890,7 @@ describe('automatic compaction', () => {
         await vi.advanceTimersByTimeAsync(5 * 60_000);
         const repair = await repairFor();
         expect(repair).not.toBeNull();
-        await request('POST', '/repairs/claim', { body: { token: repair!.token } });
+        await claimRepair(repair!);
         await request('GET', `/status?repaired=${encodeURIComponent(repair!.token)}&repairAction=reloaded`);
       }
       // The hourly reload is handed out and never confirmed. However long that takes, the chat is not replaced.
@@ -3961,6 +4199,7 @@ describe('automatic compaction', () => {
       await request('POST', '/events', {
         body: { conversationId: chatB, events: [{ kind: 'user_message', time: Date.now(), text: 'keep going', messageId: `m-${chatB}` }] }
       });
+      vi.setSystemTime(Date.now() + 5 * 60_000);
       const filed = await request('POST', '/compact', { body: { conversationId: chatB, ticket: true, automatic: true } });
       const ticket = filed.body.token as string;
       expect((await request('POST', '/compact', { body: { conversationId: chatB, token: ticket, sourceAttempt: true } })).body.allowed).toBe(true);
@@ -3974,7 +4213,7 @@ describe('automatic compaction', () => {
         await vi.advanceTimersByTimeAsync(5 * 60_000);
         const repair = await repairFor();
         expect(repair).not.toBeNull();
-        await request('POST', '/repairs/claim', { body: { token: repair!.token } });
+        await claimRepair(repair!);
         await request('GET', `/status?repaired=${encodeURIComponent(repair!.token)}&repairAction=reloaded`);
       }
       // The hourly reload is handed out, claimed, and confirmed more than a sweep later.
@@ -3984,7 +4223,7 @@ describe('automatic compaction', () => {
         hourly = await repairFor();
       }
       expect(hourly).not.toBeNull();
-      await request('POST', '/repairs/claim', { body: { token: hourly!.token } });
+      await claimRepair(hourly!);
       await vi.advanceTimersByTimeAsync(5 * 60_000 + 30_000);
       await sweepStaleSwarm(Date.now());
       expect(continuationForSession(session.id)?.token, 'replaced before the receipt').toBe(ticket);
@@ -4016,7 +4255,7 @@ describe('automatic compaction', () => {
       await request('POST', '/compact', { body: { conversationId, cancel: true } });
       if (scenario === 'replaced') await request('POST', '/compact', { body: { conversationId, ticket: true } });
     }
-    expect((await request('POST', '/repairs/claim', { body: { token: repair.token } })).body.allowed).toBe(false);
+    expect((await claimRepair(repair)).body.allowed).toBe(false);
     const after = await request('GET', '/status');
     expect(after.body.repairs?.some((row: { token: string }) => row.token === repair.token)).toBe(false);
   });
@@ -4073,7 +4312,7 @@ describe('automatic compaction', () => {
     const handout = (await request('GET', '/status')).body.repairs
       .find((row: { conversationId: string }) => row.conversationId === conversationId);
     expect(handout).toMatchObject({ reason: 'compaction' });
-    await request('POST', '/repairs/claim', { body: { token: handout.token } });
+    await claimRepair(handout);
     await request('GET', `/status?repaired=${encodeURIComponent(handout.token)}&repairAction=reloaded`);
     const rows = foldProgress((await readEvents(session.id, { kinds: ['progress'] })).filter(
       (event): event is Extract<SessionEvent, { kind: 'progress' }> => event.kind === 'progress' && !!event.progressId?.startsWith('browser-repair:')
@@ -4116,7 +4355,7 @@ describe('automatic compaction', () => {
           const handout = await offered();
           if (!handout) break;
           tries += 1;
-          expect((await request('POST', '/repairs/claim', { body: { token: handout.token }, ...asker })).body.allowed).toBe(false);
+          expect((await claimRepair(handout, asker)).body.allowed).toBe(false);
         }
         expect(tries).toBe(14);
         expect(getLog().some(entry => entry.message.includes(`${conversationId} never claimed`))).toBe(false);
@@ -4125,7 +4364,7 @@ describe('automatic compaction', () => {
         heldRecording.release!(); heldRecording.conversationId = null; heldRecording.release = null;
         await busy; busy = null;
         // Once the write is done, the same repair is claimed.
-        expect((await request('POST', '/repairs/claim', { body: { token: (await offered()).token }, ...asker })).body.allowed).toBe(true);
+        expect((await claimRepair(await offered(), asker)).body.allowed).toBe(true);
       } finally {
         // Never leave the write open: later claims in this file would all be refused.
         heldRecording.release?.(); heldRecording.conversationId = null; heldRecording.release = null;
@@ -4149,7 +4388,7 @@ describe('automatic compaction', () => {
     expect(handout).toEqual([expect.objectContaining({ reason: 'compaction' })]);
     // The browser may also claim it, and so open the chat's tab again. A refused claim left the
     // offer unclaimed until the app gave up ("no page; not offering again"), 2026-10-06 on 2.1.28.
-    expect((await request('POST', '/repairs/claim', { body: { token: handout[0].token } })).body.allowed).toBe(true);
+    expect((await claimRepair(handout[0])).body.allowed).toBe(true);
   });
 
   it('keeps the concrete pre-send failure and refuses a stale page abort of a newer ticket', async () => {
@@ -4263,7 +4502,7 @@ describe('automatic compaction', () => {
         const [pickup] = await offered() as Array<{ conversationId: string; reason: string; token: string }>;
         expect(pickup).toMatchObject({ reason: 'compaction' });
         // One pickup per reported loss: once reloaded, a turn that works again is left alone.
-        expect((await request('POST', '/repairs/claim', { body: { token: pickup!.token } })).body.allowed).toBe(true);
+        expect((await claimRepair(pickup!)).body.allowed).toBe(true);
         await request('GET', `/status?repaired=${encodeURIComponent(pickup!.token)}&repairAction=reloaded`);
         await vi.advanceTimersByTimeAsync(2 * 60_000);
         await request('POST', '/events', { body: { conversationId, events: [
@@ -4778,6 +5017,23 @@ describe('automatic compaction', () => {
 
     expect((await request('POST', '/settings', { body: { conversationId, autoCompact: true } })).status).toBe(200);
     expect(continuationForSession(session!.id)).toBeNull();
+  });
+
+  it('does not abort an already authorized source Send on Auto Off', async () => {
+    await pair();
+    const conversationId = randomUUID();
+    await request('POST', '/events', { body: { conversationId, events: [
+      { kind: 'user_message', time: Date.now(), text: 'keep working', messageId: 'm-auto-race' }
+    ] } });
+    const filed = await request('POST', '/compact', { body: { conversationId, ticket: true, automatic: true } });
+    const token = filed.body.token as string;
+    expect((await request('POST', '/compact', { body: { conversationId, token, sourceAttempt: true } })).body.allowed).toBe(true);
+    expect((await request('POST', '/compact', { body: { conversationId, token, sourceDispatch: true, before: 'm-auto-race' } })).body.armed).toBe(true);
+    expect((await request('POST', '/settings', { body: { conversationId, autoCompact: false } })).status).toBe(200);
+    expect(continuationByToken(token)).toMatchObject({ state: 'awaiting-summary', sourceSend: { state: 'dispatched-unresolved' } });
+    expect((await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: 'm-auto-race-handoff' } })).body.bound).toBe(true);
+    await sweepStaleSwarm();
+    expect(continuationByToken(token)?.state).toBe('aborted');
   });
 
   it('durably ends an automatic ticket when the source page proves the handoff never reached Send', async () => {
@@ -11007,7 +11263,7 @@ describe('unattributed activity recovery', () => {
       vi.useFakeTimers();
       try {
         const failWhileNavigating = async (repair: { token: string }) => {
-          expect((await request('POST', '/repairs/claim', { body: { token: repair.token } })).body.allowed).toBe(true);
+          expect((await claimRepair(repair)).body.allowed).toBe(true);
           await request('GET', `/status?repairFailed=${encodeURIComponent(repair.token)}` +
             '&repairAction=reloaded&why=changed&detail=navigating');
         };

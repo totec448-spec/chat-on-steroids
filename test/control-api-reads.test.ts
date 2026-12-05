@@ -223,6 +223,7 @@ describe('projectLive', () => {
     ...over
   });
   const job = (over: Partial<ResumeJobView> = {}): ResumeJobView => ({
+    handoffReason: 'compact and resume',
     sessionId: 's-1',
     token: 'SENTINEL-TOKEN',
     stage: 'handoff-pending',

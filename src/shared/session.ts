@@ -400,6 +400,8 @@ interface BaseEvent {
   authoredAt?: number;
   /** Read projection: owning start outside this page, or null for an unowned row. */
   turnOrigin?: number | null;
+  /** Read-only presentation link from a recorded turn's exact handoff question. */
+  compactionToken?: string | null;
   source: EventSource;
   /** Multi-agent attribution. Absent when no swarm is running. */
   agent?: string;
@@ -556,7 +558,7 @@ export type SessionEvent =
    * `retryAt` is the first time ChatGPT said a blocking history limit may be retried, kept for the
    * timeline to show. The live hold follows each newer deadline; this one is never an authority.
    */
-  | (BaseEvent & { kind: 'chat_error'; message: StoredText; recoverable?: boolean; blocking?: boolean; retryAt?: number; reason?: 'thinking_failed' | 'stream_gone' })
+  | (BaseEvent & { kind: 'chat_error'; message: StoredText; conversationId?: string; recoverable?: boolean; blocking?: boolean; retryAt?: number; reason?: 'thinking_failed' | 'stream_gone' })
   | (BaseEvent & { kind: 'tool_call'; call: ToolCallRecord; origin?: number })
   /**
    * An app-authored line. `continuation` names the Compact & Resume it is about, so the
@@ -758,6 +760,9 @@ export interface SessionSummary {
   endedAt: number | null;
   /** Explicit user departure suspends activity and automatic recovery until the exact page returns. */
   browserRecoveryDismissedAt?: number;
+  /** Rebuildable pointer to a recorded hard conversation limit. The journal, not this
+   * catalog projection, must prove recovery eligibility before a continuation is opened. */
+  maximumLengthNotice?: { conversationId: string; seq: number; time: number } | null;
   events: number;
   userMessages: number;
   toolCalls: number;
@@ -819,6 +824,8 @@ export interface SessionSummary {
    * compaction immediately after every compaction.
    */
   contextTokens: number;
+  /** First journal sequence of the currently attached frontend; persisted with rebind. */
+  contextStartSeq?: number;
   /** Id of the newest stored handoff, or null when the session was never compacted. */
   lastHandoffId: string | null;
   lastHandoffAt: number | null;
@@ -837,7 +844,7 @@ export interface SessionSummary {
   /** Durable open-turn projection. Undefined only on pre-1.8.8 metadata. */
   activeTurnId?: string | null;
   /** A pre-Send automatic handoff refusal lasts until a different turn or frontend. */
-  autoCompactionRefusal?: { conversationId: string; turnId: string | null };
+  autoCompactionRefusal?: { conversationId: string; turnId: string | null; recordedNoticeSeq?: number };
   /** Constant-size projection of app finish receipts for the most recently started turn. */
   finishTurn?: {
     turnId: string;

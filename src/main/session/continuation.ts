@@ -66,7 +66,7 @@ import {
 import { clearChatWorkspace, moveChatWorkspace, workspaceForChat } from '../workspace.js';
 import { clearGoalObjective, clearGoalSwitch, goalObjectiveFor, goalSwitchFor, moveGoalObjective, moveGoalSwitch, retireGoalDraftsFor } from '../goal.js';
 import { writeDurableNow, writeDurableSoon } from '../durable.js';
-import { handoffContinuationId, handoffMatchesContinuation, prepareHandoff, resumeBootstrapMatches } from './handoff.js';
+import { handoffContinuationId, handoffMatchesContinuation, prepareHandoff, readPreparedHandoff, resumeBootstrapMatches } from './handoff.js';
 import { ensureHandoffRecorded, recordHandoff, recordNote, rebindConversation } from './recorder.js';
 import { endResumeClaim, noteResumeClaim, noteResumeDispatch, resetResumeGate } from './resume-gate.js';
 import {
@@ -240,6 +240,8 @@ interface Continuation {
   /** The brief, once captured. Handed to whoever opens chat B, and to nothing else. */
   summary: string;
   handoffId: string | null;
+  /** Why this handoff was captured; persisted so restart repair records the right timeline reason. */
+  handoffReason: 'compact and resume' | 'maximum length recovery';
   /**
    * The capture in flight, or the settled one. The single-flight lock for {@link attachSummary}.
    */
@@ -298,6 +300,7 @@ interface ContinuationRecord {
   state: ContinuationState;
   summary: string;
   handoffId: string | null;
+  handoffReason?: 'compact and resume' | 'maximum length recovery';
   claimedBy: string | null;
   /** Legacy only: the pre-checkpoint arm flag, read when migrating an older record. */
   armed?: boolean;
@@ -330,6 +333,7 @@ function durableRecord(entry: Continuation): ContinuationRecord {
     state: entry.state,
     summary: entry.summary.slice(0, 512 * 1024),
     handoffId: entry.handoffId,
+    handoffReason: entry.handoffReason,
     claimedBy: entry.claimedBy,
     sourceSend: { ...entry.sourceSend },
     destinationSend: { ...entry.destinationSend },
@@ -383,6 +387,7 @@ function publishRecord(entry: Continuation, record: ContinuationRecord): void {
   entry.state = record.state;
   entry.summary = record.summary;
   entry.handoffId = record.handoffId;
+  entry.handoffReason = record.handoffReason === 'maximum length recovery' ? record.handoffReason : 'compact and resume';
   entry.claimedBy = record.claimedBy;
   // A record written before the checkpoints existed has neither; restoreContinuations
   // migrates those from the retired `armed` flag before any of them reach a transition.
@@ -449,6 +454,7 @@ export function setContinuationRecoveryHooks(hooks: ContinuationRecoveryHooks): 
 
 export interface ContinuationView {
   requestedModel: RequestedModel | null;
+  handoffReason: Continuation['handoffReason'];
   touchedAt: number;
   token: string;
   sessionId: string;
@@ -469,6 +475,7 @@ export interface ContinuationView {
 
 const view = (entry: Continuation): ContinuationView => ({
   requestedModel: requestedModel(entry.requestedModel),
+  handoffReason: entry.handoffReason,
   touchedAt: entry.touchedAt,
   token: entry.token,
   sessionId: entry.sessionId,
@@ -785,6 +792,7 @@ function makeContinuation(sessionId: string, fromConversationId: string, automat
     state: 'awaiting-summary',
     summary: '',
     handoffId: null,
+    handoffReason: 'compact and resume',
     capture: null,
     handoff: null,
     claimedBy: null,
@@ -800,7 +808,8 @@ export async function openContinuationNow(
   sessionId: string,
   fromConversationId: string,
   automatic = false,
-  project: string | null = null
+  project: string | null = null,
+  handoffReason: Continuation['handoffReason'] = 'compact and resume'
 ): Promise<ContinuationView> {
   sweep();
   const existing = [...byToken.values()].find((entry) => entry.sessionId === sessionId && isOpen(entry));
@@ -812,6 +821,7 @@ export async function openContinuationNow(
     const again = [...byToken.values()].find((entry) => entry.sessionId === sessionId && isOpen(entry));
     if (again) return view(again);
     const entry = makeContinuation(sessionId, fromConversationId, automatic, normalizeProjectId(project));
+    entry.handoffReason = handoffReason;
     const source = await getSession(sessionId);
     entry.sourceTurnId = source?.activeTurnId ?? null;
     if (source?.conversationId === fromConversationId && source.selectedModel?.conversationId === fromConversationId) {
@@ -1116,18 +1126,109 @@ export async function bindContinuationDestinationMessageNow(
  * the retry carries the identical text or a re-observed variant of it: there is one brief for
  * this compaction, and it is the one already stored.
  */
-export async function attachSummary(token: string, text: string): Promise<Handoff | null> {
+export async function attachSummary(
+  token: string,
+  text: string,
+  reason: Continuation['handoffReason'] = 'compact and resume',
+  options: { preserveText?: boolean } = {}
+): Promise<Handoff | null> {
   const brief = text.trim();
   if (!brief) return null;
-  return capture(token, brief, async (entry) =>
-    prepareHandoff({
+  return capture(token, brief, async (entry) => prepareHandoff({
       sessionId: entry.sessionId,
       text: brief,
       continuationToken: entry.token,
       sourceConversationId: entry.from,
-      sourceTurnId: entry.sourceTurnId
-    })
-  );
+      sourceTurnId: entry.sourceTurnId,
+      preserveText: options.preserveText === true
+    }), reason);
+}
+
+/**
+ * Attaches a locally assembled packet when ChatGPT cannot answer the normal handoff request.
+ *
+ * It reuses the one open continuation for this session and durably closes the source-send
+ * checkpoint before writing the handoff. A delayed source-page repair therefore cannot send
+ * the original compaction prompt after local recovery has taken ownership.
+ */
+export async function attachRecordedRecoveryNow(
+  sessionId: string,
+  fromConversationId: string,
+  text: string,
+  project: string | null = null,
+  withSourceFence?: (entry: ContinuationView, commit: () => Promise<boolean>) => Promise<boolean>,
+  onSourceFenced?: (entry: ContinuationView) => void,
+  automatic = false
+): Promise<ContinuationView | null> {
+  sweep();
+  if (!text.trim()) return null;
+  const session = await getSession(sessionId);
+  if (!session || session.conversationId !== fromConversationId) return null;
+
+  const existing = [...byToken.values()].find(entry => entry.sessionId === sessionId && isOpen(entry));
+  if (existing && (existing.from !== fromConversationId || existing.state !== 'awaiting-summary')) return null;
+  const opened = existing ? view(existing) : await openContinuationNow(sessionId, fromConversationId, automatic, project, 'maximum length recovery');
+  const entry = byToken.get(opened.token);
+  if (!entry || entry.sessionId !== sessionId || entry.from !== fromConversationId || entry.state !== 'awaiting-summary') return null;
+
+  const sourceFenced = await withCheckpointLock(entry.token, async () => {
+    if (!isOpen(entry) || entry.state !== 'awaiting-summary') return false;
+    const latest = await getSession(sessionId);
+    if (!latest || latest.conversationId !== fromConversationId) return false;
+    // An ordinary capture that already prepared its brief owns that immutable file even
+    // if its WAL commit failed. Do not relabel it as a locally assembled recovery packet.
+    if (entry.handoffReason !== 'maximum length recovery') {
+      if (entry.capture) return false;
+      const generation = latest.chatIds.indexOf(entry.from) + 1;
+      if (await readPreparedHandoff(entry.sessionId, entry.token, entry.from, entry.sourceTurnId, generation || null)) return false;
+    }
+    // `dispatched-unresolved` is an outstanding page click authorization. The page may already
+    // have received it and still be about to click Send. Do not steal that checkpoint: whichever
+    // operation wins this lock (page dispatch or local recovery) must exclude the other.
+    if (entry.sourceSend.state === 'dispatched-unresolved' ||
+        (entry.sourceSend.state === 'sent' && !entry.sourceSend.messageId &&
+          entry.handoffReason !== 'maximum length recovery')) return false;
+    const commit = async (): Promise<boolean> => {
+      if (entry.sourceSend.state !== 'sent' || entry.handoffReason !== 'maximum length recovery') {
+        await transitionNow(entry, current => ({
+          ...current,
+          sourceSend: { state: 'sent', messageId: current.sourceSend?.messageId ?? null },
+          askedAt: current.askedAt ?? Date.now(),
+          handoffReason: 'maximum length recovery'
+        }));
+      }
+      return true;
+    };
+    return withSourceFence ? withSourceFence(view(entry), commit) : commit();
+  });
+  if (!sourceFenced) {
+    if (entry.sourceSend.state === 'dispatched-unresolved' ||
+        (entry.sourceSend.state === 'sent' && !entry.sourceSend.messageId &&
+          entry.handoffReason !== 'maximum length recovery')) throw new Error('source_send_in_progress');
+    if (view(entry).state === 'awaiting-chat' && entry.handoffId && entry.handoffReason === 'maximum length recovery') {
+      onSourceFenced?.(view(entry));
+      return view(entry);
+    }
+    const latest = await getSession(sessionId);
+    if (!latest || latest.conversationId !== fromConversationId) {
+      await abortContinuationNow(entry.token, 'source conversation changed during recorded-history recovery');
+    }
+    return null;
+  }
+
+  // Persisted handoffReason now makes every compaction pickup/claim reject this ticket, including
+  // after restart. Retire its in-memory source-page repair before any handoff-file I/O can wait.
+  onSourceFenced?.(view(entry));
+
+  const handoff = await attachSummary(entry.token, text, 'maximum length recovery', { preserveText: true });
+  const latest = await getSession(sessionId);
+  if (!latest || latest.conversationId !== fromConversationId) {
+    await abortContinuationNow(entry.token, 'source conversation changed during recorded-history recovery');
+    return null;
+  }
+  // A failed capture remains retryable in this same ticket. The source-send fence stays closed;
+  // the bridge retires old page repairs and can retry from the local journal on the next click.
+  return handoff ? view(entry) : null;
 }
 
 /** Leads a summary written in an earlier chat of the session, so the new chat checks what changed since. */
@@ -1218,11 +1319,13 @@ export async function reopenWithHandoffNow(sessionId: string, handoffId: string)
 async function capture(
   token: string,
   text: string,
-  produce: (entry: Continuation) => Promise<Handoff>
+  produce: (entry: Continuation) => Promise<Handoff>,
+  reason: Continuation['handoffReason'] = 'compact and resume'
 ): Promise<Handoff | null> {
   sweep();
   const entry = byToken.get(token);
   if (!entry) return null;
+  if (entry.handoffReason !== reason) return null;
   // Deliberately ahead of the liveness check: a handoff that was written stays answerable
   // even once the transaction it belonged to has expired or been abandoned. The brief is on
   // disk either way, and telling a retry "no such thing" would be a lie about durable state.
@@ -1235,7 +1338,7 @@ async function capture(
         entry.sessionId,
         entry.handoff.id,
         entry.handoff.text.length,
-        'compact and resume',
+        entry.handoffReason,
         entry.token
       );
     } catch (err) {
@@ -1247,51 +1350,55 @@ async function capture(
     }
     return entry.handoff;
   }
-  if (entry.capture) return settle(entry, entry.capture);
-  if (!isOpen(entry)) return null;
-  if (entry.state !== 'awaiting-summary') return null;
-  entry.capture = (async () => {
-    const handoff = await produce(entry);
-    const accepted = await withCheckpointLock(token, async () => {
-      if (!isOpen(entry) || entry.state !== 'awaiting-summary') return false;
-      await transitionNow(entry, (current) => ({
-        ...current,
-        summary: handoff.text,
-        handoffId: handoff.id,
-        state: 'awaiting-chat',
-        error: null
-      }));
-      entry.handoff = handoff;
-      return true;
-    });
-    if (!accepted) return null;
-    // The handoff file was written before the continuation WAL record, but it is deliberately
-    // *not* in the session timeline yet. The WAL is the semantic commit for this capture: only
-    // after it lands may `lastHandoffId` advertise the brief to unrelated recovery callers.
-    // This closes the old inverse ordering where a rejected WAL transition had already made
-    // its handoff discoverable and the retry produced a second handoff.
-    try {
-      await recordHandoff(entry.sessionId, handoff.id, handoff.text.length, 'compact and resume', entry.token);
-    } catch (err) {
-      // The continuation is already durable and can safely proceed. Recovery has the handoff
-      // id in that WAL and repairs this presentation/discovery event idempotently on restart.
-      logWarn(
-        `continuation ${entry.token.slice(0, 8)} committed handoff ${handoff.id} but could not publish its session event — ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
-    logInfo(`continuation ${entry.token.slice(0, 8)} captured handoff ${handoff.id}`);
-    return handoff;
-  })();
-  return settle(entry, entry.capture);
+  // Establish capture ownership under the same checkpoint lock as the local source
+  // fence. Release the lock before file I/O completes so cancellation can still win.
+  const flight = await withCheckpointLock(token, async () => {
+    if (entry.handoffReason !== reason) return null;
+    if (entry.capture) return { capture: entry.capture };
+    if (!isOpen(entry) || entry.state !== 'awaiting-summary') return null;
+    entry.capture = (async () => {
+      const handoff = await produce(entry);
+      const accepted = await withCheckpointLock(token, async () => {
+        if (!isOpen(entry) || entry.state !== 'awaiting-summary' || entry.handoffReason !== reason) return false;
+        await transitionNow(entry, (current) => ({
+          ...current,
+          summary: handoff.text,
+          handoffId: handoff.id,
+          handoffReason: reason,
+          state: 'awaiting-chat',
+          error: null
+        }));
+        entry.handoff = handoff;
+        return true;
+      });
+      if (!accepted) return null;
+      // The handoff file was written before the continuation WAL record, but it is deliberately
+      // *not* in the session timeline yet. The WAL is the semantic commit for this capture: only
+      // after it lands may `lastHandoffId` advertise the brief to unrelated recovery callers.
+      try {
+        await recordHandoff(entry.sessionId, handoff.id, handoff.text.length, entry.handoffReason, entry.token);
+      } catch (err) {
+        // The continuation is already durable and can safely proceed. Recovery has the handoff
+        // id in that WAL and repairs this presentation/discovery event idempotently on restart.
+        logWarn(
+          `continuation ${entry.token.slice(0, 8)} committed handoff ${handoff.id} but could not publish its session event — ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+      logInfo(`continuation ${entry.token.slice(0, 8)} captured handoff ${handoff.id}`);
+      return handoff;
+    })();
+    return { capture: entry.capture };
+  });
+  return flight ? settle(entry, flight.capture) : null;
 }
 
 /**
  * Awaits one capture attempt on behalf of every caller waiting on it.
  *
  * Both the caller that started the write and the duplicates that joined it come through
- * here, so a failure is the same answer for all of them: null, meaning "not stored, ask
- * again" — rather than a resolved null for one and a rejected promise for the others, which
- * would surface to a retrying page as a tool error for a step that merely has to be redone.
+ * here, so a failure is the same answer for all of them. Ordinary model captures resolve null
+ * and can be retried by the page; lossless local recovery rethrows so its caller can explain why
+ * the complete packet could not be stored instead of silently proceeding with missing context.
  */
 async function settle(entry: Continuation, capture: Promise<Handoff | null>): Promise<Handoff | null> {
   try {
@@ -1302,6 +1409,9 @@ async function settle(entry: Continuation, capture: Promise<Handoff | null>): Pr
     // makes the semantic step retryable without pretending the continuation advanced.
     if (entry.capture === capture) entry.capture = null;
     logWarn(`continuation ${entry.token.slice(0, 8)} could not store the brief — ${(err as Error).message}`);
+    // A local recovery packet is deliberately lossless: its caller must be able to explain a
+    // budget or storage refusal instead of treating it as an ordinary empty model brief.
+    if (entry.handoffReason === 'maximum length recovery') throw err;
     return null;
   }
 }
@@ -1703,20 +1813,35 @@ function noteAbandoned(entry: Continuation, reason: string): void {
 }
 
 /** Durable abort for user-visible cancellation paths. */
-export async function abortContinuationNow(token: string, reason: string, onlyWhileDestination?: readonly ContinuationSendState[]): Promise<boolean> {
+export async function abortContinuationNow(
+  token: string,
+  reason: string,
+  onlyWhileDestination?: readonly ContinuationSendState[],
+  onlyWhileSource?: readonly ContinuationSendState[],
+  expected?: Pick<ContinuationView, 'state' | 'handoffReason'>
+): Promise<boolean> {
   return withCheckpointLock(token, async () => {
     const entry = byToken.get(token);
     if (!entry || entry.state === 'committing') return false;
     if (entry.state === 'committed' || entry.state === 'aborted') return false;
+    if (expected && (entry.state !== expected.state || entry.handoffReason !== expected.handoffReason)) return false;
     // Read under the lock: a caller that decided from an earlier copy of the ticket must not end one whose new chat has
     // reported its message meanwhile (#2336).
     if (onlyWhileDestination && !onlyWhileDestination.includes(entry.destinationSend.state)) return false;
-    if (entry.automatic) {
+    // Source and destination page dispatches both authorize an imminent native click. A user
+    // cancellation may win before either dispatch, but cannot revoke a click the page already
+    // received permission to perform.
+    if (onlyWhileSource && !onlyWhileSource.includes(entry.sourceSend.state) &&
+        !(entry.handoffReason === 'maximum length recovery' && entry.sourceSend.state === 'sent' &&
+          reason === 'cancelled' && onlyWhileDestination &&
+          (entry.destinationSend.state === 'not-attempted' || entry.destinationSend.state === 'attempted-unresolved'))) return false;
+    if (entry.automatic || entry.handoffReason === 'maximum length recovery') {
       const source = await getSession(entry.sessionId);
       // The dispatched handoff may already be a new turn. Refuse that current
       // source turn before retiring the ticket; later authored work can rearm it.
       if (source?.conversationId === entry.from) {
-        await refuseAutomaticCompactionNow(entry.sessionId, entry.from, source.activeTurnId ?? entry.sourceTurnId);
+        await refuseAutomaticCompactionNow(entry.sessionId, entry.from, source.activeTurnId ?? entry.sourceTurnId,
+          entry.handoffReason === 'maximum length recovery' ? source.maximumLengthNotice?.seq : undefined);
       }
     }
     await transitionNow(entry, (current) => ({ ...current, state: 'aborted', error: reason }));
@@ -1791,6 +1916,7 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
       state: raw.state,
       summary: typeof raw.summary === 'string' ? raw.summary.slice(0, 512 * 1024) : '',
       handoffId: typeof raw.handoffId === 'string' ? raw.handoffId : null,
+      handoffReason: raw.handoffReason === 'maximum length recovery' ? raw.handoffReason : 'compact and resume',
       capture: null,
       handoff: null,
       claimedBy: typeof raw.claimedBy === 'string' ? raw.claimedBy : null,
@@ -1854,7 +1980,7 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
           entry.sessionId,
           entry.handoff.id,
           entry.handoff.text.length,
-          'compact and resume',
+          entry.handoffReason,
           entry.token
         );
       } catch (err) {

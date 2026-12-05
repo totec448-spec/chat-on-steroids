@@ -14,7 +14,7 @@ import { browserControl } from './browser-control.js';
 import type { BrowserResult } from '../shared/browser-control.js';
 import { goalErrorKey, goalErrorMessage } from '../shared/goal-errors.js';
 import { MAX_CHATGPT_MESSAGE_CHARS, userPromptText } from '../shared/user-prompt.js';
-import { CONVERSATION_DELETED } from '../shared/chat-error.js';
+import { CONVERSATION_DELETED, MAXIMUM_LENGTH_NOTICE } from '../shared/chat-error.js';
 import { prepareSessionPrompt } from './session/prompt.js';
 import { NEW_CHAT, noteAutomaticReply } from './session/automatic-replies.js';
 import { pendingChatModelRequest, observeChatModels, requestChatModels, wantsSelectionCatalog, observeSelectionCatalog } from './chat-models.js';
@@ -147,6 +147,7 @@ import { approvalAnswerFor, approvalCardWaiting, noteApprovalCard, parseApproval
 import { APPROVAL_PROGRESS_PREFIX, APPROVAL_REPAIR_DEFERRED_TEXT, APPROVAL_WAITING_TEXT } from '../shared/approval-wait.js';
 import {
   autoCompactionReady,
+  autoCompactionCoolingDown,
   automaticCompactionAllowed,
   conversationWasSuperseded,
   findSessionByConversation,
@@ -172,6 +173,7 @@ import { automaticSendRefusal, chatsAtOnceStatus, noteChatLimit, restoreChatsAtO
 import { nativeHandoffPrompt } from './session/handoff-prompt.js';
 import { DEFAULT_HANDOFF_PROMPT } from '../shared/handoff.js';
 import { briefShortfall, resumeBootstrapText } from './session/handoff.js';
+import { buildRecordedRecoveryBrief } from './session/recovery-handoff.js';
 import { ownCoreHint,
   PRIME_ID,
   agentConversation,
@@ -232,6 +234,7 @@ import {
   abortContinuation,
   abortContinuationNow,
   abortContinuationSourceBeforeSendNow,
+  attachRecordedRecoveryNow,
   attachSummary,
   beginContinuationDestinationSendNow,
   beginContinuationSourceSendNow,
@@ -2710,8 +2713,10 @@ async function continueStuckFromSavedSummary(entry: { token: string; sessionId: 
   try {
     // A ticket whose brief was written and whose new chat never reported back is claimed, not waiting for a summary:
     // it ends here so the saved summary can open the chat it was owed (the new chat's send was never replayed).
-    if (opening && !await cancelResumeNow(entry.sessionId)) return skip('its ticket could not be ended');
-    await resumeFromSavedSummary(entry.sessionId, session.lastHandoffId);
+    const stalled = continuationForSession(entry.sessionId);
+    if (stalled?.token !== entry.token || stalled.handoffReason !== 'compact and resume') return skip('another continuation owns the chat now');
+    if (opening && !await cancelResumeNow(entry.sessionId, ['dispatched-unresolved'], 'cancelled', undefined, stalled)) return skip('its ticket could not be ended');
+    await resumeFromSavedSummary(entry.sessionId, session.lastHandoffId, { stalledTicketToken: entry.token });
     logWarn(`bridge: compaction ticket ${entry.token.slice(0, 8)} for ${entry.from} ${why}; ` +
       `the ${goalSwitchFor(entry.from).mode} chat continues in a new chat from saved summary ${session.lastHandoffId}`);
     return true;
@@ -2747,7 +2752,8 @@ async function releaseNormalChatFromSilentTicket(entry: { token: string; session
   // this check and the first read inside cancelResumeNow.
   if ((sessionTokens.get(entry.sessionId) ?? continuationForSession(entry.sessionId)?.token) !== entry.token) return refuse('another ticket owns the chat now');
   // The new chat may have reported its message since the sweep read the ticket: the guard reads that under the lock.
-  if (!await cancelResumeNow(entry.sessionId, ['dispatched-unresolved'], SILENT_TICKET_RELEASED_NOTE)) return refuse('its ticket could not be ended, or its new chat reported meanwhile');
+  const anySourceState: readonly ContinuationSendState[] = ['not-attempted', 'attempted-unresolved', 'dispatched-unresolved', 'sent'];
+  if (!await cancelResumeNow(entry.sessionId, ['dispatched-unresolved'], SILENT_TICKET_RELEASED_NOTE, anySourceState)) return refuse('its ticket could not be ended, or its new chat reported meanwhile');
   logWarn(`bridge: compaction ticket ${entry.token.slice(0, 8)} for ${entry.from} opened its new chat but it never reported back; ` +
     'the chat is released and keeps its saved summary');
   return true;
@@ -2902,7 +2908,7 @@ export async function endOwnWorkAfterStop(sessionId: string, expectedTurnId: str
   await setSessionAutomation(sessionId, 'off', undefined, `a Stop sent by ${from}`);
   if (armed) ended.push('Goal or Loop');
   if (continuationForSession(sessionId)) {
-    if (await cancelResumeNow(sessionId)) ended.push('a pending Compact & Resume');
+    if (await cancelResumeBeforeDispatchNow(sessionId)) ended.push('a pending Compact & Resume');
     else { resumeGoesOn = true; logInfo(`bridge: Stop in ${id} came too late for its Compact & Resume, which was already moving the chat; it goes on`); }
   }
   // The named turn's silence recovery ends with it, so no new Continue is filed for that turn; another
@@ -2981,7 +2987,10 @@ export async function stopSessionTurn(sessionId: string, expectedTurnId: string,
     }
     await setSessionAutomation(sessionId, 'off', undefined, `a Stop sent by ${options.from ?? 'the app'}`);
     await assertCurrent();
-    if (continuationForSession(sessionId)) { await cancelResumeNow(sessionId); await assertCurrent(); }
+    if (continuationForSession(sessionId) && !await cancelResumeBeforeDispatchNow(sessionId)) {
+      throw new Error('A Compact & Resume send has already started. Let it finish before stopping this turn.');
+    }
+    await assertCurrent();
   }
   const userMessageId = await stopUserAnchor(sessionId, expectedTurnId);
   await assertCurrent();
@@ -3225,8 +3234,10 @@ async function fileCompactionTicket(sessionId: string, id: string, automatic = f
   if (await controlledConversation(sessionId) !== id) throw new Error('conversation_changed');
   if (goalWorkerChat(id)) throw new Error('worker_compaction_disabled');
   if (isChatBlocked(id)) throw new Error('chat_blocked');
-  if (automatic && !automaticCompactionAllowed(await getSession(sessionId))) throw new Error('automatic_compaction_disabled');
+  const summary = automatic ? await getSession(sessionId) : null;
+  if (automatic && !automaticCompactionAllowed(summary)) throw new Error('automatic_compaction_disabled');
   const existing = continuationForSession(sessionId);
+  if (automatic && !existing && autoCompactionCoolingDown(summary)) throw new Error('automatic_compaction_cooldown');
   const opened = existing ?? await openContinuationNow(sessionId, id, automatic);
   rememberToken(sessionId, opened.token);
   notifyBrowserActivity(id);
@@ -3244,7 +3255,7 @@ export async function compactSession(sessionId: string): Promise<SessionControls
   return sessionControlsFor(sessionId);
 }
 /** Compact & Resume again from the summary an abandoned run already captured (#1215). */
-export async function resumeFromSavedSummary(sessionId: string, handoffId: string, options: { refuseIfCompacting?: boolean } = {}): Promise<SessionControlsView> {
+export async function resumeFromSavedSummary(sessionId: string, handoffId: string, options: { refuseIfCompacting?: boolean; stalledTicketToken?: string } = {}): Promise<SessionControlsView> {
   await controlledConversation(sessionId);
   // A summary that cannot be used ends nothing: the waiting Compact & Resume stays (CodeRabbit on #2019).
   if (!await savedSummaryUsable(sessionId, handoffId)) throw new Error('This summary can no longer be used. Start Compact & Resume again.');
@@ -3252,9 +3263,18 @@ export async function resumeFromSavedSummary(sessionId: string, handoffId: strin
   const waiting = continuationForSession(sessionId);
   // The automatic path never ends a Compact & Resume the person or the app started while it was reading (#2184).
   if (waiting && options.refuseIfCompacting) throw new Error('a Compact & Resume is under way');
+  if (waiting && options.stalledTicketToken && (waiting.token !== options.stalledTicketToken ||
+      waiting.handoffReason !== 'compact and resume' || waiting.state !== 'awaiting-summary')) throw new Error('a different Compact & Resume is under way');
   if (waiting && waiting.state === 'awaiting-summary' && !waiting.handoffId) {
     logInfo(`bridge: ${sessionId} continues from saved summary ${handoffId}; the Compact & Resume still waiting for ChatGPT's summary is cancelled`);
-    await cancelResumeNow(sessionId);
+    // The watchdog has already exhausted its bounded source pickup attempts.
+    // Only that exact ordinary stalled ticket may be retired after dispatch.
+    const cancelled = options.stalledTicketToken
+      ? await cancelResumeNow(sessionId, ['not-attempted', 'attempted-unresolved'], 'cancelled', undefined, waiting)
+      : await cancelResumeBeforeDispatchNow(sessionId);
+    if (!cancelled) {
+      throw new Error('The existing Compact & Resume has already started sending. Let it finish before opening a different saved summary.');
+    }
   }
   const opened = await reopenWithHandoffNow(sessionId, handoffId);
   if (!opened) throw new Error('This summary can no longer be used. Start Compact & Resume again.');
@@ -3263,9 +3283,307 @@ export async function resumeFromSavedSummary(sessionId: string, handoffId: strin
   changed();
   return sessionControlsFor(sessionId);
 }
+
+/** The latest maximum-length notice, only while it still belongs to this session's current chat. */
+async function currentMaximumLengthNotice(
+  sessionId: string,
+  conversationId: string,
+  exact = false
+): Promise<Extract<SessionEvent, { kind: 'chat_error' }> | null> {
+  const session = await getSession(sessionId);
+  if (!session || session.conversationId !== conversationId) return null;
+  // An identity-less historic notice may be offered manually only in a single-chat lineage.
+  // A timestamp after the last saved handoff does not prove which frontend produced it.
+  const belongs = (event: { conversationId?: string | null }, allowLegacy: boolean): boolean =>
+    event.conversationId === conversationId || (allowLegacy && !event.conversationId && session.chatIds.length === 1);
+  const [latest] = await readRecentEvents(sessionId, 1, {
+    kinds: ['chat_error', 'user_message'], orderByOrigin: true,
+    maxBytes: 2 * 1024 * 1024,
+    acceptEvent: event => {
+      if (event.kind === 'chat_error') return belongs(event, !exact) && MAXIMUM_LENGTH_NOTICE.test(event.message.text.trim());
+      return event.kind === 'user_message' && belongs(event, true) && event.automatic !== true;
+    }
+  });
+  if (latest?.kind !== 'chat_error') return null;
+  const after = await getSession(sessionId);
+  return after?.conversationId === conversationId && after.events === session.events ? latest : null;
+}
+
+/** Retire the source-page pickup once the local recovery packet owns this continuation. */
+function retireCompactionSourceRecovery(entry: { sessionId: string; from: string; token: string }): void {
+  let retired = false;
+  if (compactionWatch.get(entry.from)?.token === entry.token) {
+    compactionWatch.delete(entry.from);
+    retired = true;
+  }
+  const repair = repairsInFlight.get(entry.from);
+  if (repair?.reason === 'compaction' && repair.sessionId === entry.sessionId &&
+      repair.episode.startsWith(`compaction:${entry.token}:`)) {
+    repairsInFlight.delete(entry.from);
+    retired = true;
+  }
+  const deferred = providerDeferredColdStarts.get(entry.from);
+  if (deferred?.repair.sessionId === entry.sessionId && deferred.repair.reason === 'compaction' &&
+      deferred.ticketToken === entry.token) {
+    providerDeferredColdStarts.delete(entry.from);
+    retired = true;
+  }
+  retired = compactionReceiptMisses.delete(entry.token) || retired;
+  retired = compactionDeferrals.delete(entry.token) || retired;
+  if (retired) { armSilenceSweep(); changed(); }
+}
+
+/** Linearize local recovery takeover against a repair action already authorized in the browser. */
+async function fenceRecordedRecoverySource(
+  entry: ContinuationView,
+  commit: () => Promise<boolean>
+): Promise<boolean> {
+  const repair = repairsInFlight.get(entry.from);
+  const sameRepair = repair?.reason === 'compaction' && repair.sessionId === entry.sessionId &&
+    repair.episode.startsWith(`compaction:${entry.token}:`);
+  if (!sameRepair || !repair) return commit();
+  if (repair.localRecoveryStarted && entry.handoffReason !== 'maximum length recovery') {
+    throw new Error('source_repair_in_progress');
+  }
+  const actionIsLive = repair.actionStartedAt !== undefined && Date.now() - repair.actionStartedAt < REPAIR_ACTION_LEASE_MS;
+  if (actionIsLive) throw new Error('source_repair_in_progress');
+  repair.localRecoveryStarted = true;
+  repair.actionStartedAt = undefined;
+  try {
+    const committed = await commit();
+    if (!committed) repair.localRecoveryStarted = false;
+    return committed;
+  } catch (error) {
+    repair.localRecoveryStarted = false;
+    throw error;
+  }
+}
+
+/** Continue a maximum-length chat from its durable local recording in the same CoS session. */
+export async function resumeFromRecordedHistory(sessionId: string, expectedConversationId: string): Promise<SessionControlsView> {
+  return startRecordedRecovery(sessionId, expectedConversationId, false);
+}
+
+async function startRecordedRecovery(sessionId: string, expectedConversationId: string, automatic: boolean): Promise<SessionControlsView> {
+  const key = sessionId + ':' + expectedConversationId;
+  const running = recordedRecoveryFlights.get(key);
+  if (running) return running;
+  const flight = resumeRecordedHistoryOnce(sessionId, expectedConversationId, automatic);
+  recordedRecoveryFlights.set(key, flight);
+  try { return await flight; }
+  finally { if (recordedRecoveryFlights.get(key) === flight) recordedRecoveryFlights.delete(key); }
+}
+
+const recordedRecoveryFlights = new Map<string, Promise<SessionControlsView>>();
+
+async function resumeRecordedHistoryOnce(sessionId: string, expectedConversationId: string, automatic: boolean): Promise<SessionControlsView> {
+  const id = await controlledConversation(sessionId);
+  if (!expectedConversationId || id !== expectedConversationId) throw new Error('conversation_changed');
+  if (goalWorkerChat(id)) throw new Error('worker_compaction_disabled');
+  if (isChatBlocked(id)) throw new Error('chat_blocked');
+  if (liveTurnIsCurrent(id) || runningToolCalls(id) > 0) {
+    throw new Error('The source chat is still working or has running tools. Wait for them to finish, then continue again.');
+  }
+  const notice = await currentMaximumLengthNotice(sessionId, id, automatic);
+  if (!notice) {
+    throw new Error('This chat no longer has a current maximum-length notice. Refresh the session and try again.');
+  }
+
+  let waiting = continuationForSession(sessionId);
+  if (waiting && waiting.from !== id) throw new Error('conversation_changed');
+  if (waiting && waiting.state === 'awaiting-chat' && waiting.handoffId) {
+    retireCompactionSourceRecovery(waiting);
+    if ((await getSession(sessionId))?.conversationId !== id) {
+      await abortContinuationNow(waiting.token, 'source conversation changed before recorded-history resume');
+      return sessionControlsFor(sessionId);
+    }
+    queueResumeCommand(sessionId, waiting.token);
+    await deliver();
+    changed();
+    return sessionControlsFor(sessionId);
+  }
+  if (waiting && waiting.state !== 'awaiting-summary') {
+    throw new Error('A replacement chat is already claiming this continuation. Wait for it to finish opening.');
+  }
+
+  const session = await getSession(sessionId);
+  if (!session || session.conversationId !== id) throw new Error('conversation_changed');
+  let brief: string;
+  try {
+    brief = await buildRecordedRecoveryBrief(sessionId, id, {
+      includeToolCalls: getConfig().goal.includeToolCalls === true,
+      handoffPrompt: getConfig().compaction.handoffPrompt ?? DEFAULT_HANDOFF_PROMPT,
+      handoffLength: getConfig().compaction.handoffLength
+    });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    if (reason === 'recorded_user_history_exceeds_recovery_budget') {
+      throw new Error('The recorded user instructions are too large for one recovery message. Use a saved handoff or export the session history and continue in smaller parts.');
+    }
+    if (reason === 'recorded_user_history_unavailable') {
+      throw new Error('Some original user instructions could not be read from the local session recording, so no recovery handoff was created.');
+    }
+    if (reason === 'recorded_recovery_packet_exceeds_budget') {
+      throw new Error('The recovery packet is too large for one new chat. Export the session history and continue in smaller parts.');
+    }
+    if (reason === 'handoff_context_exceeds_message_budget') {
+      throw new Error('The recovery packet and the saved task plan do not fit in one ChatGPT message. Shorten the saved plan or export the session history and continue in smaller parts.');
+    }
+    if (reason === 'conversation_changed') {
+      throw new Error('The session moved to another chat while recovery was being prepared. Refresh and try again.');
+    }
+    throw error;
+  }
+  if (await controlledConversation(sessionId) !== id || liveTurnIsCurrent(id) || runningToolCalls(id) > 0 ||
+      (await currentMaximumLengthNotice(sessionId, id, automatic))?.seq !== notice.seq) {
+    throw new Error('The source chat changed while its recovery history was being prepared. Refresh and try again.');
+  }
+
+  // SessionSummary.projectId is CoS's internal project UUID. Continuations carry the linked
+  // ChatGPT Project id (g-p-...), so resolve that association rather than passing the UUID.
+  const latestSession = await getSession(sessionId);
+  if (!latestSession || latestSession.conversationId !== id) {
+    throw new Error('The source chat changed while its recovery history was being prepared. Refresh and try again.');
+  }
+  const projectLink = latestSession.projectId ? (await getProject(latestSession.projectId))?.chatgpt : undefined;
+  const linkedChatGptProject = projectLink?.state === 'linked' ? projectLink.id : null;
+  let opened: Awaited<ReturnType<typeof attachRecordedRecoveryNow>>;
+  try {
+    opened = await attachRecordedRecoveryNow(sessionId, id, brief, linkedChatGptProject,
+      async (entry, commit) => {
+        if ((await currentMaximumLengthNotice(sessionId, id, automatic))?.seq !== notice.seq) throw new Error('conversation_changed');
+        const current = await getSession(sessionId);
+        if (current?.conversationId !== id || isChatBlocked(id) || goalWorkerChat(id) ||
+            liveTurnIsCurrent(id) || runningToolCalls(id) > 0 ||
+            (automatic && (!getConfig().compaction.auto || goalFencedChat(id) || stopRequestedFor(id) ||
+              current.maximumLengthNotice?.seq !== notice.seq || current.activeTurnId ||
+              current.browserRecoveryDismissedAt !== undefined || current.endedAt !== null ||
+              current.autoCompactionRefusal?.recordedNoticeSeq === notice.seq))) throw new Error('conversation_changed');
+        return fenceRecordedRecoverySource(entry, commit);
+      }, retireCompactionSourceRecovery, automatic);
+  } catch (error) {
+    const currentSession = await getSession(sessionId);
+    if (currentSession?.conversationId !== id) {
+      const stale = continuationForSession(sessionId);
+      if (stale?.from === id) {
+        retireCompactionSourceRecovery(stale);
+        await abortContinuationNow(stale.token, 'source conversation changed during recorded-history recovery');
+      }
+      return sessionControlsFor(sessionId);
+    }
+    const reason = error instanceof Error ? error.message : String(error);
+    if (reason === 'handoff_context_exceeds_message_budget') {
+      throw new Error('The recovery packet and the saved task plan do not fit in one ChatGPT message. Shorten the saved plan or export the session history and continue in smaller parts.');
+    }
+    if (reason === 'source_send_in_progress') {
+      throw new Error('The previous Compact & Resume send is still being reconciled in the source chat. Wait for its send receipt or for the page to confirm it was not accepted, then retry recorded-history recovery.');
+    }
+    if (reason === 'source_repair_in_progress') {
+      throw new Error('A previously claimed Compact & Resume repair is already performing a source-page action. Let that action finish, then retry recorded-history recovery.');
+    }
+    if (reason === 'conversation_changed') {
+      throw new Error('The source chat changed while the recovery handoff was being saved. Refresh and try again.');
+    }
+    throw error;
+  }
+  if (!opened) {
+    // A concurrent capture may have completed while the local packet was assembled. Reuse its
+    // exact ticket; if it is still waiting, keep the source-send fence closed and make retry safe.
+    waiting = continuationForSession(sessionId);
+    if ((await getSession(sessionId))?.conversationId !== id) {
+      if (waiting?.from === id) {
+        retireCompactionSourceRecovery(waiting);
+        await abortContinuationNow(waiting.token, 'source conversation changed during recorded-history recovery');
+      }
+      return sessionControlsFor(sessionId);
+    }
+    if (!waiting || waiting.from !== id) {
+      throw new Error('The recorded recovery could not be attached to this continuation. Try again.');
+    }
+    if (waiting.state === 'awaiting-chat' && waiting.handoffId) {
+      retireCompactionSourceRecovery(waiting);
+      if ((await getSession(sessionId))?.conversationId !== id) {
+        await abortContinuationNow(waiting.token, 'source conversation changed before recorded-history resume');
+        return sessionControlsFor(sessionId);
+      }
+      queueResumeCommand(sessionId, waiting.token);
+    } else {
+      if (waiting.state === 'awaiting-summary' && waiting.sourceSend.state === 'sent') retireCompactionSourceRecovery(waiting);
+      throw new Error('The recorded recovery could not be attached to this continuation. Try again.');
+    }
+  } else {
+    if ((await getSession(sessionId))?.conversationId !== id) {
+      retireCompactionSourceRecovery(opened);
+      await abortContinuationNow(opened.token, 'source conversation changed during recorded-history recovery');
+      return sessionControlsFor(sessionId);
+    }
+    const current = continuationForSession(sessionId);
+    if (!current || current.token !== opened.token || current.state !== 'awaiting-chat' || !current.handoffId) {
+      throw new Error('The recovery handoff was saved, but its continuation is not ready to open yet.');
+    }
+    queueResumeCommand(sessionId, opened.token);
+  }
+  await deliver();
+  changed();
+  return sessionControlsFor(sessionId);
+}
+
+/** Automatic hard-limit recovery uses the same transaction as the explicit timeline action.
+ * The catalog pointer only finds candidates; re-read exact journal evidence before filing.
+ * Keep retry pacing in memory. The durable notice and continuation WAL survive a restart. */
+const recordedRecoveryRetry = new Map<string, { seq: number; after: number }>();
+async function considerRecordedRecovery(sessionId: string, id: string): Promise<boolean> {
+  if (!getConfig().compaction.auto || goalFencedChat(id) || stopRequestedFor(id) ||
+      liveTurnIsCurrent(id) || runningToolCalls(id) > 0 || observationWritesInFlight > 0) return false;
+  const session = await getSession(sessionId);
+  const pointer = session?.maximumLengthNotice;
+  if (!session || session.conversationId !== id || session.endedAt !== null ||
+      session.browserRecoveryDismissedAt !== undefined || pointer?.conversationId !== id || session.activeTurnId ||
+      session.origin?.kind === 'worker' || session.origin?.kind === 'helper' ||
+      session.autoCompactionRefusal?.recordedNoticeSeq === pointer.seq ||
+      (session.lastTurnOutcome === 'stopped' && (session.lastTurnEndAt ?? 0) >= pointer.time)) return false;
+  const ticket = continuationForSession(sessionId);
+  if (ticket && (ticket.state !== 'awaiting-summary' || ticket.sourceSend.state === 'dispatched-unresolved')) return false;
+  const prior = recordedRecoveryRetry.get(sessionId);
+  if (prior?.seq === pointer.seq && prior.after > Date.now()) return false;
+  if (recordedRecoveryFlights.has(sessionId + ':' + id)) return false;
+  // A late read can race a new question, departure or user Stop. Do not turn a historical
+  // banner into opening authority, even when it still exists in the catalog.
+  if ((await currentMaximumLengthNotice(sessionId, id, true))?.seq !== pointer.seq ||
+      !getConfig().compaction.auto || goalFencedChat(id) || stopRequestedFor(id) ||
+      liveTurnIsCurrent(id) || runningToolCalls(id) > 0 || observationWritesInFlight > 0) return false;
+  const latest = await getSession(sessionId);
+  if (latest?.conversationId !== id || latest.maximumLengthNotice?.seq !== pointer.seq ||
+      latest.browserRecoveryDismissedAt !== undefined || latest.endedAt !== null || latest.activeTurnId) return false;
+  recordedRecoveryRetry.set(sessionId, { seq: pointer.seq, after: Date.now() + 30_000 });
+  if (recordedRecoveryRetry.size > 512) recordedRecoveryRetry.delete(recordedRecoveryRetry.keys().next().value!);
+  try {
+    await startRecordedRecovery(sessionId, id, true);
+    recordedRecoveryRetry.delete(sessionId);
+    return true;
+  } catch (error) {
+    logWarn(`bridge: recorded-history recovery for ${id} is waiting — ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
+}
+
+async function inspectRecordedRecoveries(): Promise<boolean> {
+  if (!getConfig().compaction.auto || observationWritesInFlight > 0) return false;
+  let queued = false;
+  for (const session of await indexedSessions()) {
+    if (session.conversationId && session.maximumLengthNotice?.conversationId === session.conversationId) {
+      queued = await considerRecordedRecovery(session.id, session.conversationId).catch(error => {
+        logWarn(`bridge: could not inspect recorded recovery for ${session.id} — ${String(error)}`);
+        return false;
+      }) || queued;
+    }
+  }
+  return queued;
+}
+
 export async function cancelSessionCompaction(sessionId: string): Promise<SessionControlsView> {
   const id = await controlledConversation(sessionId);
-  await cancelResumeNow(sessionId);
+  if (!await cancelExplicitCompactionNow(sessionId, id)) throw new Error('This compaction has already moved or its replacement message was confirmed. Refresh the chat before trying again.');
   notifyBrowserActivity(id);
   changed();
   return sessionControlsFor(sessionId);
@@ -4105,11 +4423,27 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const unchosen = notChosenBrowser(req);
     let body: unknown;
     try { body = await readBody(req); } catch { return unchosen ? json(res, 200, { allowed: false }, origin) : json(res, 400, { error: 'bad_request' }, origin); }
-    const token = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>).token : null;
+    const payload = body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : null;
+    const token = payload?.token;
     if (typeof token !== 'string' || token.length > 128) return unchosen ? json(res, 200, { allowed: false }, origin) : json(res, 400, { error: 'bad_request' }, origin);
     const found = [...repairsInFlight].find(([, repair]) => repairNeedsClaim(repair) && repair.token === token && repair.state === 'handed');
     if (!found) return json(res, 200, { allowed: false }, origin);
     const [conversationId, repair] = found;
+    const claimedConversation = typeof payload?.conversationId === 'string' ? payload.conversationId : null;
+    const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : null;
+    const episode = typeof payload?.episode === 'string' ? payload.episode : null;
+    const hasTabId = !!payload && Object.hasOwn(payload, 'tabId') &&
+      (payload.tabId === null || (Number.isSafeInteger(payload.tabId) && (payload.tabId as number) >= 0));
+    const hasDocumentId = !!payload && Object.hasOwn(payload, 'documentId') &&
+      (payload.documentId === null || (typeof payload.documentId === 'string' && payload.documentId.length > 0 && payload.documentId.length <= 256));
+    const claimedTabId = payload?.tabId === null ? null : hasTabId ? payload!.tabId as number : undefined;
+    const claimedDocumentId = payload?.documentId === null ? null : hasDocumentId ? payload!.documentId as string : undefined;
+    const browserId = browserOf(req);
+    if ((claimedConversation && claimedConversation !== conversationId) ||
+        (repair.reason === 'compaction' && (claimedConversation !== conversationId || sessionId !== repair.sessionId ||
+          episode !== repair.episode || !hasTabId || !hasDocumentId || !browserId))) {
+      return json(res, 200, { allowed: false }, origin);
+    }
     // A browser that is not the chosen one takes no new work (#1516), except thawing its own frozen
     // tab: only the browser holding that tab can, and it opens nothing new (CodeRabbit on #1963).
     if (unchosen && !holdsStalledTab(repair, conversationId, browserOf(req))) {
@@ -4150,12 +4484,56 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     }
     if (allowed) {
       repair.claimed = true;
+      repair.claimedBrowserId = browserId;
+      repair.claimedTabId = claimedTabId ?? null;
+      repair.claimedDocumentId = claimedDocumentId ?? null;
+      repair.actionStartedAt = undefined;
+      repair.localRecoveryStarted = false;
       if (repair.reason === 'assistant-error' && repair.assistantSource)
         turnRepairSpent.set(conversationId, { sessionId: repair.sessionId, turnKey: repair.assistantSource.key, token, at: Date.now() });
       if (repair.attribution && repair.attribution.incident.firstAttemptAt === null)
         repair.attribution.incident.firstAttemptAt = Date.now();
     }
     return json(res, 200, { allowed }, origin);
+  }
+
+  if (route === '/repairs/authorize' && req.method === 'POST') {
+    if (staleCompanion(req)) return json(res, 200, { allowed: false }, origin);
+    let body: Record<string, unknown>;
+    try { body = await readBody(req) as Record<string, unknown>; }
+    catch { return json(res, 400, { error: 'bad_request' }, origin); }
+    const id = conversationId(body.conversationId);
+    const token = typeof body.token === 'string' && body.token.length <= 128 ? body.token : null;
+    const sessionId = typeof body.sessionId === 'string' && body.sessionId.length <= 128 ? body.sessionId : null;
+    const episode = typeof body.episode === 'string' && body.episode.length <= 512 ? body.episode : null;
+    const tabId = body.tabId === null ? null : Number.isSafeInteger(body.tabId) && (body.tabId as number) >= 0 ? body.tabId as number : undefined;
+    const documentId = body.documentId === null ? null : typeof body.documentId === 'string' && body.documentId.length > 0 && body.documentId.length <= 256 ? body.documentId : undefined;
+    const action = body.action === 'resume' || body.action === 'reload' || body.action === 'reopen' ? body.action : null;
+    const browserId = browserOf(req);
+    if (!id || !token || !sessionId || !episode || tabId === undefined || documentId === undefined || !action || !browserId) {
+      return json(res, 200, { allowed: false }, origin);
+    }
+    const repair = repairsInFlight.get(id);
+    if (!repair || repair.reason !== 'compaction' || repair.token !== token || repair.sessionId !== sessionId ||
+        repair.episode !== episode || repair.state !== 'handed' || !repair.claimed || repair.localRecoveryStarted ||
+        repair.claimedBrowserId !== browserId || repair.claimedTabId !== tabId || repair.claimedDocumentId !== documentId) {
+      return json(res, 200, { allowed: false }, origin);
+    }
+    const unchosen = notChosenBrowser(req);
+    if (unchosen && !holdsStalledTab(repair, id, browserId)) return json(res, 200, { allowed: false }, origin);
+    const session = await getSession(sessionId);
+    const current = session?.conversationId === id && departureAllowsRepairFor(session, repair.reason, repair.episode) &&
+      providerHistoryBackoff(id) === null && !isChatBlocked(id) && !stopRequestedFor(id) &&
+      await attributionRepairAllowed(repair, session) && await assistantRepairCurrent(id, repair) &&
+      await silenceRepairCurrent(id, repair) && compactionRepairCurrent(id, repair);
+    // Recheck the exact claim after awaits. Local recovery marks localRecoveryStarted before its
+    // durable source fence, so exactly one side wins the right to touch the source page.
+    const allowed = current && observationWritesInFlight === 0 && repairsInFlight.get(id) === repair &&
+      repair.state === 'handed' && repair.claimed === true && !repair.localRecoveryStarted &&
+      repair.claimedBrowserId === browserId && repair.claimedTabId === tabId && repair.claimedDocumentId === documentId &&
+      repair.token === token && repair.episode === episode && repair.sessionId === sessionId;
+    if (allowed) repair.actionStartedAt = Date.now();
+    return json(res, 200, { allowed: !!allowed, ...(allowed ? { action } : {}) }, origin);
   }
 
   if (route === '/correlations' && req.method === 'POST') {
@@ -4393,6 +4771,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (chatgptProject && recordedSession && (!reportedAgent || reportedAgent === PRIME_ID)) {
       await bindChatToLinkedProject(recordedSession, chatgptProject).catch(error =>
         logWarn(`projects: chat ${recordedSession} stays outside the project linked to ${chatgptProject}: ${error instanceof Error ? error.message : String(error)}`));
+    }
+    if (recordedSession && observations.some(item => item.kind === 'chat_error' &&
+        MAXIMUM_LENGTH_NOTICE.test((item.text ?? '').trim()))) {
+      // The observation journal has committed and the exact project binding is settled.
+      // A transient refusal remains owed through the same durable notice on the next sweep.
+      await considerRecordedRecovery(recordedSession, id).catch(error =>
+        logWarn(`bridge: could not inspect recorded recovery for ${recordedSession} — ${String(error)}`));
     }
     if (committed?.wake) wakeBrowserWork();
     return json(res, 200, { sessionId: committed!.sessionId, stored: committed!.stored }, origin);
@@ -5011,7 +5396,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     }
     const checkpointToken = typeof body['token'] === 'string' ? body['token'] : '';
     const checkpoint = continuationByToken(checkpointToken);
-    if (checkpoint?.automatic &&
+    // Auto Off prevents new automatic compaction work, not the delivery of a
+    // hard-limit recovery whose local handoff already owns the continuation.
+    if (checkpoint?.automatic && checkpoint.handoffReason !== 'maximum length recovery' &&
         (body['sourceAttempt'] === true || body['sourceDispatch'] === true || body['destinationAttempt'] === true || body['destinationDispatch'] === true) &&
         !automaticCompactionAllowed(await getSession(checkpoint.sessionId))) {
       await cancelAutomaticResumesNow(checkpoint.sessionId);
@@ -5268,11 +5655,14 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (body['cancel'] === true) {
       let cancelled = false;
       try {
-        cancelled = await cancelResumeNow(sessionId);
+        cancelled = await cancelExplicitCompactionNow(sessionId, id);
       } catch (err) {
         logWarn(`bridge: could not durably cancel Compact & Resume for ${sessionId} — ${err instanceof Error ? err.message : String(err)}`);
         return json(res, 503, { error: 'resume_cancel_not_durable', retryable: true, sessionId }, origin);
       }
+      if (!cancelled) return json(res, 409, { error: 'resume_cancel_too_late',
+        message: 'This compaction has already moved or its replacement message was confirmed. Refresh the chat before trying again.',
+        sessionId, job: resumeJobFor(sessionId) }, origin);
       return json(res, 200, { cancelled, sessionId, job: resumeJobFor(sessionId) }, origin);
     }
 
@@ -5294,6 +5684,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       try {
         ticket = await fileCompactionTicket(sessionId, id, body['automatic'] === true);
       } catch (err) {
+        if (err instanceof Error && err.message === 'automatic_compaction_cooldown') {
+          return json(res, 409, { error: 'automatic_compaction_cooldown', sessionId, job: resumeJobFor(sessionId) }, origin);
+        }
         logWarn(`bridge: could not durably file Compact & Resume for ${sessionId} — ${err instanceof Error ? err.message : String(err)}`);
         return json(res, 503, { error: 'continuation_not_durable', retryable: true, sessionId }, origin);
       }
@@ -6792,6 +7185,7 @@ export async function sweepStaleSwarm(now = Date.now()): Promise<boolean> {
       brokerChanged = await sweepOwnedSwarm(runId, now) || brokerChanged;
     }
   }
+  const recordedQueued = await inspectRecordedRecoveries();
   const silent = await inspectSilentChats(now);
   // An unfinished source files Continue; only a canonical final files Goal/Loop.
   await fileSilenceTickets(silent.spent, now);
@@ -6799,7 +7193,7 @@ export async function sweepStaleSwarm(now = Date.now()): Promise<boolean> {
   const goalsQueued = await inspectOwedPickups(now);
   const compactionsQueued = await inspectOwedCompactions(now);
 
-  const silenceChanged = silent.queued || silent.spent.length > 0 || goalsQueued || compactionsQueued;
+  const silenceChanged = recordedQueued || silent.queued || silent.spent.length > 0 || goalsQueued || compactionsQueued;
   finishSilentChats(silent.spent, silent.inspected);
   return silenceChanged || brokerChanged;
 }
@@ -7752,6 +8146,7 @@ export interface ResumeJobView {
   sessionId: string;
   token: string;
   stage: ResumeStage;
+  handoffReason: ContinuationView['handoffReason'];
   startedAt: number;
   /** True only for a threshold-triggered ticket; Auto Off may cancel only these. */
   automatic: boolean;
@@ -7810,6 +8205,7 @@ export function resumeJobFor(sessionId: string): ResumeJobView | null {
     sessionId,
     token: entry.token,
     stage,
+    handoffReason: entry.handoffReason,
     startedAt: entry.openedAt,
     automatic: entry.automatic,
     busy: RUNNING_STAGES.has(stage),
@@ -7883,17 +8279,21 @@ export function cancelResume(sessionId: string): boolean {
  */
 export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: readonly ContinuationSendState[],
   /** Why the ticket ended, as the timeline's note says it. */
-  reason = 'cancelled'): Promise<boolean> {
+  reason = 'cancelled', onlyWhileSource?: readonly ContinuationSendState[],
+  expected?: Pick<ContinuationView, 'token' | 'state' | 'handoffReason'>): Promise<boolean> {
   const token = sessionTokens.get(sessionId);
-  const entry = token ? continuationByToken(token) : continuationForSession(sessionId);
-  const queued = commands.find((command) => command.spec.type === 'resume' && command.spec.sessionId === sessionId) ?? null;
+  const entry = continuationForSession(sessionId) ?? (token ? continuationByToken(token) : null);
+  const queued = commands.find((command) => command.spec.type === 'resume' && command.spec.sessionId === sessionId &&
+    (!entry || command.spec.token === entry.token)) ?? null;
 
+  if (expected && (!entry || entry.token !== expected.token || entry.state !== expected.state ||
+      entry.handoffReason !== expected.handoffReason)) return false;
   if (entry?.state === 'committing' || entry?.state === 'committed') return false;
   let aborted = false;
   if (entry && entry.state !== 'aborted') {
-    aborted = await abortContinuationNow(entry.token, reason, onlyWhileDestination);
+    aborted = await abortContinuationNow(entry.token, reason, onlyWhileDestination, onlyWhileSource, expected);
     // A guarded cancel that was refused leaves the ticket and its queued command as they are.
-    if (onlyWhileDestination && !aborted) return false;
+    if ((onlyWhileDestination || onlyWhileSource || expected) && !aborted) return false;
     const afterAbort = continuationByToken(entry.token);
     if (!aborted && (afterAbort?.state === 'committing' || afterAbort?.state === 'committed')) return false;
   }
@@ -7922,15 +8322,36 @@ export async function cancelResumeNow(sessionId: string, onlyWhileDestination?: 
   return true;
 }
 
+/** Explicit Cancel is the user's escape hatch, not automatic Stop or Auto Off.
+ * Abandon even an ambiguous native send, but never undo a confirmed destination
+ * receipt or commit. A click already granted may still reach the provider; the
+ * aborted token cannot bind a late receipt or reopen the destination. */
+async function cancelExplicitCompactionNow(sessionId: string, conversationId: string): Promise<boolean> {
+  const entry = continuationForSession(sessionId);
+  if (!entry) return (await getSession(sessionId))?.conversationId === conversationId;
+  if (entry.from !== conversationId) return false;
+  const cancelled = await cancelResumeNow(sessionId,
+    ['not-attempted', 'attempted-unresolved', 'dispatched-unresolved'], 'cancelled', undefined, entry);
+  if (!cancelled) logInfo(`bridge: explicit compaction cancellation refused for ${sessionId}: ticket advanced or replacement receipt confirmed`);
+  return cancelled;
+}
+
+/** Stop, Auto Off and switching summaries must not revoke a native Send that has
+ * already been authorized. A confirmed source Send is safe to retire while the
+ * destination has not yet been authorized; an unresolved source Send is not. */
+async function cancelResumeBeforeDispatchNow(sessionId: string): Promise<boolean> {
+  const beforeDestination: readonly ContinuationSendState[] = ['not-attempted', 'attempted-unresolved'];
+  const safeSource: readonly ContinuationSendState[] = ['not-attempted', 'attempted-unresolved', 'sent'];
+  return cancelResumeNow(sessionId, beforeDestination, 'cancelled', safeSource);
+}
+
 /** Auto Off owns only threshold-created tickets; manual Compact & Resume remains explicit. */
 async function cancelAutomaticResumesNow(sessionId?: string): Promise<number> {
   let cancelled = 0;
   for (const entry of pendingContinuations()) {
-    if (!entry.automatic) continue;
+    if (!entry.automatic || entry.handoffReason === 'maximum length recovery') continue;
     if (sessionId && entry.sessionId !== sessionId) continue;
-    if (await cancelResumeNow(entry.sessionId)) cancelled += 1;
-    compactionWatch.delete(entry.from);
-    if (repairsInFlight.get(entry.from)?.reason === 'compaction') repairsInFlight.delete(entry.from);
+    if (await cancelResumeBeforeDispatchNow(entry.sessionId)) cancelled += 1;
   }
   return cancelled;
 }
@@ -9283,6 +9704,14 @@ interface Repair {
   assistantSource?: { key: string; turnId: string | null; completed: boolean };
   attribution?: { incident: UnattributedIncident; candidate: UnattributedCandidate };
   claimed?: boolean;
+  /** Exact browser document that received this repair's one-shot action claim. */
+  claimedBrowserId?: string | null;
+  claimedTabId?: number | null;
+  claimedDocumentId?: string | null;
+  /** A short action lease linearizes the browser action against local recovery takeover. */
+  actionStartedAt?: number;
+  /** Set while a local recovery source fence is being durably committed. */
+  localRecoveryStarted?: boolean;
   /**
    * How many times this exact repair has been offered to a browser that never claimed it.
    *
@@ -9327,6 +9756,8 @@ interface Repair {
    */
   awaitingStream?: boolean;
 }
+
+const REPAIR_ACTION_LEASE_MS = 60_000;
 
 /**
  * Repairs that answer a question about one turn rather than about the chat.
@@ -9498,6 +9929,7 @@ function compactionRepairCurrent(conversationId: string, repair: Repair): boolea
   if (repair.reason !== 'compaction') return true;
   const entry = continuationForSession(repair.sessionId);
   return !!entry && entry.from === conversationId && entry.state === 'awaiting-summary' &&
+    entry.handoffReason !== 'maximum length recovery' &&
     repair.episode.startsWith(`compaction:${entry.token}:${compactionPhaseOf(entry)}:`);
 }
 
@@ -9852,7 +10284,8 @@ function wakeProviderDeferredColdStart(conversationId: string, deferred: Provide
         if (repair.reason === 'compaction') {
           const ticket = continuationForSession(repair.sessionId);
           return !!ticketToken && !!ticket && ticket.from === conversationId &&
-            ticket.token === ticketToken && ticket.state === 'awaiting-summary';
+            ticket.token === ticketToken && ticket.state === 'awaiting-summary' &&
+            ticket.handoffReason !== 'maximum length recovery';
         }
         return owedPickups(Date.now()).then(owed => {
           return current() && !!pickup && !continuationForSession(repair.sessionId) &&
@@ -10955,7 +11388,7 @@ function compactionPhaseOf(entry: ContinuationView): CompactionPhase {
  */
 function expediteCompactionPickup(conversationId: string): boolean {
   const entry = pendingContinuations().find((candidate) => candidate.from === conversationId);
-  if (!entry || compactionWatchFloor === null) return false;
+  if (!entry || entry.handoffReason === 'maximum length recovery' || compactionWatchFloor === null) return false;
   const phase = compactionPhaseOf(entry);
   const watch = compactionWatch.get(conversationId);
   if (watch && watch.token === entry.token && watch.phase === phase) {
@@ -11247,7 +11680,11 @@ async function inspectOwedPickups(now: number, focus?: PickupFocus): Promise<boo
  */
 async function inspectOwedCompactions(now: number): Promise<boolean> {
   if (compactionWatchFloor === null) return false;
-  const owed = new Map(pendingContinuations().map((entry) => [entry.from, entry]));
+  const owed = new Map(pendingContinuations()
+    // A local packet owns no source-page pickup, but its replacement chat still needs
+    // the ordinary pre-dispatch opening watchdog if its command could not reach Chrome.
+    .filter(entry => entry.handoffReason !== 'maximum length recovery' || entry.state !== 'awaiting-summary')
+    .map((entry) => [entry.from, entry]));
   for (const token of compactionReceiptMisses.keys()) {
     if (![...owed.values()].some((entry) => entry.token === token)) compactionReceiptMisses.delete(token);
   }
@@ -11257,14 +11694,16 @@ async function inspectOwedCompactions(now: number): Promise<boolean> {
   for (const [conversationId, watch] of compactionWatch) {
     if (owed.get(conversationId)?.token === watch.token) continue;
     compactionWatch.delete(conversationId);
-    if (repairsInFlight.get(conversationId)?.reason === 'compaction') repairsInFlight.delete(conversationId);
+    const repair = repairsInFlight.get(conversationId);
+    if (repair?.reason === 'compaction' && repair.episode.startsWith(`compaction:${watch.token}:`))
+      repairsInFlight.delete(conversationId);
   }
 
   let queued = false;
   for (const entry of owed.values()) {
     const session = await getSession(entry.sessionId);
     if (session?.conversationId !== entry.from || session.browserRecoveryDismissedAt !== undefined) continue;
-    if (entry.automatic && !automaticCompactionAllowed(await getSession(entry.sessionId))) {
+    if (entry.handoffReason !== 'maximum length recovery' && entry.automatic && !automaticCompactionAllowed(await getSession(entry.sessionId))) {
       await cancelAutomaticResumesNow(entry.sessionId);
       continue;
     }
@@ -11348,7 +11787,7 @@ async function inspectOwedCompactions(now: number): Promise<boolean> {
         // until the ticket expires (#2184), once per ticket. A chat that reported its message exists and is not replaced.
         // The release of a Normal chat is tried at every slow pass: the once-per-ticket mark below belongs to the
         // saved-summary continuation only, and a chat that was blocked or whose ticket could not be ended is released later.
-        if (entry.destinationSend.state === 'dispatched-unresolved' &&
+        if (entry.handoffReason !== 'maximum length recovery' && entry.destinationSend.state === 'dispatched-unresolved' &&
             ((!watch.continuedFromSaved && await continueStuckFromSavedSummary(entry, watch, 'opened its new chat but it never reported back', true)) ||
               await releaseNormalChatFromSilentTicket(entry, watch))) continue;
         if (!watch.told) {
@@ -12045,6 +12484,8 @@ async function takePendingRepairs(
     conversationId: string;
     token: string;
     reason: Repair['reason'];
+    sessionId?: string;
+    episode?: string;
     /** This app's own automatic sends in the chat, with their message ids: one restored into the box is not a draft (#2074). */
     ownSent?: Array<{ text: string; messageId: string }>;
     /** Raise the tab (or open the chat in front) before acting: a background tab is throttled. */
@@ -12148,7 +12589,8 @@ async function takePendingRepairs(
         !stopRequestedFor(conversationId) && !heldByApproval)
       {
         const ownSent = await ownSentResidue(conversationId).catch(() => []);
-        ready.push({ conversationId, token: repair.token, reason: repair.reason, focus: repair.reason === 'compaction',
+        ready.push({ conversationId, sessionId: repair.sessionId, episode: repair.episode,
+          token: repair.token, reason: repair.reason, focus: repair.reason === 'compaction',
           ...(ownSent.length ? { ownSent } : {}),
           ...(repairNeedsClaim(repair) ? { requiresClaim: true } : {}),
           ...(repair.reason === 'silence' && recoveryInputAllowed(repair.sessionId, conversationId) ? { continueFollows: true } : {}) });
@@ -12416,6 +12858,11 @@ async function failRepairAttempt(
     if (repairsInFlight.get(conversationId) !== repair) return;
     if (repair.reason === 'assistant-error' && turnRepairSpent.get(conversationId)?.token === token)
       turnRepairSpent.delete(conversationId);
+    repair.actionStartedAt = undefined;
+    repair.localRecoveryStarted = false;
+    repair.claimedBrowserId = undefined;
+    repair.claimedTabId = undefined;
+    repair.claimedDocumentId = undefined;
     if (why === 'changed' && changeDetail === 'navigating' && NAVIGATION_RETRIED.has(repair.reason)) {
       // Navigation is transient; keep the same repair episode and retry after the short navigation cooldown.
       repair.notBefore = Math.max(repair.notBefore, Date.now() + NAVIGATION_RECOVERY_COOLDOWN_MS);
@@ -13737,6 +14184,7 @@ export function resetBridgeForTests(): void {
   refusalNoticedAt.clear();
   pickupWatch.clear();
   compactionWatch.clear();
+  recordedRecoveryRetry.clear();
   // Re-armed rather than cleared: the seam stands in for a process that has just started
   // serving, which is exactly what the fence measures. Clearing it would leave the watchdog
   // permanently off in every suite that starts the bridge once and resets between tests.

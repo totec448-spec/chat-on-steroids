@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import { defaultConfig, initConfigPath, saveConfig } from '../src/main/config.js';
-import { closeConversation, liveConversations, recordChatObservations, recordToolCall, resetRecorderForTests } from '../src/main/session/recorder.js';
+import { closeConversation, liveConversations, recordChatObservations, recordToolCall, rebindConversation, resetRecorderForTests } from '../src/main/session/recorder.js';
 import { emptyEvidence, trackInFlight } from '../src/main/mcp/call-context.js';
 import { appendEvent, flushSessions, getSession, initSessionStore, readEvents, readCompletedFinal, turnEndedDurably, upsertMessageEvent, rebindSession, resetSessionStoreForTests } from '../src/main/session/store.js';
 import { sessionInputPolicy } from '../src/main/session/input.js';
@@ -421,4 +421,25 @@ it('records conversationId on both active and superseded extension user messages
   expect(users.find(event => event.messageId === 'msg-old-1')?.conversationId).toBe(oldConversation);
   expect(users.find(event => event.messageId === 'msg-new-1')?.conversationId).toBe(newConversation);
   expect(users.find(event => event.messageId === 'msg-old-2')?.conversationId).toBe(oldConversation);
+});
+
+it('records maximum-length notices against the exact chat and does not deduplicate across a rebind', async () => {
+  const oldConversation = 'max-length-identity-old';
+  const newConversation = 'max-length-identity-new';
+  const notice = "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.";
+  const opened = await recordChatObservations(oldConversation, [
+    { kind: 'user_message', time: 10, messageId: 'old-task', text: 'Continue the old task.' },
+    { kind: 'chat_error', time: 11, text: notice, recoverable: false }
+  ]);
+  expect(await rebindSession(opened.sessionId!, oldConversation, newConversation)).toBe(true);
+  rebindConversation(opened.sessionId!, oldConversation, newConversation);
+  resetRecorderForTests();
+  await recordChatObservations(newConversation, [
+    { kind: 'user_message', time: 20, messageId: 'new-task', text: 'Continue in the replacement chat.' },
+    { kind: 'chat_error', time: 21, text: notice, recoverable: false }
+  ]);
+
+  const errors = (await readEvents(opened.sessionId!, { kinds: ['chat_error'] }))
+    .filter((event): event is Extract<typeof event, { kind: 'chat_error' }> => event.kind === 'chat_error');
+  expect(errors.map(event => event.conversationId)).toEqual([oldConversation, newConversation]);
 });

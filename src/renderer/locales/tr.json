@@ -3850,6 +3850,8 @@
   "Plugins could not be loaded.": "Eklentiler yüklenemedi.",
   "Pets could not be loaded.": "Maskotlar yüklenemedi.",
   "Continue in a new chat from the last summary": "Son özetle yeni bir sohbette devam et",
+  "Continue in a new chat from recorded history": "Kaydedilen geçmişten yeni bir sohbette devam et",
+  "Opening a new chat from recorded history": "Kaydedilen geçmişten yeni bir sohbet açılıyor",
   "ChatGPT has not written the summary for 15 minutes. The last saved summary can continue the work in a new chat.": "ChatGPT 15 dakikadır özeti yazmadı. Son kaydedilen özet, işi yeni bir sohbette sürdürebilir.",
   "Allow native Linux Desktop access": "Yerel Linux masaüstü erişimine izin ver",
   "A screenshot permission request is already running.": "Bir ekran görüntüsü izni isteği zaten sürüyor.",

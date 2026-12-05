@@ -2734,12 +2734,21 @@ Session `contextTokens` estimates current frontend pressure and resets at durabl
 Lifetime `estimatedTokens` retains historical work. These are app estimates, not ChatGPT's
 private context meter; the composer ring must say so. Exact Pro has a static pressure display
 and is excluded from automatic compaction; manual compaction remains a separate action.
+The rebind commits `contextStartSeq` with the new attachment, so canonical revisions of a
+retired message and late calls from a retired frontend cannot refill the current meter.
+The context-estimate migration recomputes the current frontend from its durable boundary,
+or the exact current opening resume question for old metadata; retirement timestamps are
+the legacy fallback. Only unscoped legacy history with no boundary retains the previous
+checkpoint delta. Current pressure independently caps bulk MCP arguments at 10,000 estimated
+tokens per call; the original argument length and lifetime Usage remain intact. Estimate-only
+automatic compaction waits five minutes after a committed resume, including new browser
+tickets; manual compaction, existing tickets and exact hard-limit recovery are not delayed.
 
 Each MCP return contributes at most **10,000 estimated tokens**, using its original recorded
 text length before applying that cap. Arguments and the activity title retain their separate
-estimates; authored messages are not capped by this rule. This is local estimation policy,
+lifetime estimates; authored messages are not capped by this rule. This is local estimation policy,
 not independently verified provider truncation. `shared/session.ts::eventTokens()` owns the
-rule for context and Usage. Existing metadata and Usage caches invalidate their old estimates;
+return rule for context and Usage; the store scopes and bounds current context pressure. Existing metadata and Usage caches invalidate their old estimates;
 reconstruction preserves rebind resets, applying old-frontend return reductions only to lifetime
 totals. Recorded results, overflow assets and actual MCP responses retain their existing bounds.
 Code-mode children are recorded with dispatcher-proven `nested: true`: they remain audit/tool
@@ -4248,6 +4257,36 @@ awaiting-summary -> awaiting-chat -> claimed -> committing -> committed
    needed. Move the objective and chat switch, retire A's execution authority, then retire
    its browser document only with fresh safe-close proof. B's first answer belongs to the
    exact resumed input, not to an old final from A.
+
+**Recovery after a hard conversation-length notice.** When the current source cannot accept a
+handoff request, `sessions:resumeFromRecordedHistory` (preload `resumeFromRecordedHistory(id,
+conversationId)`) uses the same continuation transaction, without sending another source prompt.
+The journal's scoped `chat_error.conversationId` and exact latest notice must prove eligibility;
+`SessionSummary.maximumLengthNotice` is only a rebuildable pointer. Automatic initiation requires
+Auto and current source ownership; a newer authored message, active work or retired source cannot
+authorize recovery. The manual action may accept an unscoped legacy notice only in a single-chat
+lineage. The bounded local packet preserves authored instructions and attachment references,
+uses recent evidence excerpts and honors the tool-detail preference. It refuses missing or
+oversized required instructions rather than silently dropping them (38k instruction characters,
+80k packet characters before ordinary bootstrap framing). Attachment bytes are not embedded.
+The WAL's `handoffReason` distinguishes this path from ordinary compaction; absent legacy values
+mean ordinary compaction. Prepared handoff identity is stable per continuation and publication
+still requires the WAL checkpoint. Exact source repair authorization (`/repairs/authorize`, with
+token, session, conversation, episode, browser and document/tab identity where applicable) fences
+source actions against local takeover. A committed recovery may finish delivery after Auto Off;
+Stop, Auto Off and summary switching respect irreversible Send checkpoints. Explicit Cancel
+instead abandons the exact current ticket even if a source or destination Send is unresolved;
+it cannot retract a native click already granted, but a late receipt cannot bind or revive the
+aborted continuation. A confirmed destination receipt or committing transaction refuses Cancel
+visibly. The existing exhausted ordinary watchdog may retire only its exact ordinary ticket.
+On the replacement page a single native Send operation may follow one untouched exact-draft
+editor remount and wait for a recreated/disabled Send control, including after the Core mention.
+Its existing readiness deadline and one durable dispatch authorization remain authoritative;
+no text is reinserted and no second authorization or click is granted. The actual native click,
+not the preceding authorization, starts receipt tracking. A proven untouched pre-click failure
+retires the command with a reason; user interaction, navigation or an ambiguous clicked Send
+retains receipt reconciliation rather than claiming non-delivery. Destination election, project association,
+rebind and history publication remain the existing Compact & Resume transaction.
 
 **Reopening from a saved summary (#1215).** A run abandoned after step 3 keeps its handoff on
 disk. `sessions:resumeFromHandoff` (preload `resumeFromHandoff(id, handoffId)`, bridge

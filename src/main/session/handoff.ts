@@ -9,10 +9,12 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import type { Handoff } from '../../shared/session.js';
 import { continuationMarkerOf, unescapeMarkdown } from '../../shared/session.js';
 import { logInfo } from '../logger.js';
-import { getSession, readSessionPlan, readSessionUserRequests, saveHandoff } from './store.js';
+import { getSession, readHandoff, readSessionPlan, readSessionUserRequests, saveHandoff, sessionsRoot } from './store.js';
 import type { UserRequest } from '../../shared/user-requests.js';
 import { destinationContinuationMarker } from './handoff-prompt.js';
 import { MAX_CHATGPT_MESSAGE_CHARS, userPromptText } from '../../shared/user-prompt.js';
@@ -31,6 +33,8 @@ export interface PrepareHandoffInput {
   /** Exact frontend/turn that authored this continuation brief. */
   sourceConversationId?: string | null;
   sourceTurnId?: string | null;
+  /** Refuse rather than silently trim a locally assembled recovery packet. */
+  preserveText?: boolean;
 }
 
 /** A public, non-authority id for provenance. The raw continuation token is never persisted here. */
@@ -90,8 +94,10 @@ export function resumeBootstrapText(summary: string, token = ''): string {
   const identity = destinationContinuationMarker(token);
   return (
     (identity ? `${identity}\n\n` : '') +
-    'Continuing a Chat On Steroids session that was compacted. This is the brief the previous chat wrote about ' +
-    'its own work; carry on from it rather than starting again.\n\n' +
+    (summary.startsWith('RECOVERY SOURCE: ChatGPT refused further messages because the source conversation reached its maximum length.')
+      ? 'Continuing a Chat On Steroids session from its recorded history. CoS assembled this recovery packet; carry on from it rather than starting again.\n\n'
+      : 'Continuing a Chat On Steroids session that was compacted. This is the brief the previous chat wrote about ' +
+        'its own work; carry on from it rather than starting again.\n\n') +
     summary
   );
 }
@@ -182,6 +188,41 @@ export function newHandoffId(now: Date = new Date()): string {
   return `${now.toISOString().slice(0, 10)}-${randomUUID().slice(0, 8)}`;
 }
 
+/** A retry can find the one prepared file even if its final WAL write never landed. */
+function preparedHandoffId(token: string): string {
+  if (!handoffContinuationId(token)) throw new Error('Invalid continuation token');
+  // A 128-bit derived identifier is sufficient for the immutable prepared file and
+  // remains distinguishable in diagnostic logs (which deliberately mask long tokens).
+  return createHash('sha256').update('prepared-handoff:', 'utf8').update(token, 'utf8').digest('hex').slice(0, 32);
+}
+
+export async function readPreparedHandoff(
+  sessionId: string,
+  token: string,
+  sourceConversationId: string,
+  sourceTurnId: string | null,
+  sourceGeneration: number | null
+): Promise<Handoff | null> {
+  const id = preparedHandoffId(token);
+  // readHandoff deliberately collapses missing, unreadable and malformed files. Only
+  // a genuinely missing prepared name permits a new write; never overwrite uncertain data.
+  if (!/^[0-9a-z-]{8,64}$/i.test(sessionId)) throw new Error('Invalid session id');
+  try {
+    const stat = await fs.lstat(path.join(sessionsRoot(), sessionId, 'handoffs', `${id}.json`));
+    if (!stat.isFile()) throw new Error('Prepared handoff is not a regular file');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+  const saved = await readHandoff(sessionId, id);
+  if (!saved || saved.version !== 1 ||
+      !handoffMatchesContinuation(saved, token, sourceConversationId, sourceTurnId) ||
+      saved.provenance?.sourceGeneration !== sourceGeneration) {
+    throw new Error('Prepared handoff could not be recovered with exact provenance');
+  }
+  return saved;
+}
+
 /**
  * Writes one handoff file without publishing it into the session timeline yet.
  *
@@ -197,24 +238,35 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
   if (!text) throw new Error('A handoff cannot be empty');
   const summary = await getSession(input.sessionId);
   if (!summary) throw new Error('That session no longer exists');
+  const sourceConversationId = input.sourceConversationId === undefined
+    ? summary.conversationId
+    : input.sourceConversationId;
+  const sourceIndex = sourceConversationId ? summary.chatIds.indexOf(sourceConversationId) : -1;
+  const sourceGeneration = sourceIndex >= 0 ? sourceIndex + 1 : null;
+  if (input.continuationToken) {
+    if (!sourceConversationId) throw new Error('A continuation handoff needs its source conversation');
+    const prepared = await readPreparedHandoff(input.sessionId, input.continuationToken,
+      sourceConversationId, input.sourceTurnId ?? null, sourceGeneration);
+    if (prepared) return prepared;
+  }
   // Freeze the actual saved plan with the brief. A pointer to the removed session
   // tool cannot supply it to the replacement model. Budget this same snapshot once.
   const planNotice = handoffPlanNotice(await readSessionPlan(input.sessionId)) +
     handoffUserRequestsNotice(await readSessionUserRequests(input.sessionId));
-  const overhead = resumeBootstrapText('', input.continuationToken).length + planNotice.length;
-  text = boundBrief(text, MAX_CHATGPT_MESSAGE_CHARS - overhead);
+  const overhead = resumeBootstrapText(text, input.continuationToken).length - text.length + planNotice.length;
+  const available = MAX_CHATGPT_MESSAGE_CHARS - overhead;
+  if (input.preserveText && text.length > available) {
+    throw new Error('handoff_context_exceeds_message_budget');
+  }
+  if (!input.preserveText) text = boundBrief(text, available);
   // Checked again here, and not only at the bridge route that can word the refusal well,
   // because this is the one function that writes a handoff to disk. A stub that reaches the
   // store is indistinguishable from a real brief for the rest of its life.
   const shortfall = briefShortfall(text, input.sourceTokens ?? summary.estimatedTokens);
   if (shortfall) throw new Error(shortfall);
-  const sourceConversationId = input.sourceConversationId === undefined
-    ? summary.conversationId
-    : input.sourceConversationId;
-  const sourceIndex = sourceConversationId ? summary.chatIds.indexOf(sourceConversationId) : -1;
   const handoff: Handoff = {
     version: 1,
-    id: newHandoffId(),
+    id: input.continuationToken ? preparedHandoffId(input.continuationToken) : newHandoffId(),
     sessionId: input.sessionId,
     createdAt: Date.now(),
     text: text + planNotice,
@@ -226,7 +278,7 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
     notes: [...(input.notes ?? [])],
     provenance: {
       sourceConversationId,
-      sourceGeneration: sourceIndex >= 0 ? sourceIndex + 1 : null,
+      sourceGeneration,
       sourceTurnId: input.sourceTurnId ?? null,
       continuationId: handoffContinuationId(input.continuationToken)
     }

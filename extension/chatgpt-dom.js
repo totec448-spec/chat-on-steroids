@@ -873,9 +873,10 @@ var CLF_DOM = (() => {
     const compact = text => String(text || '').replace(/\s+/g, '');
     const insertedText = compact(editorText(box));
     let touched = false;
+    let ownEdit = false;
     let files = [];
     const events = ['input', 'change', 'keydown', 'pointerdown', 'paste', 'drop'];
-    const changed = event => { if (event.isTrusted) touched = true; };
+    const changed = event => { if (event.isTrusted && !(ownEdit && (event.type === 'input' || event.type === 'change'))) touched = true; };
     for (const name of events) host?.addEventListener(name, changed, true);
     const same = () => !touched && stillCurrent() && composer() === box && box?.isConnected && compact(editorText(box)) === insertedText;
     const ownsAttachments = () => {
@@ -886,6 +887,10 @@ var CLF_DOM = (() => {
     };
     return {
       attachments(nodes) { if (same()) files = [...nodes]; },
+      unmodified: () => !touched && stillCurrent(),
+      // Native execCommand can synchronously emit trusted input for our own mention.
+      // Ignore only that bounded synchronous edit, not subsequent user activity.
+      editOwn(run) { ownEdit = true; try { return run(); } finally { ownEdit = false; } },
       untouched: same,
       current: ownsAttachments,
       async clear() {
@@ -2821,12 +2826,12 @@ var CLF_DOM = (() => {
     channel.port2.postMessage(null);
   }
 
-  async function send({ acceptanceTimeoutMs = 30000, stillCurrent = () => true, stillCurrentAfterClick = null, matchesUser = null, observeEvidence = null, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null, receiptTimeoutMs = null, mention = null, explain = null, sentRequest = null, whileGenerating = false } = {}) {
+  async function send({ acceptanceTimeoutMs = 30000, stillCurrent = () => true, stillCurrentAfterClick = null, matchesUser = null, observeEvidence = null, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null, receiptTimeoutMs = null, mention = null, explain = null, sentRequest = null, whileGenerating = false, resumeDraft = null, onNativeClick = null } = {}) {
     // Why a Send ended without acceptance, as one short code for the caller's diagnostics (#820).
     // It names the first refusal only and never changes what Send does.
     const refused = (why) => { try { explain?.(why); } catch { /* Diagnostics never change Send. */ } return false; };
     try {
-      const box = composer();
+      let box = composer();
       if (!box || !box.isConnected) return refused('editor-missing');
       if (!stillCurrent()) return refused('chat-changed');
       // A message for the running turn goes out while ChatGPT works: its composer offers Send once it
@@ -2834,7 +2839,7 @@ var CLF_DOM = (() => {
       // below accepts it, so this never relies on Stop or a cleared composer.
       const busy = () => !whileGenerating && generating();
       if (whileGenerating ? !acceptUserReceipt : generating() || stopButton()) return refused('page-busy');
-      if (box.getAttribute('aria-disabled') === 'true' || box.getAttribute('contenteditable') === 'false') return refused('editor-disabled');
+      if (!resumeDraft && (box.getAttribute('aria-disabled') === 'true' || box.getAttribute('contenteditable') === 'false')) return refused('editor-disabled');
       // Rich editors use adjacent paragraphs for newlines; textContent concatenates
       // their words. Preserve those boundaries when matching the rendered user message.
       const draftText = () => (typeof box.innerText === 'string' ? box.innerText : [...box.childNodes]
@@ -2894,6 +2899,7 @@ var CLF_DOM = (() => {
         let done = false;
         let attempted = false;
         let authorizing = false;
+        let authorized = false;
         let observer = null;
         let timer = null;
         let unsubscribeEvidence = null;
@@ -2961,6 +2967,19 @@ var CLF_DOM = (() => {
             return;
           }
           if (mentioning) return settleMention();
+          // Resume has one exact command-owned draft. React may replace its editor or
+          // Send control during the durable authorization round trip. Follow only the
+          // untouched draft lease (at most one editor remount), never a user's edit.
+          if (resumeDraft) {
+            if (!resumeDraft.unmodified() || hasComposerAttachments()) return finish(false, 'draft-changed');
+            // During a hydration gap there may briefly be no rendered composer.
+            // Wait under the existing readiness deadline; never reinsert text.
+            if (!composer()) return;
+            if (composer() !== box) {
+              if (mentionTried || !resumeDraft.rebind()) return finish(false, 'draft-changed');
+              box = composer();
+            }
+          }
           // React can enable/mount Send after accepting our editor input. Observe that
           // readiness through this same bounded operation; neither a guessed Enter nor
           // an unrelated Stop/composer-clear is evidence that this draft was submitted.
@@ -2969,11 +2988,11 @@ var CLF_DOM = (() => {
           if (box.getAttribute('aria-disabled') === 'true' || box.getAttribute('contenteditable') === 'false') return;
           const button = sendButton();
           if (!sendButtonEnabled(button)) return;
-          if (authorizing) return;
+          if (authorizing && !authorized) return;
           const click = (resumed = false) => {
             if (done) return;
             // After our own mention the editor may have drawn its Send control again.
-            const control = resumed ? sendButton() : button;
+            const control = resumed || resumeDraft ? sendButton() : button;
             // Authorization can await the app. The exact editor, text and native control
             // must still be the ones it authorized; a late answer cannot revive this send.
             if (!stillCurrent() || conversationId() !== beforeConversation || composer() !== box ||
@@ -2984,12 +3003,12 @@ var CLF_DOM = (() => {
               mentionTried = true;
               priorMentions = new Set(box.querySelectorAll('[app-mention-path]'));
               mentionPlain = promptWithoutMentions(box);
-              const added = addAppMention(box, mention);
+              const added = resumeDraft ? resumeDraft.editOwn(() => addAppMention(box, mention)) : addAppMention(box, mention);
               if (added === false) return finish(false, 'mention-not-restored');
               if (added) {
                 mentionAdded = true;
                 mentioning = true;
-                resumeClick = () => click(true);
+                resumeClick = resumeDraft ? check : () => click(true);
                 // One task later by a message, not a 0 ms timer: Firefox held that timer 25 s in
                 // the minimized window of app-opened chats (2026-10-15). The 1.5 s fallback for a
                 // dropped token may run late there; it only matters when the editor draws nothing.
@@ -3010,15 +3029,24 @@ var CLF_DOM = (() => {
               if (Number.isFinite(receiptTimeoutMs) && receiptTimeoutMs > 0)
                 timer = setTimeout(() => { check(); finish(false); }, receiptTimeoutMs);
             }
+            // Mark the actual native-click boundary, not the earlier HTTP authorization.
+            // No exception from the click itself is proof that it did not leave the page.
             clickedAt = Date.now();
+            try { onNativeClick?.(); } catch { /* Receipt diagnostics cannot change Send. */ }
             try { control.click(); } catch { return finish(false); }
             check(); // Synchronous navigation/cancellation during click also re-proves ownership.
           };
-          if (!beforeSend) return click();
+          if (!beforeSend || authorized) return click();
           authorizing = true;
           // Claim/dispatch authority belongs at readiness, not before a possibly long
           // disabled-Send wait. This is still one attempt under the existing deadline.
-          try { Promise.resolve(beforeSend(() => !done && stillCurrent())).then(allowed => allowed === true ? click() : finish(false, 'not-authorized'), () => finish(false, 'not-authorized')); }
+          try { Promise.resolve(beforeSend(() => !done && stillCurrent())).then(allowed => {
+            if (allowed !== true) return finish(false, 'not-authorized');
+            if (done) return;
+            if (!resumeDraft) return click();
+            authorized = true;
+            check();
+          }, () => finish(false, 'not-authorized')); }
           catch { finish(false, 'not-authorized'); }
         };
 
