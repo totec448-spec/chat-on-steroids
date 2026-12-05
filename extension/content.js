@@ -1124,10 +1124,13 @@
     if (!inserted && userSendReceipt?.inserted && userSendReceipt.text === text && Date.now() - userSendReceipt.at < USER_SEND_RECEIPT_MS)
       inserted = true;
     let previousMessageId = null;
+    let previousUserRowId = null;
     for (const message of CLF_DOM.messages()) {
       // An edit's question takes the place of the one it replaces: the question before that one is its before-state.
       if (edit && message.id === edit.replaces) break;
       if (userMessagePresent(message)) previousMessageId = message.id;
+      // Readable or not: ChatGPT redraws the previous question for a moment after a turn ends.
+      if (message.role === 'user') previousUserRowId = message.id ?? null;
     }
     // The submitted question owns its before-state. Identity/route hydration may delay
     // observing that question until its whole answer is already on screen; a rolling
@@ -1139,6 +1142,7 @@
       attachmentNames,
       conversationId: CLF_DOM.conversationId(),
       previousMessageId,
+      previousUserRowId,
       // The finals that are history for this question (#746), taken now: a fast answer can finish
       // before ChatGPT shows its question again, and its own final must still close its turn (#1099).
       baseline: { sections, marks: sections.slice(-3).map(node => ({ node, mark: sectionMark(node) })), finals: new Set(knownFinals) },
@@ -14377,7 +14381,6 @@
       ));
       const previousUserId = CLF_DOM.messages().filter(row => row.role === 'user').at(-1)?.id;
       rememberUserSend();
-      const previousReceiptUserId = userSendReceipt?.previousMessageId ?? null;
       const submittedText = sendText(CLF_DOM.composerText());
       if (input.purpose === 'decision') {
         decision = { id: input.id, owner: input.owner, messageId: null, text: input.text, temporary, onTarget: sendingTarget, conversationId: null, epoch: forEpoch, response: '', publishing: false };
@@ -14539,7 +14542,13 @@
           userSendReceipt === witnessedSendReceipt && witnessedSendReceipt?.text === submittedText &&
           (witnessedSendReceipt.conversationId === target ||
             (!target && witnessedSendReceipt.conversationId === deliveredConversation)) &&
-          (witnessedSendReceipt.previousMessageId ?? null) === previousReceiptUserId) {
+          // The click's receipt also counts every user row, readable or not, as previousUserId does:
+          // counting only readable ones, a previous question ChatGPT was redrawing at the click made
+          // an acknowledged follow-up look like another send, and it never opened its turn
+          // (2026-12-05). The readable count still matches as before; a new user row between this
+          // delivery's start and its click matches neither.
+          [witnessedSendReceipt.previousUserRowId ?? null, witnessedSendReceipt.previousMessageId ?? null]
+            .includes(previousUserId ?? null)) {
         // No age limit: the checks above prove this is the same live receipt for this send. A
         // background Firefox window stretched Send to the app's acknowledgement past 30 s, the
         // receipt went unaccepted and then expired, and the first turn never opened (2026-10-16).

@@ -1119,12 +1119,22 @@ describe('desktop input delivery and helper ownership', () => {
     expect(emitted(live.sent, 'turn_start')).toHaveLength(1);
   });
 
-  it('opens an acknowledged desktop follow-up when the previous user row is unreadable', async () => {
+  // ChatGPT redraws the previous question for a moment after a turn ends; the app's authorization
+  // sits between the start of a delivery and its click, so readability can change on either side.
+  it.each([
+    { previousQuestion: 'stays unreadable', atStart: false, atClick: false, later: false },
+    { previousQuestion: 'is readable again by the click', atStart: false, atClick: true, later: true },
+    { previousQuestion: 'is readable again after the click', atStart: false, atClick: false, later: true },
+    { previousQuestion: 'turns unreadable for the click', atStart: true, atClick: false, later: true }
+  ])('opens an acknowledged desktop follow-up when the previous question $previousQuestion', async ({ atStart, atClick, later }) => {
     const submitted = 'Check [literal]';
     const questionId = '6ac024bb-486c-83e8-bf8e-4be1147847d4';
+    let readable = (_on: boolean) => {};
     live = await nonProHarness(`https://chatgpt.com/c/${chatA}`, {
-      desktop_input: message => ({ ok: true, data: message.authorize || message.ack
-        ? { ok: true } : { input: claimed({ text: submitted }) } })
+      desktop_input: message => {
+        if (message.authorize) readable(atClick);
+        return { ok: true, data: message.authorize || message.ack ? { ok: true } : { input: claimed({ text: submitted }) } };
+      }
     });
     const previous = userTurn(live.document, 'previous-question', 'First question');
     startGenerating(live.document, { send: false });
@@ -1140,7 +1150,8 @@ describe('desktop input delivery and helper ownership', () => {
     ]);
 
     live.advance(5_500);
-    previous.querySelector('.whitespace-pre-wrap')!.textContent = '';
+    readable = on => { previous.querySelector('.whitespace-pre-wrap')!.textContent = on ? 'First question' : ''; };
+    readable(atStart);
     const sends = watchSend(live.document);
     live.document.querySelector('[data-testid="send-button"]')!.addEventListener('click', () => {
       live!.window.dispatchEvent(new live!.window.MessageEvent('message', {
@@ -1154,6 +1165,7 @@ describe('desktop input delivery and helper ownership', () => {
     expect(live.sent.filter(message => message.ack)).toEqual([
       expect.objectContaining({ id: inputId, messageId: questionId, conversationId: chatA })
     ]);
+    readable(later);
 
     // The app already knows the native ID when the escaped user bubble becomes readable.
     live.reply.set('activity', () => ({
