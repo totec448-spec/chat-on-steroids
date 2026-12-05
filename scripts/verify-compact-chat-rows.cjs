@@ -158,7 +158,7 @@ app.whenReady().then(async () => {
   // rather than widening a row or shrinking its accessible action target.
   // Also exercise the 656px-tall hosted macOS screen rather than relying on a tall
   // local display; macOS clamps taller BrowserWindows to its visible work area.
-  await resizeWindow(win,820,656);await pause(250);
+  await resizeWindow(win,820,656);
   await js(`setRowMode('dark',false,14,false)`);
   await until(`document.documentElement.dataset.theme==='dark'&&document.documentElement.dataset.highContrast==='false'`);
   const narrow=await assertRows({narrow:true});

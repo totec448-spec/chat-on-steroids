@@ -8,25 +8,27 @@
 // The width must arrive exactly. The height may stop short, never run over: macOS clamps a taller window to its work
 // area, and the checks that ask for one accept that. A window that settles at another width is
 // reported as that, with both sizes, so the failure names the window manager and not the page.
+//
+// Wait for the size to stay unchanged for 300 ms: under Hyprland/XWayland, Electron can briefly
+// report the requested size before the compositor restores the tiled size (#2233).
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const SETTLE_MS = 300;
 
 async function resizeWindow(win, width, height, { content = false, timeoutMs = 3000, pollMs = 25 } = {}) {
   if (content) win.setContentSize(width, height); else win.setSize(width, height);
   const read = () => { const [w, h] = content ? win.getContentSize() : win.getSize(); return { width: w, height: h }; };
-  const deadline = Date.now() + timeoutMs;
-  let last = read(), steady = 0;
+  const deadline = performance.now() + timeoutMs;
+  let last = read(), stableSince = performance.now();
   for (;;) {
-    if (last.width === width && last.height === height) return last;
-    // Right width, shorter window that has stopped changing: a work-area clamp, not a late resize.
-    if (last.width === width && last.height <= height && steady >= 3) return last;
-    if (Date.now() >= deadline) break;
-    await pause(pollMs);
+    const now = performance.now();
+    if (last.width === width && last.height <= height && now - stableSince >= SETTLE_MS) return last;
+    if (now >= deadline) break;
+    await pause(Math.min(pollMs, deadline - now));
     const next = read();
-    steady = next.width === last.width && next.height === last.height ? steady + 1 : 0;
+    if (next.width !== last.width || next.height !== last.height) stableSince = performance.now();
     last = next;
   }
-  if (last.width === width && last.height <= height) return last;
-  throw new Error(`The window did not resize: asked for ${width}x${height}, still ${last.width}x${last.height} after ${timeoutMs} ms (a tiling window manager can ignore the request; float the window and run the check again).`);
+  throw new Error(`The window did not resize and stay stable: asked for ${width}x${height}, last measured ${last.width}x${last.height} after ${timeoutMs} ms (a tiling window manager can override the request; float the window and run the check again).`);
 }
 
 /**
