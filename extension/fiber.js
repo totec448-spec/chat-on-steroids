@@ -2862,9 +2862,46 @@
     } else root.removeAttribute('data-clf-temporary-page');
   }
 
+  /** The home mode switch exposes its selected machine value on its native
+   * owner, while the buttons and group names are localized. Observe that value
+   * and complementary pressed states; never infer identity from button order. */
+  function composerModeSnapshot() {
+    const visible = node => !node.closest(`${OWN_SURFACES},[data-turn-key],[data-testid^="conversation-turn"],[data-message-author-role],.markdown,[contenteditable],[hidden],[aria-hidden="true"],[inert]`) && node.getClientRects().length > 0;
+    const groups = [...document.querySelectorAll('header [role="group"]')]
+      .filter(group => visible(group) && group.querySelector(':scope > button[aria-pressed]'));
+    const proof = new Map();
+    if (groups.length <= 8) for (const group of groups) {
+      const buttons = [...group.querySelectorAll(':scope > button[aria-pressed]')].filter(visible);
+      if (buttons.length !== 2) continue;
+      const pressed = buttons.filter(button => button.getAttribute('aria-pressed') === 'true');
+      const unpressed = buttons.filter(button => button.getAttribute('aria-pressed') === 'false');
+      if (pressed.length !== 1 || unpressed.length !== 1) continue;
+      const values = new Set();
+      let at = fiberOf(group);
+      for (let up = 0; at && up < 4; up++, at = at.return) {
+        const props = at.memoizedProps;
+        if (props && typeof props.onValueChange === 'function' && typeof props.workRequiresUpgrade === 'boolean') values.add(props.value);
+      }
+      const value = [...values][0];
+      if (values.size !== 1 || !['chat', 'work'].includes(value)) continue;
+      proof.set(group, ['data-clf-composer-mode-route', location.pathname]);
+      proof.set(pressed[0], ['data-clf-composer-mode', value]);
+      proof.set(unpressed[0], ['data-clf-composer-mode', value === 'chat' ? 'work' : 'chat']);
+    }
+    // Invalidate old evidence, including groups that lost their native owner.
+    // Do not rewrite unchanged stamps and create an observer feedback loop.
+    const nodes = new Set([...document.querySelectorAll('[data-clf-composer-mode-route],[data-clf-composer-mode]'), ...proof.keys()]);
+    for (const node of nodes) for (const attribute of ['data-clf-composer-mode-route', 'data-clf-composer-mode']) {
+      const observed = proof.get(node), value = observed?.[0] === attribute ? observed[1] : null;
+      if (value === null) node.removeAttribute(attribute);
+      else if (node.getAttribute(attribute) !== value) node.setAttribute(attribute, value);
+    }
+  }
+
   /** Picker data is account-evaluated state, never a scraped English announcement.
    * Copy only selection metadata; no conversation, account object or callbacks cross worlds. */
   function pickerSnapshot() {
+    composerModeSnapshot();
     // The closed native trigger retains the same picker owner. Passive recording
     // must not depend on discovery opening its portal first.
     const form = document.querySelector('#prompt-textarea, form[data-chatgpt-composer] [contenteditable="true"][role="textbox"]')?.closest('form');

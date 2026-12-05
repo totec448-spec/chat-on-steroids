@@ -12650,7 +12650,7 @@
       return CLF_DOM.selectModelSettings(boot.model, boot.reasoningEffort, stillOnTarget, diagnostic => {
         modelDiagnostic = { ...diagnostic, attempt };
         step('model-diagnostic', modelDiagnostic);
-      });
+      }, undefined, { exactEffort: boot.type === 'worker' });
     };
     // Confirmed is what the picker proved; only that is ever reported as the chat's model.
     // A choice ChatGPT takes back as the picker closes (`changed` at `close`, #2085) earns the same one
@@ -12678,6 +12678,10 @@
         'The requested model or reasoning is unavailable or could not be confirmed in ChatGPT'
       ) + (why ? ` (${why})` : '')));
     }
+    // Freeze the actual, route-stamped native pair after successful selection. A family
+    // request can resolve to a different execution id; recovery may round a missing effort.
+    // Neither makes the requested pair evidence of what the picker actually confirmed.
+    const confirmedSelection = modelConfirmed ? CLF_DOM.visibleModelSelection?.() : null;
     // ChatGPT's Chat/Work/model transition can replace the entire home composer after
     // the picker has already confirmed the requested selection. Do not treat that
     // transient unmount as a failed bootstrap: reacquire the editing host under the
@@ -12730,12 +12734,12 @@
       // further native mutation will wake a hidden document.
       observe();
       // A wake that went on without the picker's proof reports nothing (CodeRabbit on #1972).
-      if (!boot.model || !modelConfirmed) return;
+      if (!confirmedSelection) return;
       // The picker proved this selection before the new worker had a conversation.
       // Once Send supplies its identity, journal that proof through the ordinary
       // model-selection owner. The closed picker cannot rediscover it passively.
-      if (conversationId === id) emit({ kind: 'model_selection', model: boot.model,
-        ...(boot.reasoningEffort ? { reasoningEffort: boot.reasoningEffort } : {}), time: selectionConfirmedAt });
+      if (conversationId === id) emit({ kind: 'model_selection', model: confirmedSelection.model,
+        ...(confirmedSelection.reasoningEffort ? { reasoningEffort: confirmedSelection.reasoningEffort } : {}), time: selectionConfirmedAt });
     };
     if (await failIfRetargeted()) return;
     // A worker brief, Resume handoff or helper prompt never goes into an anonymous signed-out chat.
