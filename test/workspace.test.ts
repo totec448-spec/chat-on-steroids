@@ -34,6 +34,7 @@ import {
   primeWorkspace,
   projectFolderOf,
   resetWorkspaces,
+  setCurrentWorkspace,
   setWorkspaceFor,
   workspaceEntries,
   workspaceForChat,
@@ -88,6 +89,17 @@ const runAsRequest = <T>(
   conversationId: string | null = null,
   sessionId: string | null = null
 ): T => runInCallContext(asRequest(requestId, conversationId, sessionId), fn);
+
+function asProviderSession(providerSessionKey: string, requestId: string): CallContext {
+  return {
+    startedAt: Date.now(), transportKey: null, agent: null, allowUnattributed: false,
+    caller: { transportKey: null, requestId, conversationId: null, providerSessionKey },
+    outcome: null, evidence: emptyEvidence()
+  } as CallContext;
+}
+
+const runAsProviderSession = <T>(providerSessionKey: string, requestId: string, fn: () => T): T =>
+  runInCallContext(asProviderSession(providerSessionKey, requestId), fn);
 
 beforeAll(async () => {
   base = await makeTempDir('clf-workspace-');
@@ -339,6 +351,21 @@ describe("one chat's folder is not another's", () => {
 });
 
 describe('run-scoped worker inheritance', () => {
+  it('keeps a provider-session workspace across MCP request ids and inherits it only into that session\'s worker', () => {
+    const providerSessionKey = 'a'.repeat(64);
+    const otherSessionKey = 'b'.repeat(64);
+    const project = { virtual: '/workspace/project', real: path.join(approved, 'project') };
+    expect(runAsProviderSession(providerSessionKey, 'wfr_provider_workspace_1', () => setCurrentWorkspace(project))).toBe(true);
+    expect(runAsProviderSession(providerSessionKey, 'wfr_provider_workspace_2', () => workspaceKey()))
+      .toBe(`provider:${providerSessionKey}`);
+    expect(runAsProviderSession(providerSessionKey, 'wfr_provider_workspace_2', () => currentWorkspace()?.virtual))
+      .toBe('/workspace/project');
+    expect(runAsProviderSession(otherSessionKey, 'wfr_other_workspace', () => currentWorkspace())).toBeNull();
+    expect(runAsProviderSession(providerSessionKey, 'wfr_provider_workspace_spawn', () =>
+      inheritWorkspace('worker-1', null, 'run-provider', 'wfr_provider_workspace_spawn'))).toBe(true);
+    expect(workspaceEntries().find(row => row.key === 'agent:run-provider:worker-1')?.virtual).toBe('/workspace/project');
+  });
+
   it('isolates two simultaneous worker-1 bootstraps and their exact bound chats', () => {
     setWorkspaceFor('chat:prime-a', { virtual: '/workspace/project', real: path.join(approved, 'project') });
     setWorkspaceFor('chat:prime-b', { virtual: '/workspace/other', real: path.join(approved, 'other') });

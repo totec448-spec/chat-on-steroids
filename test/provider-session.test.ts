@@ -6,7 +6,7 @@ import * as durable from '../src/main/durable.js';
 import * as requestPlans from '../src/main/session/request-plans.js';
 import * as agents from '../src/main/agents.js';
 import * as logger from '../src/main/logger.js';
-import { providerSessionKey } from '../src/main/mcp/provider-session.js';
+import { providerSessionDiagnostic, providerSessionKey } from '../src/main/mcp/provider-session.js';
 import { observeProviderSessionRequest, observeRequestCorrelation, requestCorrelation,
   awaitRequestCorrelation, resetCorrelationRegistryForTests, restoreRequestCorrelations } from '../src/main/session/correlation.js';
 import { createSession, flushSessions, initSessionStore, rebindSession, resetSessionStoreForTests,
@@ -55,6 +55,41 @@ it('accepts only host metadata and isolates the Setup, surface, subject and conv
   expect(providerSessionKey('core', 'profile-a', { 'x-openai-session': 'different' }, meta())).toBeNull();
   expect(providerSessionKey('core', 'profile-a', { 'x-openai-subject': ['opaque-user', 'opaque-user'] }, meta())).toBeNull();
   expect(providerSessionKey('core', 'profile-a', {}, meta('x'.repeat(513)))).toBeNull();
+});
+
+it('reports only presence-level provider metadata for agents and never echoes opaque values', () => {
+  const session = 'opaque-private-conversation-value';
+  const subject = 'opaque-private-subject-value';
+  const userAgent = 'ChatGPT/26.1120.50957 (Linux; x86_64)';
+  const body = { method: 'tools/call', params: { name: 'agents', arguments: { action: 'status' }, _meta: {
+    'openai/session': session, 'openai/subject': subject, 'openai/userAgent': userAgent
+  } } };
+  const line = providerSessionDiagnostic('core', body, 'request-id-private', providerSessionKey('core', 'profile-a', {}, body));
+  expect(line).toContain('surface=core request_id=present openai_session=present openai_subject=present');
+  expect(line).toContain('provider_key=valid user_agent_hint=chatgpt');
+  expect(line).toContain('provider session is a scoped principal, not a transcript mapping');
+  for (const raw of [session, subject, userAgent, 'request-id-private']) expect(line).not.toContain(raw);
+});
+
+it('reports missing, malformed and header-conflicting provider metadata without logging its values', () => {
+  const body = { method: 'tools/call', params: { name: 'agents', arguments: { action: 'status' }, _meta: {
+    'openai/session': 'opaque-private-session', 'openai/subject': 'opaque-private-subject',
+    'openai/userAgent': 'Codex/1.0'
+  } } };
+  const line = providerSessionDiagnostic('core', body, null, providerSessionKey('core', 'profile-a', {
+    'x-openai-session': 'contradictory-private-session'
+  }, body));
+  expect(line).toContain('request_id=missing openai_session=present openai_subject=present');
+  expect(line).toContain('provider_key=unavailable user_agent_hint=codex');
+  for (const raw of ['opaque-private-session', 'opaque-private-subject', 'contradictory-private-session']) expect(line).not.toContain(raw);
+});
+
+it('does not produce provider identity diagnostics for other tools or non-call messages', () => {
+  const body = { method: 'tools/call', params: { name: 'read', _meta: {
+    'openai/session': 'opaque-chat-a', 'openai/subject': 'opaque-user'
+  } } };
+  expect(providerSessionDiagnostic('core', body, 'request-id', key())).toBeNull();
+  expect(providerSessionDiagnostic('core', { method: 'tools/list', params: {} }, null, null)).toBeNull();
 });
 
 it.each<[string, unknown]>([
