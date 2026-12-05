@@ -210,6 +210,10 @@ const probe = String.raw`
 (async () => {
   const base = process.env.COS_RESOURCES_DIR;
   const sharp = require(base + '/app.asar/node_modules/sharp');
+  // Inspect the binding that sharp's loader actually selected. The public package version can
+  // match the WASM package even when a stale src/build native addon takes precedence.
+  const sharpNative = require(base + '/app.asar/node_modules/sharp/dist/sharp.cjs');
+  const isWasm = sharpNative.libvipsVersion().isWasm;
   const pty = require(base + '/app.asar/node_modules/node-pty');
   const Parser = require(base + '/app.asar/node_modules/tree-sitter');
   const Bash = require(base + '/app.asar/node_modules/tree-sitter-bash');
@@ -246,7 +250,7 @@ const probe = String.raw`
     const wasmPackage = appRequire('@img/sharp-wasm32/package');
     appRequire('@emnapi/runtime');
     appRequire('tslib');
-    sharpWasm = wasmPackage.version === sharp.versions.sharp;
+    sharpWasm = wasmPackage.version === sharp.versions.sharp && isWasm === true;
   }
   const parser = new Parser();
   parser.setLanguage(Bash);
@@ -269,7 +273,7 @@ const probe = String.raw`
   });
   process.stdout.write(JSON.stringify({
     version: manifest.version, electron: process.versions.electron, mcp: true,
-    sharp: sharp.versions.sharp, vips: sharp.versions.vips, sharpWasm,
+    sharp: sharp.versions.sharp, vips: sharp.versions.vips, isWasm, sharpWasm,
     png: png.length, jpeg: jpeg.length, pngMetadata, jpegMetadata,
     resized: resized.length, resizedMetadata, rotated: rotated.length, rotatedMetadata, statsChannels: stats.channels.length,
     pty: output.includes('packaged-pty'), tree: tree.rootNode.type, desktop, petFocus
@@ -295,7 +299,8 @@ if (runtime.version !== expectedVersion || runtime.electron !== expectedElectron
     runtime.resizedMetadata?.width !== 8 || runtime.resizedMetadata?.height !== 6 ||
     runtime.rotatedMetadata?.width !== 16 || runtime.rotatedMetadata?.height !== 24 ||
     runtime.resized <= 0 || runtime.rotated <= 0 || runtime.statsChannels !== 4 ||
-    (targetPlatform === 'linux' && runtime.sharpWasm !== true) || !runtime.pty || runtime.tree !== 'program' ||
+    (targetPlatform === 'linux' && (runtime.sharpWasm !== true || runtime.isWasm !== true)) ||
+    (targetPlatform !== 'linux' && runtime.isWasm !== false) || !runtime.pty || runtime.tree !== 'program' ||
     (targetPlatform === 'darwin' && runtime.desktop !== true) || (targetPlatform === 'win32' && runtime.petFocus !== true)) {
   throw new Error(`Packaged native runtime probe failed: ${JSON.stringify(runtime)}`);
 }

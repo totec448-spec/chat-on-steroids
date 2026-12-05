@@ -13,6 +13,7 @@ files:
   - package.json
   - '!node_modules/@img/sharp-*/**/*'
   - '!node_modules/@img/sharp-libvips-*/**/*'
+  - '!node_modules/sharp/src/build/**/*'
   - '!node_modules/@koromix/koffi-*/**/*'
   - '!node_modules/koffi/build/**/*'
   # PDF.js is bundled into the renderer (including its worker). Its optional @napi-rs/canvas

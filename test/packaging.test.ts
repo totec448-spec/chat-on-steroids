@@ -137,6 +137,7 @@ describe('cross-platform packaging targets', () => {
     const smoke = readFileSync(path.join(root, 'scripts/smoke-packaged-runtime.mjs'), 'utf8');
 
     expect(pkg.dependencies.sharp).toBe('0.35.6');
+    expect(builder.files).toContain('!node_modules/sharp/src/build/**/*');
     expect(pkg.optionalDependencies['@img/sharp-wasm32']).toBe('0.35.6');
     expect(lock.packages['node_modules/sharp'].version).toBe('0.35.6');
     expect(lock.packages['node_modules/@img/sharp-wasm32'].version).toBe('0.35.6');
@@ -153,6 +154,8 @@ describe('cross-platform packaging targets', () => {
     for (const marker of [
       'app.asar.unpacked/node_modules/@img/sharp-wasm32/LICENSE',
       "appRequire('@img/sharp-wasm32/package')",
+      "sharpNative.libvipsVersion().isWasm",
+      'runtime.isWasm',
       "appRequire('@emnapi/runtime')",
       "appRequire('tslib')",
       'runtime.pngMetadata?.width !== 32',
