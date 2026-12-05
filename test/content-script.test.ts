@@ -25744,6 +25744,91 @@ describe('app Stop command uses current native turn proof', () => {
 });
 
 describe('resume irreversible boundary audit', () => {
+  it.each(['button', 'editor', 'disabled', 'hydration-gap'] as const)('sends the exact resume draft once when React changes the %s during authorization', async scenario => {
+    const commandId = 'cmd-resume-native-remount';
+    const token = '0123456789abcdef0123456789abcdef';
+    const destination = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const typed = `[[CLF-RESUME:${token}]]\n\nContinue the unfinished work.`;
+    let page: Document, dom: JSDOM;
+    let replacement: HTMLButtonElement;
+    let restoreEditor = () => {};
+    let clicks = 0;
+    const submit = () => {
+      clicks++;
+      page.querySelector('#prompt-textarea')!.textContent = '';
+      dom.reconfigure({ url: `https://chatgpt.com/c/${destination}` });
+      userTurn(page, 'resume-exact', typed, { sent: false });
+    };
+    live = await harness(`https://chatgpt.com/?clf=${commandId}`, {
+      redeem: () => ({ ok: true, command: { id: commandId, type: 'resume', text: typed, agent: null } }),
+      compact: message => {
+        if (message.destinationAttempt) return { ok: true, data: { allowed: true } };
+        if (message.destinationDispatch) {
+          const old = page.querySelector('[data-testid="send-button"]') as HTMLButtonElement;
+          replacement = old.cloneNode(true) as HTMLButtonElement;
+          replacement.disabled = scenario === 'disabled';
+          replacement.addEventListener('click', submit);
+          old.replaceWith(replacement);
+          if (scenario === 'editor') {
+            const editor = page.querySelector('#prompt-textarea')!;
+            editor.replaceWith(editor.cloneNode(true));
+          } else if (scenario === 'hydration-gap') {
+            const editor = page.querySelector('#prompt-textarea')!;
+            const parent = editor.parentElement!;
+            const next = editor.nextSibling;
+            const fresh = editor.cloneNode(true);
+            editor.remove();
+            restoreEditor = () => parent.insertBefore(fresh, next);
+          }
+          return { ok: true, data: { armed: true } };
+        }
+        return { ok: true, data: { committed: true, conversationId: destination, commandId } };
+      }, ack: () => ({ ok: true })
+    }, (document, fixture) => { page = document; dom = fixture; });
+    await settle(400);
+    if (scenario === 'disabled') {
+      expect(clicks).toBe(0);
+      replacement!.disabled = false;
+    } else if (scenario === 'hydration-gap') {
+      expect(clicks).toBe(0);
+      restoreEditor();
+    }
+    await settle(2000);
+    expect(clicks).toBe(1);
+    expect(live.sent.filter(message => message.destinationDispatch === true)).toHaveLength(1);
+    expect(live.sent.filter(message => message.destinationLost === true)).toHaveLength(0);
+    expect(live.sent.some(message => message.type === 'ack' && message.status === 'sent' && message.conversationId === destination)).toBe(true);
+  });
+
+  it.each([false, true])('reports a definitely unclicked resume as failed rather than leaving its pasted draft pending (armed=%s)', async armed => {
+    const commandId = 'cmd-resume-disabled-send';
+    const token = '0123456789abcdef0123456789abcdef';
+    let clicks = 0;
+    let native: HTMLButtonElement;
+    live = await harness(`https://chatgpt.com/?clf=${commandId}`, {
+      redeem: () => ({ ok: true, command: { id: commandId, type: 'resume', text: `[[CLF-RESUME:${token}]] handoff`, agent: null } }),
+      compact: message => {
+        if (message.destinationDispatch && armed) native.disabled = true;
+        return { ok: true, data: message.destinationDispatch ? { armed: true } : { allowed: true } };
+      },
+      ack: () => ({ ok: true })
+    }, document => {
+      const button = document.querySelector('[data-testid="send-button"]') as HTMLButtonElement;
+      native = button;
+      button.disabled = !armed;
+      button.addEventListener('click', () => { clicks++; });
+    });
+    await settle(400);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await settle(400);
+    expect(clicks).toBe(0);
+    expect(live.sent.filter(message => message.destinationDispatch === true)).toHaveLength(armed ? 1 : 0);
+    expect(live.sent.filter(message => message.type === 'ack')).toEqual([
+      expect.objectContaining({ id: commandId, status: 'failed', error: 'ChatGPT did not accept the bootstrap send (send-not-ready)' })
+    ]);
+    expect(composerText(live.document)).toBe('');
+  });
+
   it('does not send a user-replaced draft after awaiting destination dispatch', async () => {
     const commandId = 'cmd-resume-draft-race';
     const token = '0123456789abcdef0123456789abcdef';

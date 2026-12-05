@@ -4270,7 +4270,13 @@ instead abandons the exact current ticket even if a source or destination Send i
 it cannot retract a native click already granted, but a late receipt cannot bind or revive the
 aborted continuation. A confirmed destination receipt or committing transaction refuses Cancel
 visibly. The existing exhausted ordinary watchdog may retire only its exact ordinary ticket.
-Destination election, project association,
+On the replacement page a single native Send operation may follow one untouched exact-draft
+editor remount and wait for a recreated/disabled Send control, including after the Core mention.
+Its existing readiness deadline and one durable dispatch authorization remain authoritative;
+no text is reinserted and no second authorization or click is granted. The actual native click,
+not the preceding authorization, starts receipt tracking. A proven untouched pre-click failure
+retires the command with a reason; user interaction, navigation or an ambiguous clicked Send
+retains receipt reconciliation rather than claiming non-delivery. Destination election, project association,
 rebind and history publication remain the existing Compact & Resume transaction.
 
 **Reopening from a saved summary (#1215).** A run abandoned after step 3 keeps its handoff on

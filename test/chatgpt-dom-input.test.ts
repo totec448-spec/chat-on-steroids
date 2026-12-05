@@ -17,13 +17,13 @@ interface DomApi {
   temporaryChatReady(): boolean;
   confirmTemporaryChatIntroduction(): void;
   errors(): Array<{ text: string; recoverable: boolean; blocking?: boolean }>;
-  captureComposerDraft(text: string, current?: () => boolean): { current(): boolean; clear(): Promise<boolean>; withdraw(): boolean; dispose(): void; attachments(nodes: Element[]): void };
+  captureComposerDraft(text: string, current?: () => boolean): { current(): boolean; clear(): Promise<boolean>; withdraw(): boolean; dispose(): void; attachments(nodes: Element[]): void; rebind(): boolean; unmodified(): boolean; editOwn<T>(run: () => T): T };
   visibleModelSelection(): { model: string; reasoningEffort?: string } | null;
   hasComposerAttachments(): boolean;
   stopGeneration(current: () => boolean): boolean;
   inspectModelSettings(current?: () => boolean, failure?: (reason: string) => void, cleanupCurrent?: () => boolean): Promise<Array<{id: string; label: string; efforts: string[]}> | null>;
   send(options?: { acceptanceTimeoutMs?: number; stillCurrent?: () => boolean; beforeSend?: () => Promise<boolean>;
-    mention?: { path: string; name: string } | null; explain?: (why: string) => void }): Promise<boolean>;
+    mention?: { path: string; name: string } | null; explain?: (why: string) => void; resumeDraft?: ReturnType<DomApi['captureComposerDraft']>; onNativeClick?: () => void }): Promise<boolean>;
   selectModelSettings(model: string | null, effort: string | null, current?: () => boolean): Promise<boolean>;
   uploadImages(images: Array<{ name: string; dataUrl: string }>, current?: () => boolean, draft?: ReturnType<DomApi['captureComposerDraft']>, files?: File[], onFailure?: (reason: string) => void): Promise<boolean>;
   messages(): Array<{ id: string; role: 'user' | 'assistant'; text: string; turnId: string | null }>;
@@ -1300,6 +1300,35 @@ describe('Core app mention on app-owned sends (#861)', () => {
     expect(await sendMention({ beforeSend })).toBe(true);
     expect(tokenWhenAuthorizing).toBe(false);
     expect(submittedWithMention).toBe(true);
+  });
+  it('keeps a resume authorized while the Core mention temporarily disables its redrawn Send', async () => {
+    redrawingEditor();
+    const draft = api.captureComposerDraft('Exact app prompt');
+    const authorize = vi.fn(async () => true);
+    const nativeClick = vi.fn();
+    let fresh: HTMLButtonElement | null = null;
+    const redraw = new dom.window.MutationObserver(() => {
+      if (!box.querySelector('[app-mention-path][contenteditable="false"]') || !button.isConnected) return;
+      redraw.disconnect();
+      fresh = button.cloneNode(true) as HTMLButtonElement;
+      fresh.disabled = true;
+      fresh.addEventListener('click', () => {
+        mentionedUser('Exact app prompt'); box.replaceChildren();
+      });
+      button.replaceWith(fresh);
+    });
+    redraw.observe(box, { childList: true, subtree: true });
+    try {
+      const sending = api.send({ mention, resumeDraft: draft, beforeSend: authorize, onNativeClick: nativeClick });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(fresh).not.toBeNull();
+      expect(nativeClick).not.toHaveBeenCalled();
+      fresh!.disabled = false;
+      await vi.advanceTimersByTimeAsync(10);
+      expect(await sending).toBe(true);
+      expect(authorize).toHaveBeenCalledTimes(1);
+      expect(nativeClick).toHaveBeenCalledTimes(1);
+    } finally { redraw.disconnect(); draft.dispose(); }
   });
   it('clicks the Send control the editor drew again after the mention', async () => {
     redrawingEditor();
