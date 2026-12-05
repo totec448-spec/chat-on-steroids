@@ -3769,6 +3769,8 @@
   "Plugins could not be loaded.": "プラグインを読み込めませんでした。",
   "Pets could not be loaded.": "ペットを読み込めませんでした。",
   "Continue in a new chat from the last summary": "最新の要約で新しいチャットを続ける",
+  "Continue in a new chat from recorded history": "記録された履歴から新しいチャットで続行",
+  "Opening a new chat from recorded history": "記録された履歴から新しいチャットを開いています",
   "ChatGPT has not written the summary for 15 minutes. The last saved summary can continue the work in a new chat.": "ChatGPT が 15 分間要約を書いていません。保存済みの最新の要約で、新しいチャットで作業を続けられます。",
   "Allow native Linux Desktop access": "Linux デスクトップへのネイティブアクセスを許可",
   "A screenshot permission request is already running.": "スクリーンショット権限の要求は既に進行中です。",

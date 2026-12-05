@@ -20648,6 +20648,30 @@ describe('the context meter and automatic compaction', () => {
     })).toEqual({ accepted: true });
   });
 
+  it.each(['known', 'arrives-during-refresh'] as const)(
+    'retires a source pickup when recorded-history recovery owns its continuation: %s', async mode => {
+      let recovered = mode === 'known';
+      let ticketCalls = 0;
+      live = await harness(undefined, {
+        activity: () => withContext(50_000, settings({ auto: false, threshold: 200_000 }),
+          recovered ? { job: { ...automaticTicket('not-attempted').job, handoffReason: 'maximum length recovery' } } : {}),
+        compact: (message: Record<string, unknown>) => {
+          if (message.ticket) ticketCalls++;
+          return { ok: false };
+        }
+      });
+      live.hook.injectControl();
+      await live.hook.pullActivity();
+      await settle();
+      recovered = true;
+      expect(await live.runtimeMessage({
+        type: 'clf-resume-compaction',
+        conversationId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+      })).toEqual({ accepted: false, retired: true });
+      await settle();
+      expect(ticketCalls).toBe(0);
+    });
+
   it('waits for the activity request that is still in flight before it declines a compaction pickup (#2245)', async () => {
     // The pickup waited 1.5 s for the feed's request, then asked again; the second ask returns at once
     // while the first is open, so the page read the old state, declined, and the worker reloaded a

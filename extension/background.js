@@ -2070,12 +2070,14 @@ async function groupTargetWindow() {
  * extension allowed in incognito, Chrome put it in whichever window was last focused, and ChatGPT
  * is signed out there. Without a regular window it opens one.
  */
-async function createUserWindowTab(url, active) {
+async function createUserWindowTab(url, active, beforeCreate) {
   // Firefox for Android has no windows to choose from (and no incognito window beside them).
   if (typeof chrome.windows?.getLastFocused !== 'function' || typeof chrome.windows?.getAll !== 'function') {
+    if (beforeCreate) await beforeCreate();
     return chrome.tabs.create({ url, active });
   }
   const windowId = await groupTargetWindow();
+  if (beforeCreate) await beforeCreate();
   if (Number.isInteger(windowId)) return chrome.tabs.create({ url, windowId, active });
   const window = await chrome.windows.create({ url, type: 'normal', incognito: false, focused: active });
   if (!Number.isInteger(window?.id) || !window.tabs?.[0]) throw new Error('chat_window_not_ready');
@@ -2086,12 +2088,13 @@ async function createUserWindowTab(url, active) {
  * made here is collapsed: collapsing one that holds the window's active tab would switch the
  * user's tab. Null hands the tab to window mode before anything was created.
  */
-async function createGroupedTab(url) {
+async function createGroupedTab(url, beforeCreate) {
   let group = await storedBackgroundGroup();
   const windowId = group ? group.windowId : await groupTargetWindow();
   if (!Number.isInteger(windowId)) return null;
   const members = group ? await chrome.tabs.query({ groupId: group.id }).catch(() => []) : [];
   const indexes = (Array.isArray(members) ? members : []).filter(tab => tab.windowId === windowId && Number.isInteger(tab.index)).map(tab => tab.index);
+  if (beforeCreate) await beforeCreate();
   const tab = await chrome.tabs.create({ url, windowId, active: false, ...(indexes.length ? { index: Math.max(...indexes) + 1 } : {}) });
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
@@ -2201,15 +2204,16 @@ async function inAppGroup(tab) {
   return (await storedBackgroundGroup())?.id === tab.groupId;
 }
 /** Only app-owned windows are sized; no tab placement changes window focus/state. */
-async function createChatTab(url, background = false, active = !background) {
-  if (!background) return createUserWindowTab(url, active);
+async function createChatTab(url, background = false, active = !background, beforeCreate) {
+  if (!background) return createUserWindowTab(url, active, beforeCreate);
   return inBackgroundWindow(async () => {
     if (groupsAvailable()) {
       // A grouped tab is always inactive: selecting it would switch the user's own window.
-      const grouped = await createGroupedTab(url);
+      const grouped = await createGroupedTab(url, beforeCreate);
       if (grouped) return grouped;
     }
     const existing = await storedBackgroundWindow();
+    if (beforeCreate) await beforeCreate();
     if (existing) {
       return chrome.tabs.create({ url, windowId: existing.id, active });
     }
@@ -3884,6 +3888,8 @@ async function maintainOnce() {
       conversationId: cleanConversationId(entry && entry.conversationId),
       token: entry && typeof entry.token === 'string' ? entry.token : '',
       reason: typeof entry?.reason === 'string' ? entry.reason : '',
+      sessionId: typeof entry?.sessionId === 'string' && entry.sessionId.length <= 128 ? entry.sessionId : '',
+      episode: typeof entry?.episode === 'string' && entry.episode.length <= 512 ? entry.episode : '',
       requiresClaim: entry?.requiresClaim === true,
       continueFollows: entry?.continueFollows === true,
       suspended: entry?.reason === 'stalled',
@@ -4017,7 +4023,11 @@ function repairChangeDetail(latest) {
 }
 
 async function performBrowserRepairs(repairs, policy) {
-  for (const { conversationId, token, reason, focus, requiresClaim, continueFollows, suspended, ownSent } of repairs) {
+  for (const { conversationId, token, reason, focus, requiresClaim, continueFollows, suspended, ownSent, sessionId, episode } of repairs) {
+    // A legacy or incomplete compaction handout cannot authorize a source action.
+    const compaction = reason === 'compaction';
+    if (compaction && (!requiresClaim || typeof sessionId !== 'string' || !sessionId ||
+        typeof episode !== 'string' || !episode)) continue;
     // Re-scanned per repair rather than reused from above. Earlier entries in this same batch
     // may have created a tab, and the scan has to be the state immediately before the action or
     // the duplicate rule below is deciding on a tab list that no longer exists.
@@ -4038,6 +4048,18 @@ async function performBrowserRepairs(repairs, policy) {
     const repairAction = target ? 'reloaded' : 'reopened';
     try {
       const documentId = target ? tabDocuments[String(target.id)] : null;
+      const claimIdentity = { token, conversationId, sessionId, episode,
+        tabId: target ? target.id : null, documentId: documentId || null };
+      const authorize = async action => {
+        const result = await call('/repairs/authorize', { method: 'POST', body: JSON.stringify({ ...claimIdentity, action }) });
+        return result.ok && result.data?.allowed === true && result.data?.action === action;
+      };
+      const currentTarget = async () => {
+        const tab = await browserReply(() => chrome.tabs.get(target.id));
+        return tab && !tab.pendingUrl && conversationFromUrl(tab.url) === conversationId &&
+          !/[?&]temporary-chat=true(?:[&#]|$)/.test(tab.url || '') &&
+          tabDocuments[String(target.id)] === documentId;
+      };
       // Suspension grants a reload of a still-suspended shell, never a new tab.
       if (suspended) {
         if (!target) continue;
@@ -4052,7 +4074,7 @@ async function performBrowserRepairs(repairs, policy) {
       // desktop app. Tab selection and window activation are separate operations.
       // In tab-group mode the tab sits in the user's own window, where selecting it would switch
       // what they are looking at (#128); only the app's background window is ours to select in.
-      if (target && focus && (backgroundPlacement !== 'group' ||
+      if (target && focus && !compaction && (backgroundPlacement !== 'group' ||
           target.windowId === (await storedBackgroundWindow().catch(() => null))?.id)) {
         await chrome.tabs.update(target.id, { active: true });
       }
@@ -4077,7 +4099,8 @@ async function performBrowserRepairs(repairs, policy) {
           await call(`/status?repairHeld=${encodeURIComponent(token)}&why=${encodeURIComponent(check.why || 'unknown')}`);
           continue;
         }
-        const claim = await call('/repairs/claim', { method: 'POST', body: JSON.stringify({ token }) });
+        const claim = await call('/repairs/claim', { method: 'POST',
+          body: JSON.stringify(compaction ? claimIdentity : { token }) });
         if (!claim.ok || claim.data?.allowed !== true) continue;
         if (target && !suspended) {
           const latest = inspectTurn ? await tabReply(target.id, { type: 'clf-repair-check', conversationId, draftOnly, ...own,
@@ -4117,8 +4140,22 @@ async function performBrowserRepairs(repairs, policy) {
         // document to retry its own ticket first; only an unavailable/stale page falls through to
         // the reload path below. The content script still has to pass every source Stop/Send fence.
         // The page may wait up to four seconds for its in-flight activity request, then read the feed once (#2245).
+        if (!await authorize('resume')) continue;
+        if (!await currentTarget()) {
+          await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=changed&detail=other-chat`);
+          continue;
+        }
+        if (focus && (backgroundPlacement !== 'group' ||
+            target.windowId === (await storedBackgroundWindow().catch(() => null))?.id)) {
+          await chrome.tabs.update(target.id, { active: true });
+          if (!await currentTarget()) {
+            await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=changed&detail=other-chat`);
+            continue;
+          }
+        }
         const resumed = await tabReply(target.id,
           { type: 'clf-resume-compaction', conversationId }, documentId ? { documentId } : undefined, 8000);
+        if (resumed?.retired === true) continue;
         if (resumed?.accepted === true) {
           await call(`/status?repaired=${encodeURIComponent(token)}&repairAction=resumed`);
           continue;
@@ -4207,11 +4244,36 @@ async function performBrowserRepairs(repairs, policy) {
         await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=changed&detail=${encodeURIComponent(movedOn)}`);
         continue;
       }
-      if (target) await chrome.tabs.reload(target.id);
-      else {
-        await createChatTab(`https://chatgpt.com/c/${encodeURIComponent(conversationId)}`, policy.background === true, focus);
+      if (target) {
+        // The first grant only permits asking the exact source document to resume. A later
+        // reload needs its own current grant and a fresh tab identity after that HTTP round trip.
+        if (compaction && !await authorize('reload')) continue;
+        if (compaction && !await currentTarget()) {
+          await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=changed&detail=other-chat`);
+          continue;
+        }
+        await chrome.tabs.reload(target.id);
       }
-    } catch {
+      else {
+        // Window/group selection can wait behind unrelated work. Authorize inside the creation
+        // helper, after placement is resolved and immediately before the actual Chrome create.
+        await createChatTab(`https://chatgpt.com/c/${encodeURIComponent(conversationId)}`, policy.background === true, focus,
+          compaction ? async () => {
+            const requireAbsent = async () => {
+              const latest = await browserReply(() => chrome.tabs.query({ url: CHATGPT_TAB_URLS }));
+              if (Array.isArray(latest) && !latest.some(tab => conversationForTab(tab) === conversationId)) return;
+              await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=changed&detail=${Array.isArray(latest) ? 'tab-appeared' : 'scan-unavailable'}`);
+              throw new Error('repair_action_not_authorized');
+            };
+            await requireAbsent();
+            if (!await authorize('reopen')) throw new Error('repair_action_not_authorized');
+            // An exact tab may have appeared while main was authorizing the reopen. A bounded
+            // final scan protects the actual creation without waiting out main's action lease.
+            await requireAbsent();
+          } : undefined);
+      }
+    } catch (error) {
+      if (error?.message === 'repair_action_not_authorized') continue;
       // A tab changed between the scan and action, or Chrome refused it. Report the exact failed
       // handout so the app can show the failure while keeping the same repair retryable. The
       // rest of the batch is unaffected: these are separate chats and separate failures.

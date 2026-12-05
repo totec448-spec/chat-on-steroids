@@ -10070,7 +10070,8 @@
     const forId = conversationId;
     const forEpoch = epoch;
     // A refused duplicate must not revoke the run already awaiting an app reply.
-    if (nativeBusy || !forId || !alive || CLF_DOM.conversationId() !== forId) return;
+    if (nativeBusy || !forId || !alive || CLF_DOM.conversationId() !== forId ||
+        job?.handoffReason === 'maximum length recovery') return;
     const forRun = ++nativeRun;
     const current = () =>
       alive &&
@@ -10126,6 +10127,14 @@
       renderControl();
       return;
     }
+    if (policyData.job?.handoffReason === 'maximum length recovery') {
+      job = policyData.job;
+      pressedAt = 0;
+      nativeBusy = false;
+      nativePhase = '';
+      renderControl();
+      return;
+    }
     if (
       (policyData.goal && (policyData.goal.blocked === 'worker' || policyData.goal.blocked === 'blocked')) ||
       policyData.bootstrap === 'worker'
@@ -10166,7 +10175,8 @@
     // Activity is only a projection and may predate a completed Send. The fresh ticket
     // owns permission to interrupt: after dispatch, Stop could cancel the handoff itself.
     const sourceSend = filed.data.sourceSend ?? filed.data.job?.sourceSend;
-    if (!sourceSend || !['not-attempted', 'attempted-unresolved'].includes(sourceSend.state)) {
+    if (job?.handoffReason === 'maximum length recovery' || !sourceSend ||
+        !['not-attempted', 'attempted-unresolved'].includes(sourceSend.state)) {
       pressedAt = 0;
       nativeBusy = false;
       nativePhase = sourceSend && job?.busy ? 'waiting' : '';
@@ -10316,8 +10326,10 @@
    * ChatGPT's own marker or at an explicit cancel, never at a second Send.
    */
   async function maybeResumePendingCompaction(forId = conversationId, forEpoch = epoch) {
+    if (job?.handoffReason === 'maximum length recovery') return;
     if (job && job.stage === 'handoff-pending' && job.sourceSend?.state === 'dispatched-unresolved' &&
         !(await releaseUndeliveredHandoff(forId, forEpoch))) return;
+    if (job?.handoffReason === 'maximum length recovery') return;
     const source = job && job.stage === 'handoff-pending' ? job.sourceSend : null;
     if (!source || nativeBusy || localError) return;
     if (source.state !== 'not-attempted' && source.state !== 'attempted-unresolved') return;
@@ -10399,9 +10411,11 @@
   const BROKEN_STREAM_PICKUP_MS = 60_000;
   let brokenStreamSince = 0;
   function resumePendingCompactionFromRepair(expectedConversationId) {
-    const source = job && job.stage === 'handoff-pending' ? job.sourceSend : null;
     if (!alive || !expectedConversationId || conversationId !== expectedConversationId ||
-        CLF_DOM.conversationId() !== expectedConversationId || !source ||
+        CLF_DOM.conversationId() !== expectedConversationId) return false;
+    if (job?.handoffReason === 'maximum length recovery') return 'retired';
+    const source = job && job.stage === 'handoff-pending' ? job.sourceSend : null;
+    if (!source ||
         (source.state !== 'not-attempted' && source.state !== 'attempted-unresolved')) return false;
     // A source answer ChatGPT broke off ("Connection interrupted. Waiting for the complete
     // answer") never settles in this document, so the ticket cannot be sent from it. Declining
@@ -12833,7 +12847,11 @@
       if (exactBootstrapDraft()) return false;
       if (boot.type === 'resume' && !squeeze(CLF_DOM.composerText())) {
         continuationJournalPending = false;
+        // The send observer may already have finished while the authorization reply
+        // was in flight. Its finally block cannot release a gate it saw as pending.
+        commandJournalGate = false;
         await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationLost: true });
+        void flush();
         return true;
       }
       await fail(t(
@@ -12841,6 +12859,8 @@
         'the composer changed during bootstrap authorization; the draft was preserved and nothing was sent'
       ));
       continuationJournalPending = false;
+      commandJournalGate = false;
+      void flush();
       return true;
     };
     let acceptedBootstrap = null;
@@ -12881,24 +12901,29 @@
         await bootstrapDraft.clear();
         return;
       }
-      // As on the source side: the claim above promises nothing was submitted, and this second
-      // write is the exclusive cut taken immediately before the click.
-      const armed = await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationDispatch: true });
-      if (await rejectChangedBootstrap()) return;
-      if (!armed || armed.ok !== true || !armed.data || armed.data.armed !== true) {
-        await bootstrapDraft.clear();
-        return;
-      }
     }
     if (!stillOnTarget() || !exactBootstrapDraft()) { await rejectChangedBootstrap(); return; }
-    // The destination Resume prompt is the first authored evidence in a brand-new chat.
-    // Record it before send() clicks so reportMessages can open B's turn immediately instead
-    // of waiting until Fiber eventually exposes the first connector request.
-    rememberUserSend();
     // The bootstrap's own receipt, which allows for the composer's Markdown escaping — see
     // matchesSubmittedBootstrap. Every other caller keeps the exact comparison.
-    const authorizeBootstrapSend = () => {
+    const authorizeBootstrapSend = async stillSending => {
+      if (!stillSending?.() || !bootstrapReadyToSend() || !stillOnTarget() || !exactBootstrapDraft()) return false;
+      if (boot.type === 'resume') {
+        // The claim above permits a retry but does not authorize a click. Take the exclusive
+        // dispatch checkpoint only after native Send is ready, immediately before CLF_DOM clicks.
+        const armed = await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationDispatch: true });
+        if (!armed || armed.ok !== true || !armed.data || armed.data.armed !== true) {
+          sendRefusal = 'not-authorized';
+          return false;
+        }
+        if (!stillSending() || !bootstrapReadyToSend() || !stillOnTarget() || !exactBootstrapDraft()) {
+          await rejectChangedBootstrap();
+          return false;
+        }
+      }
       if (attempt && boot.type === 'worker') attempt.phase = 'dispatching';
+      // Record the receipt only after the exact draft and native dispatch authority agree.
+      // A draft lost before Send must not hide the next ordinary user message.
+      rememberUserSend();
       return true;
     };
     // Why Send ended without acceptance (#882): one short code from CLF_DOM.send, so a failed worker
@@ -15067,8 +15092,8 @@
       }
       if (message.type === 'clf-resume-compaction') {
         const accepted = resumePendingCompactionFromRepair(message.conversationId);
-        if (accepted || job?.stage === 'handoff-pending' || !alive || !message.conversationId || conversationId !== message.conversationId) {
-          sendResponse({ accepted });
+        if (accepted === true || accepted === 'retired' || !alive || !message.conversationId || conversationId !== message.conversationId) {
+          sendResponse(accepted === 'retired' ? { accepted: false, retired: true } : { accepted: accepted === true });
           return false;
         }
         // A desktop Compact hands its pickup ~90 ms after opening the ticket, before this page's
@@ -15081,7 +15106,10 @@
         void (async () => {
           for (let wait = 0; pulling && wait < 40; wait++) await new Promise(resolve => setTimeout(resolve, 100));
           await pullActivity();
-        })().catch(() => {}).then(() => sendResponse({ accepted: resumePendingCompactionFromRepair(message.conversationId) }));
+        })().catch(() => {}).then(() => {
+          const latest = resumePendingCompactionFromRepair(message.conversationId);
+          sendResponse(latest === 'retired' ? { accepted: false, retired: true } : { accepted: latest === true });
+        });
         return true;
       }
       // Diagnostics report: which of ChatGPT's controls this page still has. Booleans only.

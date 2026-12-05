@@ -43,6 +43,7 @@ import type {
 } from '../../shared/session.js';
 import type { WorkerAssignmentSummary } from '../../shared/session.js';
 import { APPROVAL_PROGRESS_PREFIX, APPROVAL_WAITING_TEXT } from '../../shared/approval-wait.js';
+import { MAXIMUM_LENGTH_NOTICE } from '../../shared/chat-error.js';
 import { continuationMarkerOf, DEFAULT_RECORDING_STORAGE_GIB, eventTokens, MAX_TOOL_RESULT_TOKENS, normalizedToolOutcome, RECORDING_STORAGE_LIMITS_GIB, storedTextTokens, workSequence, UNATTRIBUTED_SESSION_TITLE } from '../../shared/session.js';
 import { applyTurnIdentity, authoredTimeOf, chronological, continuedRequestTurn, effectiveFinalTurnId, injectedUserMessage, positionOf, projectTimeline, residenceOf, settledPositionOf,
   recordedRequestTurn, responseTurnId, type Chronological, type TimelineTurns } from '../../shared/chronology.js';
@@ -484,6 +485,7 @@ function emptySummary(id: string, title: string, conversationId: string | null):
     toolRejected: 0,
     toolInternalErrors: 0,
     errors: 0,
+    maximumLengthNotice: null,
     estimatedTokens: 0,
     contextTokens: 0,
     lastHandoffId: null,
@@ -1043,6 +1045,8 @@ async function rebuildSummaryFromHistory(
         toolRejected: rebuilt.toolRejected,
         toolInternalErrors: rebuilt.toolInternalErrors,
         errors: rebuilt.errors,
+        maximumLengthNotice: rebuilt.maximumLengthNotice?.conversationId === checkpoint.conversationId
+          ? rebuilt.maximumLengthNotice : null,
         estimatedTokens: rebuilt.estimatedTokens,
         // `contextTokens` may have been reset by a durable rebind, which is metadata-only and
         // therefore cannot be reconstructed from the event log. Every history mutation changes
@@ -1285,7 +1289,14 @@ function applyToSummary(summary: SessionSummary, event: SessionEvent, identity: 
   if (event.kind === 'progress' && event.progressId?.startsWith(APPROVAL_PROGRESS_PREFIX)) {
     summary.approvalWaitingAt = event.message.text === APPROVAL_WAITING_TEXT ? event.time : null;
   }
-  if (event.kind === 'chat_error') summary.errors += 1;
+  if (event.kind === 'chat_error') {
+    summary.errors += 1;
+    if (event.conversationId && event.conversationId === summary.conversationId &&
+        MAXIMUM_LENGTH_NOTICE.test(event.message.text.trim()) &&
+        event.seq > (summary.maximumLengthNotice?.seq ?? 0)) {
+      summary.maximumLengthNotice = { conversationId: event.conversationId, seq: event.seq, time: event.time };
+    }
+  }
   if (event.kind === 'turn_end') {
     summary.lastTurnOutcome = event.outcome;
     summary.lastTurnEndAt = Math.max(summary.lastTurnEndAt ?? 0, event.time);
@@ -1321,6 +1332,8 @@ function applyToSummary(summary: SessionSummary, event: SessionEvent, identity: 
   if (event.kind === 'handoff') {
     summary.lastHandoffId = event.handoffId;
     summary.lastHandoffAt = event.time;
+    if (event.reason === 'maximum length recovery' && summary.maximumLengthNotice &&
+        event.seq > summary.maximumLengthNotice.seq) summary.maximumLengthNotice = null;
   }
   if (event.agent && !summary.agents.includes(event.agent)) summary.agents.push(event.agent);
 }
@@ -1388,12 +1401,12 @@ export function autoCompactionReady(
 }
 
 /** Persist eligibility before retiring the ticket, so a restart cannot refile the refused turn. */
-export async function refuseAutomaticCompactionNow(id: string, conversationId: string, turnId: string | null): Promise<void> {
+export async function refuseAutomaticCompactionNow(id: string, conversationId: string, turnId: string | null, recordedNoticeSeq?: number): Promise<void> {
   const entry = await ensureOpen(id);
   await enqueueSessionOperation(entry, 'automatic compaction refusal', async () => {
     if (entry.summary.conversationId !== conversationId ||
         (entry.summary.activeTurnId && entry.summary.activeTurnId !== turnId)) return;
-    const staged = { ...entry.summary, autoCompactionRefusal: { conversationId, turnId } };
+    const staged = { ...entry.summary, autoCompactionRefusal: { conversationId, turnId, recordedNoticeSeq } };
     await writeSummary(staged, entry.historySeq);
     entry.summary = staged;
     publishAttachmentSummary(staged);
@@ -2194,7 +2207,7 @@ export async function readEvents(sessionId: string, options: ReadOptions = {}): 
 }
 
 /** A bounded line scan, including torn/oversized legacy lines and UTF-8 split across blocks. */
-async function scanJournalLines(sessionId: string, accept: (line: string) => void): Promise<number> {
+async function scanJournalLines(sessionId: string, accept: (line: string) => void, maxBytes?: number): Promise<number> {
   let handle: Awaited<ReturnType<typeof fs.open>>;
   try { handle = await fs.open(path.join(sessionDir(sessionId), 'events.jsonl'), 'r'); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0; throw error; }
@@ -2203,11 +2216,15 @@ async function scanJournalLines(sessionId: string, accept: (line: string) => voi
   let carry = empty, skipping = false, damaged = 0, position = 0;
   try {
     const { size } = await handle.stat();
+    if (maxBytes !== undefined && size > maxBytes) throw new Error('recorded_user_history_exceeds_recovery_budget');
     // A live recorder may append during the scan. Read the captured journal extent once,
     // rather than chasing a moving EOF or borrowing a later generation's events.
     while (position < size) {
       const { bytesRead } = await handle.read(block, 0, Math.min(block.length, size - position), position);
-      if (!bytesRead) break;
+      if (!bytesRead) {
+        if (maxBytes !== undefined) throw new Error('recorded_user_history_unavailable');
+        break;
+      }
       position += bytesRead;
       const bytes = block.subarray(0, bytesRead);
       let start = 0;
@@ -2256,6 +2273,120 @@ export async function readRecentEvents(
 }
 
 type UserMessageEvent = Extract<SessionEvent, { kind: 'user_message' }>;
+
+/**
+ * Recovery must either carry every authored instruction or refuse to create a brief.
+ * Unlike a presentation tail, it cannot skip unreadable rows or stop at a cursor.
+ * Scan the durable journal in bounded blocks and retain only user identities and their
+ * latest revisions. The canonical map/shards overlay old journal revisions as usual.
+ */
+export async function readRecoveryUserEvents(
+  sessionId: string,
+  include: (event: UserMessageEvent) => boolean,
+  options: { maxScanBytes?: number; maxRetainedBytes?: number } = {}
+): Promise<UserMessageEvent[]> {
+  assertSessionId(sessionId);
+  await settleSessionWrites(sessionId);
+  const budgetError = () => new Error('recorded_user_history_exceeds_recovery_budget');
+  const unavailable = () => new Error('recorded_user_history_unavailable');
+  const scanBudget = Math.min(64 * 1024 * 1024, options.maxScanBytes ?? Infinity);
+  const retentionBudget = Math.min(4 * 1024 * 1024, options.maxRetainedBytes ?? Infinity);
+  const groups = new Map<string, { first: number; seq: number; event: UserMessageEvent | null; bytes: number }>();
+  let retained = 0;
+  const accept = (event: UserMessageEvent, canonical: boolean) => {
+    if (!Number.isSafeInteger(event.seq) || !Number.isFinite(event.time) ||
+        typeof event.message?.text !== 'string' || typeof event.message.chars !== 'number') throw unavailable();
+    const key = messageKey(event) ?? `seq:${event.seq}`;
+    const old = groups.get(key);
+    const first = Math.min(old?.first ?? Infinity, event.origin ?? event.seq);
+    if (old && !canonical && old.seq > event.seq) {
+      old.first = first;
+      return;
+    }
+    // Keep a small tombstone for excluded automatic messages: an excluded latest
+    // revision must not resurrect an older version of the same user message.
+    const included = include(event);
+    const bytes = 128 + Buffer.byteLength(key) + (included ? Buffer.byteLength(JSON.stringify(event)) : 0);
+    retained += bytes - (old?.bytes ?? 0);
+    if (retained > retentionBudget || (!old && groups.size >= MAX_EVENT_TAIL)) throw budgetError();
+    groups.set(key, { first, seq: event.seq, event: included ? event : null, bytes });
+  };
+  try {
+    const damaged = await scanJournalLines(sessionId, line => {
+      if (!line.trim()) return;
+      const event = JSON.parse(line) as SessionEvent;
+      if (!event || !Number.isSafeInteger(event.seq) || typeof event.kind !== 'string') throw unavailable();
+      if (event.kind === 'user_message') accept(event, false);
+    }, scanBudget);
+    if (damaged) throw unavailable();
+
+    // Read the canonical files even for a live session. Ordinary hydration tolerates
+    // unreadable shards for presentation; recovery cannot assume a skipped shard
+    // held no user instruction. Only the bounded legacy map needs a whole-file parse.
+    {
+      let remaining = scanBudget;
+      const read = async (file: string, cap: number): Promise<string> => {
+        const handle = await fs.open(file, 'r');
+        try {
+          const { size } = await handle.stat();
+          if (size > cap || size > remaining) throw budgetError();
+          remaining -= size;
+          const buffer = Buffer.alloc(size + 1);
+          let offset = 0;
+          while (offset < buffer.length) {
+            const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+            if (!bytesRead) break;
+            offset += bytesRead;
+          }
+          if (offset !== size) throw unavailable();
+          return buffer.subarray(0, size).toString('utf8');
+        } finally { await handle.close(); }
+      };
+      const dir = sessionDir(sessionId);
+      try {
+        const legacy = JSON.parse(await read(path.join(dir, 'messages.json'), MAX_RECENT_READ_BYTES)) as Record<string, SessionEvent>;
+        if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) throw unavailable();
+        for (const key in legacy) {
+          const event = legacy[key]!;
+          if (!event || messageKey(event) !== key || !Number.isSafeInteger(event.seq)) throw unavailable();
+          if (event.kind === 'user_message') accept(event, true);
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      let shards: Awaited<ReturnType<typeof fs.opendir>> | undefined;
+      try { shards = await fs.opendir(path.join(dir, 'messages')); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      if (shards) {
+        let entries = 0;
+        let batch: string[] = [];
+        const consume = async () => {
+          const results = await Promise.all(batch.map(async name => {
+            const event = JSON.parse(await read(path.join(dir, 'messages', name), MAX_CANONICAL_MESSAGE_BYTES)) as SessionEvent;
+            const key = event && messageKey(event);
+            if (!key || !Number.isSafeInteger(event.seq) ||
+                `${createHash('sha256').update(key).digest('hex')}.json` !== name) throw unavailable();
+            return event.kind === 'user_message' ? event : null;
+          }));
+          for (const event of results) if (event) accept(event, true);
+          batch = [];
+        };
+        for await (const item of shards) {
+          if (++entries > 65_536) throw budgetError();
+          if (!/^[0-9a-f]{64}\.json$/.test(item.name)) continue;
+          batch.push(item.name);
+          if (batch.length === CANONICAL_SHARD_READ_CONCURRENCY) await consume();
+        }
+        if (batch.length) await consume();
+      }
+    }
+  } catch (error) {
+    if ((error as Error).message === 'recorded_user_history_exceeds_recovery_budget') throw error;
+    throw unavailable();
+  }
+  return [...groups.values()].sort((a, b) => a.first - b.first)
+    .flatMap(group => group.event ? [group.event] : []);
+}
 /**
  * The latest authored question of a chat, per revision. Finding it scans the journal without a read budget,
  * and questions live outside it, so the scan reaches the start every time: on 2026-11-02 a Continue offered
@@ -2691,7 +2822,6 @@ async function readRecentEventsFromDisk(
     !options.kinds || options.kinds.includes('user_message') || options.kinds.includes('assistant_message') ||
     options.kinds.includes('native_image') || options.kinds.includes('tool_call');
   const messages = needsMessages ? active?.messages ?? (await readCanonicalMessages(sessionId)) : new Map<string, CanonicalEvent>();
-  const canonicalKeys = new Set(messages.keys());
   // Pre-canonical sessions could append every streaming revision of one stable website
   // message to events.jsonl. This reader builds a *presentation* tail, so those revisions are
   // one logical row here just as a canonical message is one row today. Because the journal is
@@ -2742,7 +2872,7 @@ async function readRecentEventsFromDisk(
     if (messageKey(parsed)) {
       const key = messageKey(parsed);
       if (key) {
-        if (canonicalKeys.has(key) || legacyMessageKeys.has(key)) return;
+        if (messages.has(key) || legacyMessageKeys.has(key)) return;
         legacyMessageKeys.add(key);
       }
     }
@@ -2794,6 +2924,15 @@ async function readRecentEventsFromDisk(
   }
 
   const candidates: SessionEvent[] = [...rawTail];
+  // Merge canonical candidates in bounded batches instead of creating a second
+  // whole-history array just to sort and discard everything outside the page.
+  const trimCandidates = () => {
+    candidates.sort((left, right) => sequence(left) - sequence(right));
+    if (candidates.length > cap) {
+      if (forward) candidates.length = cap;
+      else candidates.splice(0, candidates.length - cap);
+    }
+  };
   for (const message of messages.values()) {
     if (message.kind === 'assistant_message' && message.retracted === true) continue;
     if (options.before !== undefined && sequence(message) >= options.before) continue;
@@ -2802,9 +2941,10 @@ async function readRecentEventsFromDisk(
     if (options.agent && message.agent !== options.agent) continue;
     if (options.acceptEvent && !options.acceptEvent(message)) continue;
     candidates.push(message);
+    if (candidates.length >= cap * 2) trimCandidates();
   }
-  candidates.sort((left, right) => sequence(left) - sequence(right));
-  const selected = forward ? candidates.slice(0, cap) : candidates.slice(Math.max(0, candidates.length - cap));
+  trimCandidates();
+  const selected = candidates;
   reportUnreadableRecentEvents(sessionId, damaged, cursor === 0 && scanning());
   const timeline = active?.summary ?? (await readDurableSnapshot(sessionId))?.summary;
   return chronological(projectTimeline(selected, timeline?.timelineTurns, timeline?.requestTurns, messages.values()));
@@ -3064,6 +3204,10 @@ function normalizeSummary(id: string, raw: string): MetaCheckpoint | null {
         : null;
     const { [META_HISTORY_SEQ]: _historySeq, [META_CANONICAL_PROJECTION]: canonicalProjection, [META_TOKEN_ESTIMATE]: tokenEstimate, ...publicFields } = parsed;
     const publicSummary = publicFields as SessionSummary;
+    const lengthNotice = publicSummary.maximumLengthNotice;
+    if (lengthNotice && (lengthNotice.conversationId !== publicSummary.conversationId ||
+        !Number.isSafeInteger(lengthNotice.seq) || lengthNotice.seq <= 0 ||
+        !Number.isFinite(lengthNotice.time))) publicSummary.maximumLengthNotice = null;
     if (publicSummary.retiredChatAt !== undefined) {
       const retired = publicSummary.retiredChatAt;
       publicSummary.retiredChatAt = retired && typeof retired === 'object' && !Array.isArray(retired)
@@ -4350,6 +4494,7 @@ export async function rebindSession(
       contextTokens: 0,
       activeTurnId: null,
       finishTurn: null,
+      maximumLengthNotice: null,
       browserRecoveryDismissedAt: undefined,
       ...(committedResumeHandoffId !== undefined
         ? { lastCommittedResumeHandoffId: committedResumeHandoffId }
@@ -5124,8 +5269,8 @@ export async function writeRecordedOverflowText(
 }
 
 /** Reads back text spilled by writeOverflowText. */
-export async function readOverflowText(sessionId: string, assetId: string): Promise<string | null> {
-  const data = await readAsset(sessionId, assetId);
+export async function readOverflowText(sessionId: string, assetId: string, maxBytes?: number): Promise<string | null> {
+  const data = await readAsset(sessionId, assetId, maxBytes);
   return data ? data.toString('utf8') : null;
 }
 
@@ -5136,9 +5281,18 @@ export async function saveHandoff(handoff: Handoff): Promise<void> {
   const dir = path.join(sessionDir(handoff.sessionId), 'handoffs');
   await fs.mkdir(dir, { recursive: true });
   const target = path.join(dir, `${handoff.id}.json`);
-  const tmp = `${target}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(handoff, null, 2), 'utf8');
-  await fs.rename(tmp, target);
+  const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
+  let renamed = false;
+  try {
+    // The continuation WAL may reference this handoff immediately after saveHandoff resolves.
+    // Flush the complete file before publishing its name, just as the session meta projection
+    // does above; rename alone does not make the handoff bytes durable across power loss.
+    await writeFileDurably(tmp, JSON.stringify(handoff, null, 2));
+    await fs.rename(tmp, target);
+    renamed = true;
+  } finally {
+    if (!renamed) await fs.rm(tmp, { force: true }).catch(() => undefined);
+  }
 }
 
 export async function readHandoff(sessionId: string, handoffId: string): Promise<Handoff | null> {

@@ -129,7 +129,7 @@ import {
   companionDiagnostics,
   sessionInputActivity,
   recoveryHeldByCalls, recoveryInputAllowed,
-  sessionControlsFor, userRequestViews, cancelAssistantRecovery, pickupNow, stopSessionTurn, endOwnWorkAfterStop, setSessionAutomation, setSessionObjective, compactSession, resumeFromSavedSummary, cancelSessionCompaction,
+  sessionControlsFor, userRequestViews, cancelAssistantRecovery, pickupNow, stopSessionTurn, endOwnWorkAfterStop, setSessionAutomation, setSessionObjective, compactSession, resumeFromSavedSummary, resumeFromRecordedHistory, cancelSessionCompaction,
   cancelWorkerCommands,
   chatUrl,
   revealChatInBrowser,
@@ -2301,6 +2301,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   handle('sessions:resumeFromHandoff', async (payload) => {
     const input = sessionIdArg.extend({ handoffId: z.string().min(8).max(64).regex(/^[0-9a-z-]+$/i) }).strict().parse(payload);
     return resumeFromSavedSummary(input.id, input.handoffId);
+  });
+  handle('sessions:resumeFromRecordedHistory', async (payload) => {
+    const input = sessionIdArg.extend({ conversationId: z.string().min(1).max(256) }).strict().parse(payload);
+    return resumeFromRecordedHistory(input.id, input.conversationId);
   });
   handle('sessions:cancelCompaction', async (payload) => cancelSessionCompaction(sessionIdArg.parse(payload).id));
   handle('sessions:plan', async (payload) => {

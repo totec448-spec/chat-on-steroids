@@ -3931,6 +3931,8 @@
   "Plugins could not be loaded.": "Les plugins n'ont pas pu être chargés.",
   "Pets could not be loaded.": "Les mascottes n'ont pas pu être chargées.",
   "Continue in a new chat from the last summary": "Continuer dans un nouveau chat avec le dernier résumé",
+  "Continue in a new chat from recorded history": "Continuer dans un nouveau chat à partir de l’historique enregistré",
+  "Opening a new chat from recorded history": "Ouverture d’un nouveau chat à partir de l’historique enregistré",
   "ChatGPT has not written the summary for 15 minutes. The last saved summary can continue the work in a new chat.": "ChatGPT n'a pas écrit le résumé depuis 15 minutes. Le dernier résumé enregistré peut poursuivre le travail dans un nouveau chat.",
   "Allow native Linux Desktop access": "Autoriser l’accès natif au bureau Linux",
   "A screenshot permission request is already running.": "Une demande d’autorisation de capture est déjà en cours.",

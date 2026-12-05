@@ -243,6 +243,9 @@ export async function boot(events: SessionEvent[], selectExisting = true, paused
       compactSession: (id: string) => { live.controlCalls.push({ id, action: 'compact' }); live.compacting = true; return ok({}); },
       cancelSessionCompaction: (id: string) => { live.controlCalls.push({ id, action: 'cancel' }); live.compacting = false; return ok({}); },
       resumeFromHandoff: (id: string, handoffId: string) => { live.controlCalls.push({ id, action: `resume:${handoffId}` }); return ok({}); },
+      resumeFromRecordedHistory: (id: string, conversationId: string) => {
+        live.controlCalls.push({ id, action: `resume-recorded:${conversationId}` }); return ok({});
+      },
       getLog: () => ok([]),
       getSwarm: () => ok({ running: false, runId: null, agents: [], maxWorkers: 2, pendingReports: 0 }),
       onStateChanged: () => () => undefined,

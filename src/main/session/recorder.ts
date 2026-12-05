@@ -32,7 +32,7 @@ import type {
 } from '../../shared/session.js';
 import { CHAT_ACTIVE_MS, estimateTokens, isUnattributedSession, originTitle, UNATTRIBUTED_SESSION_TITLE } from '../../shared/session.js';
 import { isProModel } from '../../shared/chat-models.js';
-import { chatErrorMessageKey } from '../../shared/chat-error.js';
+import { chatErrorMessageKey, MAXIMUM_LENGTH_NOTICE } from '../../shared/chat-error.js';
 import { continuedRequestTurn, effectiveFinalTurnId, overlappingRequestTurns, recordedRequestTurn, responseTurnId, turnOpenAt } from '../../shared/chronology.js';
 import { getConfig } from '../config.js';
 import { logInfo, logWarn } from '../logger.js';
@@ -3110,6 +3110,19 @@ async function recordChatObservationsNow(
         // canonical question, not that document. Keep the original notice throughout
         // recovery; a genuinely new question gives the same error a new owner.
         const text = chatErrorMessageKey(item.text ?? '', item.recoverable === true);
+        const hardLimit = MAXIMUM_LENGTH_NOTICE.test((item.text ?? '').trim());
+        if (hardLimit) {
+          // This terminal banner can stay mounted indefinitely. Re-observing it must not
+          // earn another continuation after the same question's local handoff was captured.
+          const [boundary] = await readRecentEvents(sessionId, 1, {
+            kinds: ['chat_error', 'user_message'], orderByOrigin: true,
+            before: Number.POSITIVE_INFINITY,
+            acceptEvent: event => event.kind === 'chat_error'
+              ? event.conversationId === conversationId && MAXIMUM_LENGTH_NOTICE.test(event.message.text.trim())
+              : event.kind === 'user_message' && event.automatic !== true && event.conversationId === conversationId
+          });
+          if (boundary?.kind === 'chat_error') continue;
+        }
         const question = item.recoverable === true ? await readLatestUserMessage(sessionId) : undefined;
         const recent = await readRecentEvents(sessionId, 32, { kinds: ['chat_error'], maxBytes: 256 * 1024 });
         // A history limit that keeps answering the same way is one notice, not one per retry: on
@@ -3119,11 +3132,12 @@ async function recordChatObservationsNow(
         // after each one still stacked the same notice (2026-10-12). Only the history limit (it carries
         // its Retry-After): the provider access dialog keeps being recorded again after 30 s, as before.
         const newest = recent.reduce<SessionEvent | undefined>((latest, event) =>
-          event.kind === 'chat_error' && event.blocking === true && (!latest || event.seq > latest.seq) ? event : latest, undefined);
+          event.kind === 'chat_error' && event.conversationId === conversationId && event.blocking === true &&
+          (!latest || event.seq > latest.seq) ? event : latest, undefined);
         if (item.blocking === true && Number.isFinite(item.retryAt) && newest?.kind === 'chat_error' && newest.blocking === true &&
             item.time - newest.time <= 30 * 60_000 &&
             chatErrorMessageKey(newest.message.text, newest.recoverable === true) === text) continue;
-        if (recent.some(event => event.kind === 'chat_error' &&
+        if (recent.some(event => event.kind === 'chat_error' && event.conversationId === conversationId &&
             ((question && event.recoverable === true && event.seq > (question.origin ?? question.seq)) ||
             ((Math.abs(item.time - event.time) <= 30_000 ||
               (item.reason === 'thinking_failed' && event.reason === item.reason && event.turnId === item.turnId)) &&
@@ -3135,6 +3149,7 @@ async function recordChatObservationsNow(
         await appendEvent(sessionId, {
           ...base,
           kind: 'chat_error',
+          conversationId,
           ...(item.reason === 'thinking_failed' || item.reason === 'stream_gone' ? { reason: item.reason } : {}),
           ...(typeof item.recoverable === 'boolean' ? { recoverable: item.recoverable } : {}),
           ...(typeof item.blocking === 'boolean' ? { blocking: item.blocking } : {}),

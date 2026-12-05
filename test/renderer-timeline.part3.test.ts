@@ -1102,6 +1102,49 @@ it('renders one legacy interrupted-response card across reloads and updates it a
   expect(w.document.querySelector('.chat-error-notice')!.textContent).toContain('Work continued');
 });
 
+it('offers recorded-history continuation only for the current maximum-length notice', async () => {
+  const sessionId = '2026-09-02-test0001';
+  const notice = "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.";
+  const { w, live } = await boot([
+    { seq: 1, time: T0, source: 'extension', kind: 'user_message', conversationId: 'chat-a', messageId: 'task', message: text('Finish the original task.') },
+    { seq: 2, time: T0 + 1, source: 'extension', kind: 'chat_error', conversationId: 'chat-a', message: text(notice) }
+  ], true, [], [], { summary: { conversationId: 'chat-a', chatIds: ['chat-a'] } });
+  const action = w.document.querySelector<HTMLButtonElement>('.chat-error-resume');
+  expect(action?.textContent).toContain('Continue in a new chat from recorded history');
+  action!.click();
+  await settle();
+  expect(live.controlCalls).toContainEqual({ id: sessionId, action: 'resume-recorded:chat-a' });
+});
+
+it('does not offer recorded-history continuation for a retired chat notice', async () => {
+  const notice = "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.";
+  const { w } = await boot([
+    { seq: 1, time: T0, source: 'extension', kind: 'user_message', conversationId: 'chat-a', messageId: 'task', message: text('Finish the original task.') },
+    { seq: 2, time: T0 + 1, source: 'extension', kind: 'chat_error', conversationId: 'chat-a', message: text(notice) }
+  ], true, [], [], { summary: { conversationId: 'chat-b', chatIds: ['chat-a', 'chat-b'] } });
+  expect(w.document.querySelector('.chat-error-resume')).toBeNull();
+});
+
+it('hides recorded-history continuation after a newer authored message', async () => {
+  const notice = "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.";
+  const { w } = await boot([
+    { seq: 1, time: T0, source: 'extension', kind: 'user_message', conversationId: 'chat-a', messageId: 'task', message: text('Finish the original task.') },
+    { seq: 2, time: T0 + 1, source: 'extension', kind: 'chat_error', conversationId: 'chat-a', message: text(notice) },
+    { seq: 3, time: T0 + 2, source: 'extension', kind: 'user_message', conversationId: 'chat-a', messageId: 'later', message: text('A later message.') }
+  ], true, [], [], { summary: { conversationId: 'chat-a', chatIds: ['chat-a'] } });
+  expect(w.document.querySelector('.chat-error-resume')).toBeNull();
+});
+
+it('hides a legacy unscoped maximum-length notice after a newer unscoped user message in its sole chat', async () => {
+  const notice = "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.";
+  const { w } = await boot([
+    { seq: 1, time: T0, source: 'extension', kind: 'user_message', messageId: 'legacy-task', message: text('Finish the original task.') },
+    { seq: 2, time: T0 + 1, source: 'extension', kind: 'chat_error', message: text(notice) },
+    { seq: 3, time: T0 + 2, source: 'extension', kind: 'user_message', messageId: 'legacy-later', message: text('A newer legacy message.') }
+  ], true, [], [], { summary: { conversationId: 'chat-a', chatIds: ['chat-a'] } });
+  expect(w.document.querySelector('.chat-error-resume')).toBeNull();
+});
+
 it('explicitly queues an image injection before the first MCP call without choosing browser delivery', async () => {
   const app = await boot([]);
   const api = (app.w as any).api;

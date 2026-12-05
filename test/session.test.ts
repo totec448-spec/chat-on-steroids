@@ -54,6 +54,7 @@ import {
   readEvents,
   readActivityEvents,
   readRecentEvents,
+  readRecoveryUserEvents,
   readToolEditReview,
   readLatestUserMessage,
   turnHasMcpCall,
@@ -1002,6 +1003,54 @@ describe('session store', () => {
     const tail = await readEvents(summary.id, { from: 4 });
     expect(tail.every((event) => event.seq >= 4)).toBe(true);
     expect(await readEvents(summary.id, { limit: 2 })).toHaveLength(2);
+  });
+
+  it('scans recovery user history independently of the recent evidence window and overlays canonical revisions', async () => {
+    const summary = await createSession({ title: 'recovery user scan' });
+    const message = (text: string) => ({ text, chars: text.length, truncated: false });
+    const user = (messageId: string, text: string, time: number) => ({
+      kind: 'user_message' as const, source: 'extension' as const, time, messageId, message: message(text)
+    });
+    await appendEvent(summary.id, user('earliest', 'Original instructions', 1));
+    await appendEvent(summary.id, user('revised', 'Superseded legacy text', 2));
+    await appendEvent(summary.id, user('automated', 'Legacy text must not resurrect', 3));
+    for (let i = 0; i < 50; i++) await appendEvent(summary.id, {
+      kind: 'note', source: 'app', time: i + 4, message: message('Unrelated execution evidence')
+    });
+    await upsertMessageEvent(summary.id, user('revised', 'Canonical correction', 60));
+    await upsertMessageEvent(summary.id, { ...user('automated', 'Generated follow-up', 61), automatic: true });
+    await upsertMessageEvent(summary.id, user('latest', 'Final instruction', 62));
+    const expected = ['Original instructions', 'Canonical correction', 'Final instruction'];
+    const read = async () => (await readRecoveryUserEvents(summary.id, event => event.automatic !== true)).map(event => event.message.text);
+    expect(await read()).toEqual(expected);
+    await flushSessions();
+    resetSessionStoreForTests();
+    expect(await read()).toEqual(expected);
+  });
+
+  it('fails recovery explicitly on scan-budget exhaustion, retention-budget exhaustion or an unreadable journal row', async () => {
+    const summary = await createSession({ title: 'recovery limits' });
+    await appendEvent(summary.id, { kind: 'user_message', source: 'extension', time: 1,
+      messageId: 'required', message: { text: 'Required instruction', chars: 20, truncated: false } });
+    await expect(readRecoveryUserEvents(summary.id, () => true, { maxScanBytes: 1 }))
+      .rejects.toThrow('recorded_user_history_exceeds_recovery_budget');
+    await expect(readRecoveryUserEvents(summary.id, () => true, { maxRetainedBytes: 1 }))
+      .rejects.toThrow('recorded_user_history_exceeds_recovery_budget');
+    await flushSessions();
+    await fs.appendFile(path.join(sessionsRoot(), summary.id, 'events.jsonl'), '{unreadable\n');
+    await expect(readRecoveryUserEvents(summary.id, () => true)).rejects.toThrow('recorded_user_history_unavailable');
+  });
+
+  it('does not silently skip an unreadable canonical user shard during recovery, even while open', async () => {
+    const summary = await createSession({ title: 'unreadable recovery shard' });
+    await upsertMessageEvent(summary.id, { kind: 'user_message', source: 'extension', time: 1,
+      messageId: 'required', message: { text: 'Required instruction', chars: 20, truncated: false } });
+    await flushSessions();
+    const name = createHash('sha256').update('user_message\u0000required').digest('hex') + '.json';
+    await fs.writeFile(path.join(sessionsRoot(), summary.id, 'messages', name), '{unreadable');
+    await expect(readRecoveryUserEvents(summary.id, () => true)).rejects.toThrow('recorded_user_history_unavailable');
+    resetSessionStoreForTests();
+    await expect(readRecoveryUserEvents(summary.id, () => true)).rejects.toThrow('recorded_user_history_unavailable');
   });
 
   it('preserves app-staged attachment identity and preview when native metadata observes the same user send', async () => {

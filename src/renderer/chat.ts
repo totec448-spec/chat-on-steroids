@@ -47,6 +47,7 @@ import { createSidebarCompletionState } from './sidebar-completion.js';
 import { toolResultText } from './tool-result.js';
 import { renderEditCards } from './tool-artifacts.js';
 import { chatErrorPresentation, duplicateChatErrors } from './chat-error.js';
+import { MAXIMUM_LENGTH_NOTICE } from '../shared/chat-error.js';
 import { renderRecoveryCountdowns } from './recovery.js';
 import { recoveryEpisode, type EpisodeItem, type RecoveryEpisode } from './recovery-episode.js';
 import { CUSTOM_CONTINUE_MAX_CHARS, type RecoveryCountdown } from '../shared/recovery.js';
@@ -3245,6 +3246,8 @@ let lastSummaryTimer: ReturnType<typeof setTimeout> | null = null;
 let lastSummaryLateRefresh = '';
 /** Chats whose "Continue from the last summary" request is still running, with the selection it was pressed in. */
 const summaryActions = new Map<string, number>();
+/** Chats whose local-history recovery action is still running, with the selection it was pressed in. */
+const recordedRecoveryActions = new Map<string, number>();
 
 /** Retires the saved-summary offer: the dot, the screen-reader notice and its binding, the action, the timer. */
 function clearSummaryOffer(): void {
@@ -6114,6 +6117,41 @@ function eventBody(event: SessionEvent, context?: { id: string; current: () => b
       const title = el('strong', '', () => presentation().title);
       notice.append(title, textBlock('msg', presentation().message, event.message.truncated, event.message.chars),
         el('p', 'chat-error-next', () => presentation().next));
+      // Only the selected person's current conversation may offer this action. The bridge
+      // revalidates the exact notice before it creates or reuses a continuation.
+      const sessionId = context ? null : selectedId;
+      const session = sessionId ? sessions.find(row => row.id === sessionId) : undefined;
+      const conversationId = session?.conversationId ?? (sessionId === controlledSessionId ? controlledConversationId : null);
+      const legacyOwner = !!session && session.chatIds.length === 1;
+      const belongsToCurrentChat = !!conversationId && (event.conversationId === conversationId ||
+        (!event.conversationId && legacyOwner));
+      const latestAuthored = conversationId ? events.filter((row): row is Extract<SessionEvent, { kind: 'user_message' }> =>
+        row.kind === 'user_message' && (row.conversationId === conversationId || (!row.conversationId && legacyOwner)) && row.automatic !== true)
+        .reduce((latest, row) => Math.max(latest, row.origin ?? row.seq), 0) : 0;
+      const newerMaximumLengthNotice = conversationId && events.some(row => row.kind === 'chat_error' && row.seq > event.seq &&
+        MAXIMUM_LENGTH_NOTICE.test(row.message.text.trim()) &&
+        (row.conversationId === conversationId || (!row.conversationId && legacyOwner)));
+      if (sessionId && session && session.origin?.kind !== 'worker' && session.origin?.kind !== 'helper' && conversationId && belongsToCurrentChat &&
+          event.seq > latestAuthored && MAXIMUM_LENGTH_NOTICE.test(event.message.text.trim()) && !newerMaximumLengthNotice) {
+        const action = el('button', 'btn chat-error-resume', () => t('Continue in a new chat from recorded history')) as HTMLButtonElement;
+        action.type = 'button';
+        action.addEventListener('click', async () => {
+          const id = sessionId, chat = conversationId, selection = selectionGeneration;
+          const currentSession = sessions.find(row => row.id === id);
+          const currentConversation = currentSession?.conversationId ?? (id === controlledSessionId ? controlledConversationId : null);
+          if (selectedId !== id || currentConversation !== chat || recordedRecoveryActions.has(id)) return;
+          recordedRecoveryActions.set(id, selection);
+          action.disabled = true;
+          try {
+            const resumed = await run(api.resumeFromRecordedHistory(id, chat));
+            if (resumed && selectedId === id && selectionGeneration === selection) toast(t('Opening a new chat from recorded history'));
+          } finally {
+            if (recordedRecoveryActions.get(id) === selection) recordedRecoveryActions.delete(id);
+            if (selectedId === id) void refreshSessionControls();
+          }
+        });
+        notice.append(action);
+      }
       return notice;
     }
     case 'tool_call':

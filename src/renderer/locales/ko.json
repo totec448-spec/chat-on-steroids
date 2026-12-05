@@ -3769,6 +3769,8 @@
   "Plugins could not be loaded.": "플러그인을 불러올 수 없습니다.",
   "Pets could not be loaded.": "펫을 불러올 수 없습니다.",
   "Continue in a new chat from the last summary": "마지막 요약으로 새 채팅에서 계속하기",
+  "Continue in a new chat from recorded history": "기록된 대화 내역을 바탕으로 새 채팅에서 계속하기",
+  "Opening a new chat from recorded history": "기록된 대화 내역을 바탕으로 새 채팅을 여는 중",
   "ChatGPT has not written the summary for 15 minutes. The last saved summary can continue the work in a new chat.": "ChatGPT가 15분 동안 요약을 쓰지 않았습니다. 마지막으로 저장된 요약으로 새 채팅에서 작업을 계속할 수 있습니다.",
   "Allow native Linux Desktop access": "Linux 데스크톱 기본 접근 허용",
   "A screenshot permission request is already running.": "스크린샷 권한 요청이 이미 진행 중입니다.",

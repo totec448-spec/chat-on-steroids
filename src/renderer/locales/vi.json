@@ -3769,6 +3769,8 @@
   "Plugins could not be loaded.": "Không thể tải plugin.",
   "Pets could not be loaded.": "Không thể tải thú cưng.",
   "Continue in a new chat from the last summary": "Tiếp tục trong cuộc trò chuyện mới với bản tóm tắt gần nhất",
+  "Continue in a new chat from recorded history": "Tiếp tục trong cuộc trò chuyện mới từ lịch sử đã ghi",
+  "Opening a new chat from recorded history": "Đang mở cuộc trò chuyện mới từ lịch sử đã ghi",
   "ChatGPT has not written the summary for 15 minutes. The last saved summary can continue the work in a new chat.": "ChatGPT đã không viết bản tóm tắt trong 15 phút. Bản tóm tắt đã lưu gần nhất có thể tiếp tục công việc trong cuộc trò chuyện mới.",
   "Allow native Linux Desktop access": "Cho phép truy cập máy tính Linux gốc",
   "A screenshot permission request is already running.": "Một yêu cầu quyền chụp màn hình đang được thực hiện.",

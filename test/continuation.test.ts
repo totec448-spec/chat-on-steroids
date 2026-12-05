@@ -56,6 +56,7 @@ const {
   abortContinuation,
   abortContinuationNow,
   abortContinuationSourceBeforeSendNow,
+  attachRecordedRecoveryNow,
   attachSummary,
   beginContinuationDestinationSendNow,
   beginContinuationSourceSendNow,
@@ -224,6 +225,38 @@ describe('reopening from a saved summary (#1215)', () => {
 });
 
 describe('capturing the brief', () => {
+  it('attaches local maximum-length recovery to the existing ticket and persists its reason', async () => {
+    const projectId = 'g-p-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const session = await createSession({ title: 'local maximum-length recovery', conversationId: CHAT_A });
+    const ticket = await openContinuationNow(session.id, CHAT_A, false, projectId);
+    const recovered = await attachRecordedRecoveryNow(session.id, CHAT_A,
+      'RECOVERY SOURCE: local session journal\n\n' + 'Continue the original unfinished task and preserve every user instruction. '.repeat(40), projectId);
+
+    expect(recovered).toMatchObject({ token: ticket.token, from: CHAT_A, state: 'awaiting-chat', project: projectId, handoffId: expect.any(String) });
+    expect(continuationByToken(ticket.token)).toMatchObject({
+      sourceSend: { state: 'sent', messageId: null }
+    });
+    const handoffs = await store.readEvents(session.id, { kinds: ['handoff'] });
+    expect(handoffs.at(-1)).toMatchObject({ kind: 'handoff', reason: 'maximum length recovery', continuation: ticket.token });
+
+    const snapshot = snapshotContinuations();
+    expect(JSON.stringify(snapshot)).toContain('"handoffReason":"maximum length recovery"');
+    resetContinuationsForTests();
+    await restoreContinuations(snapshot);
+    expect(continuationByToken(ticket.token)).toMatchObject({ state: 'awaiting-chat' });
+    expect(JSON.stringify(snapshotContinuations())).toContain('"handoffReason":"maximum length recovery"');
+  });
+
+  it('creates a new same-session continuation from local history when no handoff ticket exists', async () => {
+    const projectId = 'g-p-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const session = await createSession({ title: 'fresh local recovery', conversationId: CHAT_A });
+    const recovered = await attachRecordedRecoveryNow(session.id, CHAT_A,
+      'RECOVERY SOURCE: local session journal\n\n' + 'Continue the original unfinished task and preserve every user instruction. '.repeat(40), projectId);
+    expect(recovered).toMatchObject({ sessionId: session.id, from: CHAT_A, state: 'awaiting-chat', project: projectId });
+    expect(continuationForSession(session.id)?.token).toBe(recovered?.token);
+    expect((await attachedChat(session.id))).toBe(CHAT_A);
+  });
+
   it('freezes exact source model intent across selection changes and durable restore', async () => {
     const summary = await createSession({ title: 'model transfer', conversationId: CHAT_A });
     await store.observeSessionModel(summary.id, CHAT_A, 'gpt-5.6-sol', 10, 'high');
@@ -357,6 +390,102 @@ describe('capturing the brief', () => {
     });
   });
 
+  it('does not steal a dispatched source click for recorded-history recovery', async () => {
+    const summary = await createSession({ title: 'source click already authorized', conversationId: CHAT_A });
+    const opened = await openContinuationNow(summary.id, CHAT_A);
+    expect((await beginContinuationSourceSendNow(opened.token))?.allowed).toBe(true);
+    expect(await dispatchContinuationSourceSendNow(opened.token, 'prior-user-message')).toBe(true);
+
+    await expect(attachRecordedRecoveryNow(summary.id, CHAT_A, SAMPLE_BRIEF)).rejects.toThrow('source_send_in_progress');
+    expect(continuationByToken(opened.token)).toMatchObject({
+      state: 'awaiting-summary', sourceSend: { state: 'dispatched-unresolved' }, handoffReason: 'compact and resume'
+    });
+    expect(await handoffCount(summary.id)).toBe(0);
+
+    expect(await bindContinuationSourceMessageNow(opened.token, 'accepted-source-prompt')).toBe(true);
+    const recovered = await attachRecordedRecoveryNow(summary.id, CHAT_A, SAMPLE_BRIEF);
+    expect(recovered).toMatchObject({
+      token: opened.token, state: 'awaiting-chat', sourceSend: { state: 'sent', messageId: 'accepted-source-prompt' },
+      handoffReason: 'maximum length recovery'
+    });
+    expect(await handoffCount(summary.id)).toBe(1);
+  });
+
+  it('keeps local recovery ownership durable when saving its handoff fails, and allows a later retry', async () => {
+    const summary = await createSession({ title: 'retry local recovery', conversationId: CHAT_A });
+    const opened = await openContinuationNow(summary.id, CHAT_A);
+    vi.spyOn(store, 'saveHandoff').mockRejectedValueOnce(new Error('disk full'));
+
+    await expect(attachRecordedRecoveryNow(summary.id, CHAT_A, SAMPLE_BRIEF)).rejects.toThrow('disk full');
+    expect(continuationByToken(opened.token)).toMatchObject({
+      state: 'awaiting-summary', sourceSend: { state: 'sent', messageId: null }, handoffReason: 'maximum length recovery'
+    });
+    const durable = snapshotContinuations();
+    await restoreContinuations(durable);
+    expect(continuationByToken(opened.token)).toMatchObject({
+      state: 'awaiting-summary', sourceSend: { state: 'sent', messageId: null }, handoffReason: 'maximum length recovery'
+    });
+
+    const recovered = await attachRecordedRecoveryNow(summary.id, CHAT_A, SAMPLE_BRIEF);
+    expect(recovered).toMatchObject({ token: opened.token, state: 'awaiting-chat', handoffReason: 'maximum length recovery' });
+    expect(await handoffCount(summary.id)).toBe(1);
+  });
+
+  it('reuses the exact local recovery packet after a capture WAL failure and restart', async () => {
+    const summary = await createSession({ title: 'local recovery WAL retry', conversationId: CHAT_A });
+    const opened = await openContinuationNow(summary.id, CHAT_A);
+    const durable = await import('../src/main/durable.js');
+    await expect(attachRecordedRecoveryNow(summary.id, CHAT_A, SAMPLE_BRIEF, null, undefined, () => {
+      vi.spyOn(durable, 'writeDurableNow').mockRejectedValueOnce(new Error('capture WAL rejected'));
+    })).rejects.toThrow('capture WAL rejected');
+    expect((await getSession(summary.id))?.lastHandoffId).toBeNull();
+    expect(continuationByToken(opened.token)).toMatchObject({
+      state: 'awaiting-summary', handoffReason: 'maximum length recovery', handoffId: null
+    });
+    const [filename] = await fs.readdir(path.join(sessionsRoot(), summary.id, 'handoffs'));
+    const id = filename!.replace(/\.json$/, '');
+    const prepared = await store.readHandoff(summary.id, id);
+    const snapshot = snapshotContinuations();
+    resetContinuationsForTests();
+    await restoreContinuations(snapshot);
+
+    // A delayed source-page response must not claim the locally prepared packet.
+    expect(await attachSummary(opened.token, SAMPLE_BRIEF)).toBeNull();
+    const recovered = await attachRecordedRecoveryNow(summary.id, CHAT_A, SAMPLE_BRIEF + '\nLater journal text.');
+    expect(recovered).toMatchObject({
+      token: opened.token, state: 'awaiting-chat', handoffReason: 'maximum length recovery',
+      handoffId: id
+    });
+    expect(await handoffCount(summary.id)).toBe(1);
+    expect(await store.readHandoff(summary.id, id)).toEqual(prepared);
+    expect(await store.readEvents(summary.id, { kinds: ['handoff'] })).toEqual([
+      expect.objectContaining({ kind: 'handoff', reason: 'maximum length recovery', continuation: opened.token })
+    ]);
+  });
+
+  it('does not let a delayed ordinary capture cross the local source fence', async () => {
+    const summary = await createSession({ title: 'competing handoff capture', conversationId: CHAT_A });
+    const opened = await openContinuationNow(summary.id, CHAT_A);
+    let entered = false;
+    let release = (): void => undefined;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const recovery = attachRecordedRecoveryNow(summary.id, CHAT_A, SAMPLE_BRIEF, null, async (_entry, commit) => {
+      entered = true;
+      await held;
+      return commit();
+    });
+    await vi.waitFor(() => expect(entered).toBe(true));
+    const ordinary = attachSummary(opened.token, SAMPLE_BRIEF + '\nOrdinary source response.');
+    release();
+    expect(await ordinary).toBeNull();
+    const recovered = await recovery;
+    expect(recovered).toMatchObject({
+      token: opened.token, state: 'awaiting-chat', handoffReason: 'maximum length recovery'
+    });
+    expect((await store.readHandoff(summary.id, recovered!.handoffId!))?.text).toBe(SAMPLE_BRIEF.trim());
+    expect(await handoffCount(summary.id)).toBe(1);
+  });
+
   it('answers a repeated capture with the handoff it already wrote', async () => {
     const summary = await createSession({ title: 'work', conversationId: CHAT_A });
     const opened = await openContinuationNow(summary.id, CHAT_A);
@@ -404,7 +533,7 @@ describe('capturing the brief', () => {
     expect(await handoffCount(summary.id)).toBe(1);
   });
 
-  it('does not publish a handoff whose continuation WAL transition was rejected', async () => {
+  it.each([false, true])('reuses the exact prepared handoff after WAL failure (restart=%s)', async restart => {
     const summary = await createSession({ title: 'work', conversationId: CHAT_A });
     const opened = await openContinuationNow(summary.id, CHAT_A);
     const durable = await import('../src/main/durable.js');
@@ -416,6 +545,92 @@ describe('capturing the brief', () => {
     expect(await attachSummary(opened.token, SAMPLE_BRIEF)).toBeNull();
     expect(continuationForSession(summary.id)?.state).toBe('awaiting-summary');
     expect((await getSession(summary.id))?.lastHandoffId).toBeNull();
+    const [filename] = await fs.readdir(path.join(sessionsRoot(), summary.id, 'handoffs'));
+    const id = filename!.replace(/\.json$/, '');
+    const prepared = await store.readHandoff(summary.id, id);
+    expect(prepared?.provenance).toMatchObject({
+      sourceConversationId: CHAT_A, sourceGeneration: 1,
+      continuationId: handoffContinuationId(opened.token)
+    });
+    expect(await handoffCount(summary.id)).toBe(1);
+    expect(await attachRecordedRecoveryNow(summary.id, CHAT_A, SAMPLE_BRIEF)).toBeNull();
+    if (restart) {
+      const snapshot = snapshotContinuations();
+      resetContinuationsForTests();
+      await restoreContinuations(snapshot);
+    }
+    const retry = await attachSummary(opened.token, SAMPLE_BRIEF + '\nDifferent observed text.');
+    expect(retry).toEqual(prepared);
+    expect(await handoffCount(summary.id)).toBe(1);
+    expect((await getSession(summary.id))?.lastHandoffId).toBe(id);
+    expect((await store.readEvents(summary.id, { kinds: ['handoff'] }))).toHaveLength(1);
+  });
+
+  it('refuses to overwrite a prepared handoff whose provenance cannot be established', async () => {
+    const summary = await createSession({ title: 'prepared provenance', conversationId: CHAT_A });
+    const opened = await openContinuationNow(summary.id, CHAT_A);
+    const durable = await import('../src/main/durable.js');
+    vi.spyOn(durable, 'writeDurableNow').mockRejectedValueOnce(new Error('WAL rejected'));
+    expect(await attachSummary(opened.token, SAMPLE_BRIEF)).toBeNull();
+    const [filename] = await fs.readdir(path.join(sessionsRoot(), summary.id, 'handoffs'));
+    const target = path.join(sessionsRoot(), summary.id, 'handoffs', filename!);
+    const prepared = JSON.parse(await fs.readFile(target, 'utf8'));
+    prepared.provenance.sourceTurnId = 'another-turn';
+    const damaged = JSON.stringify(prepared);
+    await fs.writeFile(target, damaged);
+
+    expect(await attachSummary(opened.token, SAMPLE_BRIEF)).toBeNull();
+    expect(await fs.readFile(target, 'utf8')).toBe(damaged);
+    expect((await getSession(summary.id))?.lastHandoffId).toBeNull();
+    expect(await handoffCount(summary.id)).toBe(1);
+  });
+
+  it('syncs the complete handoff file before publishing its final name', async () => {
+    const summary = await createSession({ title: 'durable handoff file', conversationId: CHAT_A });
+    const originalOpen = fs.open.bind(fs);
+    const originalRename = fs.rename.bind(fs);
+    const order: string[] = [];
+    vi.spyOn(fs, 'open').mockImplementation(async (...args: Parameters<typeof fs.open>) => {
+      const handle = await originalOpen(...args);
+      const writeFile = handle.writeFile.bind(handle);
+      const sync = handle.sync.bind(handle);
+      const close = handle.close.bind(handle);
+      Object.defineProperty(handle, 'writeFile', { configurable: true, value: async (...writeArgs: Parameters<typeof handle.writeFile>) => {
+        order.push('write');
+        return writeFile(...writeArgs);
+      } });
+      Object.defineProperty(handle, 'sync', { configurable: true, value: async () => {
+        order.push('sync');
+        return sync();
+      } });
+      Object.defineProperty(handle, 'close', { configurable: true, value: async () => {
+        order.push('close');
+        return close();
+      } });
+      return handle;
+    });
+    vi.spyOn(fs, 'rename').mockImplementation(async (...args: Parameters<typeof fs.rename>) => {
+      order.push('rename');
+      return originalRename(...args);
+    });
+
+    await prepareHandoff({ sessionId: summary.id, text: SAMPLE_BRIEF });
+    expect(order).toEqual(['write', 'sync', 'close', 'rename']);
+  });
+
+  it('does not rename or leave a temporary handoff when syncing its bytes fails', async () => {
+    const summary = await createSession({ title: 'failed handoff sync', conversationId: CHAT_A });
+    const originalOpen = fs.open.bind(fs);
+    const rename = vi.spyOn(fs, 'rename');
+    vi.spyOn(fs, 'open').mockImplementation(async (...args: Parameters<typeof fs.open>) => {
+      const handle = await originalOpen(...args);
+      Object.defineProperty(handle, 'sync', { configurable: true, value: async () => { throw new Error('handoff sync failed'); } });
+      return handle;
+    });
+
+    await expect(prepareHandoff({ sessionId: summary.id, text: SAMPLE_BRIEF })).rejects.toThrow('handoff sync failed');
+    expect(rename).not.toHaveBeenCalled();
+    expect(await fs.readdir(path.join(sessionsRoot(), summary.id, 'handoffs'))).toEqual([]);
   });
 
   it('repairs a handoff event after a crash between continuation WAL commit and session publication', async () => {

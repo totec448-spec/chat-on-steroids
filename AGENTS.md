@@ -4249,6 +4249,26 @@ awaiting-summary -> awaiting-chat -> claimed -> committing -> committed
    its browser document only with fresh safe-close proof. B's first answer belongs to the
    exact resumed input, not to an old final from A.
 
+**Recovery after a hard conversation-length notice.** When the current source cannot accept a
+handoff request, `sessions:resumeFromRecordedHistory` (preload `resumeFromRecordedHistory(id,
+conversationId)`) uses the same continuation transaction, without sending another source prompt.
+The journal's scoped `chat_error.conversationId` and exact latest notice must prove eligibility;
+`SessionSummary.maximumLengthNotice` is only a rebuildable pointer. Automatic initiation requires
+Auto and current source ownership; a newer authored message, active work or retired source cannot
+authorize recovery. The manual action may accept an unscoped legacy notice only in a single-chat
+lineage. The bounded local packet preserves authored instructions and attachment references,
+uses recent evidence excerpts and honors the tool-detail preference. It refuses missing or
+oversized required instructions rather than silently dropping them (38k instruction characters,
+80k packet characters before ordinary bootstrap framing). Attachment bytes are not embedded.
+The WAL's `handoffReason` distinguishes this path from ordinary compaction; absent legacy values
+mean ordinary compaction. Prepared handoff identity is stable per continuation and publication
+still requires the WAL checkpoint. Exact source repair authorization (`/repairs/authorize`, with
+token, session, conversation, episode, browser and document/tab identity where applicable) fences
+source actions against local takeover. A committed recovery may finish delivery after Auto Off;
+immediate cancellation respects irreversible Send checkpoints. The existing exhausted ordinary
+watchdog may retire only its exact ordinary ticket. Destination election, project association,
+rebind and history publication remain the existing Compact & Resume transaction.
+
 **Reopening from a saved summary (#1215).** A run abandoned after step 3 keeps its handoff on
 disk. `sessions:resumeFromHandoff` (preload `resumeFromHandoff(id, handoffId)`, bridge
 `resumeFromSavedSummary`) starts a new run from it through `reopenWithHandoffNow`: only when that
