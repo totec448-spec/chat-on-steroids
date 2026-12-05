@@ -254,15 +254,16 @@ it('saves the Continue prompt from its editor, and Restore default sends the bui
   const panel = doc.getElementById('customContinuePanel')!;
   const prompt = doc.getElementById('customContinue') as HTMLTextAreaElement;
   expect(automation.contains(prompt)).toBe(true);
-  expect(prompt.maxLength).toBe(500);
+  expect(prompt.maxLength).toBe(16000);
   expect(panel.hidden).toBe(true);
   (doc.getElementById('customContinueEdit') as HTMLButtonElement).click();
   expect(panel.hidden).toBe(false);
   expect(prompt.value).toBe('');
 
-  prompt.value = '  Keep going and run the tests at the end.  ';
+  const longPrompt = 'Продолжай и проверяй результат.\n'.repeat(100).trim();
+  prompt.value = `  ${longPrompt}  `;
   prompt.dispatchEvent(new mounted.window.Event('change'));
-  await waitFor(() => expect(mounted.calls.at(-1)?.ui.customContinue).toBe('Keep going and run the tests at the end.'));
+  await waitFor(() => expect(mounted.calls.at(-1)?.ui.customContinue).toBe(longPrompt));
 
   (doc.getElementById('customContinueReset') as HTMLButtonElement).click();
   await waitFor(() => expect(mounted.calls.at(-1)?.ui).toMatchObject({ customContinue: undefined }));
