@@ -9,6 +9,79 @@ vi.mock('../src/renderer/workspace-terminal.js', () => ({ createWorkspaceTermina
 vi.mock('../src/renderer/pet.js', () => ({ initPet: () => Object.assign(() => {}, { toggle: () => {}, isVisible: () => false }) }));
 
 
+it('shows Quick Chat shortcut conflicts, validates edits and preserves the chosen key when disabled', async () => {
+  const mounted = await mountChat();
+  const w = mounted.window;
+  const field = w.document.getElementById('quickChatShortcut') as HTMLInputElement;
+  const toggle = w.document.getElementById('quickChatShortcutEnabled') as HTMLInputElement;
+  const status = w.document.getElementById('quickChatShortcutStatus')!;
+  expect(toggle.checked).toBe(true);
+  expect(field.value).toBe('CommandOrControl+Shift+E');
+  mounted.push({ ...mounted.state, quickChatShortcutStatus: 'unavailable' });
+  expect(status.textContent).toContain('unavailable');
+  field.value = 'E';
+  field.dispatchEvent(new w.Event('input', { bubbles: true }));
+  field.dispatchEvent(new w.Event('change', { bubbles: true }));
+  expect(field.getAttribute('aria-invalid')).toBe('true');
+  expect(mounted.calls).toHaveLength(0);
+  field.value = 'ctrl+alt+k';
+  field.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(mounted.calls.at(-1)?.ui.quickChatShortcut).toBe('Control+Alt+K'));
+  mounted.push({ ...mounted.state, quickChatShortcutStatus: 'registered', config: { ...mounted.state.config, ui: { ...mounted.state.config.ui, quickChatShortcut: 'Control+Alt+K' } } });
+  expect(status.textContent).toContain('active');
+  toggle.checked = false;
+  toggle.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(mounted.calls.at(-1)?.ui.quickChatShortcutEnabled).toBe(false));
+  expect(mounted.calls.at(-1)?.ui.quickChatShortcut).toBe('Control+Alt+K');
+  expect(field.disabled).toBe(true);
+});
+
+it.each(['toggle', 'key'])('keeps the newest queued Quick Chat shortcut %s after an older save succeeds', async kind => {
+  const pending: Array<() => void> = [];
+  const calls: any[] = [];
+  const mounted = await mountChat({}, [], { saveSettings: (patch: any) => {
+    calls.push(structuredClone(patch));
+    return new Promise(resolve => pending.push(() => resolve({ ok: true, data: { ...mounted.state, config: { ...mounted.state.config, ...structuredClone(patch) } } })));
+  } });
+  const w = mounted.window;
+  const box = w.document.getElementById('quickChatShortcutEnabled') as HTMLInputElement;
+  const field = w.document.getElementById('quickChatShortcut') as HTMLInputElement;
+  const change = (control: HTMLInputElement) => control.dispatchEvent(new w.Event('change', { bubbles: true }));
+  if (kind === 'toggle') { box.checked = false; change(box); }
+  else { field.value = 'Alt+J'; change(field); }
+  await waitFor(() => expect(calls).toHaveLength(1));
+  if (kind === 'toggle') { box.checked = true; change(box); }
+  else { field.value = 'CommandOrControl+Shift+E'; change(field); }
+  pending.shift()!();
+  await waitFor(() => expect(calls).toHaveLength(2));
+  expect(box.checked).toBe(true);
+  expect(field.value).toBe('CommandOrControl+Shift+E');
+  const developer = w.document.getElementById('developerMode') as HTMLInputElement;
+  developer.checked = !developer.checked; change(developer);
+  pending.shift()!();
+  await waitFor(() => expect(calls).toHaveLength(3));
+  expect(calls[2].ui.quickChatShortcutEnabled).toBe(true);
+  expect(calls[2].ui.quickChatShortcut).toBe('CommandOrControl+Shift+E');
+  pending.shift()!();
+  await settle();
+});
+
+it('restores the persisted Quick Chat shortcut after a failed save without retrying it', async () => {
+  const saveSettings = vi.fn(async (_patch: any) => ({ ok: false, error: 'Settings could not be saved.' }));
+  const mounted = await mountChat({}, [], { saveSettings });
+  const w = mounted.window;
+  const field = w.document.getElementById('quickChatShortcut') as HTMLInputElement;
+  field.focus(); field.value = 'Alt+J';
+  field.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(field.value).toBe('CommandOrControl+Shift+E'));
+  const developer = w.document.getElementById('developerMode') as HTMLInputElement;
+  developer.checked = !developer.checked;
+  developer.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(2));
+  expect(saveSettings.mock.calls[1]?.[0].ui.quickChatShortcut).toBe('CommandOrControl+Shift+E');
+});
+
 it('saves Auto-select Skills from Settings and restores it on state push', async () => {
   const mounted = await mountChat();
   const w = mounted.window;
