@@ -12,7 +12,7 @@ const app = vi.hoisted(() => {
     ipc,
     bridgeListeners: [] as Array<() => void>,
     sessionListeners: [] as Array<() => void>,
-    bridgeStatus: vi.fn(async () => ({ present: true })),
+    bridgeStatus: vi.fn(async () => ({ present: true, cosExtension: { present: true } })),
     liveConversations: vi.fn(() => [{ conversationId: 'chat-a', generating: true }, { conversationId: 'chat-b', generating: false }]),
     moduleLoads: 0,
     assets: null as null | { preloadDir: string; rendererDir: string },
@@ -65,6 +65,7 @@ beforeEach(() => {
   app.sessionListeners.length = 0;
   app.moduleLoads = 0;
   app.browser.running = false;
+  app.bridgeStatus.mockResolvedValue({ present: true, cosExtension: { present: true } });
   for (const mock of [app.bridgeStatus, app.liveConversations, app.browser.start, app.browser.stop, app.browser.setAppConnected,
     app.browser.setGeneratingConversations, app.browser.toolbarAction, app.browser.signInAction]) mock.mockClear();
 });
@@ -97,6 +98,23 @@ describe('with another browser selected', () => {
 });
 
 describe('with the built-in browser selected', () => {
+  it('does not paint the built-in companion connected merely because another browser is connected', async () => {
+    app.config.ui.chatBrowser = 'cos';
+    app.bridgeStatus.mockResolvedValue({ present: true, cosExtension: { present: false } });
+    const selection = await import('../src/main/cos-browser/selection.js');
+    await selection.syncCosBrowser();
+    await settle();
+    expect(app.browser.setAppConnected).toHaveBeenLastCalledWith(false);
+    app.bridgeStatus.mockResolvedValue({ present: true, cosExtension: { present: true } });
+    for (const listener of app.bridgeListeners) listener();
+    await settle();
+    expect(app.browser.setAppConnected).toHaveBeenLastCalledWith(true);
+    app.bridgeStatus.mockResolvedValue({ present: true, cosExtension: { present: false } });
+    for (const listener of app.bridgeListeners) listener();
+    await settle();
+    expect(app.browser.setAppConnected).toHaveBeenLastCalledWith(false);
+  });
+
   it('loads, starts and paints the current companion and generating state at once', async () => {
     app.config.ui.chatBrowser = 'cos';
     const selection = await import('../src/main/cos-browser/selection.js');

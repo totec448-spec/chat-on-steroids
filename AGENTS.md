@@ -2909,6 +2909,10 @@ so an idle browser with no chat still completes Setup. One page load asks once; 
 the answer. Login is yes, no or unknown: unknown never completes the step, and pairing alone is not
 login. Each place answers only for itself: the CoS browser by `cosBrowserSignedIn` and its own
 companion reaching the app (`bridge.cosExtension`, from its requests or its `?host=cos` wake channel);
+the built-in toolbar uses that same presence, not the aggregate bridge indicator. Startup of the
+selected built-in browser checks its own authenticated wake channel before and after the process
+probe; an external companion cannot suppress that startup. External startup keeps legacy unnamed
+wake compatibility. Neither check clears a deliberate disconnect or bypasses the process-absence gate.
 Chrome's sign-in never completes the CoS path, nor the reverse. Once ChatGPT surely answers signed
 in, Setup's sign-in button opens ChatGPT's own sign-out (`chatgpt:signOut`) where it runs, and the
 status follows its next answer.

@@ -9,8 +9,12 @@ export async function wakeBrowserUrl(url: string, retry = false, backgroundStart
   authority?: { current(): boolean | Promise<boolean> }): Promise<void> {
   if (authority && !await authority.current()) return;
   const browser = await bridgeStatus();
-  if (browserWakeConnected()) { waking = null; return; }
   const selected = getConfig().ui.chatBrowser ?? 'chrome';
+  // The built-in companion has its own named socket. An external browser being
+  // connected cannot prove that CoS can take new work. Keep legacy unnamed
+  // external companions compatible when an external browser is selected.
+  const host = selected === 'cos' ? 'cos' : undefined;
+  if (browserWakeConnected(host)) { waking = null; return; }
   // The companion can be missing because its protocol is incompatible or MV3 is
   // suspended. Only process absence permits an OS launch; forwarding a URL to
   // an existing Chrome process can activate it even with minimized startup flags.
@@ -21,7 +25,7 @@ export async function wakeBrowserUrl(url: string, retry = false, backgroundStart
   if (authority && !await authority.current()) return;
   // Both the process probe and durable recovery validation may yield.
   if (selected !== (getConfig().ui.chatBrowser ?? 'chrome')) return;
-  if (browserWakeConnected()) { waking = null; return; }
+  if (browserWakeConnected(host)) { waking = null; return; }
   if (!absent) return;
   if (retry && waking === prior && (waking?.failed || waking?.finished)) waking = null;
   // Until the extension registers, another explicit send belongs to the same startup.
