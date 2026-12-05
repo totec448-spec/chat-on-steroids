@@ -49,7 +49,6 @@
     "test:kill": "node scripts/kill-stray-vitest.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/mcpb": "^2.1.2",
     "@codemirror/language": "^6.13.1",
     "@codemirror/language-data": "^6.5.2",
     "@codemirror/merge": "6.13.0",
@@ -91,10 +90,5 @@
     "typescript": "^7.0.2",
     "vite": "^7.3.8",
     "vitest": "^5.1.2"
-  },
-  "overrides": {
-    "@anthropic-ai/mcpb": {
-      "tmp": "0.2.7"
-    }
   }
 }

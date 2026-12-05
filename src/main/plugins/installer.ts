@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { unzipSync } from 'fflate';
-import { vAny } from '@anthropic-ai/mcpb/browser';
+import { McpbManifestSchema } from './mcpb-manifest.js';
 import type { PluginSource } from '../../shared/plugins.js';
 import { pluginCatalog, reviewedPluginLicense } from './catalog.js';
 import { getDefaultEnvironment } from '@modelcontextprotocol/client/stdio';
@@ -122,7 +122,7 @@ export async function extractBundle(input: string, directory: string): Promise<u
   });
   const manifestBytes = files['manifest.json'];
   if (!manifestBytes || manifestBytes.length > 256000) throw new Error('MCPB needs a bounded root manifest.json');
-  const manifest = vAny.McpbManifestSchema.parse(JSON.parse(Buffer.from(manifestBytes).toString('utf8')));
+  const manifest = McpbManifestSchema.parse(JSON.parse(Buffer.from(manifestBytes).toString('utf8')));
   await fs.mkdir(directory, { recursive: true });
   for (const [name, bytes] of Object.entries(files)) {
     if (name.endsWith('/')) continue;
