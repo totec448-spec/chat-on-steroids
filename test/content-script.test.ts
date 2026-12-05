@@ -14061,6 +14061,47 @@ describe('evidence from the page context', () => {
     expect(clicks).toBe(3);
   });
 
+  it('stops automatic history Retry after the limited schedule is spent, including after reload', async () => {
+    const conversationId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const retryKey = 'clf-history-limit-v1';
+    const start = Date.now();
+    live = await harness(undefined, {}, document => {
+      document.defaultView!.sessionStorage.setItem(retryKey,
+        JSON.stringify({ conversationId, retries: 6, at: start - 60_000 }));
+    });
+    const retry = live.document.createElement('button');
+    let clicks = 0;
+    const info = vi.spyOn(live.window.console, 'info');
+    retry.addEventListener('click', () => { clicks++; });
+    (live.window as any).CLF_DOM.conversationLoadFailure = () => retry;
+    expect(live.hook.recoverConversationLoad(start)).toBe(false);
+    const lastAttempt = start + 3_605_000;
+    expect(live.hook.recoverConversationLoad(lastAttempt)).toBe(true);
+    expect(live.hook.recoverConversationLoad(lastAttempt + 3_605_000)).toBe(false);
+    expect(live.hook.recoverConversationLoad(lastAttempt + 4_510_000)).toBe(false);
+    expect(clicks).toBe(1);
+    expect(info.mock.calls.filter(([line]) => String(line).includes('last automatic history Retry'))).toHaveLength(1);
+
+    const saved = live.window.sessionStorage.getItem(retryKey)!;
+    const reloaded = await harness(undefined, {}, document => {
+      document.defaultView!.sessionStorage.setItem(retryKey, saved);
+    });
+    try {
+      (reloaded.window as any).CLF_DOM.conversationLoadFailure = () => retry;
+      const reloadAt = lastAttempt + 4_520_000;
+      expect(reloaded.hook.recoverConversationLoad(reloadAt)).toBe(false);
+      expect(reloaded.hook.recoverConversationLoad(reloadAt + 5_000)).toBe(false);
+      expect(clicks).toBe(1);
+
+      (reloaded.window as any).CLF_DOM.conversationLoadFailure = () => null;
+      assistantTurn(reloaded.document, 'history-returned', []);
+      expect(reloaded.hook.recoverConversationLoad(reloadAt + 6_000)).toBe(false);
+      expect(reloaded.window.sessionStorage.getItem(retryKey)).toBeNull();
+    } finally {
+      reloaded.dom.window.close();
+    }
+  });
+
   // #2076: each press is another history request; an idle chat leaves Retry to the person.
   it("presses ChatGPT's history Retry only while the app owes the chat work and its own hold has ended", async () => {
     live = await harness();

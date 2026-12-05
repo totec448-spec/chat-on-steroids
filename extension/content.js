@@ -13071,17 +13071,15 @@
    * Once ChatGPT has said it is limiting this history, a press a minute is what keeps the limit
    * alive: measured 2026-10-11, each press after Retry-After drew another 429 with a longer
    * Retry-After (11 s → 47 s) and the chat stayed unreadable for half an hour. The first press
-   * still comes when ChatGPT said it may; the ones after it back off further, to one every 15
-   * minutes, and still never stop. A limit that outlasts that grows to 30 and then 60 minutes,
-   * the same steps as the app's own hold (bridge.ts PROVIDER_HISTORY_STREAK_HOLDS_MS).
+   * still comes when ChatGPT said it may. After the last scheduled press, leave Retry to the
+   * person until the conversation loads again.
    */
   const LOAD_FAILURE_LIMITED_BACKOFF_MS = [0, 120_000, 240_000, 480_000, 900_000, 1_800_000, 3_600_000];
   /*
    * The step reached survives a reload of the same chat in this tab. The app reloads a limited
    * chat after each of its holds, and a fresh page used to start again at the first step: every
    * reload came with presses after 0, 2 and 4 minutes, 23 rounds in 8.5 hours (#1882,
-   * 2026-11-05). A step older than the longest one plus a quarter hour is forgotten, the same
-   * quiet period after which the app starts its own count over.
+   * 2026-11-05). Only an unfinished schedule can expire after a quiet period.
    */
   const LOAD_FAILURE_LIMITED_STORAGE = 'clf-history-limit-v1';
   const LOAD_FAILURE_LIMITED_MEMORY_MS = 3_600_000 + 15 * 60_000;
@@ -13130,7 +13128,8 @@
       const saved = raw.length <= 512 ? JSON.parse(raw) : null;
       if (saved && typeof saved === 'object' && route && saved.conversationId === route &&
           Number.isInteger(saved.retries) && saved.retries > 0 && saved.retries <= 1000 &&
-          Number.isFinite(saved.at) && saved.at <= now && now - saved.at <= LOAD_FAILURE_LIMITED_MEMORY_MS) {
+          Number.isFinite(saved.at) && saved.at <= now &&
+          (saved.retries >= LOAD_FAILURE_LIMITED_BACKOFF_MS.length || now - saved.at <= LOAD_FAILURE_LIMITED_MEMORY_MS)) {
         loadFailureRetries = saved.retries;
         loadFailureLimited = true;
         loadFailureLastPress = saved.at;
@@ -13195,8 +13194,8 @@
       loadFailureToldAt = now;
       void ask({ type: 'load_failure', conversationId: route }).catch(() => undefined);
     }
-    // A page that stayed open on this chat forgets a step whose last press is as old as a stored
-    // one would be, and starts over, the same as after a reload.
+    if (loadFailureLimited && loadFailureRetries >= LOAD_FAILURE_LIMITED_BACKOFF_MS.length) return false;
+    // As on reload, a quiet period only resets an unfinished schedule.
     if (loadFailureLastPress && now - loadFailureLastPress > LOAD_FAILURE_LIMITED_MEMORY_MS) {
       loadFailureRetries = 0;
       loadFailureLimited = false;
@@ -13212,7 +13211,12 @@
     loadFailureRetries++;
     loadFailureSince = now;
     loadFailureLastPress = now;
-    if (loadFailureLimited) rememberLimitedLoadFailure(route, now);
+    if (loadFailureLimited) {
+      rememberLimitedLoadFailure(route, now);
+      if (loadFailureRetries === LOAD_FAILURE_LIMITED_BACKOFF_MS.length) {
+        console.info('Chat On Steroids: last automatic history Retry after a rate limit; subsequent retries are manual until history loads.');
+      }
+    }
     retry.click();
     return true;
   }
