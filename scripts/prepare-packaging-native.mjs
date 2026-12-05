@@ -1,11 +1,12 @@
 /**
  * Stage native dependencies that npm intentionally omits when the host platform/CPU differs
  * from the packaging target. node-pty and both tree-sitter packages carry all supported
- * prebuilds in one npm package; Sharp and Koffi publish target-specific optional packages.
+ * prebuilds in one npm package; Sharp publishes target-specific optional packages on Windows/macOS
+ * and one architecture-independent WebAssembly package on Linux. Koffi is Windows-only.
  *
- * electron-builder can therefore package x64 + arm64 from one checkout only after both Sharp
- * platform packages exist on disk. Their exact URL and integrity come from package-lock.json,
- * so this does not introduce a second dependency version source.
+ * electron-builder can therefore package x64 + arm64 from one checkout only after the selected
+ * Sharp payload exists on disk. Its exact URL and integrity come from package-lock.json, so this
+ * does not introduce a second dependency version source.
  */
 
 import { createHash } from 'node:crypto';
@@ -14,7 +15,13 @@ import { existsSync } from 'node:fs';
 import { chmod, copyFile, cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { nativePrebuildDir, parseTarget, sharpPackagesFor, tarExecutableForPlatform } from './packaging-targets.mjs';
+import {
+  nativePrebuildDir,
+  packageMetadataMatchesTarget,
+  parseTarget,
+  sharpPackagesFor,
+  tarExecutableForPlatform
+} from './packaging-targets.mjs';
 import { fetchWithRetry } from './fetch-retry.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -109,7 +116,7 @@ async function stageNativePackage(lock, packageName, platform, arch) {
 
   const extracted = path.join(extractDir, 'package');
   const metadata = JSON.parse(await readFile(path.join(extracted, 'package.json'), 'utf8'));
-  if (metadata.version !== lockEntry.version || !metadata.cpu?.includes(arch) || !metadata.os?.includes(platform)) {
+  if (!packageMetadataMatchesTarget(packageName, metadata, lockEntry.version, platform, arch)) {
     throw new Error(`Unexpected metadata in ${packageName}@${lockEntry.version}`);
   }
 
