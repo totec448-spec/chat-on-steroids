@@ -7,7 +7,7 @@ directories:
   buildResources: build
 
 # Only built output + runtime dependencies ship. Native prebuilds are narrowed again in each
-# platform section so a package never carries another OS/CPU's executable payload.
+# platform section; Linux uses Sharp's official WASM backend to avoid Electron/GLib ABI conflicts.
 files:
   - out/**
   - package.json
@@ -61,6 +61,8 @@ asarUnpack:
   - '**/node_modules/node-pty/**'
   - '**/node_modules/sharp/**'
   - '**/node_modules/@img/**'
+  - '**/node_modules/@emnapi/**'
+  - '**/node_modules/tslib/**'
   - '**/node_modules/tree-sitter/**'
   - '**/node_modules/tree-sitter-bash/**'
 compression: maximum
@@ -164,8 +166,8 @@ linux:
   extraResources:
     - from: build/runtime-icon.png
       to: runtime-icon.png
-    - from: resources/packaging/native/linux/${arch}/node_modules/@img/sharp-libvips-linux-${arch}/README.md
-      to: THIRD-PARTY-NOTICES-sharp-libvips-linux-${arch}.md
+    - from: resources/packaging/native/linux/${arch}/node_modules/@img/sharp-wasm32/README.md
+      to: THIRD-PARTY-NOTICES-sharp-wasm32.md
     - from: resources/packaging/tunnel/linux/${arch}
       to: tunnel
       filter: ['**/*']

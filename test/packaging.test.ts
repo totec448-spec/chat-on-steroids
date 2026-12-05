@@ -26,6 +26,7 @@ const {
 const {
   normalizeArch,
   normalizePlatform,
+  packageMetadataMatchesTarget,
   PLATFORM_INFO,
   sharpPackagesFor,
   SUPPORTED_ARCHES,
@@ -41,6 +42,25 @@ function yamlFile(relative: string): any {
 }
 
 describe('cross-platform packaging targets', () => {
+  it('requires matching OS and CPU metadata except for the platform-neutral Sharp WASM package', () => {
+    expect(packageMetadataMatchesTarget('@img/sharp-wasm32', { version: '0.35.6' }, '0.35.6', 'linux', 'x64')).toBe(true);
+    expect(packageMetadataMatchesTarget('@img/sharp-wasm32', {
+      version: '0.35.6', os: ['linux'], cpu: ['arm64']
+    }, '0.35.6', 'linux', 'x64')).toBe(false);
+    expect(packageMetadataMatchesTarget('@img/sharp-linux-x64', {
+      version: '0.35.6', os: ['linux'], cpu: ['x64']
+    }, '0.35.6', 'linux', 'x64')).toBe(true);
+    expect(packageMetadataMatchesTarget('@img/sharp-darwin-x64', {
+      version: '0.35.6', os: ['darwin']
+    }, '0.35.6', 'darwin', 'x64')).toBe(false);
+    expect(packageMetadataMatchesTarget('@koromix/koffi-win32-x64', {
+      version: '3.3.5', os: ['win32'], cpu: ['x64']
+    }, '3.3.5', 'win32', 'x64')).toBe(true);
+    expect(packageMetadataMatchesTarget('@koromix/koffi-win32-x64', {
+      version: '3.3.5'
+    }, '3.3.5', 'win32', 'x64')).toBe(false);
+  });
+
   it('stages only the target Windows Pets FFI and probes the packaged binding', () => {
     const config = yamlFile('electron-builder.yml');
     expect(config.files).toContain('!node_modules/@koromix/koffi-*/**/*');
@@ -95,20 +115,52 @@ describe('cross-platform packaging targets', () => {
     })).rejects.toThrow(/refusing to publish without proving the pin is current/);
   });
 
-  it('selects only target Sharp packages and unpacked directory families', () => {
+  it('selects only target Sharp packages and the Linux WASM backend', () => {
     expect(sharpPackagesFor('win32', 'x64')).toEqual(['@img/sharp-win32-x64']);
     expect(sharpPackagesFor('darwin', 'arm64')).toEqual([
       '@img/sharp-darwin-arm64',
       '@img/sharp-libvips-darwin-arm64'
     ]);
-    expect(sharpPackagesFor('linux', 'x64')).toEqual([
-      '@img/sharp-linux-x64',
-      '@img/sharp-libvips-linux-x64'
-    ]);
+    expect(sharpPackagesFor('linux', 'x64')).toEqual(['@img/sharp-wasm32']);
+    expect(sharpPackagesFor('linux', 'arm64')).toEqual(['@img/sharp-wasm32']);
     expect(unpackedDirectoryPattern('win32').test('win-arm64-unpacked')).toBe(true);
     expect(unpackedDirectoryPattern('darwin').test('mac-arm64')).toBe(true);
     expect(unpackedDirectoryPattern('linux').test('linux-unpacked')).toBe(true);
     expect(unpackedDirectoryPattern('linux').test('mac-arm64')).toBe(false);
+  });
+
+  it('pins Sharp 0.35.6 and packages the official WASM runtime dependencies for Linux', () => {
+    const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+    const lock = JSON.parse(readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+    const builder = yamlFile('electron-builder.yml');
+    const staging = readFileSync(path.join(root, 'scripts/prepare-packaging-native.mjs'), 'utf8');
+    const smoke = readFileSync(path.join(root, 'scripts/smoke-packaged-runtime.mjs'), 'utf8');
+
+    expect(pkg.dependencies.sharp).toBe('0.35.6');
+    expect(pkg.optionalDependencies['@img/sharp-wasm32']).toBe('0.35.6');
+    expect(lock.packages['node_modules/sharp'].version).toBe('0.35.6');
+    expect(lock.packages['node_modules/@img/sharp-wasm32'].version).toBe('0.35.6');
+    expect(lock.packages['node_modules/@img/sharp-wasm32'].integrity).toMatch(/^sha512-/);
+    expect(lock.packages['node_modules/@emnapi/runtime'].version).toBe('1.11.3');
+    expect(lock.packages['node_modules/tslib'].version).toBe('2.8.1');
+    expect(builder.asarUnpack).toContain('**/node_modules/@emnapi/**');
+    expect(builder.asarUnpack).toContain('**/node_modules/tslib/**');
+    expect(builder.linux.extraResources).toContainEqual({
+      from: 'resources/packaging/native/linux/${arch}/node_modules/@img/sharp-wasm32/README.md',
+      to: 'THIRD-PARTY-NOTICES-sharp-wasm32.md'
+    });
+    expect(staging).toContain('packageMetadataMatchesTarget(packageName, metadata, lockEntry.version, platform, arch)');
+    for (const marker of [
+      'app.asar.unpacked/node_modules/@img/sharp-wasm32/LICENSE',
+      "appRequire('@img/sharp-wasm32/package')",
+      "appRequire('@emnapi/runtime')",
+      "appRequire('tslib')",
+      'runtime.pngMetadata?.width !== 32',
+      'runtime.jpegMetadata?.width !== 24',
+      'runtime.resizedMetadata?.width !== 8',
+      'runtime.rotatedMetadata?.width !== 16',
+      'runtime.statsChannels !== 4'
+    ]) expect(smoke).toContain(marker);
   });
 
   it('uses the host archive command spelling on every CI operating system', () => {
