@@ -14377,6 +14377,7 @@
       ));
       const previousUserId = CLF_DOM.messages().filter(row => row.role === 'user').at(-1)?.id;
       rememberUserSend();
+      const previousReceiptUserId = userSendReceipt?.previousMessageId ?? null;
       const submittedText = sendText(CLF_DOM.composerText());
       if (input.purpose === 'decision') {
         decision = { id: input.id, owner: input.owner, messageId: null, text: input.text, temporary, onTarget: sendingTarget, conversationId: null, epoch: forEpoch, response: '', publishing: false };
@@ -14538,7 +14539,7 @@
           userSendReceipt === witnessedSendReceipt && witnessedSendReceipt?.text === submittedText &&
           (witnessedSendReceipt.conversationId === target ||
             (!target && witnessedSendReceipt.conversationId === deliveredConversation)) &&
-          (witnessedSendReceipt.previousMessageId ?? null) === (previousUserId ?? null)) {
+          (witnessedSendReceipt.previousMessageId ?? null) === previousReceiptUserId) {
         // No age limit: the checks above prove this is the same live receipt for this send. A
         // background Firefox window stretched Send to the app's acknowledgement past 30 s, the
         // receipt went unaccepted and then expired, and the first turn never opened (2026-10-16).
