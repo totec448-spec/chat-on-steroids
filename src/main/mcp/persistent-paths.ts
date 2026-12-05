@@ -14,6 +14,7 @@
  */
 import { clearSecret, getSecret, setSecret } from '../secrets.js';
 import { SURFACE_IDS, type SurfaceId } from './surfaces.js';
+import { readDurable, writeDurableNow } from '../durable.js';
 
 export type SurfaceTokens = Partial<Record<SurfaceId, string>>;
 
@@ -45,6 +46,22 @@ export async function loadKeptPort(): Promise<number | null> {
   const value = await getSecret(PORT_KEY).catch(() => null);
   const port = value && /^\d{1,5}$/.test(value) ? Number(value) : 0;
   return port >= 1024 && port <= 65535 ? port : null;
+}
+
+// A manual tunnel needs a stable TCP port independently of whether its owner opts
+// to retain the secret connector URL. The port is not a secret.
+const MANUAL_PORT_STATE = 'manual-mcp-port';
+export async function loadManualPort(): Promise<number | null> {
+  const value = await readDurable<unknown>(MANUAL_PORT_STATE, { strict: true });
+  if (value === null) return null;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1024 || value > 65535)
+    throw new Error('Saved manual MCP port is invalid; repair its local settings before reconnecting.');
+  return value;
+}
+
+export async function rememberManualPort(port: number): Promise<void> {
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid manual MCP port');
+  await writeDurableNow(MANUAL_PORT_STATE, port);
 }
 
 /** Stores the running endpoint's tokens and port; false when the secret store refused (they keep rotating). */

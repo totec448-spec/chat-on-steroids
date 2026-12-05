@@ -268,7 +268,7 @@ export function forgetExposedSurface(): void {
 export async function startMcpServer(
   getContext: () => ToolContext,
   kept: Partial<Record<SurfaceId, string>> = {},
-  options: { port?: number } = {}
+  options: { port?: number; requirePort?: boolean } = {}
 ): Promise<McpEndpoint> {
   const providerProfileId = getContext().setupProfileId ?? null;
   // A per-session token in the path is what authorises callers. It is regenerated on
@@ -523,6 +523,9 @@ export async function startMcpServer(
     catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'EADDRINUSE' && tries < 5) { await new Promise(resolve => setTimeout(resolve, 200)); continue; }
+      if (options.requirePort) {
+        throw new Error(`Saved MCP port ${options.port} is unavailable (${code ?? 'listen failed'}). Free that port before reconnecting; the tunnel address has not changed.`);
+      }
       logWarn(`Local port ${options.port} is not available (${code ?? (error as Error).message}); using another one, so a tunnel pointing at it needs the new port`);
       break;
     }
