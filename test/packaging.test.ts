@@ -1,6 +1,7 @@
 // @ts-expect-error The target planner is a plain Node script without type declarations.
 import { releaseTargets } from '../scripts/release-targets.mjs';
 import { readFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -16,6 +17,9 @@ import { assertReleaseAbsent } from '../scripts/check-release-absent.mjs';
 import { assertCurrentTunnelRelease } from '../scripts/verify-current-tunnel.mjs';
 // @ts-ignore Build scripts are intentionally plain ESM JavaScript.
 import * as macOSAuditUtils from '../scripts/macos-audit-utils.mjs';
+// @ts-ignore Build scripts are intentionally plain ESM JavaScript.
+import { stageLinuxX64Sharp } from '../scripts/prepare-packaging-native.mjs';
+import { makeTempDir, removeTempDir } from './helpers.js';
 const { RIPGREP, TUNNEL_CLIENT } = packagingVersions;
 const {
   assertCompatibleMacOSDeploymentTargets,
@@ -39,6 +43,40 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 function yamlFile(relative: string): any {
   return loadYaml(readFileSync(path.join(root, ...relative.split('/')), 'utf8'));
 }
+
+describe('Linux x64 Electron-compatible Sharp staging', () => {
+  const lock = JSON.parse(readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+  const archive = 'sharp-electron-0.35.4-electron.1.tgz';
+
+  it.each(['sharp', '@img/sharp-linux-x64', '@img/sharp-libvips-linux-x64'])(
+    'rejects a locked %s version outside the reviewed rebuild',
+    async (name) => {
+      const incompatible = structuredClone(lock);
+      incompatible.packages[`node_modules/${name}`].version = '999.0.0';
+      const directory = await makeTempDir('cos-sharp-version-');
+      try {
+        await writeFile(path.join(directory, archive), 'corrupt cached archive');
+        await expect(stageLinuxX64Sharp(directory, incompatible, directory))
+          .rejects.toThrow(`does not cover the locked ${name}; expected`);
+      } finally {
+        await removeTempDir(directory);
+      }
+    }
+  );
+
+  it('rejects and removes a corrupt cached archive before extraction', async () => {
+    const directory = await makeTempDir('cos-sharp-integrity-');
+    const tarball = path.join(directory, archive);
+    try {
+      await writeFile(tarball, 'corrupt cached archive');
+      await expect(stageLinuxX64Sharp(directory, lock, directory))
+        .rejects.toThrow(`Integrity mismatch for ${archive}`);
+      await expect(readFile(tarball)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await removeTempDir(directory);
+    }
+  });
+});
 
 describe('cross-platform packaging targets', () => {
   it('stages only the target Windows Pets FFI and probes the packaged binding', () => {

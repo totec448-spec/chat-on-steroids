@@ -142,6 +142,19 @@ for (const packageName of readdirSync(path.join(resourcesDir, 'app.asar.unpacked
   if (!expected.has(packageName)) throw new Error(`Packaged wrong-target Sharp payload ${packageName}`);
 }
 
+if (targetPlatform === 'linux' && targetArch === 'x64') {
+  const unpacked = path.join(resourcesDir, 'app.asar.unpacked');
+  const versions = required('app.asar.unpacked/node_modules/@img/sharp-libvips-linux-x64/versions.json');
+  const { vips } = JSON.parse(readFileSync(versions, 'utf8'));
+  const expected = path.join('node_modules', '@img', 'sharp-linux-x64', 'lib', `libvips-cpp.so.${vips}`);
+  const libraries = readdirSync(unpacked, { recursive: true })
+    .filter((entry) => /^libvips-cpp\.so(?:\.\d+)*$/.test(path.basename(entry)));
+  if (libraries.length !== 1 || libraries[0] !== expected) {
+    throw new Error(`Packaged Linux x64 requires exactly one libvips at ${expected}. Found: ${libraries.join(', ') || 'none'}`);
+  }
+  required(path.join('app.asar.unpacked', expected));
+}
+
 const koffiPackages = path.join(resourcesDir, 'app.asar.unpacked', 'node_modules', '@koromix');
 const koffiBinaries = existsSync(koffiPackages) ? readdirSync(koffiPackages).filter(name => name.startsWith('koffi-')) : [];
 if (targetPlatform === 'win32') {
@@ -212,7 +225,14 @@ const probe = String.raw`
     '@modelcontextprotocol/client',
     '@modelcontextprotocol/node'
   ]) appRequire(dependency);
-  const png = await sharp({ create: { width: 2, height: 2, channels: 4, background: { r: 1, g: 2, b: 3, alpha: 1 } } }).png().toBuffer();
+  // Encode and then decode compressed images. Loading Sharp alone can succeed when the
+  // first decode would cross from its private GLib into the system GLib and crash.
+  const png = await sharp({ create: { width: 4, height: 4, channels: 4, background: { r: 1, g: 2, b: 3, alpha: 1 } } }).png().toBuffer();
+  const jpeg = await sharp(png).resize(2, 2).jpeg().toBuffer();
+  const { format, width, height } = await sharp(jpeg).metadata();
+  if (format !== 'jpeg' || width !== 2 || height !== 2) throw new Error('Packaged Sharp decoded an unexpected image');
+  const pixels = await sharp(jpeg).raw().toBuffer();
+  if (pixels.length !== width * height * 3) throw new Error('Packaged Sharp decoded an unexpected JPEG pixel buffer');
   const parser = new Parser();
   parser.setLanguage(Bash);
   const tree = parser.parse('echo packaged-tree-sitter');
@@ -245,6 +265,7 @@ const result = spawnSync(appExecutable, ['-e', probe], {
 if (result.error) throw result.error;
 if (result.stdout) process.stdout.write(result.stdout);
 if (result.stderr) process.stderr.write(result.stderr);
+if (result.signal) throw new Error(`Packaged runtime probe terminated by ${result.signal}`);
 if (result.status !== 0) process.exit(result.status ?? 1);
 const runtime = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
 if (runtime.version !== expectedVersion || runtime.electron !== expectedElectronVersion || runtime.mcp !== true || !runtime.sharp || !runtime.vips || runtime.png <= 0 || !runtime.pty || runtime.tree !== 'program' || (targetPlatform === 'darwin' && runtime.desktop !== true) || (targetPlatform === 'win32' && runtime.petFocus !== true)) {
