@@ -463,6 +463,15 @@ export function requestCorrelation(requestId: string | null | undefined): Reques
   return held ? { ...held, ...(held.providerSessionKeys ? { providerSessionKeys: [...held.providerSessionKeys] } : {}) } : null;
 }
 
+/** A returned correlation may be either the native anchor (key set) or a derived alias
+ * (single key + validated native anchor). Keep both forms equivalent for provider-session
+ * ownership; never accept the singular key without requestCorrelation()'s anchor validation. */
+export function requestCorrelationMatchesProviderSession(owner: RequestCorrelation | null, providerKey: string): boolean {
+  if (!PROVIDER_KEY.test(providerKey) || !owner) return false;
+  return owner.providerSessionKeys?.includes(providerKey) === true ||
+    Boolean(owner.providerSessionAnchor && owner.providerSessionKey === providerKey);
+}
+
 function indexProviderOwner(owner: RequestCorrelation): void {
   for (const key of owner.providerSessionKeys ?? []) {
     const previousKey = byProviderSession.get(key);

@@ -27,7 +27,7 @@ import { WINDOWS_COMPUTER_STATE_INPUT_METHODS } from '../../shared/windows-compu
 
 import { rawPromises as fs } from '../rawfs.js';
 import { randomUUID } from 'node:crypto';
-import { beginToolTiming, inboundRequestId, inboundPublication, inboundProviderRequest } from './inbound.js';
+import { beginToolTiming, inboundRequestId, inboundPublication, inboundProviderRequest, inboundProviderSessionKey } from './inbound.js';
 import { McpServer, type ServerContext } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { Capabilities, RemoteFolder, Root } from '../../shared/types.js';
@@ -576,9 +576,10 @@ function withUnattributedNotice(
   result: ToolResult,
   requestId: string | null,
   allowUnattributed: boolean,
-  provisional = false
+  provisional = false,
+  providerSessionKey?: string | null
 ): ToolResult {
-  if (conversationId) return result;
+  if (conversationId || providerSessionKey) return result;
   const requestOwnershipNotice =
     'This request id owns its workspace, update_plan, terminals and agents/subagents. Use the process and run ids returned to this request; later exact proof attaches that state to its chat. ';
   if (provisional) return { ...result, content: [...result.content, { type: 'text', text:
@@ -703,7 +704,8 @@ export async function dispatch(
     allowUnattributed: getConfig().multiAgent.allowUnattributedCalls,
     caller: parent
       ? { ...parent.caller }
-      : { transportKey, requestId, conversationId: null, sessionId: null, setupProfileId },
+      : { transportKey, requestId, conversationId: null, sessionId: null, setupProfileId,
+        providerSessionKey: inboundProviderSessionKey() },
     outcome: null,
     evidence: emptyEvidence()
   };
@@ -1203,7 +1205,8 @@ async function dispatchTracked(
     deliveryFenced ? baseResult : withInbox(context.caller, context.agent, baseResult, isFinish),
     context.caller.requestId,
     context.allowUnattributed === true,
-    recordingContextCurrent(context.recordingContext)
+    recordingContextCurrent(context.recordingContext),
+    context.caller.providerSessionKey
   );
   if (!nested && recoveredWorkerRole && !deliveryFenced) delivered = {
     ...delivered,
