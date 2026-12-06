@@ -6582,7 +6582,13 @@ accepted, and a legacy family cannot be retrofitted. Each admitted
 worker persists its project UUID and SHA-256 of the exact native workspace (not the
 raw path) in its broker snapshot. Bootstrap, revival and relative workspace resolution
 revalidate the binding; unavailable or malformed bindings refuse rather than guess a
-cwd. Managed worktrees still take precedence after validation. This is a workspace
+cwd. Managed worktrees still take precedence after validation. The snapshot's
+denial-only `externalProjectRequired` marker
+also detects loss of every per-worker binding. Mixed, missing, malformed or
+conflicting bindings in active or parked families fence every restored worker's
+project access; reports and identity are retained. Coherent pre-marker strict
+snapshots and genuinely unbound legacy families remain compatible. The marker
+does not authenticate snapshot contents against coordinated tampering. This is a workspace
 selection contract, not a new OS sandbox or filesystem identity guarantee; the current
 approved-root permissions still apply to explicit paths. It returns no catalog or
 path on mismatch. Omitting the field preserves the legacy spawn contract.

@@ -5328,6 +5328,8 @@ interface DormantRunSnapshot {
   primeConversationId: string | null;
   primeRequestId?: string;
   localOwnerId?: string;
+  /** Denial-only marker: dropping every worker binding must not downgrade a strict family. */
+  externalProjectRequired?: true;
   startedAt: number;
   parkedAt: number;
   agents: SerializedAgent[];
@@ -5343,13 +5345,14 @@ export interface SwarmSnapshot {
    * cannot honour.
    */
   version: 4 | 5 | 6 | 7;
-  activeRuns?: Array<{ runId: string; formerRunIds?: string[]; setupProfileId?: string; primeConversationId: string | null; primeRequestId?: string; localOwnerId?: string; startedAt: number; agents: SerializedAgent[] }>;
+  activeRuns?: Array<{ runId: string; formerRunIds?: string[]; setupProfileId?: string; primeConversationId: string | null; primeRequestId?: string; localOwnerId?: string; externalProjectRequired?: true; startedAt: number; agents: SerializedAgent[] }>;
   savedAt: number;
   /** Top-level fields are the active incarnation; all are null/empty while only history remains. */
   runId: string | null;
   setupProfileId?: string;
   primeConversationId: string | null;
   localOwnerId?: string;
+  externalProjectRequired?: true;
   startedAt: number | null;
   agents: SerializedAgent[];
   dormantRuns?: DormantRunSnapshot[];
@@ -5489,6 +5492,14 @@ function savedFormerRunIds(saved: unknown, current: string): string[] | undefine
   return bounded.length ? bounded : undefined;
 }
 
+function serializeFamilyProject(agents: Map<string, Agent>, includeUnpublished: boolean) {
+  const rows = serializeAgents(agents, includeUnpublished);
+  return {
+    agents: rows,
+    ...(rows.some(row => row.externalProject !== undefined) ? { externalProjectRequired: true as const } : {})
+  };
+}
+
 function buildSwarmSnapshot(includeUnpublished: boolean): SwarmSnapshot | null {
   const stageEligible = (run: Run): boolean => {
     const stage = activeSpawnStages.get(run);
@@ -5505,18 +5516,18 @@ function buildSwarmSnapshot(includeUnpublished: boolean): SwarmSnapshot | null {
   const snapshot: SwarmSnapshot = { version: 7, savedAt: Date.now(), runId: sole?.runId ?? null,
     ...(sole?.setupProfileId ? { setupProfileId: sole.setupProfileId } : {}),
     primeConversationId: sole?.primeConversationId ?? null, startedAt: sole?.startedAt ?? null,
-    agents: sole ? serializeAgents(sole.agents, includeUnpublished) : [],
+    ...(sole ? serializeFamilyProject(sole.agents, includeUnpublished) : { agents: [] }),
     activeRuns: active.map(r => ({ runId: r.runId, ...(r.formerRunIds?.length ? { formerRunIds: r.formerRunIds } : {}),
       ...(r.setupProfileId ? { setupProfileId: r.setupProfileId } : {}), primeConversationId: r.primeConversationId,
       primeRequestId: r.primeRequestId,
       localOwnerId: r.localOwnerId,
-      startedAt: r.startedAt, agents: serializeAgents(r.agents, includeUnpublished) })),
+      startedAt: r.startedAt, ...serializeFamilyProject(r.agents, includeUnpublished) })),
     ...(retiredManagedWorkerConversations.size ? { managedRetiredConversations: [...retiredManagedWorkerConversations] } : {}),
     dormantRuns: dormant.map(h => ({ ...(h.formerRunIds?.length ? { formerRunIds: h.formerRunIds } : {}),
       ...(h.setupProfileId ? { setupProfileId: h.setupProfileId } : {}), primeConversationId: h.primeConversationId, startedAt: h.startedAt,
       primeRequestId: h.primeRequestId,
       localOwnerId: h.localOwnerId,
-      parkedAt: h.parkedAt, agents: serializeAgents(h.agents, includeUnpublished) })) };
+      parkedAt: h.parkedAt, ...serializeFamilyProject(h.agents, includeUnpublished) })) };
   const offers = collectManagedWorktreeCleanupOffers([
     ...(snapshot.activeRuns ?? []).map(run => run.agents),
     ...(snapshot.dormantRuns ?? []).map(run => run.agents)
@@ -5682,7 +5693,7 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
         repaired = true;
         continue;
       }
-      const restored = deserializeAgents(saved.agents, snapshot.savedAt);
+      const restored = deserializeAgents(saved.agents, snapshot.savedAt, saved.localOwnerId, saved.externalProjectRequired);
       repaired ||= restored.repaired;
       // A dormant history can never contain a slot-holder. If disk says otherwise, choosing to
       // run it beside another owner or silently sleeping live work would both be guesses.
@@ -5739,7 +5750,7 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
       const primeConversationId = saved.primeConversationId;
       const primeRequestId = snapshot.version === 7 && 'primeRequestId' in saved && validRequestOwner(saved.primeRequestId)
         ? saved.primeRequestId : undefined;
-      const restored = deserializeAgents(saved.agents, snapshot.savedAt);
+      const restored = deserializeAgents(saved.agents, snapshot.savedAt, saved.localOwnerId, saved.externalProjectRequired);
       repaired ||= restored.repaired;
       if (runs.has(saved.runId!) || dormantRuns.has(saved.runId!) || !acceptOwner(primeConversationId, restored.agents, primeRequestId, saved.localOwnerId)) {
         logWarn(`multi-agent: discarded active run for ${primeConversationId} because its conversation ownership conflicted`);
@@ -5807,7 +5818,8 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
   );
 }
 
-function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number): { agents: Map<string, Agent>; repaired: boolean } {
+function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number, localOwnerId: unknown,
+  externalProjectRequired: unknown): { agents: Map<string, Agent>; repaired: boolean } {
   const agents = new Map<string, Agent>();
   let repaired = false;
   for (const entry of entries) {
@@ -5893,6 +5905,29 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number)
     recount(agent);
     agents.set(entry.info.id, agent);
     if (agent.info.role === 'worker' && agent.info.managedWorktree) managedWorktreeHistoryPossible = true;
+  }
+  // Older snapshots have no family marker; an explicit binding on any saved
+  // row still proves that this is not an ordinary unbound family. The marker
+  // grants nothing and also detects loss of every per-worker binding.
+  if (externalProjectRequired !== undefined || entries.some(entry => entry?.externalProject !== undefined)) {
+    const workers = [...agents.values()].filter(agent => agent.info.role === 'worker');
+    const binding = workers[0]?.externalProject;
+    const consistent = (externalProjectRequired === undefined || externalProjectRequired === true) &&
+      validLocalOwner(localOwnerId) && !!binding &&
+      !entries.some(entry => entry?.externalProject !== undefined && entry.info?.role !== 'worker') &&
+      workers.every(agent => agent.externalProject?.projectId === binding.projectId &&
+        agent.externalProject?.workspaceSha256 === binding.workspaceSha256);
+    if (!consistent) {
+      // Keep ownership and report history, but never let damaged authority
+      // turn into an ordinary workspace lookup or a new unbound extension.
+      for (const worker of workers) {
+        if (worker.externalProject !== null) {
+          worker.externalProject = null;
+          repaired = true;
+        }
+      }
+      logWarn('multi-agent: refused inconsistent recovered worker project bindings');
+    }
   }
   return { agents, repaired };
 }
