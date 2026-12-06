@@ -9353,11 +9353,11 @@ ${SAMPLE_BRIEF}` }
     ]);
   });
 
-  it.each(['saved receipt', 'pending receipt'] as const)(
+  it.each(['saved receipt', 'pending receipt', 'ACK first'] as const)(
     'acknowledges a retried capture without queueing a committed Resume (%s)', async mode => {
       await pair();
-      const from = mode === 'saved receipt' ? 'c0c0c0c0-1111-4222-8333-000000000b0e' : 'c0c0c0c0-1111-4222-8333-000000000b0a';
-      const destination = mode === 'saved receipt' ? 'c0c0c0c0-1111-4222-8333-000000000b09' : 'c0c0c0c0-1111-4222-8333-000000000b0b';
+      const from = 'c0c0c0c0-1111-4222-8333-000000000b' + ({ 'saved receipt': '0e', 'pending receipt': '0a', 'ACK first': '0f' })[mode];
+      const destination = 'c0c0c0c0-1111-4222-8333-000000000b' + ({ 'saved receipt': '09', 'pending receipt': '0b', 'ACK first': '10' })[mode];
       const stored = await captureFrom(from);
       const { sessionId, handoffId, commandId } = stored.body;
       const token = stored.body.job.token as string;
@@ -9389,6 +9389,12 @@ ${SAMPLE_BRIEF}` }
         return write(name, value);
       });
       try {
+        const ack = () => request('POST', '/commands/ack', { body: { id: commandId, client, status: 'sent', conversationId: destination } });
+        const firstAck = mode === 'ACK first' ? (await ack()).body : null;
+        if (firstAck) {
+          expect(firstAck).toMatchObject({ final: true, committed: true, conversationId: destination });
+          expect(pendingCommands()).toEqual([]);
+        }
         expect((await request('POST', '/compact', {
           body: { token, conversationId: destination, destinationMessageId: 'replayed-capture-resume' }
         })).body).toMatchObject({ committed: true, conversationId: destination });
@@ -9409,10 +9415,9 @@ ${SAMPLE_BRIEF}` }
           job: { token: successorToken } });
         expect(pendingCommands().map(row => row.id)).toEqual([...before, successor.id]);
 
-        const ack = await request('POST', '/commands/ack', {
-          body: { id: commandId, client, status: 'sent', conversationId: destination }
-        });
-        expect(ack.body).toMatchObject({ final: true, committed: true, conversationId: destination });
+        const { body } = await ack();
+        expect(body).toMatchObject({ final: true, committed: true, conversationId: destination });
+        if (firstAck) expect(body).toEqual(firstAck);
         expect(pendingCommands().map(row => row.id)).toEqual([successor.id]);
         expect(await cancelResumeNow(sessionId)).toBe(true);
         expect(pendingCommands()).toEqual([]);

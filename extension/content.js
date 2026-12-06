@@ -12972,18 +12972,20 @@
     // already present. Reuse the receipt observer and the same 40s ceiling instead.
     // The route and exact submitted user row must agree for workers as for resumes;
     // a missing receipt is still ambiguous and cannot report a successful binding.
-    let found = null;
-    do {
+    const earlyResume = boot.type === 'resume' ? bootstrapConversation() : null;
+    // Keep an already proved receipt's Goal recovery hint even if reporting expires here.
+    if (earlyResume) rememberResumeGoalPending(earlyResume, boot.id);
+    let found = earlyResume;
+    while (!found && reportingBootstrap()) {
       found = await waitPageView(bootstrapConversation, reportingBootstrap,
         boot.type === 'worker' ? 40000 : Math.min(40000, commandWaitMs(40000, 2_000)));
-    } while (!found && boot.type === 'worker' && alive && reportingBootstrap() && Date.now() < reportBy);
+      if (boot.type !== 'worker' || !alive || Date.now() >= reportBy) break;
+    }
     if (!found || !reportingBootstrap()) return;
     if (boot.type === 'resume') {
-      rememberResumeGoalPending(found, boot.id);
-      // The exact receipt is available before the page model mounts and before the durable
-      // command ACK is delivered. Commit identity through /compact now so the new chat's
-      // first requests and journal can use the transferred session. The ACK remains the
-      // fallback if that checkpoint request is lost.
+      if (!earlyResume) rememberResumeGoalPending(found, boot.id);
+      // Commit the exact native receipt before the ACK so the first tools and journal can
+      // use the transferred session. The ACK remains the fallback if /compact is delayed.
       const current = () => reportingBootstrap() && CLF_DOM.conversationId() === found &&
         acceptedBootstrap?.conversationId === found && acceptedBootstrap.epoch === epoch;
       if (current()) {

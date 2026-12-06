@@ -3793,10 +3793,13 @@ Continue the original task.`;
       await settle();
       expect(acknowledgements(firstPage)).toHaveLength(1);
     } else {
+      const storageKey = 'clf-resume-goal-v1';
+      const pending = firstPage.document.defaultView!.sessionStorage.getItem(storageKey);
+      expect(JSON.parse(pending!)).toMatchObject({ conversationId: chatA, commandId });
       firstPage.close();
       live = await harness(`https://chatgpt.com/c/${chatA}`, {
         compact: message => message.destinationMessageId === messageId ? committed : { ok: false }
-      });
+      }, document => document.defaultView!.sessionStorage.setItem(storageKey, pending!));
       const section = userTurn(live.document, 'restored-resume', prompt, { sent: false });
       await bindFiberTurns([{ section, turn: { turnId: 'restored-resume', messages: [
         { role: 'user', stable: true, messageId, rawMessageId: messageId, rawText: prompt }
