@@ -324,7 +324,7 @@
     "message": "The ChatGPT editor did not become writable before sending."
   },
   "content_delivery_existing_draft": {
-    "message": "ChatGPT already contains an unsent draft. Send or clear that draft in Chrome before trying again."
+    "message": "ChatGPT already contains an unsent draft. Send or clear that draft in this browser before trying again."
   },
   "content_delivery_signed_out": {
     "message": "ChatGPT is not signed in in this browser. Sign in to ChatGPT there, then send again."

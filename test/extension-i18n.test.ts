@@ -163,6 +163,14 @@ it('names the fallback label after a colon in every language, never inside a cla
   }
 });
 
+// #2391: the page can run in Brave, Edge or the built-in browser, so a refusal that names Chrome sent a
+// person to a browser that does not hold the draft. "this browser" is what the sign-in refusal already says.
+it('tells a person to clear an unsent draft in "this browser", never in Chrome, in every language', async () => {
+  for (const locale of expectedLocales) {
+    expect((await catalog(locale)).content_delivery_existing_draft!.message, locale).not.toContain('Chrome');
+  }
+});
+
 // The version-mismatch help names the app's own button; it must be the name the app shows in that
 // language. Russian kept "Open extension folder" in English (2.1.51 polish pass).
 it('names the app\'s Open extension folder button as the app shows it in each language', async () => {
