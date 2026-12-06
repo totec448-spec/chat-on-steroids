@@ -80,10 +80,12 @@ vi.mock('../src/main/mcp/server.js', () => ({
 }));
 
 vi.mock('../src/main/mcp/tools.js', () => ({ lastToolCallAt: () => null }));
-const paths = vi.hoisted(() => ({ kept: {} as Record<string, string>, port: null as number | null, remembered: [] as unknown[] }));
+const paths = vi.hoisted(() => ({ kept: {} as Record<string, string>, port: null as number | null, manualPort: null as number | null, remembered: [] as unknown[] }));
 vi.mock('../src/main/mcp/persistent-paths.js', () => ({
   loadSurfaceTokens: vi.fn(async () => paths.kept),
   loadKeptPort: vi.fn(async () => paths.port),
+  loadManualPort: vi.fn(async () => paths.manualPort),
+  rememberManualPort: vi.fn(async (port: number) => { paths.manualPort = port; }),
   rememberSurfaceTokens: vi.fn(async (urls: unknown) => { paths.remembered.push(urls); return true; }),
   forgetSurfaceTokens: vi.fn(async () => undefined)
 }));
@@ -152,6 +154,7 @@ describe('connection surface state', () => {
     mocks.config.roots = [{ name: 'workspace', path: 'C:\\workspace' }];
     mocks.config.readOnly = true;
     mocks.config.tunnel.kind = 'cloudflared';
+    paths.manualPort = null;
     mocks.config.tunnel.tunnelId = '';
     mocks.config.tunnel.desktopTunnelId = '';
     mocks.config.tunnel.pluginsTunnelId = '';
@@ -1028,6 +1031,7 @@ describe('persistent connector URLs', () => {
     const connection = await import('../src/main/connection.js');
     const { startMcpServer } = await import('../src/main/mcp/server.js');
     const start = vi.mocked(startMcpServer);
+    mocks.config.tunnel.kind = 'cloudflared';
     paths.kept = { core: 'k'.repeat(43) }; paths.port = 50123; paths.remembered.length = 0;
     mocks.config.mcp.persistentUrls = true;
     await connection.connect();
@@ -1049,6 +1053,7 @@ describe('persistent connector URLs', () => {
   it('says when the kept port was taken and the endpoint moved, and clears that on disconnect', async () => {
     vi.resetModules();
     const connection = await import('../src/main/connection.js');
+    mocks.config.tunnel.kind = 'cloudflared';
     paths.kept = { core: 'k'.repeat(43) }; paths.port = 50123;
     mocks.config.mcp.persistentUrls = true;
     try {
@@ -1064,3 +1069,24 @@ describe('persistent connector URLs', () => {
   });
 });
 
+
+it('keeps a manual tunnel port even when connector URL retention is disabled', async () => {
+  vi.resetModules();
+  const connection = await import('../src/main/connection.js');
+  const { startMcpServer } = await import('../src/main/mcp/server.js');
+  const start = vi.mocked(startMcpServer);
+  mocks.config.tunnel.kind = 'manual';
+  mocks.config.mcp.persistentUrls = false;
+  paths.manualPort = null;
+  try {
+    await connection.connect();
+    expect(paths.manualPort).toBe(45678);
+    await connection.disconnect();
+    await connection.connect();
+    expect(start.mock.calls.at(-1)![2]).toEqual({ port: 45678, requirePort: true });
+  } finally {
+    await connection.disconnect();
+    paths.manualPort = null;
+    mocks.config.tunnel.kind = 'cloudflared';
+  }
+});
