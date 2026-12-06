@@ -875,8 +875,9 @@ Once a chat's history has been limited, the page's Retry presses after Retry-Aft
 once-a-minute pace kept for an ordinary load failure. Measured 2026-10-11: pressing every minute
 drew a new 429 with a longer Retry-After each time. The step reached survives a reload of the same
 chat in that tab (`sessionStorage` key `clf-history-limit-v1`: conversation id, step, time of the
-last press; forgotten after 75 quiet minutes, on another chat, or once the chat's turns render), so
-the app's own reload after each hold no longer restarts the page at 0 s. The app's hold after a
+last press). An unfinished schedule expires after 75 quiet minutes. After the last press,
+the extension leaves Retry to the person across reloads in that tab. Either state clears when
+another chat opens or the chat's turns render. The app's hold after a
 retry that is limited again uses the same steps (`PROVIDER_HISTORY_STREAK_HOLDS_MS`), and "Try now"
 is refused while it lasts. Measured 2026-11-05 (#1882): a chat limited for 8.5 hours took 23
 quarter-hour rounds, each a reload plus presses after 0, 2 and 4 minutes. The page presses Retry
