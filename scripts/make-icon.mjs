@@ -38,11 +38,15 @@ function paeth(left, up, upperLeft) {
   return upDistance <= upperLeftDistance ? up : upperLeft;
 }
 
-/** Decode the one controlled RGBA source PNG without adding a native image dependency. */
-function decodeSourcePng(encoded) {
+/**
+ * Decode a non-interlaced 8-bit RGBA PNG (every scanline filter) without adding a native image
+ * dependency. Serves the controlled source art and the extension-icon comparison; throws on
+ * anything else so callers can treat it as "not the same image".
+ */
+function decodeSourcePng(encoded, label = 'artwork/app-icon-source.png') {
   const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   if (encoded.length < signature.length || !encoded.subarray(0, 8).equals(signature)) {
-    throw new Error('artwork/app-icon-source.png is not a PNG');
+    throw new Error(`${label} is not a PNG`);
   }
 
   let width = 0;
@@ -372,9 +376,11 @@ console.log(
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 /**
- * IHDR plus inflated IDAT: the image itself, independent of which zlib compressed it. Null for
+ * IHDR (width, height, depth, colour type, interlace) plus the reconstructed pixels: the image
+ * itself, independent of which zlib compressed it or which filter each scanline used. Null for
  * anything that is not a whole, valid PNG (signature, chunk bounds, CRCs, IHDR first, IEND last
- * with nothing after it), so a damaged file is regenerated rather than kept as "equal".
+ * with nothing after it) or whose format the decoder does not handle, so a damaged or unknown
+ * file is regenerated rather than kept as "equal".
  */
 function pngImage(bytes) {
   if (bytes.length < PNG_SIGNATURE.length || !bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return null;
@@ -388,8 +394,11 @@ function pngImage(bytes) {
     if (chunks.at(-1)[0] === 'IEND') break;
   }
   if (offset !== bytes.length || chunks[0]?.[0] !== 'IHDR' || chunks.at(-1)?.[0] !== 'IEND') return null;
-  const data = chunks.filter(([type]) => type === 'IDAT').map(([, body]) => body);
-  return data.length ? Buffer.concat([chunks[0][1], inflateSync(Buffer.concat(data))]) : null;
+  try {
+    return Buffer.concat([chunks[0][1], decodeSourcePng(bytes, 'extension icon').pixels]);
+  } catch {
+    return null;
+  }
 }
 // The extension icons feed the extension build stamp. Deflate output differs between zlib versions,
 // so keep the committed bytes when the image is unchanged; otherwise every build host would ship a

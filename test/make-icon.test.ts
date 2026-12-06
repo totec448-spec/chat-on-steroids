@@ -38,6 +38,24 @@ function recompress(png: Buffer, level: number, edit?: (raw: Buffer) => void): B
   return Buffer.concat(out);
 }
 
+/** Same pixels with every scanline stored under PNG filter 1 (Sub) instead of the generator's filter 0. */
+function refilterSub(png: Buffer): Buffer {
+  const width = png.readUInt32BE(16), height = png.readUInt32BE(20), stride = width * 4;
+  let raw = Buffer.alloc(0);
+  recompress(png, 6, (inflated) => { raw = Buffer.from(inflated); });
+  const out = Buffer.alloc(raw.length);
+  for (let y = 0; y < height; y++) {
+    const row = y * (stride + 1);
+    expect(raw[row], 'generator emits filter 0').toBe(0);
+    out[row] = 1;
+    for (let x = 0; x < stride; x++) {
+      const left = x >= 4 ? raw.readUInt8(row + 1 + x - 4) : 0;
+      out[row + 1 + x] = (raw.readUInt8(row + 1 + x) - left) & 0xff;
+    }
+  }
+  return recompress(png, 6, (inflated) => { out.copy(inflated); });
+}
+
 beforeEach(async () => {
   root = await makeTempDir('make-icon-');
   await fs.mkdir(path.join(root, 'scripts'), { recursive: true });
@@ -55,6 +73,14 @@ it('keeps an extension icon whose image is unchanged, whatever zlib compressed i
   await fs.writeFile(icon(32), other);
   run();
   expect((await fs.readFile(icon(32))).equals(other)).toBe(true);
+});
+
+it('keeps an extension icon whose pixels are identical but stored with another scanline filter', async () => {
+  const refiltered = refilterSub(await fs.readFile(icon(48)));
+  expect(refiltered.equals(await fs.readFile(icon(48)))).toBe(false);
+  await fs.writeFile(icon(48), refiltered);
+  run();
+  expect((await fs.readFile(icon(48))).equals(refiltered)).toBe(true);
 });
 
 it('rewrites an extension icon whose pixels changed or that is damaged', async () => {
