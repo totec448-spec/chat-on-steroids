@@ -54,6 +54,42 @@ it('opens an off-page scheduled chat after the current catalog read and preserve
   expect(doc.querySelector(`#sessionList [data-id="${newestB.id}"]`)).toBeNull();
 });
 
+it('retains an exact off-page session opened by session:write across catalog refreshes', async () => {
+  const newest = inboxChat('newest-write', { updatedAt: 500 });
+  const older = inboxChat('older-write', { updatedAt: 100 });
+  const next = inboxChat('next-write', { updatedAt: 600 });
+  let write!: (id: string | null) => void;
+  const listSessions = vi.fn(async () => listed([newest]));
+  const getSession = vi.fn(async (id: string) => ({ ok: true as const, data: { summary: id === older.id ? older : newest, events: [], total: 0, nextFrom: 0 } }));
+  const mounted = await mountChat({}, [], { listSessions, getSession, onWriteSession: (fn: typeof write) => { write = fn; } });
+  const { chatVisible } = await import('../src/renderer/chat.js');
+  const doc = mounted.window.document;
+  write(older.id);
+  await waitFor(() => expect(doc.querySelector(`#sessionList [data-id="${older.id}"]`)?.classList.contains('is-sel')).toBe(true));
+  expect(getSession).toHaveBeenCalledWith(older.id, { limit: 1 });
+  listSessions.mockResolvedValue(listed([next]));
+  chatVisible(false); chatVisible(true);
+  await waitFor(() => expect(doc.querySelector(`#sessionList [data-id="${next.id}"]`)).not.toBeNull());
+  expect(doc.querySelector(`#sessionList [data-id="${older.id}"]`)?.classList.contains('is-sel')).toBe(true);
+});
+
+it('does not let a late session:write lookup replace a newer explicit new chat', async () => {
+  const newest = inboxChat('newest-write', { updatedAt: 500 });
+  const older = inboxChat('older-write', { updatedAt: 100 });
+  let write!: (id: string | null) => void;
+  let release!: (value: unknown) => void;
+  const getSession = vi.fn((id: string) => id === older.id ? new Promise(resolve => { release = resolve; })
+    : Promise.resolve({ ok: true, data: { summary: newest, events: [], total: 0, nextFrom: 0 } }));
+  const mounted = await mountChat({}, [], { listSessions: async () => listed([newest]), getSession,
+    onWriteSession: (fn: typeof write) => { write = fn; } });
+  write(older.id);
+  await waitFor(() => expect(getSession).toHaveBeenCalledWith(older.id, { limit: 1 }));
+  write(null);
+  release({ ok: true, data: { summary: older, events: [], total: 0, nextFrom: 0 } });
+  await settle();
+  expect(mounted.window.document.querySelector(`#sessionList [data-id="${older.id}"]`)).toBeNull();
+});
+
 it('coalesces rapid session-changed notifications while Scheduled is visible', async () => {
   const sessionChanged: Array<() => void> = [];
   let release!: (value: { ok: true; data: never[] }) => void;
