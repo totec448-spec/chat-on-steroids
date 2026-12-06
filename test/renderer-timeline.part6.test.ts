@@ -761,7 +761,10 @@ describe('charts, diagrams and illustrated Markdown from recorded DIL', () => {
       `<div data-d-component="box"><p><strong>Example item</strong></p><p>Short explanation.</p></div></div>`;
     const body = '**Example item**\n\nShort explanation.';
     const { w } = await boot([observation(body, html('https://images.openai.com/static-rsc-4/Example01234'))]);
-    expect(message(w).querySelector('.markdown-dil-photo-row img.markdown-dil-photo')).not.toBeNull();
+    const photo = message(w).querySelector<HTMLImageElement>('.markdown-dil-photo-row img.markdown-dil-photo');
+    expect(photo).not.toBeNull();
+    expect(photo!.classList.contains('recorded-image-clickable')).toBe(true);
+    expect(photo!.getAttribute('role')).toBe('button');
     closeDom(); vi.resetModules();
     const { w: other } = await boot([observation(body, html('https://untrusted.invalid/track'))]);
     expect(message(other).querySelector('.markdown-dil-photo-row')).toBeNull();

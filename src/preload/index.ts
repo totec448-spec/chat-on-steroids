@@ -403,6 +403,7 @@ const api = {
     return () => ipcRenderer.removeListener('projectGit:changed', wrapped);
   },
   getSessionImage: (id: string, assetId: string) => call<string | null>('sessions:image', { id, assetId }),
+  saveSessionImage: (id: string, assetId: string) => call<'saved' | 'cancelled' | 'unavailable'>('sessions:saveImage', { id, assetId }),
   getImageStorage: (id?: string) => call<ImageStorageInfo>('sessions:imageStorage', id ? { id } : undefined),
   clearImageStorage: (mode: ImageStorageClearMode, id?: string) =>
     call<ImageStorageClearResult>('sessions:clearImageStorage', id ? { mode, id } : { mode }),

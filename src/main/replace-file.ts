@@ -10,7 +10,7 @@ import { logWarn } from './logger.js';
  * file whole, and the new file keeps the old one's permissions, such as a script's execute bit.
  * `label` starts the log line of every refusal, which never holds the chosen path.
  */
-export async function replaceFile(chosen: string, text: string, label: string): Promise<void> {
+export async function replaceFile(chosen: string, text: string | Uint8Array, label: string): Promise<void> {
   const destination = await fs.lstat(chosen).then(
     entry => entry.isSymbolicLink() ? fs.realpath(chosen) : chosen,
     (error: NodeJS.ErrnoException) => {
