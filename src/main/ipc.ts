@@ -2606,7 +2606,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   });
   handle('sessions:prepareWebRename', async (payload) => {
     const { id, editId } = webRenameEditArg.parse(payload);
-    if (!getConfig().sessions.renameWebChatTitles) return false;
+    if (!getConfig().sessions.renameWebChatTitles) {
+      logInfo('web chat title: native rename preparation skipped (setting disabled)');
+      return false;
+    }
     const browser = getConfig().ui.chatBrowser;
     const revision = webRenameSettingsRevision;
     const edit: WebRenameEdit = { id, editId, baseline: null, expiresAt: Date.now() + 120_000 };
@@ -2633,8 +2636,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     if (name) await renameSession(id, name, 'manual');
     else await clearSessionName(id);
     notifyChanged(id);
-    if (name && name !== chat.title && edit && getConfig().sessions.renameWebChatTitles) {
-      if (!baseline || baseline.conversationId !== chat.conversationId ||
+    if (name && name !== chat.title && editId) {
+      if (!getConfig().sessions.renameWebChatTitles) {
+        logInfo('web chat title: native rename skipped (setting disabled)');
+      } else if (!baseline || baseline.conversationId !== chat.conversationId ||
             revision !== webRenameSettingsRevision || baseline.browser !== getConfig().ui.chatBrowser) {
         logInfo('web chat title: native rename skipped (no current edit baseline)');
       } else {

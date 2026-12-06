@@ -566,6 +566,8 @@ var CLF_DOM = (() => {
       if (item.closest('[role="menu"]') !== menu || item.getAttribute('aria-disabled') === 'true' ||
           item.disabled || !chatTitleVisible(item)) return false;
       if (item.matches('[data-testid="rename-chat"],[data-testid="rename-chat-menu-item"]')) return true;
+      // Some native menus expose no action id. Keep the localized caption fallback limited
+      // to the exact row's menu and require a unique match (covered with Spanish captions).
       const label = item.cloneNode(true);
       label.querySelectorAll('[aria-hidden="true"],kbd').forEach(node => node.remove());
       return CHAT_RENAME_LABELS.has(label.textContent.trim().replace(/\s+/g, ' ').toLowerCase());

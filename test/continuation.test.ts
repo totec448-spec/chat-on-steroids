@@ -24,7 +24,7 @@ vi.mock('electron', () => ({
   shell: { openExternal: async () => undefined }
 }));
 
-const { defaultConfig, initConfigPath, saveConfig } = await import('../src/main/config.js');
+const { defaultConfig, getConfig, initConfigPath, saveConfig } = await import('../src/main/config.js');
 const {
   beginPrimeTransfer,
   bindConversation,
@@ -696,6 +696,26 @@ describe('committing', () => {
     expect(await commitContinuation(token, CHAT_B)).toBe(true);
     expect(await commitContinuation(token, CHAT_B)).toBe(true);
     expect((await getSession(sessionId))?.chatIds).toEqual([CHAT_A, CHAT_B]);
+  });
+
+  it('keeps the manual title on Compact & Resume without offering a Web rename', async () => {
+    const { sessionId, token } = await readyContinuation();
+    const prior = getConfig();
+    const webTitle = await import('../src/main/web-chat-title.js');
+    const nativeRename = vi.spyOn(webTitle, 'renameWebChatTitle');
+    try {
+      await saveConfig({ ...prior, sessions: { ...prior.sessions, renameWebChatTitles: true } });
+      await store.renameSession(sessionId, 'My manual title', 'manual');
+      await claimContinuationNow(token, 'tab-1');
+      expect(await commitContinuation(token, CHAT_B)).toBe(true);
+      expect(await getSession(sessionId)).toMatchObject({
+        conversationId: CHAT_B, title: 'My manual title', titleSource: 'manual'
+      });
+      expect(nativeRename).not.toHaveBeenCalled();
+      expect(webTitle.offerWebChatTitleCheck('browser')).toBeUndefined();
+    } finally {
+      await saveConfig(prior);
+    }
   });
 
   it('records the sent resume message of the committed chat when its first call committed first', async () => {

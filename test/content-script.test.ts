@@ -486,13 +486,13 @@ function announcement(document: Document, options: { field?: boolean; heading?: 
 }
 
 describe('native Web chat rename', () => {
-  it.each(['saved', 'sibling-editor', 'stale-tab-title', 'marked-web-edited', 'unrelated-editor', 'web-edited', 'app-canceled', 'navigated', 'other-account', 'account-switched', 'workspace-chat'])('uses only the exact native editor (%s)', async scenario => {
+  it.each(['saved', 'sibling-editor', 'stale-tab-title', 'marked-web-edited', 'unrelated-editor', 'web-edited', 'app-canceled', 'navigated', 'returned-to-chat', 'disabled-during-proof', 'other-account', 'account-switched', 'workspace-chat', 'overlong-title'])('uses only the exact native editor (%s)', async scenario => {
     const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
     const destination = '11111111-2222-3333-4444-555555555555';
     const nativeSave = vi.fn();
     const authorize = vi.fn(() => {
       if (scenario === 'navigated') live!.window.history.replaceState(null, '', '/c/' + destination);
-      return { ok: scenario !== 'app-canceled' };
+      return { ok: scenario !== 'app-canceled' && !(scenario === 'disabled-during-proof' && checks > 1) };
     });
     live = await harness(undefined, { web_chat_rename_commit: authorize }, (document, dom) => {
       const previous = ['web-edited', 'marked-web-edited'].includes(scenario) ? 'Web edit' : 'Before';
@@ -575,6 +575,12 @@ describe('native Web chat rename', () => {
     page.postMessage = ((message: { source?: string; nonce?: string }, origin: string) => {
       if (message?.source !== 'clf-rename-account-ask') return originalPost(message, origin);
       checks++;
+      if (scenario === 'returned-to-chat' && checks === 1) {
+        page.history.replaceState(null, '', '/c/' + destination);
+        live!.hook.observe();
+        page.history.replaceState(null, '', '/c/' + id);
+        live!.hook.observe();
+      }
       const different = scenario === 'other-account' || scenario === 'account-switched' && checks > 1;
       page.dispatchEvent(new page.MessageEvent('message', { source: page as unknown as Window, origin: 'https://chatgpt.com',
         data: { source: 'clf-rename-account-reply', nonce: message.nonce,
@@ -591,7 +597,8 @@ describe('native Web chat rename', () => {
         .toEqual({ title: null, reason: 'workspace-chat' });
     }
     const result = await live.runtimeMessage({ type: 'clf-rename-web-chat', id, conversationId: id,
-      expectedTitle: 'Before', accountKey, title: 'trash to empire', expiresAt: live.window.Date.now() + 15_000 });
+      expectedTitle: 'Before', accountKey, title: scenario === 'overlong-title' ? 'x'.repeat(121) : 'trash to empire',
+      expiresAt: live.window.Date.now() + 15_000 });
     if (['saved', 'sibling-editor', 'stale-tab-title'].includes(scenario)) {
       expect(result).toEqual({ title: 'trash to empire' });
       expect(nativeSave).toHaveBeenCalledExactlyOnceWith('trash to empire');
@@ -603,7 +610,8 @@ describe('native Web chat rename', () => {
       expect(result).toMatchObject({ reason });
       expect(nativeSave).not.toHaveBeenCalled();
     }
-    expect(authorize).toHaveBeenCalledTimes(['web-edited', 'marked-web-edited', 'unrelated-editor', 'other-account', 'workspace-chat'].includes(scenario) ? 0 : 1);
+    expect(authorize).toHaveBeenCalledTimes(['web-edited', 'marked-web-edited', 'unrelated-editor', 'other-account',
+      'account-switched', 'workspace-chat', 'returned-to-chat', 'overlong-title'].includes(scenario) ? 0 : 1);
   });
 });
 

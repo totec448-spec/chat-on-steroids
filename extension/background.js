@@ -3734,6 +3734,15 @@ async function reloadForExtensionUpdate(offer, liveOpenings, liveCommands, liveS
 
 let webChatRenameOwner = null;
 
+async function matchingWebChatTabs(conversationId) {
+  return (await chrome.tabs.query({ url: CHATGPT_TAB_URLS })).filter(tab =>
+    Number.isInteger(tab.id) && !tab.incognito && conversationFromUrl(tab.url) === conversationId);
+}
+
+function readyWebChatTitleTab(tab) {
+  return tab && !tab.pendingUrl && !tab.discarded && !tab.frozen && tab.status === 'complete';
+}
+
 async function checkWebChatTitle(request) {
   const id = request?.id;
   const conversationId = cleanConversationId(request?.conversationId);
@@ -3743,14 +3752,11 @@ async function checkWebChatTitle(request) {
   let accountKey;
   let reason = 'no-matching-tab';
   try {
-    const matchingTabs = async () => (await chrome.tabs.query({ url: CHATGPT_TAB_URLS })).filter(tab =>
-      Number.isInteger(tab.id) && !tab.incognito && conversationFromUrl(tab.url) === conversationId);
-    const ready = tab => tab && !tab.pendingUrl && !tab.discarded && !tab.frozen && tab.status === 'complete';
-    const tabs = await matchingTabs();
+    const tabs = await matchingWebChatTabs(conversationId);
     const [tab] = tabs;
     if (tabs.length > 1) {
       reason = 'multiple-matching-tabs';
-    } else if (tab && !ready(tab)) {
+    } else if (tab && !readyWebChatTitleTab(tab)) {
       reason = 'tab-unavailable';
     } else if (tab) {
       const documentId = tabDocuments[String(tab.id)];
@@ -3767,10 +3773,10 @@ async function checkWebChatTitle(request) {
         } finally {
           if (request.rename && webChatRenameOwner?.id === id) webChatRenameOwner = null;
         }
-        const currentTabs = await matchingTabs();
+        const currentTabs = await matchingWebChatTabs(conversationId);
         const [current] = currentTabs;
         reason = 'document-changed';
-        if (currentTabs.length === 1 && ready(current) && current.id === tab.id && current.url === tab.url &&
+        if (currentTabs.length === 1 && readyWebChatTitleTab(current) && current.id === tab.id && current.url === tab.url &&
             ownsDocument(source)) {
           reason = answer ? 'title-unconfirmed' : 'page-unresponsive';
           if (typeof answer?.title === 'string' && answer.title.length <= 200) title = answer.title.trim() || null;
@@ -4639,9 +4645,10 @@ const HANDLERS = {
     if (!owner || owner.id !== message.id || owner.intent !== connectionEpoch ||
         owner.source.tab !== source.tab || owner.source.documentId !== source.documentId ||
         owner.source.navigationEpoch !== source.navigationEpoch || !ownsDocument(owner.source)) return { ok: false };
-    const tab = await chrome.tabs.get(source.tab);
-    if (webChatRenameOwner !== owner || !ownsDocument(owner.source) || tab.pendingUrl ||
-        conversationFromUrl(tab.url) !== owner.conversationId) return { ok: false };
+    const tabs = await matchingWebChatTabs(owner.conversationId);
+    const [tab] = tabs;
+    if (webChatRenameOwner !== owner || owner.intent !== connectionEpoch || !ownsDocument(owner.source) ||
+        tabs.length !== 1 || tab.id !== source.tab || !readyWebChatTitleTab(tab)) return { ok: false };
     const result = await call('/browser/web-chat-title', { method: 'POST',
       body: JSON.stringify({ id: owner.id, conversationId: owner.conversationId, commit: true }) });
     return { ok: result.ok && result.data?.ok === true && webChatRenameOwner === owner &&

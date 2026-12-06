@@ -3530,7 +3530,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   if (route === '/browser/web-chat-title' && req.method === 'POST') {
     const body = await readBody(req, 2048);
     const browser = webTitleBrowser(req);
-    const accepted = browser !== null && (body && typeof body === 'object' && 'commit' in body && body.commit === true
+    const commit = body && typeof body === 'object' && 'commit' in body && body.commit === true;
+    if (commit && browser === null) logInfo('web chat title: native rename authorization skipped (browser unavailable)');
+    const accepted = browser !== null && (commit
       ? await authorizeWebChatRename(browser, body)
       : acceptWebChatTitle(browser, body));
     return json(res, accepted ? 200 : 409, { ok: accepted }, origin);

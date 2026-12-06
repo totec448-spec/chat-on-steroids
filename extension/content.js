@@ -14565,7 +14565,8 @@
   /** The page's own editor saves the title. The companion makes no provider API calls here. */
   async function renameWebChatFromMenu(request) {
     const { id, conversationId: target, expectedTitle, accountKey, title, expiresAt } = request;
-    const samePage = () => alive && conversationId === target && CLF_DOM.conversationId() === target;
+    const startEpoch = epoch;
+    const samePage = () => alive && epoch === startEpoch && conversationId === target && CLF_DOM.conversationId() === target;
     const current = () => samePage() && Date.now() < expiresAt;
     if (!current() || typeof title !== 'string' || !title.trim() || title.length > 120 ||
         typeof expectedTitle !== 'string' || !expectedTitle || typeof id !== 'string') return { reason: 'rename-canceled' };
@@ -14604,8 +14605,9 @@
     const editor = () => CLF_DOM.nativeChatRenameInput(row, target, expectedTitle, previousInputs);
     const input = await waitPageView(editor, current, 1000);
     if (!input) return { reason: 'native-editor-unavailable' };
-    const accepted = await ask({ type: 'web_chat_rename_commit', id }, current);
-    const invalidAtSave = accepted?.ok === true && current() ? await accountFailure() : null;
+    const invalidAtSave = current() ? await accountFailure() : null;
+    const accepted = !invalidAtSave && current() && editor() === input
+      ? await ask({ type: 'web_chat_rename_commit', id }, current) : null;
     if (invalidAtSave || !current() || editor() !== input || accepted?.ok !== true) {
       if (samePage() && editor() === input) input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       return { reason: invalidAtSave ?? 'rename-canceled' };

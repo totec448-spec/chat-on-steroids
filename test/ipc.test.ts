@@ -3498,10 +3498,13 @@ it('bases an opted-in native rename on the Web title confirmed when editing bega
     const offered = webTitle.offerWebChatTitleCheck('browser');
     expect(offered).toBeDefined();
     return offered!;
-  });
+  }, { timeout: 500 });
+  const logger = await import('../src/main/logger.js');
+  const info = vi.spyOn(logger, 'logInfo');
   try {
     await saveConfig({ ...prior, sessions: { ...prior.sessions, checkWebChatTitles: true, renameWebChatTitles: false } });
     expect(await prepare()).toMatchObject({ ok: true, data: false });
+    expect(info).toHaveBeenCalledWith('web chat title: native rename preparation skipped (setting disabled)');
     expect(await rename('First manual title')).toMatchObject({ ok: true });
     expect(webTitle.offerWebChatTitleCheck('browser')).toBeUndefined();
     await saveConfig({ ...getConfig(), sessions: { ...getConfig().sessions, renameWebChatTitles: true } });
@@ -3529,6 +3532,64 @@ it('bases an opted-in native rename on the Web title confirmed when editing bega
     expect(webTitle.offerWebChatTitleCheck('browser')).toBeUndefined();
     expect(await store.getSession(session.id)).toMatchObject({ title: 'Saved before Web confirmed' });
   } finally {
+    info.mockRestore();
+    webTitle.cancelWebChatTitleCheck();
+    await saveConfig(prior);
+  }
+});
+
+it.each(['setting', 'browser'] as const)('invalidates native rename when the %s changes', async changed => {
+  const prior = getConfig();
+  const webTitle = await import('../src/main/web-chat-title.js');
+  const { getSession } = await import('../src/main/session/store.js');
+  const logger = await import('../src/main/logger.js');
+  const info = vi.spyOn(logger, 'logInfo');
+  const conversationId = '11111111-2222-4333-8444-555555555555';
+  const accountKey = 'a'.repeat(64);
+  const session = await createSession({ conversationId, title: 'Local' });
+  const editId = 'bbbbbbbb-2222-4333-8444-555555555555';
+  const enabled = { ...prior, ui: { ...prior.ui, chatBrowser: 'cos' as const },
+    sessions: { ...prior.sessions, renameWebChatTitles: true } };
+  const prepare = async () => {
+    expect(await handlers.get('sessions:prepareWebRename')!(null, { id: session.id, editId }))
+      .toMatchObject({ ok: true, data: true });
+    const snapshot = await vi.waitFor(() => {
+      const offered = webTitle.offerWebChatTitleCheck('browser');
+      expect(offered?.accountProof).toBe(true);
+      return offered!;
+    }, { timeout: 500 });
+    expect(webTitle.acceptWebChatTitle('browser', { id: snapshot.id, conversationId, title: 'Web', accountKey })).toBe(true);
+    await Promise.resolve();
+  };
+  const rename = (title: string) => handlers.get('sessions:rename')!(null, { id: session.id, title, editId });
+  const change = async () => {
+    const current = getConfig();
+    const next = changed === 'setting'
+      ? { ...current, sessions: { ...current.sessions, renameWebChatTitles: false } }
+      : { ...current, ui: { ...current.ui, chatBrowser: 'chrome' as const } };
+    expect(await save(next, current)).toMatchObject({ ok: true });
+  };
+  try {
+    await saveConfig(enabled);
+    await prepare();
+    await change();
+    expect(await rename('Local after invalidation')).toMatchObject({ ok: true });
+    expect(await getSession(session.id)).toMatchObject({ title: 'Local after invalidation' });
+    expect(webTitle.offerWebChatTitleCheck('browser')).toBeUndefined();
+    expect(info).toHaveBeenCalledWith(changed === 'setting'
+      ? 'web chat title: native rename skipped (setting disabled)'
+      : 'web chat title: native rename skipped (no current edit baseline)');
+
+    await saveConfig(enabled);
+    await prepare();
+    expect(await rename('Local while offer is pending')).toMatchObject({ ok: true });
+    const job = webTitle.offerWebChatTitleCheck('browser');
+    expect(job?.rename).toMatchObject({ title: 'Local while offer is pending' });
+    await change();
+    await expect(webTitle.authorizeWebChatRename('browser', { id: job!.id, conversationId, commit: true })).resolves.toBe(false);
+    expect(webTitle.offerWebChatTitleCheck('browser')).toBeUndefined();
+  } finally {
+    info.mockRestore();
     webTitle.cancelWebChatTitleCheck();
     await saveConfig(prior);
   }

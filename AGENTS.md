@@ -5504,19 +5504,24 @@ manual rename in CoS can offer a one-shot native rename to the exact already-ope
 It uses the same browser/document custody as the title check. Starting the edit sends
 `sessions:prepareWebRename` with a local edit nonce and captures the exact page's confirmed title.
 The matching `sessions:rename` save consumes the nonce. A baseline confirmed before Save
-can produce one offer carrying that Web title and a 15-second deadline. A Web rename after
-the snapshot invalidates the offer.
+can produce one offer carrying that Web title and a 15-second deadline. A newer title visible
+in the page invalidates the offer. The native editor cannot compare and save atomically
+across devices.
 The MAIN-world read requires an exact personal conversation in the account-scoped sidebar history and
 agreement with the active navigation rail's committed account context. If the preloaded list lacks the
 chat, the exact visible row must carry a personal conversation record under a committed sidebar keyed
 to that same account. The row's own ID remains available when the link is replaced by the editor. Only a hashed scope
 crosses into the companion and local bridge. It stays in memory for the edit and is rechecked
-before opening the editor and before submitting. A different or unproven account stops the
-operation without opening or retrying the chat. A workspace conversation confirmed under the active
+before opening the editor and again before final commit authorization. A different or unproven
+account stops the operation without retrying the chat. A workspace conversation confirmed under the active
 workspace stops with `workspace-chat`. The setting applies to personal chats only. The checks
 make no provider requests.
 A separate commit request on `/browser/web-chat-title`
 checks that the setting, browser, session binding and saved manual title still match. The
+companion rechecks unique tab ownership at that request, and the page bounds the attempt
+to its starting navigation epoch and verifies the same editor again after approval. For
+native menus without an action identifier, the exact row's menu can fall back to a
+unique localized caption, covered by the Spanish menu fixture. The
 companion checks the previous title against the marked, selected sidebar row and its exact
 conversation link. On older sidebar markup it requires the tab title and navigation label
 to agree. The native editor must belong to the same row and still show the previous title.
