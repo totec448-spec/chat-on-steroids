@@ -45,7 +45,7 @@ import {
 } from '../sandbox.js';
 import { currentWorkspace, forgetMissingWorkspace, learnWorkspace, setCurrentWorkspace } from '../workspace.js';
 import { lookupWorkerWorkspace, validateWorkerWorkspaceLease } from '../worktrees/index.js';
-import { getSessionProject, sessionSecretsShieldOff } from '../projects.js';
+import { boundLocalProjectWorkspace, getSessionProject, sessionSecretsShieldOff } from '../projects.js';
 import { shieldToolResult } from '../secrets-shield.js';
 import { firstTaskRoot, resolveLinkedSkillAlias } from '../skill-access.js';
 import { isUserSkillVirtualPath, resolveUserSkillPath } from '../user-skills.js';
@@ -75,6 +75,7 @@ import {
   agentForCaller,
   managedWorkerAllocationIdentity,
   managedWorkerIsolationRequired,
+  externalProjectForCaller,
   agentForOwnedConversation,
   agentForFinishCaller,
   hasRetiredWorkerLeases,
@@ -1372,6 +1373,8 @@ export async function validatedWorkspace() {
 async function liveWorkspace(): Promise<{ workspace: { virtual: string; real: string } | null; missing: string | null }> {
   const call = currentCall();
   const sessionId = call?.caller.sessionId;
+  const externalProject = call ? externalProjectForCaller(call.caller) : undefined;
+  const externalWorkspace = externalProject ? await boundLocalProjectWorkspace(externalProject) : null;
   // Session project metadata is inherited by workers for grouping; the broker's exact
   // worktree allocation must take precedence, including after a restart or revival.
   // An evicted managed broker family is not permission to use the inherited Prime project.
@@ -1391,7 +1394,7 @@ async function liveWorkspace(): Promise<{ workspace: { virtual: string; real: st
   }
   // Explicit project bindings are durable authority, even after a cwd was learned.
   // Validate first so a revoked or moved project never becomes a first-root fallback.
-  const project = sessionId ? await getSessionProject(sessionId) : null;
+  const project = externalWorkspace ?? (sessionId ? await getSessionProject(sessionId) : null);
   if (project) {
     setCurrentWorkspace(project);
     return { workspace: project, missing: null };

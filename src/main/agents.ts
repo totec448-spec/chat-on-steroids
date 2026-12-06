@@ -295,9 +295,16 @@ function canStageFinish(agent: Agent): boolean {
   );
 }
 
+export interface ExternalProjectBinding {
+  projectId: string;
+  workspaceSha256: string;
+}
+
 interface Agent {
   info: AgentInfo;
   queue: AgentMessage[];
+  /** null is a damaged explicit binding, never permission to guess a cwd. */
+  externalProject?: ExternalProjectBinding | null;
 }
 
 /**
@@ -1800,6 +1807,8 @@ export interface SpawnInput {
    */
   context?: string | null;
   caller: Caller;
+  /** Trusted local control API admission only. Not a model-facing spawn field. */
+  externalProject?: ExternalProjectBinding;
 }
 
 export interface SpawnResult {
@@ -2103,6 +2112,25 @@ export function managedWorkerAllocationIdentity(input: Caller): { runId: string;
   return { runId: allocation, agentId: member.info.id };
 }
 
+/** Only an exact published worker conversation may recover its admitted project. */
+export function externalProjectForCaller(input: Caller): ExternalProjectBinding | undefined {
+  const caller = exactCaller(input);
+  if (!caller.conversationId) return undefined;
+  const member = resolve({ ...caller, runId: undefined });
+  if (!member || member.info.role !== 'worker' || member.info.conversationId !== caller.conversationId ||
+      unpublishedAgents.has(member)) return undefined;
+  if (member.externalProject === null) throw new AgentError('PROJECT_BINDING_INVALID');
+  return member.externalProject;
+}
+
+/** Browser bootstrap has the exact run and worker before its conversation exists. */
+export function externalProjectForBootstrap(runId: string, agentId: string): ExternalProjectBinding | undefined {
+  workerBootstrapWorktreeIdentity(runId, agentId);
+  const binding = runs.get(runId)?.agents.get(agentId)?.externalProject;
+  if (binding === null) throw new AgentError('PROJECT_BINDING_INVALID');
+  return binding;
+}
+
 /**
  * The bridge redeems a worker's first browser message before that worker has a conversation
  * id. Its durable spawn command has the exact broker run + worker id instead. Never infer a
@@ -2175,6 +2203,9 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
   input = { ...input, caller: exactCaller(input.caller) };
   requireFamilySelection(input.caller);
   let run = runForCaller(input.caller, true);
+  if (input.externalProject && (!input.caller.localOwnerId || run || dormantRunForCaller(input.caller))) {
+    throw new AgentError('PROJECT_BINDING_REQUIRES_NEW_OWNER');
+  }
   if (run && activeSpawnStages.has(run)) {
     throw new AgentError(
       'SPAWN_IN_PROGRESS: another worker spawn is still crossing its durable acceptance barrier. Retry this spawn after that call finishes.'
@@ -2345,6 +2376,7 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
   for (const [index, worker] of planned.entries()) {
     const id = ids[index] as string;
     const agent = makeWorker(id, worker.label || id, worker.task, worker.model, worker.reasoningEffort);
+    if (input.externalProject) agent.externalProject = { ...input.externalProject };
     agent.info.workerAllocationRunId = activeRun.runId;
     if (worker.reviewer) { agent.info.reviewer = true; agent.info.reviewAskedAt = Date.now(); }
     activeRun.agents.set(id, agent);
@@ -5277,6 +5309,7 @@ export function restoreRetiredWorkers(snapshot: RetiredWorkersSnapshot | null): 
 interface SerializedAgent {
   info: AgentInfo;
   queue: AgentMessage[];
+  externalProject?: ExternalProjectBinding | null;
 }
 
 interface DormantRunSnapshot {
@@ -5532,7 +5565,7 @@ function serializeAgents(agents: Map<string, Agent>, includeUnpublished: boolean
       if (includeUnpublished && agent.info.id === PRIME_ID) {
         queue.push(...stagedFinishes.map((stage) => ({ ...stage.report })));
       }
-      return { info, queue };
+      return { info, queue, ...(agent.externalProject !== undefined ? { externalProject: agent.externalProject } : {}) };
     });
 }
 
@@ -5778,6 +5811,11 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number)
       ? rawAllocation.toLowerCase() : undefined;
     if (rawAllocation !== undefined && !allocation) repaired = true;
     const agent: Agent = {
+      ...(entry.externalProject !== undefined ? { externalProject:
+        entry.externalProject && entry.info.role === 'worker' &&
+        typeof entry.externalProject.projectId === 'string' && managedAllocationRunPattern.test(entry.externalProject.projectId) &&
+        typeof entry.externalProject.workspaceSha256 === 'string' && /^[0-9a-f]{64}$/.test(entry.externalProject.workspaceSha256)
+          ? { projectId: entry.externalProject.projectId, workspaceSha256: entry.externalProject.workspaceSha256 } : null } : {}),
       info: {
         ...entry.info,
         workerAllocationRunId: allocation,

@@ -6555,7 +6555,7 @@ The worker contract is:
 | --- | --- | --- |
 | GET `/v1/workers/{ownerId}` | Optional `runId` query. | `runId`, `freeWorkerSlots`, `retainedHistory`, and compact `workers` with broker state and exact recorded `sessionId`. No task or result text. |
 | GET `/v1/workers/{ownerId}/reports` | Optional `runId` query. | Bounded redacted `messages` with `id`, `runId`, `from`, `time`, and `text`. Reading status does not consume reports. |
-| POST `/v1/workers/{ownerId}/spawn` | `workers` with `task` and optional `label`. Optional `runId`, `projectId`, and `context`. | 202 with `runId`, admitted `workers`, and `notes`. The saved worker model and effort defaults apply. |
+| POST `/v1/workers/{ownerId}/spawn` | `workers` with `task` and optional `label`. Optional `runId`, `projectId`, `context`, and `expectedWorkspace`. | 202 with `runId`, admitted `workers`, and `notes`. The saved worker model and effort defaults apply. |
 | POST `/v1/workers/{ownerId}/message` | `messages` with worker `to`, `text`, and optional `label`. Optional `runId`. | 202 with `runId`, `queued` receipt IDs and destinations, and `waking` worker IDs. A wake can return a new run incarnation. |
 | POST `/v1/workers/{ownerId}/ack` | `messageIds` and optional `runId`. | `acknowledged` receipt IDs. Only previously offered reports in an owned family can be acknowledged. Success follows the durable write. |
 
@@ -6568,6 +6568,21 @@ most six digits. `runId` and `projectId` are lowercase UUIDs.
 
 Spawn may select an approved local project. MCP and local callers share
 `agent-admission.ts`. The adapter keeps no separate worker state.
+An external caller may supply `expectedWorkspace` (1–4096 characters) for a fresh
+owner family without `runId`. It must exactly match the canonical native path of one
+registered, non-remote, grouped local project; an optional `projectId` must match it too.
+The strict spawn response adds `projectBinding` with `projectId` and `workspaceSha256`
+(SHA-256 of the exact UTF-8 native path); legacy receipts omit it.
+The adapter resolves through the existing approved-root authority and rechecks the
+catalog and workspace at the durable acceptance barrier. Retained or active families
+are refused in this mode, so a replay cannot claim a different workspace. Each admitted
+worker persists its project UUID and SHA-256 of the exact native workspace (not the
+raw path) in its broker snapshot. Bootstrap, revival and relative workspace resolution
+revalidate the binding; unavailable or malformed bindings refuse rather than guess a
+cwd. Managed worktrees still take precedence after validation. This is a workspace
+selection contract, not a new OS sandbox or filesystem identity guarantee; the current
+approved-root permissions still apply to explicit paths. It returns no catalog or
+path on mismatch. Omitting the field preserves the legacy spawn contract.
 Callers follow a recorded worker session through the existing event page or stream.
 The stream emits events in ascending `seq` order so a reconnect after its last frame
 cannot skip a later revision that appears earlier in the displayed conversation.
