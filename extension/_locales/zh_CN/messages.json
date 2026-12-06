@@ -324,7 +324,7 @@
     "message": "发送前 ChatGPT 编辑器未变为可输入状态。"
   },
   "content_delivery_existing_draft": {
-    "message": "ChatGPT 中已有未发送的草稿。重试前，请先在 Chrome 中发送或清除该草稿。"
+    "message": "ChatGPT 中已有未发送的草稿。重试前，请先在此浏览器中发送或清除该草稿。"
   },
   "content_delivery_signed_out": {
     "message": "此浏览器中未登录 ChatGPT。请在其中登录 ChatGPT，然后重新发送。"

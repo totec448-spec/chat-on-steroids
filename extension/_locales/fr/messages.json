@@ -324,7 +324,7 @@
     "message": "L’éditeur ChatGPT n’est pas devenu modifiable avant l’envoi."
   },
   "content_delivery_existing_draft": {
-    "message": "ChatGPT contient déjà un brouillon non envoyé. Envoyez ou effacez ce brouillon dans Chrome avant de réessayer."
+    "message": "ChatGPT contient déjà un brouillon non envoyé. Envoyez ou effacez ce brouillon dans ce navigateur avant de réessayer."
   },
   "content_delivery_signed_out": {
     "message": "ChatGPT n’est pas connecté dans ce navigateur. Connectez-vous à ChatGPT dans ce navigateur, puis renvoyez le message."
