@@ -4273,7 +4273,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           logInfo('bridge: journal resume recovery skipped — a different Resume token already recovered in this batch');
           continue;
         }
-        const outcome = await recoverContinuationFromRecordedBootstrap(id, observation.messageId, observation.text);
+        const canAliasRoot = observation.parentId === 'root' && observation.parentExact !== true &&
+          observation.authoredNow !== true && !observation.attachments?.length;
+        const outcome = await recoverContinuationFromRecordedBootstrap(id, observation.messageId, observation.text, canAliasRoot);
         if (!outcome) continue; // An unverified marker must never select a session.
         if (outcome.status === 'retryable' || outcome.status === 'rejected') {
           // Do not ACK an observation with a proven continuation whose owner is still

@@ -6101,7 +6101,8 @@ describe('delivering a bootstrap', () => {
           })).body).toMatchObject({ committed: true, conversationId: destination });
         }
         const text = resumeBootstrapText(brief + '\n\n' + SAMPLE_BRIEF, token);
-        const events = [{ kind: 'user_message', time: Date.now(), messageId: 'native-journal-recovery', text }];
+        const events = [{ kind: 'user_message', time: Date.now(), parentId: 'root',
+          messageId: failWrites ? 'alternate-journal-recovery' : 'native-journal-recovery', text }];
         const deliver = () => request('POST', '/events', { body: { conversationId: destination, events } });
         expect((await deliver()).body).toMatchObject({ sessionId, stored: 1 });
         if (failWrites) {
@@ -6110,6 +6111,9 @@ describe('delivering a bootstrap', () => {
           expect((await deliver()).body).toMatchObject({ sessionId, stored: 0 });
         }
         expect(pendingCommands().some(entry => entry.id === command.id)).toBe(false);
+        expect((await readEvents(sessionId, { kinds: ['user_message'] })).filter(event =>
+          event.kind === 'user_message' && event.message.text === text).map(event =>
+          event.kind === 'user_message' && event.messageId)).toEqual(['native-journal-recovery']);
 
         const ack = (patch = {}) => request('POST', '/commands/ack', {
           body: { id: command.id, client, status: 'sent', conversationId: destination, ...patch }
@@ -6157,7 +6161,7 @@ describe('delivering a bootstrap', () => {
     const text = resumeBootstrapText(`${brief}\n\n${SAMPLE_BRIEF}`, token);
     const at = Date.now();
     const events = [
-      { kind: 'user_message', time: at, messageId: 'journal-bootstrap', text },
+      { kind: 'user_message', time: at, messageId: 'journal-bootstrap', parentId: 'root', text },
       { kind: 'user_message', time: at, messageId: 'native-bootstrap', text },
       { kind: 'turn_start', time: at + 1, turnId },
       { kind: 'assistant_message', time: at + 2, turnId, messageId: 'resumed-final', text: 'Work remains.',
@@ -6176,6 +6180,29 @@ describe('delivering a bootstrap', () => {
       conversationId: destination, messageId: 'native-bootstrap'
     });
     expect(goalPendingReplyFor(destination)).toMatchObject({ turnId, replyId: 'resumed-final' });
+
+    // After commit, matching text alone must not replace the identity of a separate send.
+    const distinct = [
+      { messageId: 'later-identical-question', text, parentId: 'resumed-final' },
+      { messageId: 'with-image', text, parentId: 'root',
+        attachments: [{ id: 'test-image', name: 'image.png', mimeType: 'image/png', size: 12 }] },
+      { messageId: 'unknown-parent', text },
+      { messageId: 'root-new-send', text, parentId: 'root', authoredNow: true },
+      { messageId: 'root-edited-version', text, parentId: 'root', parentExact: true },
+      { messageId: 'edited-bootstrap', text: resumeBootstrapText(brief + ' (edited)', token), parentId: 'root' },
+      { messageId: 'short-bootstrap', text: resumeBootstrapText(brief, token), parentId: 'root' }
+    ];
+    expect((await request('POST', '/events', { body: { conversationId: destination,
+      events: distinct.map((event, i) => ({ kind: 'user_message', time: at + 4 + i, ...event }))
+    } })).body).toMatchObject({ sessionId, stored: distinct.length });
+    const saved = await readEvents(sessionId, { kinds: ['user_message'] });
+    expect(saved).toEqual(expect.arrayContaining(distinct.map(({ messageId }) =>
+      expect.objectContaining({ messageId }))));
+    expect(saved.find(event => event.kind === 'user_message' && event.messageId === 'native-bootstrap'))
+      .not.toHaveProperty('attachments');
+    expect(saved.find(event => event.kind === 'user_message' && event.messageId === 'with-image'))
+      .toHaveProperty('attachments', distinct[1]?.attachments);
+    expect(continuationByToken(token)?.destinationSend).toMatchObject({ messageId: 'native-bootstrap' });
   });
 
   it('does not recover a resume from a forged or edited bootstrap even when its token matches', async () => {
@@ -6262,7 +6289,7 @@ describe('delivering a bootstrap', () => {
 
     // The command ACK never arrives. Only the exact bootstrap and later events are replayed.
     const events = [
-      { kind: 'user_message', time: Date.now(), messageId: 'journal-partial-resume',
+      { kind: 'user_message', time: Date.now(), messageId: 'journal-partial-resume', parentId: 'root',
         text: resumeBootstrapText(`${brief}\n\n${SAMPLE_BRIEF}`, token) },
       { kind: 'user_message', time: Date.now() + 1, messageId: 'next-resumed-question', text: 'Keep going.' }
     ];
@@ -6271,9 +6298,18 @@ describe('delivering a bootstrap', () => {
     expect(await findSessionByConversation(foreign)).toBeNull();
     expect(continuationByToken(token)?.state).toBe('committing');
 
+    const liveTurn = { turnId: 'g-running-during-repair', time: Date.now() };
+    expect((await request('POST', '/events', { body: {
+      conversationId: destination, events: [{ kind: 'turn_start', ...liveTurn }]
+    } })).status).toBe(200);
+    const live = () => liveConversations().find(row => row.conversationId === destination);
+    const working = { generating: true, activeTurnId: liveTurn.turnId, activeTurnStartedAt: liveTurn.time };
+    expect(live()).toMatchObject(working);
+
     const recovered = await replay(destination);
     expect(recovered.status).toBe(200);
     expect(recovered.body).toMatchObject({ sessionId, stored: 2 });
+    expect(live()).toMatchObject(working);
     expect(continuationByToken(token)).toMatchObject({
       state: 'committed', to: destination, destinationSend: { state: 'sent', messageId: 'native-partial-resume' }
     });

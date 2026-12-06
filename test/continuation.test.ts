@@ -815,7 +815,7 @@ describe('the commit lock', () => {
       expect(continuationByToken(token)?.state).toBe('committing');
       expect(await attachedChat(sessionId)).toBe(CHAT_A);
       const bootstrap = resumeBootstrapText(claimed!.summary, token);
-      const concurrent = recoverContinuationFromRecordedBootstrap(CHAT_B, 'journal-bootstrap', bootstrap);
+      const concurrent = recoverContinuationFromRecordedBootstrap(CHAT_B, 'journal-bootstrap', bootstrap, true);
       await expect(recoverContinuationFromRecordedBootstrap(CHAT_C, 'foreign-bootstrap', bootstrap))
         .resolves.toMatchObject({ status: 'rejected' });
 
@@ -824,7 +824,7 @@ describe('the commit lock', () => {
       await expect(concurrent).resolves.toMatchObject({
         status: 'committed', conversationId: CHAT_B, canonicalMessageId: 'checkpoint-bootstrap'
       });
-      await expect(recoverContinuationFromRecordedBootstrap(CHAT_B, 'journal-bootstrap', bootstrap))
+      await expect(recoverContinuationFromRecordedBootstrap(CHAT_B, 'journal-bootstrap', bootstrap, true))
         .resolves.toMatchObject({ status: 'already-committed', canonicalMessageId: 'checkpoint-bootstrap' });
       await expect(recoverContinuationFromRecordedBootstrap(CHAT_C, 'checkpoint-bootstrap', bootstrap))
         .resolves.toMatchObject({ status: 'rejected' });
