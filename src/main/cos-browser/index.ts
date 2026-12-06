@@ -44,7 +44,7 @@ function showTrayHint(): void {
 
 /** The dot on the toolbar's companion button: does its extension reach the app right now. */
 function paintCompanion(): void {
-  void bridgeStatus().then(status => cosBrowser.setAppConnected(status.present === true)).catch(() => undefined);
+  void bridgeStatus().then(status => cosBrowser.setAppConnected(status.cosExtension?.present === true)).catch(() => undefined);
 }
 
 /** The pulse on a tab whose chat is answering. */
