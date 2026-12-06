@@ -366,6 +366,21 @@ describe('run-scoped worker inheritance', () => {
     expect(workspaceEntries().find(row => row.key === 'agent:run-provider:worker-1')?.virtual).toBe('/workspace/project');
   });
 
+  it('never lets a page-proven chat reach a provider workspace through a shared provider key', () => {
+    // Native chats A and B both sent key K (a conflicting binding). A owns a provider workspace;
+    // B is page-proven and has none, so it must not fall through to A's directory.
+    const sharedKey = 'f'.repeat(64);
+    const project = { virtual: '/workspace/project', real: path.join(approved, 'project') };
+    expect(runAsProviderSession(sharedKey, 'wfr_shared_key_a', () => setCurrentWorkspace(project))).toBe(true);
+    const chatB = asProviderSession(sharedKey, 'wfr_shared_key_b');
+    chatB.caller.conversationId = 'shared-key-chat-b';
+    expect(runInCallContext(chatB, workspaceKey)).toBe('chat:shared-key-chat-b');
+    expect(runInCallContext(chatB, currentWorkspace)).toBeNull();
+    // A conversation-owned prime never hands its worker the provider workspace either.
+    expect(runInCallContext(chatB, () => inheritWorkspace('worker-1', 'shared-key-chat-b', 'run-shared', 'wfr_shared_key_b'))).toBe(false);
+    expect(workspaceEntries().find(row => row.key === 'agent:run-shared:worker-1')).toBeUndefined();
+  });
+
   it('isolates two simultaneous worker-1 bootstraps and their exact bound chats', () => {
     setWorkspaceFor('chat:prime-a', { virtual: '/workspace/project', real: path.join(approved, 'project') });
     setWorkspaceFor('chat:prime-b', { virtual: '/workspace/other', real: path.join(approved, 'other') });

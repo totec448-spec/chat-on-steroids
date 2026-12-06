@@ -135,6 +135,7 @@ import {
   managedWorkerIsolationRequired,
   managedWorkerAllocationIdentity,
   validProviderSessionKey,
+  hasWorkerChats,
   swarmRunning,
   type Caller
 } from '../agents.js';
@@ -152,7 +153,7 @@ import {
   recordAgentMessage
 } from '../session/recorder.js';
 import { findSessionByConversation, readRecentEvents } from '../session/store.js';
-import { requestCorrelation, requestCorrelationMatchesProviderSession } from '../session/correlation.js';
+import { providerSessionConflicting, requestCorrelation, requestCorrelationMatchesProviderSession } from '../session/correlation.js';
 import {
   adoptAgent,
   fail,
@@ -1717,16 +1718,22 @@ async function callerNow(startedAt: number, options: { exact?: boolean; runId?: 
   const allowRequest = Boolean(base.requestId && (currentCall()?.allowUnattributed ?? getConfig().multiAgent.allowUnattributedCalls));
   const requestOwnsTarget = !options.member || agentFamiliesForCaller(base).length > 0;
   const nativeProof = requestCorrelation(base.requestId);
-  const providerSessionKey = validProviderSessionKey(base.providerSessionKey) &&
+  // A key two native chats both claimed identifies nobody, for the broker as for correlation.
+  const providerSessionKey = validProviderSessionKey(base.providerSessionKey) && !providerSessionConflicting(base.providerSessionKey) &&
     (!nativeProof || requestCorrelationMatchesProviderSession(nativeProof, base.providerSessionKey))
     ? base.providerSessionKey : null;
+  // A provider key alone names a page-less ChatGPT Desktop caller. Broker workers are ChatGPT web
+  // chats that send the same metadata, so while any exists, a key that owns no family yet waits
+  // for page proof like any caller: an unproven worker call must not become a new prime.
+  const providerSkipsPage = providerSessionKey !== null && (!hasWorkerChats() ||
+    agentFamiliesForCaller({ ...base, providerSessionKey, conversationId: null }).length > 0);
   if (base.providerSessionKey && nativeProof && !providerSessionKey) {
     logWarn(`agents caller provider-session metadata contradicted native request proof ${base.requestId?.slice(0, 20) ?? '(no request id)'}`);
   }
   const resolved =
     nativeProof?.conversationId ??
     base.conversationId ??
-    (providerSessionKey ? null :
+    (providerSkipsPage ? null :
     (allowRequest && requestOwnsTarget ? null : await awaitFreshCallOrigin('agents', startedAt, window, {
       ...options,
       // ChatGPT's own id for this request, when it sent one. It names the conversation

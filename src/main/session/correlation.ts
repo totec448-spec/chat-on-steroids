@@ -472,6 +472,20 @@ export function requestCorrelationMatchesProviderSession(owner: RequestCorrelati
     Boolean(owner.providerSessionAnchor && owner.providerSessionKey === providerKey);
 }
 
+/** The native page proof a provider key is bound to; null while it is unbound or conflicting. */
+export function providerSessionOwner(providerKey: string): RequestCorrelation | null {
+  if (!PROVIDER_KEY.test(providerKey)) return null;
+  const anchorKey = byProviderSession.get(providerKey);
+  const anchor = anchorKey ? byRequest.get(anchorKey) : undefined;
+  if (!anchor || anchor.providerSessionAnchor || !anchor.providerSessionKeys?.includes(providerKey)) return null;
+  return { ...anchor, providerSessionKeys: [...anchor.providerSessionKeys] };
+}
+
+/** True once two native owners claimed the same provider key; such a key identifies nobody. */
+export function providerSessionConflicting(providerKey: string): boolean {
+  return byProviderSession.get(providerKey) === null;
+}
+
 function indexProviderOwner(owner: RequestCorrelation): void {
   for (const key of owner.providerSessionKeys ?? []) {
     const previousKey = byProviderSession.get(key);

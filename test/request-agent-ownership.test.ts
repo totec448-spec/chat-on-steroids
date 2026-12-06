@@ -141,6 +141,78 @@ it('persists provider-session ownership through active and dormant snapshot v8 r
     .toBe('waking');
 });
 
+it('promotes a provider-only family by its own key without a request id, and never on another key', async () => {
+  await permit(false);
+  const { getLog } = await import('../src/main/logger.js');
+  const keyA = '7'.repeat(64), keyB = '8'.repeat(64), keyC = '6'.repeat(64);
+  const conversationId = 'provider-promoted-by-key';
+  const session = await createSession({ conversationId });
+  // Spawned with no x-request-id, as a client may do: no request can carry the page proof.
+  const familyA = broker.spawn({ caller: { providerSessionKey: keyA }, workers: [{ task: 'Promote by key' }] });
+  const familyB = broker.spawn({ caller: { providerSessionKey: keyB }, workers: [{ task: 'Stay provider-owned' }] });
+  // A later request of session A is proven by its page; that binds key A to the conversation.
+  expect(await observeProviderSessionRequest('wfr_key_anchor', keyA)).toBe('unbound');
+  expect(observeRequestCorrelation({ requestId: 'wfr_key_anchor', conversationId, sessionId: session.id,
+    messageId: 'provider-key-anchor-message', tool: 'agents', observedAt: Date.now() })).toBe('stored');
+  await broker.reconcileAgentRequestOwners();
+  expect(broker.primeConversation(familyA.runId)).toBe(conversationId);
+  expect(broker.primeConversation(familyB.runId)).toBeNull();
+  expect(broker.statusForCaller({ providerSessionKey: keyB }).runId).toBe(familyB.runId);
+  // The family's own request proven with another key never attaches it; the skip is logged once.
+  const before = getLog().length;
+  const requestId = 'wfr_key_mismatch_prime';
+  const familyC = broker.spawn({ caller: { requestId, providerSessionKey: keyC }, workers: [{ task: 'Mismatch' }] });
+  expect(familyC.runId).not.toBe(familyB.runId);
+  observeRequestCorrelation({ requestId, conversationId: 'provider-key-other-chat', sessionId: (await createSession({ conversationId: 'provider-key-other-chat' })).id,
+    messageId: 'provider-key-mismatch-message', tool: 'agents', observedAt: Date.now() });
+  await broker.reconcileAgentRequestOwners();
+  await broker.reconcileAgentRequestOwners();
+  expect(broker.primeConversation(familyC.runId)).toBeNull();
+  const skipped = getLog().slice(before).filter(row => row.message.includes(`provider-owned family ${familyC.runId} not attached`));
+  expect(skipped).toHaveLength(1);
+  expect(skipped[0]!.message).not.toContain(keyC);
+});
+
+it('promotes a restored provider-only family when a later request of its session is proven', async () => {
+  await permit(false);
+  const key = '9'.repeat(64);
+  const conversationId = 'provider-restored-promotion';
+  const session = await createSession({ conversationId });
+  // The creating request's pending key binding is process memory; after a restart only the
+  // family's key remains. A later proven request of the same session must still promote it.
+  const spawned = broker.spawn({ caller: { requestId: 'wfr_restored_prime', providerSessionKey: key }, workers: [{ task: 'Restart' }] });
+  const snapshot = broker.snapshotSwarm();
+  broker.resetAgentsForTests();
+  broker.restoreSwarm(snapshot);
+  expect(await observeProviderSessionRequest('wfr_restored_anchor', key)).toBe('unbound');
+  observeRequestCorrelation({ requestId: 'wfr_restored_anchor', conversationId, sessionId: session.id,
+    messageId: 'provider-restored-anchor-message', tool: 'agents', observedAt: Date.now() });
+  await broker.reconcileAgentRequestOwners();
+  expect(broker.primeConversation(spawned.runId)).toBe(conversationId);
+});
+
+it('keeps the request id of promoted provider families so both restore', async () => {
+  await permit(false);
+  const keyA = 'a1'.repeat(32), keyB = 'b2'.repeat(32);
+  const conversationId = 'provider-two-families-one-chat';
+  const session = await createSession({ conversationId });
+  const familyA = broker.spawn({ caller: { requestId: 'wfr_two_a', providerSessionKey: keyA }, workers: [{ task: 'A' }] });
+  const familyB = broker.spawn({ caller: { requestId: 'wfr_two_b', providerSessionKey: keyB }, workers: [{ task: 'B' }] });
+  for (const [requestId, key] of [['wfr_two_anchor_a', keyA], ['wfr_two_anchor_b', keyB]] as const) {
+    expect(await observeProviderSessionRequest(requestId, key)).toBe('unbound');
+    observeRequestCorrelation({ requestId, conversationId, sessionId: session.id,
+      messageId: `${requestId}-message`, tool: 'agents', observedAt: Date.now() });
+  }
+  await broker.reconcileAgentRequestOwners();
+  expect(broker.primeConversation(familyA.runId)).toBe(conversationId);
+  expect(broker.primeConversation(familyB.runId)).toBe(conversationId);
+  const snapshot = broker.snapshotSwarm()!;
+  expect(snapshot.activeRuns!.map(run => run.primeRequestId).sort()).toEqual(['wfr_two_a', 'wfr_two_b']);
+  broker.resetAgentsForTests();
+  broker.restoreSwarm(snapshot);
+  expect(broker.snapshotSwarm()!.activeRuns!.map(run => run.runId).sort()).toEqual([familyA.runId, familyB.runId].sort());
+});
+
 it('rejects duplicate provider-session owners while restoring snapshot v8', async () => {
   await permit(false);
   const keyA = '1'.repeat(64), keyB = '2'.repeat(64);

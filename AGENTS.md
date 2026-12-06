@@ -4525,14 +4525,21 @@ sleep/reuse, inboxes and browser-command fences remain owned by the existing bro
 transported by `inbound.ts`, never read from arguments. Without page proof it identifies the caller
 for `agents`: spawn stores `primeProviderSessionKey` with `primeConversationId: null`, and
 `ownsPrime`/`familiesForCaller` require the exact key. Other conversations, subjects, profiles and
-surfaces get distinct keys and cannot reach the family, even with its `run_id`. Workspace uses
-`provider:<key>`; worker reports arrive in later MCP results of the same session; `status` returns
+surfaces get distinct keys and cannot reach the family, even with its `run_id`. Broker workers are
+ChatGPT web chats that send the same metadata, so while any worker exists, a key that owns no family
+yet waits for page proof like any caller (`hasWorkerChats`); without workers, or for the key's own
+family, a desktop call does not wait. A key two native chats both claimed identifies nobody.
+Workspace uses `provider:<key>` only for callers no page proves, and only a provider-owned prime
+passes it to its workers; worker reports arrive in later MCP results of the same session; `status` returns
 `identity_mode: "provider-session"` and `conversation_id_available: false`. `openai/userAgent` is
 never used. The key is host-supplied correlation, not a signature: authentication remains the
 endpoint secret. A key that contradicts native request proof is dropped; missing or invalid metadata
-stays AGENTS_NO_CHAT; strict chat allowlisting refuses provider-only callers. Late exact native
-proof whose correlation carries the same key promotes the family to that conversation; a different
-key never takes it over. Compact & Resume does not transfer it (a new session is a new key).
+stays AGENTS_NO_CHAT; strict chat allowlisting refuses provider-only callers. Exact native proof
+bound to the family's own key promotes it to that conversation: proof for its creating request, or
+for any request of the same session (after a restart, or when the spawn had no `x-request-id`).
+Proof for its own request carrying another key never attaches it, and is logged once. Promotion keeps
+`primeRequestId` as the restore discriminator; a family without one is not promoted into a
+conversation that already has an ordinary family. Compact & Resume does not transfer it (a new session is a new key).
 Snapshot v8 adds `primeProviderSessionKey` to active and dormant families; v4–v7 restore unchanged,
 and invalid or duplicate keys are discarded.
 

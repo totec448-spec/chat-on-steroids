@@ -24,7 +24,7 @@ import { getChatModels, refreshForUnoffered } from './chat-models.js';
 import { resolveChatModel, type ChatModelOption } from '../shared/chat-models.js';
 import { logInfo, logWarn } from './logger.js';
 import { inheritWorkspace, releasePrimeWorkspace, bindAgentWorkspace } from './workspace.js';
-import { requestCorrelation, requestCorrelationMatchesProviderSession } from './session/correlation.js';
+import { providerSessionOwner, requestCorrelation, requestCorrelationMatchesProviderSession, type RequestCorrelation } from './session/correlation.js';
 import { getSession, findSessionByConversation, recordWorkerAssignment } from './session/store.js';
 import { continuationForSession, continuationForSourceConversation } from './session/continuation.js';
 
@@ -956,6 +956,33 @@ let requestOwnerEpoch = 0;
 /** Rebuild the fleet projection from exact request proof and the durable current frontend.
  * No request is relabelled as a newer turn. Workers discovered after an anonymous spawn keep
  * their worker role; their already-accepted fleet is entrusted to the real root prime. */
+const skippedPromotions = new Set<string>();
+/** One log line per family and reason; never the provider key or host metadata. */
+function noteSkippedPromotion(owner: Family, why: string): void {
+  const key = `${familyKey(owner)}:${why}`;
+  if (skippedPromotions.has(key)) return;
+  skippedPromotions.add(key);
+  if (skippedPromotions.size > 256) skippedPromotions.delete(skippedPromotions.values().next().value!);
+  logInfo(`multi-agent: provider-owned family ${familyKey(owner)} not attached to a conversation: ${why}`);
+}
+
+/**
+ * Exact page proof that may attach a provisional family to its conversation. A request-owned
+ * family needs proof for its own request. A provider-owned family needs proof carrying its own
+ * key: for its creating request, or for any request of the same host session (a restart, or a
+ * spawn without `x-request-id`). Proof for its request that carries another key never attaches it.
+ */
+function familyOwnerProof(owner: Family): RequestCorrelation | null {
+  const own = owner.primeRequestId ? requestCorrelation(owner.primeRequestId) : null;
+  if (!owner.primeProviderSessionKey) return own;
+  if (own) {
+    if (requestCorrelationMatchesProviderSession(own, owner.primeProviderSessionKey)) return own;
+    noteSkippedPromotion(owner, 'page proof for its request carries another host session');
+    return null;
+  }
+  return providerSessionOwner(owner.primeProviderSessionKey);
+}
+
 export function reconcileAgentRequestOwners(): Promise<void> {
   requestOwnerRecoveryAgain = true;
   if (requestOwnerRecovery) return requestOwnerRecovery;
@@ -965,13 +992,9 @@ export function reconcileAgentRequestOwners(): Promise<void> {
       requestOwnerRecoveryAgain = false;
       let attached = false;
       for (const owner of allFamilies()) {
-        if (owner.primeConversationId || !owner.primeRequestId || unpublishedRuns.has(owner as Run)) continue;
-        const proof = requestCorrelation(owner.primeRequestId);
+        if (owner.primeConversationId || unpublishedRuns.has(owner as Run)) continue;
+        const proof = familyOwnerProof(owner);
         if (!proof) continue;
-        // A provider-only prime may be upgraded to a page-proven conversation only when the
-        // exact request proof carries the same host session binding. A nearby request or a
-        // conversation from another session must never take over this family.
-        if (owner.primeProviderSessionKey && !requestCorrelationMatchesProviderSession(proof, owner.primeProviderSessionKey)) continue;
         const session = await getSession(proof.sessionId);
         if (!session?.conversationId || !session.chatIds.includes(proof.conversationId)) continue;
         let target = session.conversationId;
@@ -1027,10 +1050,16 @@ export function reconcileAgentRequestOwners(): Promise<void> {
         const transferring = handoff && allFamilies().some(family => family !== owner &&
           family.primeConversationId === handoff.from && family.transfer?.from === handoff.from);
         if (transferring) target = handoff!.from;
-        const wasProviderSessionOwner = Boolean(owner.primeProviderSessionKey);
+        // The request id stays as the restore discriminator, as for request-owned families. A
+        // provider family created without one would collide with that conversation's ordinary
+        // family on restore, so it stays provider-owned and reachable by its key.
+        if (!owner.primeRequestId && allFamilies().some(family => family !== owner &&
+          family.primeConversationId === target && !family.primeRequestId)) {
+          noteSkippedPromotion(owner, 'its conversation already has a family and this one has no request id to tell them apart');
+          continue;
+        }
         owner.primeConversationId = target;
         owner.primeProviderSessionKey = undefined;
-        if (wasProviderSessionOwner) owner.primeRequestId = undefined;
         owner.agents.get(PRIME_ID)!.info.conversationId = target;
         for (const agent of owner.agents.values()) agent.info.primeConversationId = target;
         // A handoff already in progress owns fleets discovered before its commit too.
@@ -4813,6 +4842,15 @@ export function closableWorkerConversations(keep: number): string[] {
   stopped.sort((a, b) => a.usedAt - b.usedAt);
   const surplus = Math.max(0, stopped.length - Math.max(0, keep));
   return stopped.slice(0, surplus).map((entry) => entry.conversationId);
+}
+
+/**
+ * Any broker worker, active, starting or dormant. Worker chats are ChatGPT web pages that also send
+ * host session metadata, so while one exists a provider key that owns no family cannot skip page
+ * proof: it may be a worker whose page has not proved it yet.
+ */
+export function hasWorkerChats(): boolean {
+  return allFamilies().some(family => [...family.agents.values()].some(agent => agent.info.role === 'worker'));
 }
 
 /** Any dormant worker conversation remains an identity fence, reusable or terminal. */

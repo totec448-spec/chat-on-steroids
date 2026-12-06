@@ -46,6 +46,7 @@ import {
   onSpawnRequest,
   onSwarmPersistNow,
   resetAgentsForTests,
+  snapshotSwarm,
   spawn
 } from '../src/main/agents.js';
 import { resetWorkspaces, setWorkspaceFor } from '../src/main/workspace.js';
@@ -948,6 +949,40 @@ describe('surface boundaries', () => {
     }
     expect(requestCorrelation('provider-diagnostic-spawn')).toBeNull();
     expect(requestCorrelation('provider-diagnostic-status')).toBeNull();
+    resetAgentsForTests();
+  });
+
+  it('makes an unproven provider-session call wait for page proof while worker chats exist', async () => {
+    everything();
+    resetAgentsForTests();
+    onSwarmPersistNow(async () => undefined);
+    onSpawnRequest(() => undefined);
+    getConfig().multiAgent.enabled = true;
+    getConfig().multiAgent.maxWorkers = 3;
+    getConfig().multiAgent.allowUnattributedCalls = false;
+    const call = (requestId: string, session: string, arguments_: Record<string, unknown>) => rawPost(endpoint.urls.core,
+      JSON.stringify({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name: 'agents', arguments: arguments_, _meta: {
+        'openai/session': session, 'openai/subject': 'race-subject'
+      } } }), { 'x-request-id': requestId });
+
+    // A desktop prime with no page owns a family and one worker, which is a ChatGPT web chat.
+    const spawned = decode(await call('race-desktop-spawn', 'race-desktop-session', { action: 'spawn', workers: [{ task: 'Inspect' }] }));
+    const runId = spawned.result?.structuredContent?.run_id;
+    expect(runId).toBeTruthy();
+    expect(bindConversation('worker-1', 'race-worker-chat', runId)).toBe(true);
+    const workerSession = await createSession({ conversationId: 'race-worker-chat' });
+
+    // The worker's own page proves its request only after the call has arrived. The call must
+    // wait for that proof instead of turning the worker's host session into a second prime.
+    const pending = call('race-worker-spawn', 'race-worker-session', { action: 'spawn', workers: [{ task: 'Nested' }] });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    observeRequestCorrelation({ requestId: 'race-worker-spawn', conversationId: 'race-worker-chat', sessionId: workerSession.id,
+      messageId: 'race-worker-message', tool: 'agents', observedAt: Date.now() });
+    const body = decode(await pending);
+    expect(body.result?.structuredContent?.became_prime).not.toBe(true);
+    expect(JSON.stringify(body)).not.toContain('This OpenAI provider session is now the prime owner');
+    expect(snapshotSwarm()?.activeRuns).toHaveLength(1);
+    expect(snapshotSwarm()?.activeRuns?.[0]?.runId).toBe(runId);
     resetAgentsForTests();
   });
 

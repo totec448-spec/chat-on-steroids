@@ -74,7 +74,9 @@ function workspaceKeys(): string[] {
   if (!call) return [];
   const keys: string[] = [];
   if (call.caller.conversationId) keys.push(`chat:${call.caller.conversationId}`);
-  if (typeof call.caller.providerSessionKey === 'string' && /^[0-9a-f]{64}$/.test(call.caller.providerSessionKey)) {
+  // The provider key names a caller only while no page proves its chat. A proven chat keeps to its
+  // own workspace, so a key another chat also sent can never hand it that chat's directory.
+  else if (typeof call.caller.providerSessionKey === 'string' && /^[0-9a-f]{64}$/.test(call.caller.providerSessionKey)) {
     keys.push(`provider:${call.caller.providerSessionKey}`);
   }
   if (call.allowUnattributed && call.caller.requestId) keys.push(`request:${call.caller.requestId}`);
@@ -175,7 +177,8 @@ function stagedAgentKey(agentId: string, runId?: string | null): string | null {
 export function inheritWorkspace(toAgent: string, primeConversationId: string | null, runId?: string, requestId?: string): boolean {
   const key = stagedAgentKey(toAgent, runId);
   if (!key) return false;
-  const providerKey = currentCall()?.caller.providerSessionKey;
+  // Only a provider-owned prime (no conversation) passes its provider workspace to its workers.
+  const providerKey = primeConversationId ? undefined : currentCall()?.caller.providerSessionKey;
   const held = primeWorkspace(primeConversationId) ??
     (providerKey ? workspaces.get(`provider:${providerKey}`) : undefined) ??
     (requestId ? workspaces.get(`request:${requestId}`) : undefined);
