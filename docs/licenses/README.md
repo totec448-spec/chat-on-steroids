@@ -11,6 +11,11 @@ retrieved 2026-09-07. It retains the upstream copyright and complete permission/
 Latin and Latin Extended WOFF2 files unmodified in `src/renderer/fonts/`, so the package itself is
 not a dependency.
 
+`mcpb/LICENSE` is the MIT license of `@anthropic-ai/mcpb` 2.1.2 (repository tag v2.1.2, commit
+`2a788100a60db19a6b1c018fb1cf84ae85de9537`). CoS no longer depends on the package: its manifest
+schemas and launch-config helper are ported to the app's Zod 4 in `src/main/plugins/mcpb-manifest.ts`,
+and the license accompanies that derived code.
+
 Other dependency notices are collected directly from the installed packages. The @img native
 packages publish composite library attribution in their README files; those are also preserved.
 The platform-specific `@napi-rs/canvas-*` binary packages declare MIT but omit the repository
