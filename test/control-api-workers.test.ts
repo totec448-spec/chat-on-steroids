@@ -2,6 +2,7 @@ import http from 'node:http';
 import { spawnSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { makeTempDir, removeTempDir } from './helpers.js';
 import { faultGate } from './helpers.js';
@@ -20,7 +21,7 @@ const config = await import('../src/main/config.js');
 const api = await import('../src/main/control-api.js');
 const broker = await import('../src/main/agents.js');
 const durable = await import('../src/main/durable.js');
-const { addProject } = await import('../src/main/projects.js');
+const { addProject, removeProject } = await import('../src/main/projects.js');
 const { resetWorkspaces } = await import('../src/main/workspace.js');
 const { createRegistrar } = await import('../src/main/mcp/kernel.js');
 const { registerCoreTools } = await import('../src/main/mcp/tools-core.js');
@@ -144,6 +145,98 @@ it.each([false, true])('keeps the selected project and a repeated worker assignm
   const result = await workerRead(spawn.body.runId, 'project-worker');
   expect(result.isError).not.toBe(true);
   expect(result.content).toContainEqual({ type: 'text', text: expect.stringContaining('Selected project content') });
+});
+
+it('binds a fresh external owner to the exact expected local project workspace', async () => {
+  const selectedFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'bound-project-')));
+  const otherFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'bound-other-')));
+  const current = config.getConfig();
+  await config.saveConfig({ ...current, roots: [{ name: 'approved', path: directory }],
+    multiAgent: { ...current.multiAgent, autoWorktrees: false } });
+  const project = await addProject(selectedFolder);
+  const assignment = { ownerId, workers: [{ task: 'Inspect this bound project.' }] };
+  const wrong = await worker('spawn', { ...assignment, projectId: project.id, expectedWorkspace: otherFolder });
+  expect(wrong.status).toBe(409);
+  expect((await worker('status', { ownerId })).body.workers).toEqual([]);
+  expect((await worker('spawn', { ...assignment, expectedWorkspace: '' })).status).toBe(400);
+  const accepted = await worker('spawn', { ...assignment, projectId: project.id, expectedWorkspace: selectedFolder });
+  expect(accepted.status, JSON.stringify(accepted.body)).toBe(202);
+  expect(accepted.body.projectBinding).toEqual({
+    projectId: project.id,
+    workspaceSha256: createHash('sha256').update(selectedFolder, 'utf8').digest('hex')
+  });
+  expect((await worker('spawn', { ...assignment, projectId: project.id, expectedWorkspace: selectedFolder })).status).toBe(409);
+  expect((await worker('spawn', { ...assignment, projectId: project.id, expectedWorkspace: selectedFolder, runId: accepted.body.runId })).status).toBe(400);
+  expect((await worker('status', { ownerId, runId: accepted.body.runId })).body.workers).toHaveLength(1);
+});
+
+it('resolves one approved local project by its exact path without exposing the catalog', async () => {
+  const selectedFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'path-project-')));
+  const unregisteredFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'path-unregistered-')));
+  const current = config.getConfig();
+  await config.saveConfig({ ...current, roots: [{ name: 'approved', path: directory }],
+    multiAgent: { ...current.multiAgent, autoWorktrees: false } });
+  await addProject(selectedFolder);
+  await fs.writeFile(path.join(selectedFolder, 'result.txt'), 'Exact local project content');
+  const assignment = { ownerId, workers: [{ task: 'Inspect this bound project.' }] };
+  expect((await worker('spawn', { ...assignment, expectedWorkspace: unregisteredFolder })).status).toBe(409);
+  expect((await worker('status', { ownerId })).body.workers).toEqual([]);
+  const accepted = await worker('spawn', { ...assignment, expectedWorkspace: selectedFolder });
+  expect(accepted.status, JSON.stringify(accepted.body)).toBe(202);
+  broker.bindConversation('worker-1', 'path-bound-worker', accepted.body.runId);
+  const result = await workerRead(accepted.body.runId, 'path-bound-worker');
+  expect(result.isError).not.toBe(true);
+  expect(result.content).toContainEqual({ type: 'text', text: expect.stringContaining('Exact local project content') });
+});
+
+it('restores the strict local project workspace from durable worker admission, not the cwd cache', async () => {
+  const selectedFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'restart-project-')));
+  const current = config.getConfig();
+  await config.saveConfig({ ...current, roots: [{ name: 'approved', path: directory }],
+    multiAgent: { ...current.multiAgent, autoWorktrees: false } });
+  const project = await addProject(selectedFolder);
+  await fs.writeFile(path.join(selectedFolder, 'result.txt'), 'Retained bound project');
+  const accepted = await worker('spawn', { ownerId, expectedWorkspace: selectedFolder, workers: [{ task: 'Inspect the bound project.' }] });
+  expect(accepted.status).toBe(202);
+  broker.bindConversation('worker-1', 'restart-bound-worker', accepted.body.runId);
+  await broker.persistCriticalSwarmNow();
+  const snapshot = await durable.readDurable<NonNullable<ReturnType<typeof broker.snapshotSwarm>>>('swarm');
+  broker.resetAgentsForTests();
+  resetWorkspaces();
+  broker.restoreSwarm(snapshot);
+  broker.onSwarmPersistNow(state => durable.writeDurableNow('swarm', state));
+  const result = await workerRead(accepted.body.runId, 'restart-bound-worker');
+  expect(result.isError).not.toBe(true);
+  expect(result.content).toContainEqual({ type: 'text', text: expect.stringContaining('Retained bound project') });
+  // A learned cwd still exists; revoking the project must not fall back to it.
+  await removeProject(project.id);
+  const revoked = await workerRead(accepted.body.runId, 'restart-bound-worker');
+  expect(revoked.isError).toBe(true);
+  expect(JSON.stringify(revoked.content)).not.toContain('Retained bound project');
+});
+
+it('does not accept two concurrent strict project bindings for one fresh owner', async () => {
+  const selectedFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'concurrent-project-')));
+  const otherFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'concurrent-other-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  await addProject(selectedFolder);
+  await addProject(otherFolder);
+  const barrier = faultGate();
+  let first = true;
+  broker.onSwarmPersistNow(async snapshot => {
+    if (first) { first = false; await barrier.hold(); }
+    await durable.writeDurableNow('swarm', snapshot);
+  });
+  const pending = worker('spawn', { ownerId, expectedWorkspace: selectedFolder, workers: [{ task: 'First project.' }] });
+  await barrier.entered;
+  // The second HTTP mutation can serialize behind the first one's durable
+  // barrier. Never await its response while holding that barrier.
+  const conflicting = worker('spawn', { ownerId, expectedWorkspace: otherFolder, workers: [{ task: 'Second project.' }] });
+  barrier.release();
+  const [accepted, refused] = await Promise.all([pending, conflicting]);
+  expect(accepted.status).toBe(202);
+  expect(refused.status).toBeGreaterThanOrEqual(400);
+  expect((await worker('status', { ownerId })).body.workers).toHaveLength(1);
 });
 
 it('withdraws a project worker if its approved root disappears before admission commits', async () => {
