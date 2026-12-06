@@ -107,6 +107,7 @@ What every PR needs:
 15. **Docs with contracts.** A change to the preload API, IPC handlers or `src/shared` types updates the matching part of [`AGENTS.md`](AGENTS.md) in the same PR, or states `No contract change: <reason>`. The same applies to new recorded fields, bridge routes and extension messages.
 16. **Maintainer edits allowed.** Keep "Allow edits by maintainers" on, so a maintainer can make a small fix before merging instead of another review round. Your authorship stays. It is not a way to leave work unfinished.
 17. **No stacks out of order.** A PR that builds on another one says `Depends on #N` and stays a draft until #N is merged; then rebase it on `main`.
+18. **No AI-tool trailer in commits.** A commit message has no `Co-Authored-By` trailer that names an AI tool or its address (for example `Co-Authored-By: Claude Code <noreply@anthropic.com>`) and no "Generated with …" footer. AI-assisted work is welcome, and you stay the author and answer for every line. The trailer adds no credit, and `main` carries none. Human co-authors stay, as described under [Credit and attribution](#credit-and-attribution). If a commit has such a trailer, amend it and force-push, or say so on the PR and a maintainer does it on your branch (rule 16).
 
 What reviews look for, beyond the checks:
 
