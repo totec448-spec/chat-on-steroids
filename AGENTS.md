@@ -4342,6 +4342,10 @@ The exact native Send receipt starts the destination checkpoint over `/compact` 
 command ACK. After two seconds the browser sends the ACK without waiting for that result.
 The request can still finish through the same transaction. If the document reloads before
 the ACK, the stable marked message can reconcile the checkpoint without another Send.
+After the same destination commits, an independent journal observation of the full
+verified bootstrap uses the checkpoint's message ID even if the page reported another ID.
+It cannot change the checkpoint or select another conversation. The journal must admit the
+rest of that batch, including the resumed turn's final used by Goal.
 
 Before a pickup can Stop the original answer, refresh the ticket's source-send checkpoint.
 An already dispatched or sent summary request can only be observed, never stopped by another
