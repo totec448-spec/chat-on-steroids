@@ -1,36 +1,34 @@
-# Building and replacing the native image libraries
+# Building and replacing Sharp native and WASM libraries
 
-`sources.json` maps each archive to its URL, version, applicable OS and SHA-256. Verify
-`SHA256SUMS.txt` before extracting. Keep embedded subprojects and notices. Source retains
-its original licenses. The application consumes the published sharp 0.35.4/@img binaries
-without modifying their machine code. Windows and Unix use different dependency versions
-even though both report libvips 8.18.6. The inventory retains earlier source versions
-as an inclusive set; use the current build revisions below and each target's versions.json.
+The release uses Sharp 0.35.6, with libvips 8.18.8 / sharp-libvips 1.3.5. Linux packages the
+official architecture-independent `@img/sharp-wasm32` backend because Electron's bundled GLib
+conflicts with the native libvips build. macOS and Windows retain their native Sharp packages.
+This document records the source and build identities used by those packages; it does not claim
+bit-identical output or include prebuilt compiler toolchains.
+
+`sources.json` maps source archives, patches, locked crates and build repositories to their
+version, applicable targets, immutable URL, byte length and SHA-256. Check every archive against
+that inventory before extraction. Keep embedded subprojects, source notices and patches. Use the
+matching package's `README.md` and `versions.json` as the final platform/component list.
 
 ## Source preparation
 
-Extract component archives separately with one leading path component removed, as the
-upstream recipes do with `tar --strip-components=1`. Archive filenames contain a URL hash
-to avoid collisions; the inventory maps them to recipe downloads. The build repositories
-retain platform settings, inline source edits, generated-file recipes, patches and scripts.
+Extract component archives separately with one leading path component removed, as the upstream
+recipes do with `tar --strip-components=1`. Filenames in the source inventory contain URL hashes
+to avoid collisions. The exact upstream recipes, patches, inline edits and packaging scripts are
+preserved in the build-repository archives below.
 
-The libimagequant v2.4.1 tag moved after the older June builds. The current August
-recipes use commit `ce5fdeb1ccd9db288950faa21fd09c42c0a59bbb`; its immutable archive
-is included alongside the older source. Use that recorded current commit rather
-than resolving the tag again. The commit archive has different directory/compression
-bytes from the recipe's tagged archive, so adjust the cache filename/hash accordingly.
-TIFF and Fontconfig include mirrored source archives where original download endpoints
-were unavailable. Cairo and Pixman list Debian's byte-identical `.orig` archives as `mirrors`,
-tried only when cairographics.org fails; the pinned SHA-256 decides either way. Windows libxml2's recipe directory must resolve to `2.15`.
-GVDB uses GNOME's GitHub mirror at the same pinned commit after the GitLab archive
-endpoint returned HTTP 406. Its archive bytes, size and SHA-256 are unchanged; all
-14 archived files also match that commit's Git tree.
+For the native builds, `versions.properties` in sharp-libvips 1.3.5 is authoritative for the
+POSIX dependency set. Windows uses its `build-win64-mxe` recipes and `build/overrides.mk` together
+with the pinned MXE source tree; several versions overlap with POSIX, but the target recipes are
+the authority for Windows. The source inventory contains both platform sets.
 
 ## macOS and Linux
 
-Use sharp-libvips commit `6e5971d333377743163edc3ad9e5d0b897abcbc9` (v1.3.3).
-Its `build.sh`, `build/posix.sh`, `versions.properties` and `platforms/` directories
-describe configuration and installation. The entry points are:
+Use sharp-libvips commit `2f980c03e4bdb18da89c4761bfd9828d6b4dd158` (v1.3.5) and Sharp source
+commit `7fc8ce09e7ec0f57555ab6dec4f47a0a85a4dea7` (v0.35.6). The build repository's
+`build.sh`, `build/posix.sh`, `versions.properties` and `platforms/` define configuration and
+installation. Its entry points are:
 
 ```sh
 ./build.sh linux-x64
@@ -39,80 +37,82 @@ describe configuration and installation. The entry points are:
 ./build.sh darwin-arm64v8
 ```
 
-Linux uses the supplied Dockerfiles; macOS uses Xcode command-line tools and Homebrew's
-pkg-config. Supply the retained source bodies to the corresponding CURL download steps
-instead of resolving moving tags again. Four external patches are included; the UltraHDR
-PR patch is pinned to its byte-identical commit patch. Preserve all inline `sed` edits,
-generated `vips.map`, static inner libraries, SONAME changes and linker flags in `posix.sh`.
-
-The release logs record Rust `1.100.0-nightly (787af2b8c 2026-08-25)` and cargo-c
-`0.10.25+cargo-0.99.0`. Use the 2026-08-26 Rust toolchain rather than today's floating
-nightly. Original librsvg 2.62.91 Cargo.lock and source-local workspace are in
-its archive. The published build records `Locking 0 packages` after the recipe's edits.
-Retained crates include that lock's dependency sources, checked against Cargo.lock hashes.
-Retain the lock for `cargo vendor` / `--locked`; do not run an unrestricted update.
-GVDB and libnsgif sources are embedded in their parent archives.
-
-Original release logs: https://github.com/lovell/sharp-libvips/actions/runs/32944388037
+Linux uses the supplied Dockerfiles; macOS uses Xcode command-line tools and Homebrew pkg-config.
+Supply the retained source bodies to the recipe's downloads instead of resolving moving refs.
+Preserve all inline edits, generated `vips.map`, static inner libraries, SONAME changes, external
+patches and linker flags from `build/posix.sh`.
 
 ## Windows
 
-Use build-win64-mxe commit `09cfccf20b91b441fbe97fa7a7ed8a597e55e830` (v8.18.6) and
-MXE base `d973945bb92c7783d5afa41bb2b8d2e1a04eaba3` (`llvm-mingw-20260605`), both included.
-The `container/` Dockerfiles, `build/`, `build.sh` and MXE settings define the Linux
-cross-compilation environment. Sharp's `build/win.sh` selects the `web` variant,
-`vips-dev-{ARCH}-web-8.18.6-static.zip`, without `-ffi`. The main libvips and C++ wrapper
-remain DLLs; “static” describes their dependencies.
+Use `build-win64-mxe` commit `0b873b8e526fafc41840a4007c123213febf04ea` (v8.18.8) and the
+MXE llvm-mingw source commit `ed10e008aa5926ab4aa9fb1226aee9e889f1aa1f`. The exact package pins
+and SHA-256 checksums are in `build/overrides.mk`, the MXE recipes, and the generated
+`versions.json`. Sharp's `build/win.sh` selects the web variant. The libvips and C++ wrapper remain
+DLLs; “static” describes their dependencies.
 
-The pinned MXE recipes identify Rust nightly 2026-06-05 (`e7815e522`), LLVM 22.1.7,
-and MinGW-w64 commit `b536c4fdb038a9c59a7e5fb36e7d1293c4dc61d6`. Their runtime sources
-and the Rust standard-library lock's crate sources are included. The full LLVM source
-archive is an inclusive delivery choice; use its compiler-rt, libc++, libc++abi and
-libunwind recipes for the relevant runtimes. This does not assert that the whole compiler
-is incorporated in the application. The dated Unix Rust standard-library source is
-supplied separately, and readable standard-library/runtime notices accompany both sets.
-
-The targets are `x86_64-w64-mingw32.static` and `aarch64-w64-mingw32.static`. With
-the build repository's `build/` mounted at `/data`, the source collection command is:
+The targets are `x86_64-w64-mingw32.static` and `aarch64-w64-mingw32.static`. With the build
+repository's `build/` mounted at `/data`, the source collection command is:
 
 ```sh
 make download-vips-web MXE_TARGETS=x86_64-w64-mingw32.static \
   MXE_PLUGIN_DIRS="plugins/llvm-mingw /data /data/plugins/mozjpeg /data/plugins/zlib-ng /data/plugins/web-deps /data/plugins/proxy-libintl"
 ```
 
-Populate MXE's `pkg` cache from the retained inventory. Most archives match recipe
-checksums directly; explicit mirror/commit substitutions in `sources.json` need the
-corresponding filename/hash adjustment while preserving the recorded source commit.
-Do not substitute another libimagequant fork. Preserve all build/MXE patches and settings.
-GLib's GVDB and librsvg's workspace plus locked crates are included. Follow the retained
-upstream build/packaging scripts after preparation; this archive is source, not a toolchain.
+Populate MXE's `pkg` cache from `sources.json`, verifying each recipe digest. Preserve all
+build/MXE patches and settings. The source delivery is not a prebuilt Windows toolchain.
+
+## Linux WASM backend
+
+Sharp 0.35.6's published `@img/sharp-wasm32` package reports its runtime component set in
+`versions.json`. Its libvips build is `wasm-vips` commit
+`ed9b78634ff5aafcee901d300b527d48d2ad55f5`. This identity is tied to the successful
+sharp-libvips 1.3.5 `build-dev-wasm32` job in workflow run `46152652708` (28 November 2026):
+the job log reports `wasm-vips:master`, libvips 8.18.8, and the Emscripten SDK image. The master
+branch has since moved, so use the immutable commit archive in `sources.json`, never the branch.
+
+The build recipe uses the Emscripten source tag 7.0.1 (commit
+`ac0578743420bcbe9a4f77d0b6599c25f8d43702`) plus the wasm-vips patch source commit
+`358c8a65362149953488886fd400d296ef949f71`. The official SDK repository tag source is also
+recorded. The log identifies the exact base image as
+`docker.io/emscripten/emsdk:7.0.1@sha256:73aece2e0ab748487945ad117b79fc4d277e9f656e54fc800a9b1a0a6562715b`;
+that OCI toolchain image is a build prerequisite, not an archive in this source bundle.
+
+The wasm-vips build recipe uses libvips 8.18.8 plus patch source commit
+`4be849910ad633fb93c3978736596c2a19f2094f`. It compiles resvg 0.50.0 from the official release
+archive with `cargo --locked`. The release's root `Cargo.lock` (SHA-256
+`fb6a08e06cdd89f59e52065154bac9c8fd3054ddf5a5bca122152f5ae3772a37`) has 95 registry crates. Every crate is
+mapped to its exact `static.crates.io` archive and checksum in `sources.json`; shared crates from
+other targets are marked for `wasm32` as well. License texts omitted by eight crate archives are
+supplied from the versioned SPDX license list and linked to the Cargo package metadata in
+`COMPONENT-NOTICES.txt`.
+
+The Rust build uses `nightly-2026-11-26` (1.102.0-nightly, commit
+`6c709eb428d472a3c3d93681c1ba37d44a1c27cf`) and its exact `rust-src` component archive. The
+Emscripten and Rust compiler executables are build tools; their source versions, the rust-src
+component, source patches, resvg release and all Cargo crate sources are pinned in the inventory.
+The package's `versions.json` includes 19 runtime libraries/toolchains; the source inventory
+binds each one to its exact source revision or release archive.
 
 ## Replacing the installed library
 
-Close the app and work on a copy. Build for the same OS, CPU and Sharp/libvips ABI,
-retaining exported interfaces and library names. Under application resources:
+Close the app and work on a copy. Build for the same OS, CPU and Sharp/libvips ABI, retaining
+exported interfaces and library names. Under application resources:
 
 - Windows: `app.asar.unpacked/node_modules/@img/sharp-win32-{x64|arm64}/lib/`, with
-  `libvips-42.dll` and `libvips-cpp-8.18.6.dll`.
-- Linux: `app.asar.unpacked/node_modules/@img/sharp-libvips-linux-{x64|arm64}/lib/`.
-- macOS: `app.asar.unpacked/node_modules/@img/sharp-libvips-darwin-{x64|arm64}/lib/`
-  under `Chat On Steroids.app/Contents/Resources`.
+  `libvips-42.dll` and `libvips-cpp-8.18.8.dll`.
+- Linux: `app.asar.unpacked/node_modules/@img/sharp-wasm32/` and its unpacked WASM runtime.
+- macOS: `app.asar.unpacked/node_modules/@img/sharp-libvips-darwin-{x64|arm64}/lib/` under
+  `Chat On Steroids.app/Contents/Resources`.
 
-Replace the corresponding shared libraries and retain required SONAME links. Sharp is
-also unpacked; its Apache-licensed binding source/build instructions are in the sharp
-source distribution if an ABI change requires rebuilding it. No application hash check
-or publisher-key requirement fences these files. On macOS seal the modified copy again:
+Keep required shared-library links and include license notices for any modification. The
+application imposes no additional restriction on modifying libraries or reverse engineering
+for debugging those modifications. On macOS, seal the modified app copy again:
 
 ```sh
 codesign --force --deep --sign - "Chat On Steroids.app"
 codesign --verify --deep --strict --verbose=2 "Chat On Steroids.app"
 ```
 
-On Linux extract an AppImage or use an installed DEB copy to obtain ordinary writable
-files. Normal OS access controls apply. Preserve source/license notices with modifications.
-The application's MIT terms do not prohibit library modification or reverse engineering
-for debugging those modifications.
-
-The release pipeline tests the packaged Sharp runtime on each native OS/CPU. It does not
-claim bit-identical compiler output or a full offline rebuild of all native dependencies;
-those are separate reproducibility properties.
+On Linux, extract an AppImage or use an installed DEB copy to obtain ordinary writable files.
+The release pipeline tests the packaged Sharp runtime for its target OS/CPU. Source delivery does
+not assert compiler bit reproducibility or include the pinned OCI toolchain image.

@@ -17,15 +17,18 @@ Upstream build/source projects:
 - Windows libvips builds: https://github.com/libvips/build-win64-mxe
 - libvips source: https://github.com/libvips/libvips
 
-The current dependency set uses sharp 0.35.4 / libvips 8.18.6. The release pipeline
+The current dependency set uses Sharp 0.35.6 / libvips 8.18.8 (sharp-libvips 1.3.5) on
+Windows and macOS, and the official `@img/sharp-wasm32` 0.35.6 backend on Linux. The release pipeline
 places `Chat-On-Steroids-Native-Sources.tar.gz` beside the matching installers at:
 https://github.com/totec448-spec/chat-on-steroids/releases
 Use the source archive and checksums from the same release as your installer.
 
-It contains original component archives, locked Rust dependency sources, build repositories,
-patches, source license/copyright notices, a URL/SHA-256 inventory, and build/replacement
-instructions. Source remains under its original individual licenses, including LGPLv3 and
-MPL 2.0 where identified. `sources.json` distinguishes the Windows and Unix versions.
+It contains original component archives, the 95 locked resvg Cargo dependency sources, Rust
+`rust-src`, build repositories, Emscripten/libvips patches, source license/copyright notices, a
+URL/SHA-256 inventory, and build/replacement instructions. Source remains under its original
+individual licenses, including LGPLv3 and MPL 2.0 where identified. `sources.json` distinguishes
+Windows, Unix, and WASM source versions and targets. The pinned Emscripten OCI image is a build
+prerequisite and is identified by digest in `SOURCE-BUILD.md`; it is not included in the archive.
 Optional/development sources are retained as an inclusive set; this does not imply that
 every listed component is linked into every target. `COMPONENT-NOTICES.txt` preserves
 notices from those source distributions, in addition to each target's actual native README.

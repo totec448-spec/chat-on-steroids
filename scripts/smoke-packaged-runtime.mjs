@@ -110,10 +110,28 @@ if (targetPlatform === 'win32') {
   required(`app.asar.unpacked/node_modules/node-pty/prebuilds/${nativeDir}/conpty.node`);
   required(`app.asar.unpacked/node_modules/node-pty/prebuilds/${nativeDir}/conpty_console_list.node`);
   required(`app.asar.unpacked/node_modules/node-pty/prebuilds/${nativeDir}/conpty/OpenConsole.exe`);
+} else if (targetPlatform === 'linux') {
+  required('THIRD-PARTY-NOTICES-sharp-wasm32.md');
+  for (const relative of [
+    'app.asar.unpacked/node_modules/@img/sharp-wasm32/LICENSE',
+    'app.asar.unpacked/node_modules/@img/sharp-wasm32/README.md',
+    'app.asar.unpacked/node_modules/@img/sharp-wasm32/versions.json',
+    `app.asar.unpacked/node_modules/@img/sharp-wasm32/lib/sharp-wasm32-${sourcePackage.dependencies.sharp}.node.js`,
+    `app.asar.unpacked/node_modules/@img/sharp-wasm32/lib/sharp-wasm32-${sourcePackage.dependencies.sharp}.node.wasm`,
+    'app.asar.unpacked/node_modules/@emnapi/runtime/LICENSE',
+    'app.asar.unpacked/node_modules/@emnapi/runtime/package.json',
+    'app.asar.unpacked/node_modules/tslib/LICENSE.txt',
+    'app.asar.unpacked/node_modules/tslib/package.json',
+    `app.asar.unpacked/node_modules/node-pty/prebuilds/${nativeDir}/pty.node`
+  ]) required(relative);
+  const wasmPackage = JSON.parse(readFileSync(path.join(resourcesDir, 'app.asar.unpacked/node_modules/@img/sharp-wasm32/package.json'), 'utf8'));
+  if (wasmPackage.version !== sourcePackage.dependencies.sharp) {
+    throw new Error(`Packaged Sharp WASM ${wasmPackage.version} does not match Sharp ${sourcePackage.dependencies.sharp}`);
+  }
 } else {
   required(`THIRD-PARTY-NOTICES-sharp-libvips-${targetPlatform}-${targetArch}.md`);
   required(`app.asar.unpacked/node_modules/@img/sharp-${targetPlatform}-${targetArch}/LICENSE`);
-  // The pinned sharp-libvips 1.3.2 npm packages declare LGPL-3.0-or-later in package.json
+  // The pinned sharp-libvips npm packages declare LGPL-3.0-or-later in package.json
   // but do not ship a LICENSE file. Require the metadata + version manifest they actually
   // publish instead of making every macOS/Linux smoke test fail on an invented file.
   required(`app.asar.unpacked/node_modules/@img/sharp-libvips-${targetPlatform}-${targetArch}/package.json`);
@@ -138,7 +156,9 @@ if (rgVersion !== RIPGREP.version) throw new Error(`Packaged ripgrep ${rgVersion
 for (const packageName of readdirSync(path.join(resourcesDir, 'app.asar.unpacked', 'node_modules', '@img')).filter((name) => name.startsWith('sharp-'))) {
   const expected = targetPlatform === 'win32'
     ? new Set([`sharp-win32-${targetArch}`])
-    : new Set([`sharp-${targetPlatform}-${targetArch}`, `sharp-libvips-${targetPlatform}-${targetArch}`]);
+    : targetPlatform === 'linux'
+      ? new Set(['sharp-wasm32'])
+      : new Set([`sharp-${targetPlatform}-${targetArch}`, `sharp-libvips-${targetPlatform}-${targetArch}`]);
   if (!expected.has(packageName)) throw new Error(`Packaged wrong-target Sharp payload ${packageName}`);
 }
 
@@ -190,6 +210,10 @@ const probe = String.raw`
 (async () => {
   const base = process.env.COS_RESOURCES_DIR;
   const sharp = require(base + '/app.asar/node_modules/sharp');
+  // Inspect the binding that sharp's loader actually selected. The public package version can
+  // match the WASM package even when a stale src/build native addon takes precedence.
+  const sharpNative = require(base + '/app.asar/node_modules/sharp/dist/sharp.cjs');
+  const isWasm = sharpNative.libvipsVersion().isWasm;
   const pty = require(base + '/app.asar/node_modules/node-pty');
   const Parser = require(base + '/app.asar/node_modules/tree-sitter');
   const Bash = require(base + '/app.asar/node_modules/tree-sitter-bash');
@@ -212,7 +236,22 @@ const probe = String.raw`
     '@modelcontextprotocol/client',
     '@modelcontextprotocol/node'
   ]) appRequire(dependency);
-  const png = await sharp({ create: { width: 2, height: 2, channels: 4, background: { r: 1, g: 2, b: 3, alpha: 1 } } }).png().toBuffer();
+  const png = await sharp({ create: { width: 32, height: 24, channels: 4, background: { r: 1, g: 2, b: 3, alpha: 1 } } }).png().toBuffer();
+  const jpeg = await sharp({ create: { width: 24, height: 16, channels: 3, background: { r: 30, g: 60, b: 90 } } }).jpeg().toBuffer();
+  const pngMetadata = await sharp(png).metadata();
+  const jpegMetadata = await sharp(jpeg).metadata();
+  const resized = await sharp(png).resize({ width: 8, withoutEnlargement: true }).png().toBuffer();
+  const rotated = await sharp(jpeg).rotate(90).png().toBuffer();
+  const resizedMetadata = await sharp(resized).metadata();
+  const rotatedMetadata = await sharp(rotated).metadata();
+  const stats = await sharp(png).stats();
+  let sharpWasm = null;
+  if (process.platform === 'linux') {
+    const wasmPackage = appRequire('@img/sharp-wasm32/package');
+    appRequire('@emnapi/runtime');
+    appRequire('tslib');
+    sharpWasm = wasmPackage.version === sharp.versions.sharp && isWasm === true;
+  }
   const parser = new Parser();
   parser.setLanguage(Bash);
   const tree = parser.parse('echo packaged-tree-sitter');
@@ -232,7 +271,13 @@ const probe = String.raw`
     terminal.onData((data) => { output += data; });
     terminal.onExit(({ exitCode }) => { clearTimeout(timer); exitCode === 0 ? resolve() : reject(new Error('node-pty child exited ' + exitCode)); });
   });
-  process.stdout.write(JSON.stringify({ version: manifest.version, electron: process.versions.electron, mcp: true, sharp: sharp.versions.sharp, vips: sharp.versions.vips, png: png.length, pty: output.includes('packaged-pty'), tree: tree.rootNode.type, desktop, petFocus }) + '\n');
+  process.stdout.write(JSON.stringify({
+    version: manifest.version, electron: process.versions.electron, mcp: true,
+    sharp: sharp.versions.sharp, vips: sharp.versions.vips, isWasm, sharpWasm,
+    png: png.length, jpeg: jpeg.length, pngMetadata, jpegMetadata,
+    resized: resized.length, resizedMetadata, rotated: rotated.length, rotatedMetadata, statsChannels: stats.channels.length,
+    pty: output.includes('packaged-pty'), tree: tree.rootNode.type, desktop, petFocus
+  }) + '\n');
   process.exit(0);
 })().catch((error) => process.stderr.write(String(error?.stack || error) + '\n', () => process.exit(1)));`;
 
@@ -247,7 +292,16 @@ if (result.stdout) process.stdout.write(result.stdout);
 if (result.stderr) process.stderr.write(result.stderr);
 if (result.status !== 0) process.exit(result.status ?? 1);
 const runtime = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
-if (runtime.version !== expectedVersion || runtime.electron !== expectedElectronVersion || runtime.mcp !== true || !runtime.sharp || !runtime.vips || runtime.png <= 0 || !runtime.pty || runtime.tree !== 'program' || (targetPlatform === 'darwin' && runtime.desktop !== true) || (targetPlatform === 'win32' && runtime.petFocus !== true)) {
+if (runtime.version !== expectedVersion || runtime.electron !== expectedElectronVersion || runtime.mcp !== true ||
+    runtime.sharp !== sourcePackage.dependencies.sharp || !runtime.vips || runtime.png <= 0 || runtime.jpeg <= 0 ||
+    runtime.pngMetadata?.width !== 32 || runtime.pngMetadata?.height !== 24 ||
+    runtime.jpegMetadata?.width !== 24 || runtime.jpegMetadata?.height !== 16 ||
+    runtime.resizedMetadata?.width !== 8 || runtime.resizedMetadata?.height !== 6 ||
+    runtime.rotatedMetadata?.width !== 16 || runtime.rotatedMetadata?.height !== 24 ||
+    runtime.resized <= 0 || runtime.rotated <= 0 || runtime.statsChannels !== 4 ||
+    (targetPlatform === 'linux' && (runtime.sharpWasm !== true || runtime.isWasm !== true)) ||
+    (targetPlatform !== 'linux' && runtime.isWasm !== false) || !runtime.pty || runtime.tree !== 'program' ||
+    (targetPlatform === 'darwin' && runtime.desktop !== true) || (targetPlatform === 'win32' && runtime.petFocus !== true)) {
   throw new Error(`Packaged native runtime probe failed: ${JSON.stringify(runtime)}`);
 }
 process.stdout.write(`Packaged ${targetPlatform}-${targetArch} resources and native runtimes verified for ${expectedVersion}.\n`);

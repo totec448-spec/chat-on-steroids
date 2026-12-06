@@ -69,7 +69,24 @@ export function sharpPackagesFor(platformValue, archValue) {
   const arch = normalizeArch(archValue);
   if (platform === 'win32') return [`@img/sharp-win32-${arch}`];
   if (platform === 'darwin') return [`@img/sharp-darwin-${arch}`, `@img/sharp-libvips-darwin-${arch}`];
-  return [`@img/sharp-linux-${arch}`, `@img/sharp-libvips-linux-${arch}`];
+  // Electron's bundled GLib conflicts with the native libvips build on Linux. Use Sharp's
+  // official, architecture-independent WASM backend there; keep native payloads on Windows/macOS.
+  return ['@img/sharp-wasm32'];
+}
+
+/**
+ * Verify npm platform metadata for a staged binary package. The official Sharp WASM package
+ * is intentionally platform-neutral and omits both fields; every platform-specific Sharp/Koffi
+ * package must declare and match both its OS and CPU.
+ */
+export function packageMetadataMatchesTarget(packageName, metadata, version, platform, arch) {
+  if (metadata.version !== version) return false;
+  const platformNeutralWasm = packageName === '@img/sharp-wasm32';
+  const hasTargetMetadata = Array.isArray(metadata.os) && Array.isArray(metadata.cpu);
+  if (!platformNeutralWasm && !hasTargetMetadata) return false;
+  if (metadata.os !== undefined && (!Array.isArray(metadata.os) || !metadata.os.includes(platform))) return false;
+  if (metadata.cpu !== undefined && (!Array.isArray(metadata.cpu) || !metadata.cpu.includes(arch))) return false;
+  return true;
 }
 
 export function nativePrebuildDir(platformValue, archValue) {
