@@ -79,6 +79,12 @@ first non-zero one. Batching exists to spend one connector round trip instead of
 related checks. The `apply_patch` interception and the benign-non-zero-exit classification
 apply to single-command calls only.
 
+Shell commands receive native filesystem paths. If a call fails with `INVALID_COMMAND_PATH`,
+the command text contains an app virtual path such as `/Workspace/src`; the host shell does not
+understand that path. Set `workdir` to the approved project folder and use relative paths in
+`cmd`, or use the folder's native filesystem path. This validation happens before the command
+runs and is separate from ChatGPT approval and the application-wide command policy.
+
 Settings can optionally enforce one application-wide command policy. It is disabled by default;
 while disabled, command behavior is unchanged and the saved mode and rules remain available.
 Allowlist mode permits only `cmd` items matching an exact argv rule such as `git status`, or a
