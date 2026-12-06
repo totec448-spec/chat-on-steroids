@@ -9636,6 +9636,16 @@
       "sha256": "9e84202dc927f0c0dfda583301f245b6d92bdd8c5af7bd4dae436c608f01785f",
       "bytes": 41797945,
       "file": "sharp-source-903128da.tar.gz"
+    },
+    {
+      "id": "sharp-electron-linux-x64",
+      "url": "https://codeload.github.com/janhapke/sharp-electron/tar.gz/f7afa507bfc6975bad73ed9c6a8ee5c3be88b848",
+      "version": "0.35.4-electron.1@f7afa507bfc6975bad73ed9c6a8ee5c3be88b848",
+      "type": "build-repo",
+      "targets": ["linux"],
+      "file": "sharp-electron-linux-x64-f7afa507.tar.gz",
+      "bytes": 50967,
+      "sha256": "5826538e26d76f7db44b1adfe0766e6f00c86ce3c9495225d26386198d0247de"
     }
   ],
   "noticeSupplements": [

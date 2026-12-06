@@ -4,8 +4,8 @@
  * prebuilds in one npm package; Sharp and Koffi publish target-specific optional packages.
  *
  * electron-builder can therefore package x64 + arm64 from one checkout only after both Sharp
- * platform packages exist on disk. Their exact URL and integrity come from package-lock.json,
- * so this does not introduce a second dependency version source.
+ * platform packages exist on disk. Their exact URL and integrity come from package-lock.json.
+ * Linux x64 also stages an ABI-matched rebuild of the two image binaries to isolate GLib.
  */
 
 import { createHash } from 'node:crypto';
@@ -13,13 +13,20 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { chmod, copyFile, cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { nativePrebuildDir, parseTarget, sharpPackagesFor, tarExecutableForPlatform } from './packaging-targets.mjs';
 import { fetchWithRetry } from './fetch-retry.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cacheDir = path.join(root, 'node_modules', '.cache', 'packaging-native');
 const stagingRoot = path.join(root, 'resources', 'packaging', 'native');
+const linuxX64Sharp = {
+  sharp: '0.35.4',
+  libvipsPackage: '1.3.3',
+  libvips: '8.18.6',
+  release: '0.35.4-electron.1',
+  integrity: 'sha512-a8G1T2Cs+SND8Be61gJspHNoUXXVQujbfnHr1+a6IxsPgDNSId58LjiL+HMPg0pCxyMY7aC8U/INRWRp7G7RXQ=='
+};
 
 const say = (message) => process.stdout.write(`${message}\n`);
 
@@ -129,7 +136,46 @@ function requirePrebuild(relative) {
   if (!existsSync(target)) throw new Error(`Required native prebuild is missing: ${relative}`);
 }
 
-async function stageTargetPayload(platform, arch, packages) {
+export async function stageLinuxX64Sharp(payloadRoot, lock, archiveCache = cacheDir) {
+  const { sharp, libvipsPackage, libvips, release, integrity } = linuxX64Sharp;
+  for (const [name, version] of [
+    ['sharp', sharp], ['@img/sharp-linux-x64', sharp], ['@img/sharp-libvips-linux-x64', libvipsPackage]
+  ]) {
+    if (lock.packages?.[`node_modules/${name}`]?.version !== version) {
+      throw new Error(`The Linux x64 Electron rebuild does not cover the locked ${name}; expected ${version}`);
+    }
+  }
+  const filename = `sharp-electron-${release}.tgz`;
+  const tarball = path.join(archiveCache, filename);
+  await download(`https://registry.npmjs.org/@janhapke/sharp-electron/-/${filename}`, tarball);
+  if (createHash('sha512').update(await readFile(tarball)).digest('hex') !== sha512FromIntegrity(integrity)) {
+    await rm(tarball, { force: true });
+    throw new Error(`Integrity mismatch for ${filename}`);
+  }
+
+  const bindingDir = path.join(payloadRoot, '@img', 'sharp-linux-x64', 'lib');
+  const libvipsDir = path.join(payloadRoot, '@img', 'sharp-libvips-linux-x64');
+  const library = `libvips-cpp.so.${libvips}`;
+  const binding = `sharp-linux-x64-${sharp}.node`;
+  const member = (name) => execFileSync(tarExecutableForPlatform(), ['-xOzf', tarball, name], { maxBuffer: 24 * 1024 * 1024 });
+  const nativePath = 'package/linux-x64/sharp/src/build/Release';
+  // The binding's RPATH is $ORIGIN. Ship the pair together, with one copy of the SONAME.
+  await writeFile(path.join(bindingDir, binding), member(`${nativePath}/${binding}`));
+  await writeFile(path.join(bindingDir, library), member(`${nativePath}/${library}`));
+  await rm(path.join(libvipsDir, 'lib', library));
+  await writeFile(path.join(libvipsDir, 'LICENSE-sharp-electron'), member('package/LICENSE'));
+  await writeFile(path.join(libvipsDir, 'README.md'), [
+    await readFile(path.join(libvipsDir, 'README.md'), 'utf8'),
+    '',
+    `The Linux x64 image binaries are rebuilt by sharp-electron ${release} with private GLib symbols.`,
+    'Patches and build recipes: https://github.com/janhapke/sharp-electron/tree/f7afa507bfc6975bad73ed9c6a8ee5c3be88b848',
+    'The patch license accompanies this package as LICENSE-sharp-electron.',
+    ''
+  ].join('\n'));
+  say(`Linux x64 Electron-compatible Sharp ${release} staged.`);
+}
+
+async function stageTargetPayload(platform, arch, packages, lock) {
   const payloadRoot = path.join(stagingRoot, platform, arch, 'node_modules');
   await rm(path.join(stagingRoot, platform, arch), { recursive: true, force: true });
   await mkdir(payloadRoot, { recursive: true });
@@ -138,6 +184,7 @@ async function stageTargetPayload(platform, arch, packages) {
     const relative = packageName.split('/');
     await cp(path.join(root, 'node_modules', ...relative), path.join(payloadRoot, ...relative), { recursive: true });
   }
+  if (platform === 'linux' && arch === 'x64') await stageLinuxX64Sharp(payloadRoot, lock);
 
   const prebuildDir = nativePrebuildDir(platform, arch);
   for (const dependency of ['node-pty', 'tree-sitter', 'tree-sitter-bash']) {
@@ -175,11 +222,13 @@ async function main() {
   }
   requirePrebuild(`tree-sitter/prebuilds/${prebuildDir}/tree-sitter.node`);
   requirePrebuild(`tree-sitter-bash/prebuilds/${prebuildDir}/tree-sitter-bash.node`);
-  await stageTargetPayload(platform, arch, packages);
+  await stageTargetPayload(platform, arch, packages, lock);
   say(`${platform}-${arch} native dependency prebuilds are ready.`);
 }
 
-main().catch((error) => {
-  process.stderr.write(`\nCould not prepare native packaging dependencies: ${error.message}\n`);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    process.stderr.write(`\nCould not prepare native packaging dependencies: ${error.message}\n`);
+    process.exit(1);
+  });
+}

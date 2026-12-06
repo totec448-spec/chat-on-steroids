@@ -6,6 +6,7 @@ its original licenses. The application consumes the published sharp 0.35.4/@img 
 without modifying their machine code. Windows and Unix use different dependency versions
 even though both report libvips 8.18.6. The inventory retains earlier source versions
 as an inclusive set; use the current build revisions below and each target's versions.json.
+Linux x64 uses the sharp-electron 0.35.4-electron.1 rebuild of the same upstream sources.
 
 ## Source preparation
 
@@ -29,6 +30,12 @@ endpoint returned HTTP 406. Its archive bytes, size and SHA-256 are unchanged; a
 ## macOS and Linux
 
 Use sharp-libvips commit `6e5971d333377743163edc3ad9e5d0b897abcbc9` (v1.3.3).
+For Linux x64, use the additional sharp-electron build repository from the inventory
+and apply its two GLib patches to the retained Sharp and sharp-libvips revisions using
+`scripts/apply-patches.sh` from that repository. Its build scripts produce the binding and
+libvips with private GLib symbols. Ship both files together in
+`app.asar.unpacked/node_modules/@img/sharp-linux-x64/lib/`: the binding resolves
+libvips there using its `$ORIGIN` RPATH. Preserve its license and the upstream library notices.
 Its `build.sh`, `build/posix.sh`, `versions.properties` and `platforms/` directories
 describe configuration and installation. The entry points are:
 
@@ -94,7 +101,8 @@ retaining exported interfaces and library names. Under application resources:
 
 - Windows: `app.asar.unpacked/node_modules/@img/sharp-win32-{x64|arm64}/lib/`, with
   `libvips-42.dll` and `libvips-cpp-8.18.6.dll`.
-- Linux: `app.asar.unpacked/node_modules/@img/sharp-libvips-linux-{x64|arm64}/lib/`.
+- Linux x64: `app.asar.unpacked/node_modules/@img/sharp-linux-x64/lib/`.
+- Linux arm64: `app.asar.unpacked/node_modules/@img/sharp-libvips-linux-arm64/lib/`.
 - macOS: `app.asar.unpacked/node_modules/@img/sharp-libvips-darwin-{x64|arm64}/lib/`
   under `Chat On Steroids.app/Contents/Resources`.
 
