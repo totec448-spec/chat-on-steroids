@@ -1642,8 +1642,9 @@ export async function commitContinuationResult(
 export async function recoverContinuationFromRecordedBootstrap(
   toConversationId: string,
   messageId: string,
-  recorded: string
-): Promise<ContinuationCommitResult | null> {
+  recorded: string,
+  canAliasRoot = false
+): Promise<(ContinuationCommitResult & { canonicalMessageId?: string }) | null> {
   if (!toConversationId || !messageId || messageId.length > 200 || !recorded) return null;
   const marker = continuationMarkerOf(recorded);
   if (marker?.kind !== 'RESUME') return null;
@@ -1659,6 +1660,30 @@ export async function recoverContinuationFromRecordedBootstrap(
   if ((entry.state === 'committing' || entry.state === 'committed') &&
       entry.to !== toConversationId) {
     return { status: 'rejected', reason: 'another replacement chat already owns the continuation' };
+  }
+  const checkpoint = entry.destinationSend;
+  if ((entry.state === 'committing' || entry.state === 'committed') && checkpoint.state === 'sent' &&
+      checkpoint.conversationId === toConversationId && checkpoint.messageId && checkpoint.messageId !== messageId) {
+    // Text alone cannot distinguish the opening row from a new send with identical text.
+    // Leave uncertain observations to the recorder under their own identity.
+    if (!canAliasRoot) {
+      logInfo('continuation: journal kept a separate message ID — no unversioned root bootstrap evidence');
+      return null;
+    }
+    // The full prompt matched above. Reconcile a commit whose session moved before its
+    // completion record was saved; only confirmed attachment allows the second observation
+    // ID to replay under the checkpoint without replacing its receipt.
+    const outcome = await commitContinuationResult(marker.token, toConversationId);
+    // A replay can join the original commit and receive its fresh result. Confirm the
+    // attachment through the same recovery path before canonicalizing that replay.
+    const confirmed = outcome.status === 'committed'
+      ? await commitContinuationResult(marker.token, toConversationId)
+      : outcome;
+    if (confirmed.status === 'committed') {
+      return { status: 'retryable', reason: 'the recorded resume message is waiting for its destination confirmation' };
+    }
+    if (confirmed.status !== 'already-committed') return confirmed;
+    return { ...outcome, canonicalMessageId: checkpoint.messageId };
   }
   if (!await bindContinuationDestinationMessageNow(marker.token, toConversationId, messageId)) {
     return { status: 'rejected', reason: 'the recorded resume message conflicts with the destination checkpoint' };

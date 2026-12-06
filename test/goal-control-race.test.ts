@@ -230,6 +230,7 @@ it('moves a pending objective save even when the source has no accepted row yet'
   expect(goal.goalObjectiveFor(SOURCE)).toBe('');
   expect(goal.moveGoalObjective(SOURCE, TARGET)).toBe(true);
   expect(goal.goalObjectiveFor(TARGET)).toBe('');
+  expect(goal.moveGoalObjective(SOURCE, TARGET)).toBe(false);
   gate.release();
   expect((await save).value).toBe('First accepted objective');
   expect(goal.goalObjectiveFor(SOURCE)).toBe('');

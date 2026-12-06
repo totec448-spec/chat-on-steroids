@@ -842,18 +842,6 @@ function invalidateGoalControlWrites(pending: Set<GoalControlWrite>, conversatio
   }
 }
 
-function retargetGoalControlWrites(pending: Set<GoalControlWrite>, fromConversationId: string, toConversationId: string): number {
-  let moved = 0;
-  for (const write of pending) {
-    // Every synchronous projection changes the whole-file ledger seen by every staged save.
-    write.changed = true;
-    if (write.invalidated || write.conversationId !== fromConversationId) continue;
-    write.conversationId = toConversationId;
-    moved += 1;
-  }
-  return moved;
-}
-
 function saveGoalControl<T>(
   pending: Set<GoalControlWrite>,
   conversationId: string,
@@ -1001,10 +989,13 @@ export function clearGoalObjective(conversationId: string): void {
 /** Moves one chat-owned objective to the replacement conversation used by Compact & Resume. */
 export function moveGoalObjective(fromConversationId: string, toConversationId: string): boolean {
   if (!fromConversationId || !toConversationId || fromConversationId === toConversationId) return false;
-  invalidateGoalControlWrites(pendingGoalObjectives, [toConversationId]);
-  const pendingMoves = retargetGoalControlWrites(pendingGoalObjectives, fromConversationId, toConversationId);
   const objective = goalObjectives.get(fromConversationId);
-  if (!objective && pendingMoves === 0) return false;
+  const sourceWrites = [...pendingGoalObjectives].filter(write =>
+    !write.invalidated && write.conversationId === fromConversationId);
+  // A repeated completion projection with nothing left to move must not invalidate B's saves.
+  if (!objective && !sourceWrites.length) return false;
+  invalidateGoalControlWrites(pendingGoalObjectives, [toConversationId]);
+  for (const write of sourceWrites) write.conversationId = toConversationId;
   goalObjectives.delete(fromConversationId);
   if (objective) {
     goalObjectives.delete(toConversationId);
