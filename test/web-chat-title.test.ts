@@ -45,6 +45,18 @@ it('refuses to commit a renamed session that rebound or became ineligible', asyn
   expect(acceptWebChatTitle('browser', { id, conversationId, title: null, reason: 'rename-canceled' })).toBe(true);
   await expect(result).resolves.toBe(false);
 });
+
+it('expires a native rename offer after 15 seconds without authorizing or retrying', async () => {
+  state.rename = true;
+  const canCommit = vi.fn(async () => true);
+  const result = renameWebChatTitle(conversationId, 'Before', accountKey, 'After', canCommit);
+  const { id } = offerWebChatTitleCheck('browser')!;
+  await vi.advanceTimersByTimeAsync(15_000);
+  await expect(result).resolves.toBe(false);
+  await expect(authorizeWebChatRename('browser', { id, conversationId, commit: true })).resolves.toBe(false);
+  expect(canCommit).not.toHaveBeenCalled();
+  expect(state.wake).toHaveBeenCalledOnce();
+});
 afterEach(() => {
   cancelWebChatTitleCheck();
   vi.useRealTimers();

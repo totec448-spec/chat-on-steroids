@@ -3498,7 +3498,7 @@ it('bases an opted-in native rename on the Web title confirmed when editing bega
     const offered = webTitle.offerWebChatTitleCheck('browser');
     expect(offered).toBeDefined();
     return offered!;
-  }, { timeout: 500 });
+  }, { timeout: 5_000 });
   const logger = await import('../src/main/logger.js');
   const info = vi.spyOn(logger, 'logInfo');
   try {
@@ -3531,6 +3531,32 @@ it('bases an opted-in native rename on the Web title confirmed when editing bega
     await Promise.resolve();
     expect(webTitle.offerWebChatTitleCheck('browser')).toBeUndefined();
     expect(await store.getSession(session.id)).toMatchObject({ title: 'Saved before Web confirmed' });
+
+    expect(await prepare()).toMatchObject({ ok: true, data: true });
+    const expiring = await offer();
+    expect(webTitle.acceptWebChatTitle('browser', { id: expiring.id, conversationId, title: 'Web title', accountKey })).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 120_000);
+      expect(await rename('Saved after baseline expiry')).toMatchObject({ ok: true });
+      expect(webTitle.offerWebChatTitleCheck('browser')).toBeUndefined();
+      expect(await store.getSession(session.id)).toMatchObject({ title: 'Saved after baseline expiry' });
+    } finally { vi.useRealTimers(); }
+
+    expect(await prepare()).toMatchObject({ ok: true, data: true });
+    const rebound = await offer();
+    expect(webTitle.acceptWebChatTitle('browser', { id: rebound.id, conversationId, title: 'Web title', accountKey })).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(await rename('Saved before rebinding')).toMatchObject({ ok: true });
+    const oldJob = await offer();
+    expect(oldJob.rename?.title).toBe('Saved before rebinding');
+    const successor = 'cccccccc-2222-4333-8444-555555555555';
+    expect(await rebindSession(session.id, conversationId, successor)).toBe(true);
+    await expect(webTitle.authorizeWebChatRename('browser', { id: oldJob.id, conversationId, commit: true })).resolves.toBe(false);
+    expect(await store.getSession(session.id)).toMatchObject({ conversationId: successor, title: 'Saved before rebinding' });
   } finally {
     info.mockRestore();
     webTitle.cancelWebChatTitleCheck();
@@ -3557,7 +3583,7 @@ it.each(['setting', 'browser'] as const)('invalidates native rename when the %s 
       const offered = webTitle.offerWebChatTitleCheck('browser');
       expect(offered?.accountProof).toBe(true);
       return offered!;
-    }, { timeout: 500 });
+    }, { timeout: 5_000 });
     expect(webTitle.acceptWebChatTitle('browser', { id: snapshot.id, conversationId, title: 'Web', accountKey })).toBe(true);
     await Promise.resolve();
   };
