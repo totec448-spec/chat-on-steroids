@@ -3267,16 +3267,20 @@
     const visible = [...rows].filter(row => row.getClientRects().length > 0 &&
       !row.closest('[hidden],[aria-hidden="true"],[inert]'));
     if (visible.length !== 1) return null;
-    let personal = false;
+    let workspaceId;
     for (let fiber = fiberOf(visible[0]), depth = 0; fiber && depth < 140; fiber = fiber.return, depth++) {
       const props = fiber.memoizedProps;
       if (props?.conversationId === id && props.conversation?.id === id) {
-        if (props.conversation.workspace_id !== null || props.conversation.is_temporary_chat !== false) return null;
-        personal = true;
+        const workspace = props.conversation.workspace_id;
+        if (props.conversation.is_temporary_chat !== false) return null;
+        if (workspace !== null && (typeof workspace !== 'string' || !workspace)) return null;
+        if (workspaceId !== undefined && workspaceId !== workspace) return null;
+        workspaceId = workspace;
       }
       if (typeof props?.accountKey === 'string' && fiber.key === props.accountKey) {
-        if (!personal || props.isPeek === true || props.isPreview === true) return null;
-        return /^chatgpt:([0-9a-f-]{36})$/i.exec(props.accountKey)?.[1] ?? null;
+        if (workspaceId === undefined || props.isPeek === true || props.isPreview === true) return null;
+        const accountId = /^chatgpt:([0-9a-f-]{36})$/i.exec(props.accountKey)?.[1];
+        return accountId ? { accountId, workspaceId } : null;
       }
     }
     return null;
@@ -3298,15 +3302,22 @@
     if (!Array.isArray(chats?.items) || chats.items.length > 500) return unconfirmed;
     const matches = chats.items.filter(chat => chat?.id === id);
     if (matches.length > 1) return unconfirmed;
-    if (!matches.length) {
+    const checkRendered = () => {
       const rendered = renderedRenameAccount(id);
       if (!rendered) return unconfirmed;
-      if (rendered !== identity.accountId) return { reason: 'account-mismatch' };
+      if (rendered.accountId !== identity.accountId) return { reason: 'account-mismatch' };
+      if (rendered.workspaceId !== null) {
+        return rendered.workspaceId === identity.accountId ? { reason: 'workspace-chat' } : unconfirmed;
+      }
+    };
+    if (!matches.length) {
+      const refusal = checkRendered();
+      if (refusal) return refusal;
     } else if (matches[0].workspace_id !== null) {
       // Shared workspace membership cannot prove who owns that chat.
       const workspace = matches[0].workspace_id;
-      return typeof workspace === 'string' && workspace !== identity.accountId
-        ? { reason: 'account-mismatch' } : unconfirmed;
+      if (typeof workspace !== 'string' || !workspace) return unconfirmed;
+      return { reason: workspace === identity.accountId ? 'workspace-chat' : 'account-mismatch' };
     }
     const bytes = new TextEncoder().encode(`cos-web-rename-v1\0${identity.accountId}\0${identity.userId}`);
     const digest = await window.crypto.subtle.digest('SHA-256', bytes);
@@ -3315,9 +3326,8 @@
     if (current.accountId !== identity.accountId || current.userId !== identity.userId) return { reason: 'account-mismatch' };
     if (history !== readHistory()) return unconfirmed;
     if (!matches.length) {
-      const rendered = renderedRenameAccount(id);
-      if (!rendered) return unconfirmed;
-      if (rendered !== current.accountId) return { reason: 'account-mismatch' };
+      const refusal = checkRendered();
+      if (refusal) return refusal;
     }
     return { accountKey: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') };
   }

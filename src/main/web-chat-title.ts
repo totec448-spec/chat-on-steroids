@@ -14,7 +14,7 @@ const reply = z.object({
     'document-unregistered', 'document-changed', 'title-unconfirmed', 'page-unresponsive', 'browser-error',
     'title-changed', 'native-rename-unavailable', 'native-rename-unconfirmed', 'rename-canceled',
     'native-trigger-unavailable', 'native-menu-unavailable', 'native-editor-unavailable', 'native-input-rejected',
-    'account-mismatch', 'account-unconfirmed'
+    'account-mismatch', 'account-unconfirmed', 'workspace-chat'
   ]).optional()
 }).strict();
 

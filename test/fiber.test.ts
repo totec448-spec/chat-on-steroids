@@ -81,7 +81,7 @@ it('requires the native rename target in the active account history and returns 
     expect(JSON.stringify(first)).not.toContain(accountA);
 
     history.chats = Promise.resolve({ items: [{ id: THREAD, workspace_id: accountA }] });
-    await expect(proof()).resolves.toEqual({ reason: 'account-unconfirmed' });
+    await expect(proof()).resolves.toEqual({ reason: 'workspace-chat' });
     context = { ...context, accountId: accountB };
     await expect(proof()).resolves.toEqual({ reason: 'account-mismatch' });
     history.accountId = accountB;
@@ -118,7 +118,7 @@ it('requires the native rename target in the active account history and returns 
     await expect(proof()).resolves.toEqual({ reason: 'account-unconfirmed' });
     duplicate.remove();
     chat.workspace_id = accountB;
-    await expect(proof()).resolves.toEqual({ reason: 'account-unconfirmed' });
+    await expect(proof()).resolves.toEqual({ reason: 'workspace-chat' });
   } finally { dom.window.close(); }
 });
 /**

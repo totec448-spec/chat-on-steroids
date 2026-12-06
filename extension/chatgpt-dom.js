@@ -598,7 +598,10 @@ var CLF_DOM = (() => {
             data?.source !== 'clf-rename-account-reply' || data.nonce !== nonce) return;
         const key = data.proof?.accountKey;
         if (typeof key === 'string' && /^[a-f0-9]{64}$/.test(key)) finish({ accountKey: key });
-        else finish({ reason: data.proof?.reason === 'account-mismatch' ? 'account-mismatch' : 'account-unconfirmed' });
+        else {
+          const reason = data.proof?.reason;
+          finish({ reason: reason === 'account-mismatch' || reason === 'workspace-chat' ? reason : 'account-unconfirmed' });
+        }
       };
       const timer = setTimeout(() => finish({ reason: 'account-unconfirmed' }), 1000);
       window.addEventListener('message', receive);

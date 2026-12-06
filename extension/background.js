@@ -3774,7 +3774,7 @@ async function checkWebChatTitle(request) {
             ownsDocument(source)) {
           reason = answer ? 'title-unconfirmed' : 'page-unresponsive';
           if (typeof answer?.title === 'string' && answer.title.length <= 200) title = answer.title.trim() || null;
-          if ((request.accountProof || request.rename) && ['account-unconfirmed', 'account-mismatch'].includes(answer?.reason))
+          if ((request.accountProof || request.rename) && ['account-unconfirmed', 'account-mismatch', 'workspace-chat'].includes(answer?.reason))
             reason = answer.reason;
           if (request.accountProof) {
             if (typeof answer?.accountKey === 'string' && /^[a-f0-9]{64}$/.test(answer.accountKey)) accountKey = answer.accountKey;

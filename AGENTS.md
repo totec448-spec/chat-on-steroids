@@ -5512,8 +5512,9 @@ chat, the exact visible row must carry a personal conversation record under a co
 to that same account. The row's own ID remains available when the link is replaced by the editor. Only a hashed scope
 crosses into the companion and local bridge. It stays in memory for the edit and is rechecked
 before opening the editor and before submitting. A different or unproven account stops the
-operation without opening or retrying the chat. Workspace membership alone cannot prove
-the chat belongs to the signed-in person. The checks make no provider requests.
+operation without opening or retrying the chat. A workspace conversation confirmed under the active
+workspace stops with `workspace-chat`. The setting applies to personal chats only. The checks
+make no provider requests.
 A separate commit request on `/browser/web-chat-title`
 checks that the setting, browser, session binding and saved manual title still match. The
 companion checks the previous title against the marked, selected sidebar row and its exact
