@@ -1056,6 +1056,10 @@ let activeDetailDirty = false;
 let activeDetailPushSeq = 0;
 let detailSatisfiedPushSeq = -1;
 let controlsRefreshNeeded = false;
+/** One controls read plus a linked chain of coalesced trailing reads. Each queued pass has an
+ *  explicit successor so a waiter never has to infer ownership from a mutable global pointer. */
+type ControlsRefreshTask = { promise: Promise<void>; successor: ControlsRefreshTask | null; started: boolean; settled: boolean };
+let controlsRefreshTask: ControlsRefreshTask | null = null;
 /** Transcript owners named by `session:changed` pushes that no catalog refresh has consumed yet. */
 let changedTranscripts: { all: boolean; ids: Set<string> } = { all: false, ids: new Set() };
 /** Summary values the selected transcript's latest live-tail read was requested against. */
@@ -3779,9 +3783,58 @@ function applyUserRequests(sessionId: string | null, requests: UserRequestView[]
  */
 let controlsAskedAt = 0;
 const RUNNING_CONTROLS_RECHECK_MS = 20_000;
-async function refreshSessionControls(): Promise<void> {
+/** @internal Exported so the renderer's promise/retry contract can be tested directly. */
+export function refreshSessionControls(): Promise<void> {
+  let root = controlsRefreshTask;
+  if (root) {
+    let tail = root;
+    while (tail.successor) tail = tail.successor;
+    if (tail.settled) { controlsRefreshTask = null; root = null; }
+  }
+  if (!root) {
+    root = createControlsRefreshTask();
+    controlsRefreshTask = root;
+  } else {
+    let tail = root;
+    while (tail.successor) tail = tail.successor;
+    // Calls made before the queued pass starts share it; calls during that pass create its
+    // one trailing successor. This preserves one in-flight read and one pending read at a time.
+    if (tail.started) tail.successor = createControlsRefreshTask(tail.promise);
+  }
+  // Keep the root reachable until every successor has settled. Observe the exact promise returned
+  // to callers so a fire-and-forget caller does not leave a second, unhandled rejection path.
+  const pending = awaitControlsRefreshTask(root);
+  const clearRoot = () => { if (controlsRefreshTask === root) controlsRefreshTask = null; };
+  void pending.then(clearRoot, clearRoot);
+  return pending;
+}
+
+function createControlsRefreshTask(after?: Promise<void>): ControlsRefreshTask {
+  const task: ControlsRefreshTask = { promise: Promise.resolve(), successor: null, started: false, settled: false };
+  const run = () => { task.started = true; return refreshSessionControlsNow(); };
+  const work = after ? after.then(run, run) : Promise.resolve().then(run);
+  task.promise = work.then(
+    () => { task.settled = true; },
+    error => { task.settled = true; throw error; }
+  );
+  return task;
+}
+
+/** A queued successor supersedes its predecessor's failure, recursively through the whole chain. */
+async function awaitControlsRefreshTask(task: ControlsRefreshTask): Promise<void> {
+  try {
+    await task.promise;
+  } catch (error) {
+    if (!task.successor) throw error;
+    await awaitControlsRefreshTask(task.successor);
+    return;
+  }
+  if (task.successor) await awaitControlsRefreshTask(task.successor);
+}
+
+async function refreshSessionControlsNow(): Promise<void> {
   controlsRefreshNeeded = false;
-  const id = selectedId, generation = ++controlsGeneration;
+  const id = selectedId, selection = selectionGeneration, generation = ++controlsGeneration;
   const askedAt = controlsAskedAt = Date.now();
   const planHost = $('agentPlan');
   if (planHost.dataset.sessionId !== (id ?? '')) renderAgentPlan(planHost, id, null);
@@ -3819,7 +3872,7 @@ async function refreshSessionControls(): Promise<void> {
     return;
   }
   const controls = await run(api.getSessionControls(id));
-  if (generation !== controlsGeneration || id !== selectedId) return;
+  if (generation !== controlsGeneration || selection !== selectionGeneration || id !== selectedId) return;
   if (!controls) controlsRefreshNeeded = true;
   renderAgentPlan(planHost, id, controls?.plan ?? null);
   // A failed read is not an empty list: keep the last view instead of calling steps gone (CodeRabbit on #2049).
@@ -9202,6 +9255,10 @@ function queuedWaitReason(entry: InputEntry): 'send-check' | 'extension' | 'tool
 
 export function chatApply(state: AppState, previous?: Config): void {
   const { config, bridge } = state;
+  const sidebarPolicyChanged = !!previous && (
+    (previous.multiAgent.strictChatAllowlist === true) !== (config.multiAgent.strictChatAllowlist === true) ||
+    (previous.multiAgent.allowUnattributedCalls !== false) !== (config.multiAgent.allowUnattributedCalls !== false)
+  );
   if (previous && JSON.stringify(previous.roots) !== JSON.stringify(config.roots)) reviewPanel?.invalidateChatEdits();
   applyRouteSettling(state.status.routeSettlingUntil ?? 0);
   if (bridgePresent !== bridge.present) { bridgePresent = bridge.present; paintPendingInputs(); }
@@ -9317,8 +9374,10 @@ export function chatApply(state: AppState, previous?: Config): void {
   $('bridgeState').classList.toggle('is-warn', browserRequired && (!bridge.present || !secureStorageAvailable));
   void showExtensionPath();
 
-  // A changed layout redraws even with nothing loaded yet: its own controls are the list's head.
-  if (sessions.length > 0 || sidebarLayout() !== paintedLayout) paintSessions();
+  // Session rows are owned by the catalog/session-change path. A general state push carries
+  // settings and connection status; rebuilding every sidebar row here detached the whole list
+  // on every bridge/status update, even when none of its data had changed.
+  if (sidebarPolicyChanged || sidebarLayout() !== paintedLayout) paintSessions();
 }
 
 /** Called when the Chat tab becomes visible or is left, so it only polls when shown. */
