@@ -370,9 +370,26 @@ console.log(
   `Wrote build/icon.ico (${ICO_SIZES.join(', ')}), build/icon.png, build/icon-preview.png, build/runtime-icon.png, build/installerHeader.bmp and build/installerSidebar.bmp`
 );
 
+/** IHDR plus inflated IDAT: the image itself, independent of which zlib compressed it. */
+function pngImage(bytes) {
+  const parts = [];
+  for (let offset = 8; offset + 8 <= bytes.length;) {
+    const length = bytes.readUInt32BE(offset), type = bytes.toString('ascii', offset + 4, offset + 8);
+    if (type === 'IHDR' || type === 'IDAT') parts.push([type, bytes.subarray(offset + 8, offset + 8 + length)]);
+    offset += 12 + length;
+  }
+  const header = parts.find(([type]) => type === 'IHDR')?.[1];
+  return header ? Buffer.concat([header, inflateSync(Buffer.concat(parts.filter(([type]) => type === 'IDAT').map(([, data]) => data)))]) : null;
+}
+// The extension icons feed the extension build stamp. Deflate output differs between zlib versions,
+// so keep the committed bytes when the image is unchanged; otherwise every build host would ship a
+// "new" extension that the running Companion is asked to reload into.
 const iconsDir = path.join(root, 'extension', 'icons');
 mkdirSync(iconsDir, { recursive: true });
 for (const size of EXTENSION_SIZES) {
-  writeFileSync(path.join(iconsDir, `icon${size}.png`), pngFor(size));
+  const file = path.join(iconsDir, `icon${size}.png`), png = pngFor(size);
+  let current = null;
+  try { current = pngImage(readFileSync(file)); } catch { /* missing or unreadable: write it */ }
+  if (!current || !current.equals(pngImage(png))) writeFileSync(file, png);
 }
 console.log(`Wrote extension/icons/icon{${EXTENSION_SIZES.join(',')}}.png`);
