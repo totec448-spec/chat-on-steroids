@@ -6569,13 +6569,16 @@ most six digits. `runId` and `projectId` are lowercase UUIDs.
 Spawn may select an approved local project. MCP and local callers share
 `agent-admission.ts`. The adapter keeps no separate worker state.
 An external caller may supply `expectedWorkspace` (1–4096 characters) for a fresh
-owner family without `runId`. It must exactly match the canonical native path of one
+owner family without `runId`, or an exact active `runId` whose entire worker history
+has the same binding. It must exactly match the canonical native path of one
 registered, non-remote, grouped local project; an optional `projectId` must match it too.
 The strict spawn response adds `projectBinding` with `projectId` and `workspaceSha256`
 (SHA-256 of the exact UTF-8 native path); legacy receipts omit it.
 The adapter resolves through the existing approved-root authority and rechecks the
-catalog and workspace at the durable acceptance barrier. Retained or active families
-are refused in this mode, so a replay cannot claim a different workspace. Each admitted
+catalog and workspace at the durable acceptance barrier. The broker checks the
+entire existing family before staging: no legacy/unbound worker may be added to
+a bound family, no mismatched binding or implicit retained-family selection is
+accepted, and a legacy family cannot be retrofitted. Each admitted
 worker persists its project UUID and SHA-256 of the exact native workspace (not the
 raw path) in its broker snapshot. Bootstrap, revival and relative workspace resolution
 revalidate the binding; unavailable or malformed bindings refuse rather than guess a

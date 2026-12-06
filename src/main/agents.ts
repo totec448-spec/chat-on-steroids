@@ -2203,8 +2203,18 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
   input = { ...input, caller: exactCaller(input.caller) };
   requireFamilySelection(input.caller);
   let run = runForCaller(input.caller, true);
-  if (input.externalProject && (!input.caller.localOwnerId || run || dormantRunForCaller(input.caller))) {
-    throw new AgentError('PROJECT_BINDING_REQUIRES_NEW_OWNER');
+  const family = run ?? dormantRunForCaller(input.caller);
+  const members = family ? [...family.agents.values()].filter(agent => agent.info.role === 'worker') : [];
+  if (input.externalProject) {
+    const binding = input.externalProject;
+    if (!input.caller.localOwnerId || (family && (!run || input.caller.runId !== run.runId ||
+        !ownsPrime(input.caller, run) || members.length === 0 || members.some(agent =>
+          agent.externalProject?.projectId !== binding.projectId ||
+          agent.externalProject?.workspaceSha256 !== binding.workspaceSha256)))) {
+      throw new AgentError('PROJECT_BINDING_MISMATCH: an existing bound family requires its exact active run and project');
+    }
+  } else if (members.some(agent => agent.externalProject !== undefined)) {
+    throw new AgentError('PROJECT_BINDING_REQUIRED: additional workers require the admitted project binding');
   }
   if (run && activeSpawnStages.has(run)) {
     throw new AgentError(

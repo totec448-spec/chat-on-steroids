@@ -166,8 +166,56 @@ it('binds a fresh external owner to the exact expected local project workspace',
     workspaceSha256: createHash('sha256').update(selectedFolder, 'utf8').digest('hex')
   });
   expect((await worker('spawn', { ...assignment, projectId: project.id, expectedWorkspace: selectedFolder })).status).toBe(409);
-  expect((await worker('spawn', { ...assignment, projectId: project.id, expectedWorkspace: selectedFolder, runId: accepted.body.runId })).status).toBe(400);
+  // An explicit exact run may replay its original assignment without minting
+  // a new worker. A new assignment is covered separately below.
+  const replay = await worker('spawn', { ...assignment, projectId: project.id, expectedWorkspace: selectedFolder, runId: accepted.body.runId });
+  expect(replay.status).toBe(202);
+  expect(replay.body.workers.map((row: any) => row.id)).toEqual(['worker-1']);
   expect((await worker('status', { ownerId, runId: accepted.body.runId })).body.workers).toHaveLength(1);
+});
+
+it('extends only the exact active bound project family, including after restore', async () => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'extend-project-')));
+  const other = await fs.realpath(await fs.mkdtemp(path.join(directory, 'extend-other-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  const project = await addProject(selected);
+  const foreign = await addProject(other);
+  const first = await worker('spawn', { ownerId, expectedWorkspace: selected, workers: [{ task: 'First worker.' }] });
+  expect(first.status).toBe(202);
+  const runId = first.body.runId;
+  broker.bindConversation('worker-1', 'extend-bound-one', runId);
+  await broker.persistCriticalSwarmNow();
+  const snapshot = await durable.readDurable<NonNullable<ReturnType<typeof broker.snapshotSwarm>>>('swarm');
+  broker.resetAgentsForTests();
+  resetWorkspaces();
+  broker.restoreSwarm(snapshot);
+  broker.onSwarmPersistNow(state => durable.writeDurableNow('swarm', state));
+  const next = { ownerId, runId, workers: [{ task: 'Second worker.' }] };
+  expect((await worker('spawn', { ...next, projectId: foreign.id })).status).toBeGreaterThanOrEqual(400);
+  expect((await worker('spawn', { ...next, expectedWorkspace: other })).status).toBeGreaterThanOrEqual(400);
+  expect((await worker('status', { ownerId, runId })).body.workers).toHaveLength(1);
+  const second = await worker('spawn', { ...next, expectedWorkspace: selected, projectId: project.id });
+  expect(second.status, JSON.stringify(second.body)).toBe(202);
+  expect(second.body.runId).toBe(runId);
+  expect(second.body.projectBinding).toEqual(first.body.projectBinding);
+  expect(second.body.workers.map((row: any) => row.id)).toEqual(['worker-2']);
+  expect(broker.externalProjectForBootstrap(runId, 'worker-2')).toEqual(first.body.projectBinding);
+  const replay = await worker('spawn', { ...next, expectedWorkspace: selected });
+  expect(replay.status).toBe(202);
+  expect(replay.body.workers.map((row: any) => row.id)).toEqual(['worker-2']);
+  expect((await worker('status', { ownerId, runId })).body.workers).toHaveLength(2);
+});
+
+it('does not retrofit a strict project onto an existing legacy family', async () => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'legacy-project-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  await addProject(selected);
+  const first = await worker('spawn', { ownerId, workers: [{ task: 'Legacy worker.' }] });
+  expect(first.status).toBe(202);
+  const runId = first.body.runId;
+  const refused = await worker('spawn', { ownerId, runId, expectedWorkspace: selected, workers: [{ task: 'Must not retrofit.' }] });
+  expect(refused.status).toBeGreaterThanOrEqual(400);
+  expect((await worker('status', { ownerId, runId })).body.workers).toHaveLength(1);
 });
 
 it('resolves one approved local project by its exact path without exposing the catalog', async () => {

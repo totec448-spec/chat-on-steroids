@@ -100,22 +100,20 @@ export async function serveWorkerAction(method: string, route: string, raw: unkn
     const body = parse(spawnBody, raw);
     const caller = { ...selected.caller, runId: body.runId };
     const roots = JSON.stringify(getConfig().roots);
-    if (body.expectedWorkspace !== undefined && body.runId) {
-      refuseProjectBinding(400, 'invalid_project_binding');
-    }
     const strictBinding = body.expectedWorkspace !== undefined;
     const projectId = body.expectedWorkspace !== undefined
       ? await resolveExpectedProject(body.expectedWorkspace, body.projectId) : body.projectId;
     const workspace = projectId ? await projectWorkspace(projectId) : null;
     if (strictBinding) {
       // The caller supplies the exact canonical local path it has authorized.
-      // Do not reinterpret a remote path as a local one, or reuse a prior family.
+      // Do not reinterpret a remote path as a local one.
       if (!workspace || serverRootOf(workspace.virtual) || workspace.real !== body.expectedWorkspace) {
         refuseProjectBinding(409, 'project_workspace_mismatch');
       }
       authorizeCurrent();
       const existing = statusForCaller(caller);
-      if (existing.runId || existing.state.retainedHistory || existing.state.agents.some(agent => agent.role === 'worker')) {
+      if (body.runId ? existing.runId !== body.runId :
+          existing.runId || existing.state.retainedHistory || existing.state.agents.some(agent => agent.role === 'worker')) {
         refuseProjectBinding(409, 'project_binding_requires_new_owner');
       }
     }
