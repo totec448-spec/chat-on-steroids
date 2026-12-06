@@ -6262,6 +6262,7 @@ describe('delivering a bootstrap', () => {
     const foreign = '92929292-1111-2222-3333-555555555585';
     const brief = 'continue only in the destination that owns the committed session';
     const { sessionId, token } = await compactedSession(from, brief);
+    setGoalObjective(from, 'Original source goal');
     expect(await claimContinuationNow(token, 'partial-commit-page')).toBeTruthy();
     expect((await beginContinuationDestinationSendNow(token))?.allowed).toBe(true);
     expect(await dispatchContinuationDestinationSendNow(token)).toBe(true);
@@ -6306,10 +6307,31 @@ describe('delivering a bootstrap', () => {
     const working = { generating: true, activeTurnId: liveTurn.turnId, activeTurnStartedAt: liveTurn.time };
     expect(live()).toMatchObject(working);
 
-    const recovered = await replay(destination);
-    expect(recovered.status).toBe(200);
-    expect(recovered.body).toMatchObject({ sessionId, stored: 2 });
-    expect(live()).toMatchObject(working);
+    expect(goalObjectiveFor(from)).toBe('');
+    expect(goalObjectiveFor(destination)).toBe('Original source goal');
+    const gate = faultGate();
+    const objective = 'Finish the revised goal in the replacement chat';
+    const pauseSave = vi.spyOn(durable, 'writeDurableNow').mockImplementation(async (name, value) => {
+      if (name === GOAL_OBJECTIVES_STATE) await gate.hold();
+      return write(name, value);
+    });
+    const saving = request('POST', '/goal/objective', { body: { conversationId: destination, text: objective } });
+    try {
+      await Promise.race([gate.entered, saving.then(() => { throw new Error('Goal save did not reach its write'); })]);
+      const recovered = await replay(destination);
+      expect(recovered.status).toBe(200);
+      expect(recovered.body).toMatchObject({ sessionId, stored: 2 });
+      expect(live()).toMatchObject(working);
+    } finally {
+      gate.release();
+      await saving;
+      pauseSave.mockRestore();
+    }
+    expect((await saving).status).toBe(200);
+    expect(goalObjectiveFor(destination)).toBe(objective);
+    const disk = await readDurable<{ objectives: Array<{ conversationId: string; objective: string }> }>(GOAL_OBJECTIVES_STATE);
+    expect(disk?.objectives.filter(row => row.conversationId === from || row.conversationId === destination))
+      .toEqual([{ conversationId: destination, objective }]);
     expect(continuationByToken(token)).toMatchObject({
       state: 'committed', to: destination, destinationSend: { state: 'sent', messageId: 'native-partial-resume' }
     });
