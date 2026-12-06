@@ -8,11 +8,15 @@
  * an upstream fix (GHSA-mrhx-c7xc-m3w5 is fixed only in Zod 4's v4 core). These schemas run on
  * the app's Zod 4 and keep the upstream acceptance rules. Zod 4 still records one issue per
  * failing element of an unbounded array or record, so a 256 kB manifest of failing elements cost
- * ~300 MB of transient heap. A manifest is therefore refused before element parsing when it holds
- * more than MAX_MANIFEST_VALUES JSON values (official examples hold under 200).
+ * ~300 MB of transient heap. A manifest imported from a bundle (McpbManifestSchema, used by
+ * installer.ts) is therefore refused before element parsing when it holds more than
+ * MAX_MANIFEST_VALUES JSON values (official examples hold under 200). Manifests the app already
+ * saved are re-validated with McpbStoredManifestSchema, the same rules without that limit, so a
+ * saved installation is never dropped by a limit it was not subject to when it was stored.
  * Intentional differences, each covered by test/mcpb-manifest.test.ts:
- * - Manifests above MAX_MANIFEST_VALUES JSON values are rejected.
- * - Non-finite numbers (`1e400` parses to Infinity) are rejected; JSON cannot round-trip them.
+ * - Imported manifests above MAX_MANIFEST_VALUES JSON values are rejected.
+ * - Non-finite numbers (`1e400` parses to Infinity) are rejected, in typed fields and anywhere else
+ *   in an imported manifest such as `_meta`; JSON cannot round-trip them.
  * - A record (env, platform_overrides, user_config, _meta) with an own `__proto__` key is
  *   rejected. Zod 3 validated and then silently dropped it; Zod 4 drops it unvalidated.
  * - `${key}` substitution escapes the user_config key instead of compiling it as a RegExp, so a
@@ -118,21 +122,31 @@ function manifestSchema<V extends Version>(version: V) {
 }
 
 export const MAX_MANIFEST_VALUES = 20_000;
-/** Counts JSON values without recursion and stops as soon as the limit is passed. */
-function withinValueLimit(input: unknown): boolean {
+/**
+ * Walks an untrusted manifest without recursion and stops at the first problem: more than
+ * MAX_MANIFEST_VALUES JSON values, or a non-finite number anywhere (including `_meta`, which the
+ * schema leaves as `z.any()`; `1e400` parses to Infinity).
+ */
+function importProblem(input: unknown): string | undefined {
   const pending = [input];
   for (let seen = 0; pending.length; ) {
     const value = pending.pop();
-    if (++seen + pending.length > MAX_MANIFEST_VALUES) return false;
+    if (++seen + pending.length > MAX_MANIFEST_VALUES) return `MCPB manifest exceeds ${MAX_MANIFEST_VALUES} JSON values`;
+    if (typeof value === 'number' && !Number.isFinite(value)) return 'MCPB manifest contains a non-finite number';
     if (value && typeof value === 'object') pending.push(...(Array.isArray(value) ? value : Object.values(value)).slice(0, MAX_MANIFEST_VALUES + 1));
   }
-  return true;
+  return undefined;
 }
-/** Any supported manifest version, first match wins as in upstream `vAny`; oversized input is refused first. */
+/** Any supported manifest version, first match wins as in upstream `vAny`. No size check: see McpbManifestSchema. */
+export const McpbStoredManifestSchema = z.union([manifestSchema('0.1'), manifestSchema('0.2'), manifestSchema('0.3'), manifestSchema('0.4')]);
+/** Manifest of an untrusted bundle being imported: oversized or non-finite input is refused before element parsing. */
 export const McpbManifestSchema = z.unknown()
-  .refine(withinValueLimit, `MCPB manifest exceeds ${MAX_MANIFEST_VALUES} JSON values`)
-  .pipe(z.union([manifestSchema('0.1'), manifestSchema('0.2'), manifestSchema('0.3'), manifestSchema('0.4')]));
-export type McpbManifest = z.infer<typeof McpbManifestSchema>;
+  .superRefine((input, ctx) => {
+    const problem = importProblem(input);
+    if (problem) ctx.addIssue({ code: 'custom', message: problem });
+  })
+  .pipe(McpbStoredManifestSchema);
+export type McpbManifest = z.infer<typeof McpbStoredManifestSchema>;
 type McpServerConfig = z.infer<typeof serverConfig>;
 
 type Variables = Record<string, string | string[]>;

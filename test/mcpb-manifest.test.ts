@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { getMcpConfigForManifest, MAX_MANIFEST_VALUES, McpbManifestSchema, type McpbManifest } from '../src/main/plugins/mcpb-manifest.js';
+import { getMcpConfigForManifest, MAX_MANIFEST_VALUES, McpbManifestSchema, McpbStoredManifestSchema, type McpbManifest } from '../src/main/plugins/mcpb-manifest.js';
 
 const fixtures = path.join(__dirname, 'fixtures', 'mcpb');
 const read = (name: string): unknown => JSON.parse(readFileSync(path.join(fixtures, name), 'utf8'));
@@ -67,10 +67,28 @@ describe('MCPB manifest schema (port of @anthropic-ai/mcpb 2.1.2)', () => {
     expect(proto(head + '"server":{"type":"node","entry_point":"e","mcp_config":{"command":"c"}},"user_config":{"__proto__":{"type":"string","title":"t","description":"d"}}}')).toBe(false);
     expect(proto(head + '"server":{"type":"node","entry_point":"e","mcp_config":{"command":"c"}},"user_config":{"k":{"type":"number","title":"t","description":"d","min":1e400}}}')).toBe(false);
     expect(ok(base('0.3', { keywords: Array(MAX_MANIFEST_VALUES - 100).fill('k') }))).toBe(true);
+    // `_meta` is `z.any()`: the typed-number check cannot see it, so the import walk must.
+    const meta = (value: string) => proto(head + '"server":{"type":"node","entry_point":"e","mcp_config":{"command":"c"}},"_meta":{"vendor":{"amount":' + value + '}}}');
+    expect(meta('1e400')).toBe(false);
+    expect(meta('-1e400')).toBe(false);
+    expect(meta('12.5')).toBe(true);
+    expect(meta('-1e300')).toBe(true);
+    const infinite = McpbManifestSchema.safeParse(JSON.parse(head + '"server":{"type":"node","entry_point":"e","mcp_config":{"command":"c"}},"_meta":{"vendor":{"amount":1e400}}}'));
+    expect(infinite.success).toBe(false);
+    expect(infinite.error!.issues).toHaveLength(1);
+    expect(infinite.error!.issues[0]!.message).toContain('non-finite');
     const oversized = McpbManifestSchema.safeParse(base('0.3', { keywords: Array(128_000).fill(0) }));
     expect(oversized.success).toBe(false);
     // Refused before element parsing: one issue, not one per failing element.
     expect(oversized.error!.issues).toHaveLength(1);
+  });
+
+  it('applies the value limit to imports only, not to manifests the app already saved', () => {
+    const large = base('0.3', { keywords: Array(MAX_MANIFEST_VALUES + 500).fill('k') });
+    expect(McpbManifestSchema.safeParse(large).success).toBe(false);
+    expect(McpbStoredManifestSchema.safeParse(large).success).toBe(true);
+    // Structure stays enforced for saved manifests.
+    expect(McpbStoredManifestSchema.safeParse({ ...large, unknown_key: 1 }).success).toBe(false);
   });
 });
 
