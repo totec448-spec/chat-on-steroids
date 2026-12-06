@@ -18393,6 +18393,73 @@ describe('the goal loop over the bridge', () => {
    * hand. The mode the goal was written in is now pinned as that chat's own switch, in the
    * same request, so nothing between the save and the first draft can answer it differently.
    */
+  it.each([GOAL_OBJECTIVES_STATE, GOAL_REPLIES_STATE, GOAL_SWITCHES_STATE, 'stage', 'observation', 'persistent objective', 'stale switch', 'controls snapshot'])('reconciles named Goal save: %s', async state => {
+    await pair();
+    const chat = 'cafe0022-0000-4000-8000-000000000322';
+    const goal = await import('../src/main/goal.js');
+    await goal.setGoalSwitchNow(chat, 'goal', true);
+    await request('POST', '/events', { body: { conversationId: chat, events: [
+      { kind: 'user_message', time: Date.now(), text: 'finish the port', messageId: 'named-save-user' },
+      { kind: 'turn_start', time: Date.now(), turnId: 'named-save-turn' },
+      { kind: 'turn_end', time: Date.now(), turnId: 'named-save-turn', outcome: 'completed' },
+      { kind: 'assistant_message', time: Date.now(), messageId: 'named-save-final', turnId: 'named-save-turn', text: 'First pass complete.', state: 'final', final: true, goalEligible: true, activeNow: true }
+    ] } });
+    expect(goal.goalPendingReplyFor(chat)).not.toBeNull();
+    await goal.setGoalObjectiveNow(chat, 'Old objective');
+    if (state === 'stale switch' || state === 'controls snapshot') {
+      const session = (await findSessionByConversation(chat))!;
+      const token = await goal.beginNamedGoalSave(chat, 'loop');
+      const sw = goal.setGoalSwitchNow, read = sessionStoreModule.getSession;
+      const heard = vi.fn(), unlisten = (await import('../src/main/bridge.js')).onSessionAutomationChange(heard);
+      const mocked = state === 'stale switch' ? vi.spyOn(goal, 'setGoalSwitchNow').mockImplementationOnce(async (...args) => {
+        const receipt = await sw(...args); expect((await request('POST', '/goal/objective', { body: { conversationId: chat, text: 'New objective', mode: 'loop' } })).status).toBe(200); return receipt;
+      }) : vi.spyOn(sessionStoreModule, 'getSession').mockImplementationOnce(read).mockImplementationOnce(read).mockImplementationOnce(async id => { await goal.commitNamedGoalSave(chat, token, true); return read(id); });
+      try {
+        expect((await (state === 'stale switch' ? setSessionAutomation(session.id, 'goal') : sessionControlsFor(session.id))).automation).toBe('loop');
+        expect(goal.goalPendingReplyFor(chat)).not.toBeNull();
+        expect(heard).not.toHaveBeenCalled();
+      } finally { mocked.mockRestore(); unlisten(); }
+      return;
+    }
+    const fs = (await import('node:fs')).promises, rename = fs.rename.bind(fs);
+    let switchWrites = 0, failed = false;
+    const fault = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      const target = String(to);
+      if (target.endsWith(GOAL_SWITCHES_STATE + '.json')) switchWrites++;
+      if (state === 'persistent objective' && target.endsWith(GOAL_OBJECTIVES_STATE + '.json')) { failed = true; throw new Error('disk failure'); }
+      if (!failed && target.endsWith((state === 'stage' ? GOAL_SWITCHES_STATE : state) + '.json') && (state !== GOAL_SWITCHES_STATE || switchWrites === 2)) {
+        failed = true;
+        expect(goal.goalArmedFor(chat)).toBe(false);
+        throw new Error('injected named-save write failure');
+      }
+      return rename(from, to);
+    });
+    let busy: Promise<unknown> | undefined;
+    try {
+      if (state === 'observation') {
+        heldRecording.conversationId = randomUUID();
+        busy = request('POST', '/events', { body: { conversationId: heldRecording.conversationId, events: [{ kind: 'progress', time: Date.now(), turnId: 'other-turn', text: 'Working' }] } });
+        await vi.waitFor(() => expect(heldRecording.release).not.toBeNull(), { timeout: 10_000 });
+      }
+      const saved = await request('POST', '/goal/objective', { body: { conversationId: chat, text: 'New objective', mode: 'goal' } });
+      if (state !== 'observation') expect(failed).toBe(true);
+      expect(saved.status).toBe(503);
+      if (state === 'observation') expect(saved.body).toMatchObject({ error: 'goal_ticket_not_durable', retryable: true });
+      expect(goal.goalArmedFor(chat)).toBe(false);
+      expect(goal.automaticFinishEnabled(chat)).toBe(false);
+      expect(await readDurable(GOAL_SWITCHES_STATE)).toMatchObject({
+        switches: expect.arrayContaining([expect.objectContaining({ conversationId: chat, enabled: false, pendingObjective: expect.any(String) })])
+      });
+    } finally {
+      fault.mockRestore(); heldRecording.release?.(); heldRecording.conversationId = null; heldRecording.release = null;
+      await busy;
+    }
+    const retried = await request('POST', '/goal/objective', { body: { conversationId: chat, text: 'New objective', mode: 'goal' } });
+    expect(retried.status).toBe(200);
+    expect(goal.goalArmedFor(chat)).toBe(true);
+    expect(goal.goalObjectiveFor(chat)).toBe('New objective');
+  });
+
   it('pins the mode a goal was written in as that chat’s own switch', async () => {
     await pair();
     const chat = 'cafe0022-0000-4000-8000-000000000022';
