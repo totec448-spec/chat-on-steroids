@@ -5,7 +5,7 @@ import { wakeBrowserWork } from './browser-wake.js';
 import { z } from 'zod';
 import { logInfo } from './logger.js';
 import type { ChatModelCatalog } from '../shared/chat-models.js';
-import { readDurable, writeDurableSoon } from './durable.js';
+import { readDurable, writeDurableNow, writeDurableSoon } from './durable.js';
 const observation = z.object({
   nonce: z.string().uuid(),
   error: z.enum(['picker_unavailable', 'picker_close_failed', 'model_unconfirmed', 'power_unknown', 'power_unconfirmed', 'power_changed', 'restore_failed', 'inspection_failed', 'versions_skipped']).optional(),
@@ -42,17 +42,52 @@ let catalog: ChatModelCatalog = { state: 'unknown', requestedAt: null, observedA
 let request: { nonce: string; expiresAt: number; allowOpen: boolean } | null = null;
 let deadline: ReturnType<typeof setTimeout> | null = null;
 let launch: { nonce: string; allowOpen: boolean; work: Promise<void> } | null = null;
+// The browser must never inspect a retained catalog until an unfinished native
+// Refresh is durably marked unverified. A pending request is process-local; only
+// the failure fence is restored, never the nonce or browser-open permission.
+let refreshFence: { nonce: string; ready: boolean; work: Promise<boolean> } | null = null;
+// A missing-page startup may exhaust the first passive inspection before any ChatGPT
+// document exists. Once a chosen open page reports itself, allow exactly one more
+// non-opening inspection in that failure episode, not a wake/reconnect retry loop.
+let unavailablePageReturnRetried = false;
 let changed = (): void => {};
 let wake: ((nonce: string, allowOpen: boolean) => Promise<void>) | null = null;
 export async function restoreChatModels(): Promise<void> {
-  const saved = z.object({ observedAt: z.number().finite().positive(), models: observation.shape.models.unwrap() }).strict().safeParse(await readDurable('chat-models'));
+  const saved = z.object({
+    observedAt: z.number().finite().positive(),
+    models: observation.shape.models.unwrap(),
+    // Only an actual failed native refresh can mark previously observed choices
+    // unverified. A restart must not turn that failure into a fresh denial of a
+    // requested Resume/Wake model or reasoning effort.
+    refreshFailed: z.boolean().optional()
+  }).strict().safeParse(await readDurable('chat-models'));
   if (!saved.success || request || catalog.state !== 'unknown') return;
   const models = saved.data.models;
   if (new Set(models.map(model => model.id)).size !== models.length || models.some(model => new Set(model.efforts).size !== model.efforts.length)) return;
-  catalog = { state: 'ready', requestedAt: null, observedAt: saved.data.observedAt, models };
+  catalog = { state: 'ready', requestedAt: null, observedAt: saved.data.observedAt, models,
+    ...(saved.data.refreshFailed === true ? {
+      error: 'The previous ChatGPT model refresh was not confirmed. Retained choices are not fresh model availability evidence.'
+    } : {}) };
 }
 function failed(error: string): void {
   catalog = { ...catalog, state: catalog.models.length ? 'ready' : 'unavailable', waiting: undefined, error };
+  if (catalog.models.length > 0 && catalog.observedAt !== null) {
+    // Persist only the failed-refresh fence; never persist a nonce, browser
+    // authority or permission to open a page. A later successful native
+    // observation/selection writes the unmarked catalog again.
+    writeDurableSoon('chat-models', { observedAt: catalog.observedAt, models: catalog.models, refreshFailed: true });
+  }
+}
+/** The HTTP completion receipt must not acknowledge a retained failed refresh
+ * before its crash-recovery fence has reached disk. The ordinary synchronous
+ * model observer still supports non-terminal progress; only the exact terminal
+ * failure needs this additional durable barrier.
+ */
+export async function persistFailedChatModelRefreshNow(): Promise<void> {
+  if (!catalog.models.length || catalog.observedAt === null || !catalog.error) return;
+  await writeDurableNow('chat-models', {
+    observedAt: catalog.observedAt, models: catalog.models, refreshFailed: true
+  });
 }
 export function configureChatModelDiscovery(options: { changed: () => void; wake: (nonce: string, allowOpen: boolean) => Promise<void> }): void { changed = options.changed; wake = options.wake; }
 function scheduleDeadline(at: number): void {
@@ -73,6 +108,12 @@ export function getChatModels(): ChatModelCatalog {
 export function wantsSelectionCatalog(): boolean {
   expire();
   if (request || catalog.observedAt === null || !catalog.models.length) return false;
+  // A failed native Refresh invalidates the *authority* of a formerly fresh
+  // catalog, not the models retained for display. A later authorized Send can
+  // give us positive native-picker evidence immediately, even if the retained
+  // observation is only seconds old. Without this, the 1h refresh threshold
+  // prevents that evidence from repairing the durable failure across restarts.
+  if (catalog.error) return true;
   const age = Date.now() - catalog.observedAt;
   return age < 0 || age >= 60 * 60_000;
 }
@@ -111,6 +152,42 @@ export function requestChatModels(allowOpen = true): ChatModelCatalog {
   }
   return getChatModels();
 }
+function prepareRefreshFence(): { nonce: string; ready: boolean; work: Promise<boolean> } | null {
+  if (!request || catalog.observedAt === null || !catalog.models.length) return null;
+  if (refreshFence?.nonce === request.nonce) return refreshFence;
+  const nonce = request.nonce;
+  const entry: { nonce: string; ready: boolean; work: Promise<boolean> } = {
+    nonce, ready: false, work: Promise.resolve(false)
+  };
+  const retained = { observedAt: catalog.observedAt, models: catalog.models, refreshFailed: true };
+  entry.work = writeDurableNow('chat-models', retained).then(() => {
+    entry.ready = true;
+    if (request?.nonce === nonce) { changed(); wakeBrowserWork(); }
+    return true;
+  }, () => {
+    // No browser could have received this nonce through /status or the wake
+    // dispatch. Revoke it rather than opening the native picker without a fence.
+    if (request?.nonce === nonce) {
+      request = null;
+      if (deadline) clearTimeout(deadline); deadline = null;
+      failed('Model refresh could not start because the local state was not saved. Retry after restoring local storage.');
+      changed(); wakeBrowserWork();
+    }
+    return false;
+  });
+  refreshFence = entry;
+  return entry;
+}
+/** A /status reply never offers a Refresh nonce until its retained catalog has
+ * a committed crash fence. Disk I/O stays off the maintenance response path.
+ */
+export function offerPendingChatModelRequest(): { nonce: string; expiresAt: number; allowOpen: boolean } | null {
+  expire();
+  const current = request;
+  if (!current) return null;
+  const fence = prepareRefreshFence();
+  return !fence || (fence.nonce === current.nonce && fence.ready) ? { ...current } : null;
+}
 /** An explicit UI request starts only the local browser bridge, never MCP/tunnel exposure. */
 export async function startChatModelDiscovery(allowOpen = true): Promise<ChatModelCatalog> {
   // Showing an existing app window is neither a refresh nor permission to open Chrome.
@@ -124,6 +201,8 @@ export async function startChatModelDiscovery(allowOpen = true): Promise<ChatMod
       try {
         if (previous) await previous;
         if (request?.nonce !== nonce) return;
+        const fence = prepareRefreshFence();
+        if (fence && (!await fence.work || request?.nonce !== nonce)) return;
         if (!wake) throw new Error('Model discovery is not ready');
         await wake(nonce, attempt.allowOpen);
         // Wake dispatch is separate from the exact model_catalog completion receipt.
@@ -188,6 +267,7 @@ export function observeChatModels(raw: unknown): boolean {
     : 'ChatGPT model choices could not be confirmed. Check the native picker in the selected browser, then retry.';
   if (models) {
     catalog = { ...catalog, state: 'ready', models, observedAt: Date.now(), waiting: undefined, error: undefined };
+    unavailablePageReturnRetried = false;
     writeDurableSoon('chat-models', { observedAt: catalog.observedAt, models });
   } else failed(error);
   request = null;
@@ -196,5 +276,21 @@ export function observeChatModels(raw: unknown): boolean {
 }
 export function resetChatModelsForTests(): void {
   if (deadline) clearTimeout(deadline); deadline = null; launch = null;
-  request = null; lastProblem = null; unofferedAsked.clear(); catalog = { state: 'unknown', requestedAt: null, observedAt: null, models: [] };
+  request = null; refreshFence = null; lastProblem = null; unavailablePageReturnRetried = false; unofferedAsked.clear(); catalog = { state: 'unknown', requestedAt: null, observedAt: null, models: [] };
+}
+
+/**
+ * An authenticated /activity report proves that a previously absent ChatGPT page
+ * exists now. The failed startup request did not prove the account lacks models.
+ * Reinspect *only existing pages* once after the exact page-unreachable failure;
+ * never open another tab, grant a Send, or loop on repeated heartbeat/reconnects.
+ */
+export function retryPassiveCatalogOnPageReturn(): boolean {
+  expire();
+  if (request || unavailablePageReturnRetried || catalog.state !== 'unavailable' ||
+      catalog.models.length > 0 || lastProblem !== waitingReasons.page_unreachable) return false;
+  unavailablePageReturnRetried = true;
+  logInfo('model discovery: existing ChatGPT page returned after unreachable startup; retrying passive catalog once without opening a tab');
+  requestChatModels(false);
+  return true;
 }
