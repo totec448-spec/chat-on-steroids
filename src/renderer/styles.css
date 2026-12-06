@@ -2465,7 +2465,7 @@ textarea {
   font-size: calc(12px * var(--text-scale, 1));
 }
 
-/* One instruction, not a whole prompt: a few lines are enough. */
+/* Multi-step Continue instructions can be reviewed in the editor. */
 #customContinue { min-height: 88px; }
 
 /* Chat instructions (#1856): as tall as the text, from three lines up to most of the window, so a

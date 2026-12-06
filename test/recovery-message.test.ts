@@ -14,6 +14,11 @@ describe('the automatic Continue text', () => {
     const text = recoveryMessage({ playful: true });
     expect(text).toMatch(/\(Unrelated aside: (Fun fact|Meme joke): .+ Ignore this aside; do not research or respond to it\. Stay on the original task\.\)$/);
   });
+  it('preserves long multiline Unicode instructions', () => {
+    const prompt = 'Продолжай работу. Проверь результаты.\n'.repeat(100).trim();
+    expect(prompt.length).toBeGreaterThan(500);
+    expect(recoveryMessage({ custom: prompt }).startsWith(`${prompt} `)).toBe(true);
+  });
 
   it("says the person's own Continue words instead of a built-in phrase, and still asks to check existing work", () => {
     for (let index = 0; index < 20; index++) {

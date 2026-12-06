@@ -440,12 +440,13 @@ async function silentTurnContinue(title: string, advance: (ms: number) => number
 it("files an automatic Continue in the person's own words when they set a Continue prompt", async () => {
   let now = Date.now(); const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
   try {
+    const longPrompt = 'Продолжай работу. Проверь результаты.\n'.repeat(100).trim();
     await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: false },
-      ui: { ...defaultConfig().ui, customContinue: 'Bitte weitermachen: finish the open steps.' } });
+      ui: { ...defaultConfig().ui, customContinue: longPrompt } });
     const { row } = await silentTurnContinue('Own Continue words', ms => now += ms);
-    expect(row.text.startsWith('Bitte weitermachen: finish the open steps. ')).toBe(true);
+    expect(row.text.startsWith(`${longPrompt} `)).toBe(true);
     // The notice to check existing work stays after the person's words.
-    expect(row.text.slice('Bitte weitermachen: finish the open steps. '.length)).toMatch(/check|inspect|verify|look for/i);
+    expect(row.text.slice(longPrompt.length + 1)).toMatch(/check|inspect|verify|look for/i);
   } finally { clock.mockRestore(); }
 });
 
