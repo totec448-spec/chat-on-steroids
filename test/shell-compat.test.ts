@@ -1877,6 +1877,55 @@ it.each([false, true])('bootstraps a shell worker with literal instructions and 
   (f.win as any).__CLF_CONTENT_RECORDER__.stop();
 }, 10000);
 
+it.each(['gpt-5-6-thinking', null])('refuses a fresh shell worker with an unoffered effort before inserting or sending (model=%s)', async model => {
+  const f = fixture(), edit = editing(f), commandId = 'exact-effort-worker';
+  const originalDraft = edit.serialize();
+  f.doc.querySelector('[data-thread-find-target]')!.replaceChildren();
+  page.reconfigure({ url: `https://chatgpt.com/?clf=${commandId}` });
+  const text = 'Report this startup check.', submitted: string[] = [];
+  f.doc.querySelector('button[type="submit"]')!.addEventListener('click', event => {
+    event.preventDefault(); submitted.push(edit.serialize()); addExchange(f, 4, submitted[0]!); edit.box.replaceChildren();
+    f.win.history.pushState({}, '', `/c/${THREAD}`);
+  });
+  // Admission can have an older catalog: the native picker now offers only medium/high.
+  const r = await recorder(f, { redeem: () => ({ ok: true, command: { id: commandId, type: 'worker', text,
+    agent: 'worker-1', model, reasoningEffort: 'xhigh' } }) });
+  try {
+    await vi.waitFor(() => expect(r.sent.some(message => message.type === 'ack')).toBe(true), { timeout: 5000 });
+    expect(submitted).toEqual([]);
+    expect(f.doc.execCommand).not.toHaveBeenCalled();
+    expect(edit.serialize()).toBe(originalDraft);
+    expect(r.sent).toContainEqual(expect.objectContaining({ type: 'ack', id: commandId, status: 'failed', error: expect.stringContaining('xhigh') }));
+    expect(r.sent.filter(message => message.type === 'ack' && message.status === 'sent')).toEqual([]);
+    expect(f.api.visibleModelSelection()).toEqual({ model: 'gpt-5-6-thinking', reasoningEffort: 'medium' });
+  } finally { (f.win as any).__CLF_CONTENT_RECORDER__.stop(); }
+}, 10000);
+
+it('publishes the actual native execution lane of a fresh shell worker requested by family', async () => {
+  const f = fixture(), edit = editing(f), commandId = 'family-selection-worker';
+  (f.selections[0] as any[]).splice(0, 2,
+    { model: 'gpt-6', modelLabel: 'GPT-6', reasoningEffort: 'none', powerSettingIndex: 0 },
+    { model: 'gpt-6-thinking', modelLabel: 'GPT-6', reasoningEffort: 'high', powerSettingIndex: 1 });
+  f.props.selectedLabelCandidate = f.selections[0]![0];
+  f.trigger.setAttribute('data-selected-reasoning-effort', 'none');
+  f.doc.querySelector('[data-thread-find-target]')!.replaceChildren();
+  page.reconfigure({ url: `https://chatgpt.com/?clf=${commandId}` });
+  const text = 'Report this family selection check.', submitted: string[] = [];
+  f.doc.querySelector('button[type="submit"]')!.addEventListener('click', event => {
+    event.preventDefault(); submitted.push(edit.serialize()); addExchange(f, 4, submitted[0]!); edit.box.replaceChildren();
+    f.win.history.pushState({}, '', `/c/${THREAD}`);
+  });
+  const r = await recorder(f, { redeem: () => ({ ok: true, command: { id: commandId, type: 'worker', text,
+    agent: 'worker-1', model: 'gpt-6', reasoningEffort: 'high' } }) });
+  try {
+    await vi.waitFor(() => expect(r.sent).toContainEqual(expect.objectContaining({ type: 'ack', id: commandId, status: 'sent' })), { timeout: 5000 });
+    await r.hook.flush();
+    expect(submitted).toEqual([text]);
+    expect(r.events()).toContainEqual(expect.objectContaining({ kind: 'model_selection', model: 'gpt-6-thinking', reasoningEffort: 'high' }));
+    expect(r.events()).not.toContainEqual(expect.objectContaining({ kind: 'model_selection', model: 'gpt-6', reasoningEffort: 'high' }));
+  } finally { (f.win as any).__CLF_CONTENT_RECORDER__.stop(); }
+}, 10000);
+
 it.each(['immediate', 'hydrating', 'foreign', 'retired'])('binds the fresh background worker from native receipt events with throttled timers (%s)', async state => {
   const f = fixture(), edit = editing(f), { owner } = liveShellMapping(f, true);
   const commandId = 'event-owned-worker', text = 'Read this diagnostic and report through agents.';
@@ -2021,7 +2070,7 @@ it.each(['streaming', 'cancelled', 'conflicting-conversation'])('does not promot
   expect(turns[0].messages.filter((message: any) => message.role === 'assistant').every((message: any) => message.stable === false)).toBe(true);
 });
 
-it.each([false, true])('commits a shell resume and records its response before identity hydration (provisional=%s)', async provisional => {
+it.each([false, true].flatMap(provisional => ['high', 'xhigh'].map(effort => ({ provisional, effort }))))('commits a shell resume and records its response before identity hydration (provisional=$provisional, effort=$effort)', async ({ provisional, effort }) => {
   const f = fixture(), edit = editing(f), commandId = 'shell-resume-command', token = '0123456789abcdef0123456789abcdef';
   f.doc.querySelector('[data-thread-find-target]')!.replaceChildren();
   page.reconfigure({ url: `https://chatgpt.com/?clf=${commandId}` });
@@ -2037,7 +2086,7 @@ it.each([false, true])('commits a shell resume and records its response before i
   });
   const r = await recorder(f, {
     redeem: () => ({ ok: true, command: { id: commandId, type: 'resume', text, agent: null,
-      model: 'gpt-5-6-thinking', reasoningEffort: 'high' } }),
+      model: 'gpt-5-6-thinking', reasoningEffort: effort } }),
     compact: m => {
       if (m.destinationAttempt) return { ok: true, data: { allowed: true } };
       if (m.destinationDispatch) return { ok: true, data: { armed: true } };
@@ -2053,6 +2102,8 @@ it.each([false, true])('commits a shell resume and records its response before i
   expect(r.sent.filter(m => m.destinationDispatch)).toHaveLength(1);
   expect(r.sent).toContainEqual(expect.objectContaining({ type: 'compact', token, destinationMessageId: '99999999-1111-4111-8111-000000000091' }));
   await r.hook.pullActivity(); r.hook.observe(); await r.hook.flush();
+  expect(r.events()).toContainEqual(expect.objectContaining({ kind: 'model_selection', model: 'gpt-5-6-thinking', reasoningEffort: 'high' }));
+  expect(r.events()).not.toContainEqual(expect.objectContaining({ kind: 'model_selection', model: 'gpt-5-6-thinking', reasoningEffort: 'xhigh' }));
   const starts = r.events().filter((event: any) => event.kind === 'turn_start');
   expect(starts).toHaveLength(1);
   const localTurnId = starts[0].turnId;

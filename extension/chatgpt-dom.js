@@ -3648,8 +3648,18 @@ var CLF_DOM = (() => {
     const state = predicate => wait(async () => { const value = await read(); return value && (!predicate || predicate(value)) ? value : null; }, 3000, 250);
     // The shell trigger needs MAIN ownership proof. A cold account can hydrate
     // after the first reply, so DOM readiness must refresh that proof as well.
-    const readyTrigger = () => wait(async () => { await read(); return trigger(); }, 15000);
-    const key = (node, value) => { if (!node || !stillCurrent()) return false; node.focus(); node.dispatchEvent(new KeyboardEvent('keydown', { key: value, code: value, bubbles: true, cancelable: true })); return true; };
+    const readyTrigger = () => wait(async () => {
+      const snapshot = await read(), button = trigger();
+      return button ? { snapshot, button } : null;
+    }, 15000);
+    // A readable Work picker is not required to switch the native mode. Wait
+    // for either the complete mode control or the proved model trigger.
+    const readySurface = () => wait(async () => {
+      if (composerModeControls().present) return true;
+      await read();
+      return Boolean(composerModeControls().present || trigger());
+    }, 15000);
+    const key = (node, value) => { if (!node?.isConnected || !stillCurrent()) return false; node.focus(); if (!node.isConnected || !stillCurrent()) return false; node.dispatchEvent(new KeyboardEvent('keydown', { key: value, code: value, bubbles: true, cancelable: true })); return true; };
     return {
       state,
       openingRefusal: () => openingRefusal,
@@ -3670,14 +3680,18 @@ var CLF_DOM = (() => {
         // Wait for that surface, then use the same owned Chat transition before
         // interpreting account choices. Work's picker is not a denied Chat model.
         progress('trigger');
-        if (!await readyTrigger()) return null;
+        if (!await readySurface()) return null;
         progress('chat-surface');
         if (!await prepareChatModelSurface(stillCurrent)) return null;
         // A retained exit-animation node is not an open native menu.
         if (!openPicker()) {
           progress('open');
-          const button = await readyTrigger();
-          const beforeEnter = await read();
+          if (!await readyTrigger()) return null;
+          const opening = await readyTrigger();
+          if (!opening) return null;
+          // React can replace the trigger during the metadata reply. Input and
+          // native effort evidence must belong to the same current DOM owner.
+          const { snapshot: beforeEnter, button } = opening;
           const selectedBefore = beforeEnter?.choices.find(choice => choice.bucket === beforeEnter.currentBucket);
           const nativeBefore = button?.getAttribute('data-selected-reasoning-effort');
           if (!key(button, 'Enter')) return null;
@@ -3685,11 +3699,11 @@ var CLF_DOM = (() => {
             if (!stillCurrent()) return null;
             // A cold or background button may remount during hydration or ignore synthetic Enter
             // without window focus; re-acquire the trigger and fall back once before failing.
-            const retryButton = await readyTrigger();
-            if (!retryButton) return null;
+            const retry = await readyTrigger();
+            if (!retry) return null;
             // A native Enter can change effort without mounting the menu.
             // Do not toggle a changed selection again with a fallback Enter/click.
-            const afterEnter = await read();
+            const { snapshot: afterEnter, button: retryButton } = retry;
             const selectedAfter = afterEnter?.choices.find(choice => choice.bucket === afterEnter.currentBucket);
             const changedSelection = selectedBefore && selectedAfter &&
               (beforeEnter.version !== afterEnter.version || selectedBefore.id !== selectedAfter.id ||
@@ -3703,22 +3717,23 @@ var CLF_DOM = (() => {
               if (!reopened && !openPicker()) {
                 // A second Enter on a remounted trigger can change the selected
                 // effort without opening a portal, just like the first Enter.
-                const afterRetry = await read();
-                if (!stillCurrent()) return null;
+                const fallback = await readyTrigger();
+                if (!fallback || !stillCurrent()) return null;
+                const { snapshot: afterRetry, button: clickButton } = fallback;
                 const selectedRetry = afterRetry?.choices.find(choice => choice.bucket === afterRetry.currentBucket);
                 const retryChanged = selectedAfter && selectedRetry &&
                   (afterEnter.version !== afterRetry.version || selectedAfter.id !== selectedRetry.id ||
                     selectedAfter.effort !== selectedRetry.effort);
-                if (retryChanged || nativeBefore !== retryButton.getAttribute('data-selected-reasoning-effort')) {
+                if (retryChanged || nativeBefore !== clickButton.getAttribute('data-selected-reasoning-effort')) {
                   openingRefusal = 'changed'; return null;
                 }
-                retryButton.click();
+                clickButton.click();
                 if (!await wait(openPicker, 1500)) return null;
               }
             }
           }
         }
-        progress('read'); return state();
+        progress('read'); return state(() => chatModelSurfaceReady());
       },
       async close() {
         try {
@@ -3803,6 +3818,28 @@ var CLF_DOM = (() => {
     return model && /^[a-zA-Z0-9._-]{1,80}$/.test(model) && ['none','minimal','low','medium','high','xhigh','max','ultra','pro'].includes(reasoningEffort)
       ? { model, reasoningEffort } : null;
   }
+  /** Legacy radios identify their mode directly. The new header group requires
+   * MAIN's native owner proof; translated names and button order are not ids. */
+  function composerModeControls() {
+    const visible = node => !node.closest(`${OWN_SURFACES},${TURN},[data-message-author-role],.markdown,[contenteditable],[hidden],[aria-hidden="true"],[inert]`) && node.getClientRects().length > 0;
+    const radios = [...document.querySelectorAll('[role="radio"][data-tpp-toggle-value]')].filter(visible);
+    const groups = [...document.querySelectorAll('header [role="group"]')].filter(node => visible(node) && node.querySelector(':scope > button[aria-pressed]'));
+    if (!radios.length && !groups.length) return { present: false };
+    const modern = groups.length > 0;
+    if ((radios.length && modern) || groups.length > 1) return { present: true, modern };
+    if (modern && groups[0].getAttribute('data-clf-composer-mode-route') !== location.pathname) return { present: true, modern };
+    const nodes = modern ? [...groups[0].querySelectorAll(':scope > button[aria-pressed]')].filter(visible) : radios;
+    const identity = node => node.getAttribute(modern ? 'data-clf-composer-mode' : 'data-tpp-toggle-value');
+    const chat = nodes.filter(node => identity(node) === (modern ? 'chat' : 'chatgpt'));
+    const work = nodes.filter(node => identity(node) === 'work');
+    if (nodes.length !== 2 || chat.length !== 1 || work.length !== 1) return { present: true, modern };
+    return { present: true, modern, chat: chat[0], work: work[0], attribute: modern ? 'aria-pressed' : 'aria-checked' };
+  }
+  const inChatMode = mode => mode.chat?.getAttribute(mode.attribute) === 'true' && mode.work?.getAttribute(mode.attribute) === 'false';
+  function chatModelSurfaceReady() {
+    const mode = composerModeControls();
+    return !mode.present || inChatMode(mode);
+  }
   /**
    * Whether a borrowed chat can serve account model discovery. A chat still set to a model the
    * account no longer lists (GPT-5.6 Sol after GPT-6, VM 2026-10-08) has no selected version and no
@@ -3810,32 +3847,40 @@ var CLF_DOM = (() => {
    * with picker_unavailable. The Chat/Work toggle changes the picker first, so it defers to it.
    */
   async function modelPickerReadable() {
-    if ([...document.querySelectorAll('[role="radio"][data-tpp-toggle-value]')].some(node => !node.closest(OWN_SURFACES) && node.getClientRects().length > 0)) return true;
+    if (composerModeControls().present) return true;
     return Boolean(await readPickerState());
   }
   /** Account model discovery belongs to Chat; Work mounts a different picker.
    * The caller owns one idle document and verifies draft/epoch before and after this transition. */
   async function prepareChatModelSurface(stillCurrent = () => true) {
-    const radios = () => [...document.querySelectorAll('[role="radio"][data-tpp-toggle-value]')]
-      .filter(node => !node.closest(OWN_SURFACES) && node.getClientRects().length > 0);
-    const state = () => {
-      const nodes = radios(), chat = nodes.filter(node => node.getAttribute('data-tpp-toggle-value') === 'chatgpt'),
-        work = nodes.filter(node => node.getAttribute('data-tpp-toggle-value') === 'work');
-      return chat.length === 1 && work.length === 1 ? { chat: chat[0], work: work[0] } : null;
-    };
     if (!stillCurrent()) return false;
-    const before = state();
+    if (composerModeControls().modern) await readPickerState();
+    if (!stillCurrent()) return false;
+    const before = composerModeControls();
     // Existing ordinary conversations do not expose the new-chat surface toggle.
-    if (!before) return radios().length === 0;
-    if (before.chat.getAttribute('aria-checked') === 'true') return true;
-    if (before.work.getAttribute('aria-checked') !== 'true' || before.chat.disabled || before.chat.getAttribute('aria-disabled') === 'true') return false;
+    if (!before.present) return true;
+    if (!before.chat || !before.work) return false;
+    if (inChatMode(before)) return true;
+    if (before.chat.getAttribute(before.attribute) !== 'false' || before.work.getAttribute(before.attribute) !== 'true' || before.chat.disabled || before.chat.getAttribute('aria-disabled') === 'true') return false;
     return new Promise(resolve => {
-      let done = false;
+      let done = false, reading = false, dirty = false;
       const finish = value => { if (done) return; done = true; observer.disconnect(); clearTimeout(timer); resolve(value); };
-      const check = () => {
+      const check = async () => {
+        if (done) return;
+        if (reading) { dirty = true; return; }
         if (!stillCurrent()) return finish(false);
-        const next = state();
-        if (next?.chat.getAttribute('aria-checked') === 'true' && next.work.getAttribute('aria-checked') === 'false') finish(true);
+        // A mode change can replace the whole header. Refresh its proof through
+        // the existing bounded reader, retaining mutations during its reply.
+        reading = true;
+        try {
+          if (composerModeControls().modern) await readPickerState();
+          if (done) return;
+          if (!stillCurrent()) return finish(false);
+          if (inChatMode(composerModeControls())) finish(true);
+        } finally {
+          reading = false;
+          if (dirty && !done) { dirty = false; void check(); }
+        }
       };
       const observer = new MutationObserver(check);
       observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true });
@@ -3975,7 +4020,7 @@ var CLF_DOM = (() => {
     }
     return [...byFamily].slice(0, 6).map(([key, efforts]) => `${String(key).slice(0, 24)}:${[...efforts].join('/')}`).join(' ').slice(0, 160);
   }, '');
-  async function selectModelSettings(model, effort, stillCurrent = () => true, diagnostic, onCatalog) {
+  async function selectModelSettings(model, effort, stillCurrent = () => true, diagnostic, onCatalog, policy = {}) {
     modelSelectionWhy = '';
     const started = Date.now(), pair = choice => choice ? { model: choice.id, effort: choice.effort } : null;
     const trace = { attempt: 1, phase: 'passive', outcome: 'pending', failure: null, failedPhase: null, failedVersion: null,
@@ -4011,7 +4056,7 @@ var CLF_DOM = (() => {
       const after = await readPickerState(); observe(after);
       const current = after?.choices.find(choice => choice.bucket === after.currentBucket);
       if (!stillCurrent()) return selectionFailed('the chat changed meanwhile', 'owner-lost');
-      return after?.version === version && current?.available === true &&
+      return chatModelSurfaceReady() && after?.version === version && current?.available === true &&
         current.id === expected.id && current.familyId === expected.familyId &&
         current.effort === expected.effort && nativeReasoningMatches(current.effort, nativeOwned || nativeReasoningOwned()) ||
         selectionFailed('the model or reasoning effort changed after closing the picker', 'changed');
@@ -4024,12 +4069,14 @@ var CLF_DOM = (() => {
       // in the address and ChatGPT applies it; opening the picker only to prove that left its closing
       // animation unfinished in a hidden, throttled tab, its focus scope hid the composer, and every
       // worker failed "after model selection" (#1086). The same account-evaluated proof as below.
-      if (!document.querySelector(PICKER)) {
+      // A Work picker can also contain the requested effort (or a matching
+      // execution id). It cannot prove a Chat selection before the mode switch.
+      if (!document.querySelector(PICKER) && chatModelSurfaceReady()) {
         const passive = await readPickerState(); observe(passive);
         const now = passive?.choices.find(choice => choice.bucket === passive.currentBucket);
         nativeOwned = nativeOwned || nativeReasoningOwned();
         if (!stillCurrent()) return selectionFailed('the chat changed meanwhile', 'owner-lost');
-        if (now?.available && (!model || now.id === model || now.familyId === model) &&
+        if (chatModelSurfaceReady() && now?.available && (!model || now.id === model || now.familyId === model) &&
             (!effort || now.effort === effort) && nativeReasoningMatches(now.effort, nativeOwned)) {
           trace.resolved = pair(now); trace.selected = pair(now); return stillCurrent();
         }
@@ -4122,7 +4169,9 @@ var CLF_DOM = (() => {
         // A successful selection can still have read only part of the account catalog (#2305).
         if (catalog && complete && !skipped.length && catalog.size) discovered = [...catalog.values()];
         /*
-         * An effort the account no longer offers resolves to the nearest one it does.
+         * Unless the caller requires an exact effort, an effort the account no longer
+         * offers resolves to the nearest one it does. A fresh worker must not start on
+         * another effort just because admission's catalog was missing or stale.
          *
          * ChatGPT's newer model picker replaced its effort ladder: measured on 2026-09-26, the thinking
          * models offer `medium`, `high` and `max`, and the step the UI now labels "Sehr hoch" is `max`.
@@ -4145,6 +4194,7 @@ var CLF_DOM = (() => {
         let wantedEffort = effort;
         if (effort && offered.length && !offered.some(entry => entry.choice.effort === effort)) {
           if (skipped.length) return unreadable();
+          if (policy.exactEffort) return selectionFailed(`${model ? `model ${String(model).slice(0, 30)}` : 'the current model'} with ${effort} is not offered; the picker offers ${offeredSummary(seen) || 'nothing readable'}`, 'not-offered');
           const ladder = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
           const target = ladder.indexOf(effort);
           const efforts = [...new Set(offered.map(entry => entry.choice.effort))].filter(value => ladder.includes(value));

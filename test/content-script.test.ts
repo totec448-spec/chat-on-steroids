@@ -3559,7 +3559,7 @@ describe('desktop input delivery and helper ownership', () => {
     await settle();
     await new Promise(resolve => globalThis.setTimeout(resolve, 300));
     await settle();
-    expect(selection).toHaveBeenCalledWith('gpt-5.6-sol', 'high', expect.any(Function), expect.any(Function));
+    expect(selection).toHaveBeenCalledWith('gpt-5.6-sol', 'high', expect.any(Function), expect.any(Function), undefined, { exactEffort: type === 'worker' });
     expect(live.sent.find(message => message.type === 'command_step' && message.step === 'model-diagnostic')?.modelSelection).toEqual({ ...diagnostic, attempt: 1 });
     const steps = live.sent.filter(message => message.type === 'command_step' && message.step !== 'model-diagnostic').map(message => message.step);
     const modelFailure = (message: Record<string, any>) => message.type === 'ack' && String(message.error ?? '').includes('model or reasoning');
@@ -18415,7 +18415,7 @@ describe('the fresh chat the app opened', () => {
     ]);
   });
 
-  it.each([true, false])('journals the verified worker model only after successful bootstrap (%s)', async confirmed => {
+  it.each([{ confirmed: true, native: true }, { confirmed: false, native: true }, { confirmed: true, native: false }])('journals native worker model proof only after successful bootstrap (confirmed=$confirmed, native=$native)', async ({ confirmed, native }) => {
     let release!: (value: unknown) => void;
     const redeemed = new Promise(resolve => { release = resolve; });
     const workerChat = '22222222-3333-4444-5555-666666666666';
@@ -18428,11 +18428,17 @@ describe('the fresh chat the app opened', () => {
         userTurn(document, 'verified-worker-user', 'Worker task', { sent: false });
       });
     });
-    (live.window as any).CLF_DOM.selectModelSettings = vi.fn(async () => confirmed);
+    let selected = false;
+    const window = live.window as any;
+    window.CLF_DOM.selectModelSettings = vi.fn(async () => { selected = confirmed; return confirmed; });
+    // The homepage proof expires when Send creates a conversation; bootstrap must
+    // retain the actual confirmed pair, and must not invent one when proof is absent.
+    window.CLF_DOM.visibleModelSelection = () => selected && native && window.location.pathname === '/'
+      ? { model: 'gpt-5.6-sol', reasoningEffort: 'high' } : null;
     release({ ok: true, command: { id: 'cmd-model', type: 'worker', text: 'Worker task', agent: 'worker-1', model: 'gpt-5.6-sol', reasoningEffort: 'high' } });
     await settle(400); await live.hook.flush();
     const selections = live.sent.filter(message => message.type === 'events').flatMap(message => message.entries).filter(entry => entry.event.kind === 'model_selection');
-    expect(selections).toEqual(confirmed ? [expect.objectContaining({ conversationId: workerChat,
+    expect(selections).toEqual(confirmed && native ? [expect.objectContaining({ conversationId: workerChat,
       event: expect.objectContaining({ model: 'gpt-5.6-sol', reasoningEffort: 'high' }) })] : []);
   });
 
