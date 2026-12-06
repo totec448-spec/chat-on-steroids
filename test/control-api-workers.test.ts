@@ -22,7 +22,7 @@ const api = await import('../src/main/control-api.js');
 const broker = await import('../src/main/agents.js');
 const durable = await import('../src/main/durable.js');
 const { addProject, removeProject } = await import('../src/main/projects.js');
-const { resetWorkspaces } = await import('../src/main/workspace.js');
+const { resetWorkspaces, setWorkspaceFor } = await import('../src/main/workspace.js');
 const { createRegistrar } = await import('../src/main/mcp/kernel.js');
 const { registerCoreTools } = await import('../src/main/mcp/tools-core.js');
 const { emptyEvidence, runInCallContext } = await import('../src/main/mcp/call-context.js');
@@ -107,14 +107,14 @@ async function streamEvents(sessionId: string, from: number, count: number) {
   });
 }
 
-async function workerRead(runId: string, conversationId: string) {
+async function workerRead(runId: string, conversationId: string, agent = 'worker-1') {
   const registrar = createRegistrar(null, { roots: config.getConfig().roots, caps: config.effectiveCapabilities(config.getConfig()),
     readOnly: false, agentTools: false, sessionTools: false, exposedFinishTool: false }, 'core');
   let read: ((args: { paths: string[] }) => Promise<ToolResult>) | undefined;
   registrar.register = ((name, _config, callback) => { if (name === 'read') read = callback as typeof read; }) as typeof registrar.register;
   registerCoreTools(registrar);
   if (!read) throw new Error('Read tool is missing');
-  return runInCallContext({ startedAt: Date.now(), transportKey: null, agent: 'worker-1', outcome: null, evidence: emptyEvidence(),
+  return runInCallContext({ startedAt: Date.now(), transportKey: null, agent, outcome: null, evidence: emptyEvidence(),
     caller: { transportKey: null, requestId: null, conversationId, sessionId: null, runId } }, () => read!({ paths: ['result.txt'] }));
 }
 
@@ -262,6 +262,101 @@ it('restores the strict local project workspace from durable worker admission, n
   expect(revoked.isError).toBe(true);
   expect(JSON.stringify(revoked.content)).not.toContain('Retained bound project');
 });
+
+it.each(['active', 'parked'] as const)('preserves a coherent legacy strict binding after %s restore', async state => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'legacy-strict-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  await addProject(selected);
+  await fs.writeFile(path.join(selected, 'result.txt'), 'Legacy strict sentinel');
+  const accepted = await worker('spawn', { ownerId, expectedWorkspace: selected, workers: [{ task: 'Inspect.' }] });
+  expect(accepted.status).toBe(202);
+  let runId = accepted.body.runId;
+  const chat = 'legacy-strict-worker';
+  broker.bindConversation('worker-1', chat, runId);
+  if (state === 'parked') {
+    broker.finishAgent({ conversationId: chat }, 'RESULT: parked');
+    broker.releaseQuiescentRun({ allowPendingReports: true }, runId);
+  }
+  const snapshot = broker.snapshotSwarm()!;
+  const saved = state === 'parked' ? snapshot.dormantRuns![0]! : snapshot.activeRuns![0]!;
+  delete saved.externalProjectRequired; // Pre-marker strict snapshot.
+  delete snapshot.externalProjectRequired;
+  broker.resetAgentsForTests();
+  resetWorkspaces();
+  broker.restoreSwarm(snapshot);
+  broker.onSwarmPersistNow(value => durable.writeDurableNow('swarm', value));
+  if (state === 'parked') {
+    const wake = await worker('message', { ownerId, runId, messages: [{ to: 'worker-1', text: 'Continue.' }] });
+    expect(wake.status).toBe(202);
+    runId = wake.body.runId;
+  }
+  expect(broker.externalProjectForCaller({ conversationId: chat })).toEqual(accepted.body.projectBinding);
+  expect(broker.externalProjectForBootstrap(runId, 'worker-1')).toEqual(accepted.body.projectBinding);
+  const result = await workerRead(runId, chat);
+  expect(result.isError).not.toBe(true);
+  expect(JSON.stringify(result.content)).toContain('Legacy strict sentinel');
+  expect(broker.snapshotSwarm()!.activeRuns![0]!.externalProjectRequired).toBe(true);
+});
+
+it.each((['active', 'parked'] as const).flatMap(state =>
+  (['missing', 'null', 'malformed', 'conflicting', 'all-missing', 'legacy-mixed'] as const)
+    .map(damage => ({ state, damage }))))(
+  'refuses $damage recovered project bindings in a $state family instead of falling back to a learned cwd', async ({ state, damage }) => {
+    const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'strict-recovery-')));
+    const other = await fs.realpath(await fs.mkdtemp(path.join(directory, 'other-recovery-')));
+    await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+    await addProject(selected);
+    const foreign = await addProject(other);
+    await fs.writeFile(path.join(other, 'result.txt'), 'Wrong project sentinel');
+    const accepted = await worker('spawn', { ownerId, expectedWorkspace: selected,
+      workers: [{ task: 'First worker.' }, { task: 'Second worker.' }] });
+    expect(accepted.status).toBe(202);
+    let runId = accepted.body.runId;
+    broker.bindConversation('worker-1', 'corrupt-bound-one', runId);
+    broker.bindConversation('worker-2', 'corrupt-bound-two', runId);
+    if (state === 'parked') {
+      broker.finishAgent({ conversationId: 'corrupt-bound-one' }, 'RESULT: first parked');
+      broker.finishAgent({ conversationId: 'corrupt-bound-two' }, 'RESULT: second parked');
+      broker.releaseQuiescentRun({ allowPendingReports: true }, runId);
+    }
+    const snapshot = broker.snapshotSwarm()!;
+    const saved = state === 'parked' ? snapshot.dormantRuns![0]! : snapshot.activeRuns![0]!;
+    const rows = saved.agents.filter(row => row.info.role === 'worker');
+    const second = rows[1]!;
+    if (damage === 'missing' || damage === 'legacy-mixed') delete second.externalProject;
+    if (damage === 'legacy-mixed') {
+      delete saved.externalProjectRequired;
+      delete snapshot.externalProjectRequired;
+    }
+    if (damage === 'null') second.externalProject = null;
+    if (damage === 'malformed') second.externalProject = { projectId: foreign.id, workspaceSha256: 'invalid' };
+    if (damage === 'conflicting') second.externalProject = {
+      projectId: foreign.id, workspaceSha256: createHash('sha256').update(other).digest('hex')
+    };
+    if (damage === 'all-missing') for (const row of rows) delete row.externalProject;
+    broker.resetAgentsForTests();
+    resetWorkspaces();
+    broker.restoreSwarm(snapshot);
+    broker.onSwarmPersistNow(value => durable.writeDurableNow('swarm', value));
+    if (state === 'parked') {
+      const wake = await worker('message', { ownerId, runId, messages: [
+        { to: 'worker-1', text: 'Continue.' }, { to: 'worker-2', text: 'Continue.' }] });
+      expect(wake.status).toBe(202);
+      runId = wake.body.runId;
+    }
+    for (const [id, chat] of [['worker-2', 'corrupt-bound-two'], ['worker-1', 'corrupt-bound-one']] as const) {
+      setWorkspaceFor('chat:' + chat, { real: other, virtual: '/approved/' + path.basename(other) });
+      const result = await workerRead(runId, chat, id);
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).not.toContain('Wrong project sentinel');
+      expect(() => broker.externalProjectForCaller({ conversationId: chat })).toThrow('PROJECT_BINDING_INVALID');
+      expect(() => broker.externalProjectForBootstrap(runId, id)).toThrow('PROJECT_BINDING_INVALID');
+    }
+    const repaired = broker.snapshotSwarm()!;
+    broker.resetAgentsForTests();
+    broker.restoreSwarm(repaired);
+    expect(() => broker.externalProjectForCaller({ conversationId: 'corrupt-bound-two' })).toThrow('PROJECT_BINDING_INVALID');
+  });
 
 it('does not accept two concurrent strict project bindings for one fresh owner', async () => {
   const selectedFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'concurrent-project-')));
