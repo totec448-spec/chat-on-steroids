@@ -3725,8 +3725,92 @@ describe('desktop input delivery and helper ownership', () => {
     expect(live.sent.filter(message => message.type === 'ack' && message.id === commandId)).toContainEqual(
       expect.objectContaining({ status: 'sent', conversationId: destination })
     );
-    // The command ACK, not a guessed session merge, commits via the existing bridge owner checks.
-    expect(commits).toBe(0);
+    const checkpointAt = live.sent.findIndex(message =>
+      message.type === 'compact' && message.destinationMessageId === questionId);
+    const ackAt = live.sent.findIndex(message => message.type === 'ack' && message.id === commandId);
+    expect(commits).toBe(1);
+    expect(checkpointAt).toBeGreaterThanOrEqual(0);
+    expect(checkpointAt).toBeLessThan(ackAt);
+  });
+
+  it.each(['slow', 'reload'] as const)('recovers an exact Resume receipt when the checkpoint is lost (%s)', async mode => {
+    const commandId = 'cmd-resume-checkpoint-lost';
+    const token = '0123456789abcdef0123456789abcdef';
+    const messageId = '6ac024bb-486c-83e8-bf8e-4be1147847d5';
+    const prompt = `[[CLF-RESUME:${token}]]
+
+Continue the original task.`;
+    const committed = { ok: true, data: { committed: true, conversationId: chatA, commandId } };
+    let clicks = 0;
+    let expireCheckpoint: (() => void) | undefined;
+    let replyToCheckpoint!: (value: unknown) => void;
+    const stalledCheckpoint = new Promise(resolve => { replyToCheckpoint = resolve; });
+    const acknowledgements = (page: Harness) =>
+      page.sent.filter(message => message.type === 'ack' && message.id === commandId);
+    live = await harness(`https://chatgpt.com/?clf=${commandId}`, {
+      redeem: () => ({ ok: true, command: { id: commandId, type: 'resume', text: prompt, agent: null } }),
+      compact: message => message.destinationMessageId ? stalledCheckpoint : { ok: true },
+      ack: () => ({ ok: true })
+    }, (document, dom) => {
+      document.querySelector('[data-testid="send-button"]')!.addEventListener('click', () => {
+        clicks++;
+        const window = document.defaultView!;
+        const setTimeout = window.setTimeout.bind(window);
+        window.setTimeout = ((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+          if (ms === 2_000 && typeof fn === 'function') {
+            expireCheckpoint = () => fn(...args);
+            return 0;
+          }
+          return setTimeout(fn, ms, ...args);
+        }) as typeof window.setTimeout;
+        window.dispatchEvent(new window.MessageEvent('message', {
+          source: window, origin: 'https://chatgpt.com',
+          data: { type: 'cos-send-request', messageIds: [messageId], observedAt: Date.now() }
+        }));
+        dom.reconfigure({ url: `https://chatgpt.com/c/${chatA}` });
+        document.querySelector('#prompt-textarea')!.textContent = '';
+      });
+    }, false, true);
+    await settle(1500);
+    live.hook.observe();
+    await settle(1000);
+    const firstPage = live;
+    expect(firstPage.sent.filter(message => message.type === 'compact' && message.destinationMessageId))
+      .toEqual([expect.objectContaining({ token, conversationId: chatA, destinationMessageId: messageId })]);
+    expect(acknowledgements(firstPage)).toEqual([]);
+
+    if (mode === 'slow') {
+      expect(expireCheckpoint).toBeTypeOf('function');
+      firstPage.advance(1_999);
+      expect(acknowledgements(firstPage)).toEqual([]);
+      firstPage.advance(1);
+      expireCheckpoint!();
+      await settle();
+      expect(acknowledgements(firstPage)).toEqual([
+        expect.objectContaining({ status: 'sent', conversationId: chatA })
+      ]);
+      replyToCheckpoint(committed);
+      await settle();
+      expect(acknowledgements(firstPage)).toHaveLength(1);
+    } else {
+      const storageKey = 'clf-resume-goal-v1';
+      const pending = firstPage.document.defaultView!.sessionStorage.getItem(storageKey);
+      expect(JSON.parse(pending!)).toMatchObject({ conversationId: chatA, commandId });
+      firstPage.close();
+      live = await harness(`https://chatgpt.com/c/${chatA}`, {
+        compact: message => message.destinationMessageId === messageId ? committed : { ok: false }
+      }, document => document.defaultView!.sessionStorage.setItem(storageKey, pending!));
+      const section = userTurn(live.document, 'restored-resume', prompt, { sent: false });
+      await bindFiberTurns([{ section, turn: { turnId: 'restored-resume', messages: [
+        { role: 'user', stable: true, messageId, rawMessageId: messageId, rawText: prompt }
+      ] } }]);
+      await live.hook.flush();
+      expect(live.sent.filter(message => message.type === 'compact' && message.destinationMessageId))
+        .toEqual([expect.objectContaining({ token, conversationId: chatA, destinationMessageId: messageId })]);
+      expect(live.sent.filter(message => message.type === 'redeem' || message.type === 'ack')).toEqual([]);
+      expect(acknowledgements(firstPage)).toEqual([]);
+    }
+    expect(clicks).toBe(1);
   });
 
   it('reads canonical Markdown for a pending fresh send even when native generation already ended', async () => {
