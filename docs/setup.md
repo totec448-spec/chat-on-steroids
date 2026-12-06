@@ -121,6 +121,16 @@ Send POST requests to `/v1/workers/{ownerId}/spawn` to start workers,
 `/v1/workers/{ownerId}/ack` to acknowledge report IDs.
 Reports repeat until the caller acknowledges them. All five worker routes return 403
 when either switch is off. The other read routes remain available.
+For a new owner, optionally include `expectedWorkspace` with the exact canonical native
+path of an already approved local project in the spawn request. It must identify exactly
+one non-remote, non-ungrouped project; an optional `projectId` must match it. The request
+must omit `runId` for a fresh family. Additional workers may use the exact current
+active `runId` and the same binding; a different project, legacy unbound addition,
+or implicit/retained-family selection is refused. The binding is
+retained across broker restarts and checked before worker workspace use. The strict spawn
+receipt includes `projectBinding` with `projectId` and `workspaceSha256` (SHA-256 of the
+exact UTF-8 native path). Legacy spawn receipts are unchanged. This selects a
+working directory, not a new permission boundary or OS sandbox.
 The [worker API contract](../AGENTS.md#18-desktop-workspace-plugins-connection-and-native-control)
 lists the request fields and limits.
 For a CLI and agent skill, see [cos-bridge](https://github.com/abdulsalamgs/cos-bridge).
