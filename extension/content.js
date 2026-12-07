@@ -14265,7 +14265,7 @@
       const leftover = !ownResidue && ownLeftover();
       if ((!ownsFreshPage() && CLF_DOM.composerText(composer).trim() && !ownResidue && !leftover) || CLF_DOM.hasComposerAttachments()) return fail(t(
         'content_delivery_existing_draft',
-        'ChatGPT already contains an unsent draft. Send or clear that draft in Chrome before trying again.'
+        'ChatGPT already contains an unsent draft. Send or clear that draft in this browser before trying again.'
       ));
       if (message.directTurn) {
         // The offer only wakes this document. The just-committed outbox claim names the exact turn
