@@ -26,6 +26,27 @@ it('does not let an external wake socket arriving during the absence probe suppr
   expect(open).toHaveBeenCalledTimes(1);
 });
 
+it('reuses a pending built-in startup when unrelated external browser activity changes lastSeenAt', async () => {
+  config.ui.chatBrowser = 'cos';
+  browser.connected = true; // The external browser is active; the selected CoS companion is not.
+  browser.lastSeenAt = 100;
+  let finishOpen!: (value: string | null) => void;
+  open.mockImplementationOnce(() => new Promise(resolve => { finishOpen = resolve; }));
+
+  const first = wakeBrowserUrl('https://chatgpt.com/?cos-input=first');
+  await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+
+  // An unrelated request from the external browser advances the aggregate activity timestamp.
+  browser.lastSeenAt = 200;
+  const second = wakeBrowserUrl('https://chatgpt.com/?cos-input=second');
+  await vi.waitFor(() => expect(running).toHaveBeenCalledTimes(2));
+  expect(open).toHaveBeenCalledTimes(1);
+
+  finishOpen('cos');
+  await Promise.all([first, second]);
+  expect(open).toHaveBeenCalledTimes(1);
+});
+
 it('starts the newly selected family without reusing the old attempt or overriding a connected companion', async () => {
   await wakeBrowserUrl('https://chatgpt.com/?cos-model-catalog=old');
   config.ui.chatBrowser = 'edge';

@@ -30,6 +30,9 @@ export async function wakeBrowserUrl(url: string, retry = false, backgroundStart
   if (retry && waking === prior && (waking?.failed || waking?.finished)) waking = null;
   // Until the extension registers, another explicit send belongs to the same startup.
   // A changed browser choice starts a distinct attempt without adopting the old family.
+  // An unrelated browser's HTTP activity can advance lastSeenAt while this launch is pending;
+  // that must not split one selected-browser startup into two windows.
+  if (waking?.selected === selected && !waking.finished && !waking.failed) return waking.work;
   if (waking?.lastSeenAt === browser.lastSeenAt && waking.selected === selected) return waking.work;
   const work = (async () => {
     await (backgroundStartup ? openInPreferredBrowser(url, { backgroundStartup: true }) : openInPreferredBrowser(url));
