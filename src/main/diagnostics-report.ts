@@ -18,7 +18,7 @@ import { chatLines, crashLines, errorSummaryLines, installKind, installLines, sy
 import type { CompanionDiagnostics, CompanionEnvironment, UpdateStatus } from '../shared/types.js';
 import { getConfig } from './config.js';
 import { goalSwitchFor } from './goal.js';
-import { flushLogFile, logFilePath } from './logger.js';
+import { flushLogFile, logFilePath, logInfo } from './logger.js';
 import { dialogLabel, mainText } from './main-texts.js';
 import { scrubText, type ScrubContext } from './report-scrub.js';
 import { startupLines } from './startup-timing.js';
@@ -143,14 +143,18 @@ const WINDOW_PAGE_SCRIPT = `(() => { const m = performance.memory; return { heap
   domNodes: document.getElementsByTagName('*').length, openMs: Math.round(performance.now()) }; })()`;
 /** What the app window's page holds; undefined when it cannot be asked within a few seconds (#2303). */
 export async function windowPageFacts(window: BrowserWindow | null): Promise<WindowPageStats | undefined> {
-  if (!window || window.isDestroyed()) return undefined;
+  // One fixed reason per way the numbers are left out; never the page's answer or an error's text.
+  const leftOut = (reason: string): undefined => { logInfo(`diagnostics: app window page numbers left out (${reason})`); return undefined; };
+  if (!window || window.isDestroyed()) return leftOut('no window');
+  const timedOut = Symbol('timeout');
   let timer: NodeJS.Timeout | undefined;
   try {
     const answer: unknown = await Promise.race([
       window.webContents.executeJavaScript(WINDOW_PAGE_SCRIPT),
-      new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 3_000); timer.unref?.(); })
+      new Promise<typeof timedOut>(resolve => { timer = setTimeout(() => resolve(timedOut), 3_000); timer.unref?.(); })
     ]);
-    if (!answer || typeof answer !== 'object') return undefined;
+    if (answer === timedOut) return leftOut('the page did not answer in 3 s');
+    if (!answer || typeof answer !== 'object') return leftOut('the page gave no numbers');
     const raw = answer as Record<string, unknown>;
     const count = (value: unknown, unit: number, places: number): number | undefined =>
       typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round((value / unit) * places) / places : undefined;
@@ -159,8 +163,8 @@ export async function windowPageFacts(window: BrowserWindow | null): Promise<Win
       domNodes: count(raw.domNodes, 1, 1), openHours: count(raw.openMs, 3_600_000, 100)
     };
     const known = Object.fromEntries(Object.entries(facts).filter(([, value]) => value !== undefined)) as WindowPageStats;
-    return Object.keys(known).length ? known : undefined;
-  } catch { return undefined; } finally { if (timer) clearTimeout(timer); }
+    return Object.keys(known).length ? known : leftOut('the page gave no numbers');
+  } catch { return leftOut('the page could not be asked'); } finally { if (timer) clearTimeout(timer); }
 }
 /** The app's own folder (the .app bundle on macOS): what a silent update has to write. */
 function appFolder(): string {

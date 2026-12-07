@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ app: {}, dialog: {}, shell: {} }));
+vi.mock('../src/main/logger.js', async importOriginal => ({ ...(await importOriginal<typeof import('../src/main/logger.js')>()), logInfo: vi.fn() }));
 vi.mock('../src/main/config.js', () => ({
   getConfig: () => ({
     connectorSuffix: 'Janes-MacBook',
@@ -14,6 +15,7 @@ vi.mock('../src/main/config.js', () => ({
 }));
 
 const { renderDiagnosticsReport, reportableSettings, windowPageFacts } = await import('../src/main/diagnostics-report.js');
+const { logInfo } = await import('../src/main/logger.js');
 
 const personal = ['jane', 'Clients', 'Acme', 'ClientWork', 'Jane Personal', 'tun_8f3k2m9q', 'cloudflared', 'private project notes',
   'jane-home', 'Rebuild budget model', 'Audit the Q3 invoices', 'jane.doe@example.com', 'invoices.xlsx', 'Steuer', 'Janes-MacBook', 'MacBook'];
@@ -189,6 +191,26 @@ describe('windowPageFacts', () => {
       await vi.advanceTimersByTimeAsync(5_000);
       expect(await slow).toBeUndefined();
     } finally { vi.useRealTimers(); }
+  });
+  it('writes one fixed-reason log line for each way the page numbers are left out, and never page data', async () => {
+    const reasons = async (window: Parameters<typeof windowPageFacts>[0]) => {
+      vi.mocked(logInfo).mockClear();
+      await windowPageFacts(window);
+      return vi.mocked(logInfo).mock.calls.map(call => String(call[0]));
+    };
+    expect(await reasons(null)).toEqual(['diagnostics: app window page numbers left out (no window)']);
+    expect(await reasons(windowAnswering(async () => { throw new Error('Jane private chat crashed'); })))
+      .toEqual(['diagnostics: app window page numbers left out (the page could not be asked)']);
+    expect(await reasons(windowAnswering(async () => 'secret words'))).toEqual(['diagnostics: app window page numbers left out (the page gave no numbers)']);
+    vi.useFakeTimers();
+    try {
+      vi.mocked(logInfo).mockClear();
+      const slow = windowPageFacts(windowAnswering(() => new Promise(() => undefined)));
+      await vi.advanceTimersByTimeAsync(5_000);
+      await slow;
+      expect(vi.mocked(logInfo).mock.calls.map(call => String(call[0]))).toEqual(['diagnostics: app window page numbers left out (the page did not answer in 3 s)']);
+    } finally { vi.useRealTimers(); }
+    expect(await reasons(windowAnswering(async () => ({ heapUsed: null, domNodes: 5, openMs: 1 })))).toEqual([]);
   });
   it('leaves out a heap the page does not report, and keeps the elements and age', async () => {
     const facts = await windowPageFacts(windowAnswering(async () => ({ heapUsed: null, heapTotal: null, heapLimit: null, domNodes: 120, openMs: 3_600_000 })));
