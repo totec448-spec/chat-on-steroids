@@ -7116,7 +7116,9 @@ diagnostics, not restart authority; secrets must never be printed to investigate
 Activity › Diagnostics report (`diagnostics:saveReport`, `diagnostics-report.ts`) saves one plain-text
 file for bug reports: versions, bridge/companion state, the connection self-test, settings,
 memory per kind of process (`memoryFacts`: main, app window, each built-in-browser ChatGPT page,
-graphics, helpers; megabytes only), pending commands/workers and the newest 3 MB of `app.log`,
+graphics, helpers; megabytes only, and the app window's CPU time) with the app window page's own numbers
+(`windowPageFacts`: a fixed script asks for JavaScript heap, page-element count and hours open, within 3 s,
+and reads no text, title, address or storage; #2303), pending commands/workers and the newest 3 MB of `app.log`,
 then reveals it so the user reads it first. Everything passes `report-scrub.ts`: credentials, emails, `KEY=value`/`Bearer`, private
 hosts and IPs are masked; the home folder becomes `~`; every other path segment becomes a stable
 `<p:xxxx>` tag that keeps its extension (ids, dated session ids and structural/app folder names stay
