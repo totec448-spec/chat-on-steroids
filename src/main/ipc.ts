@@ -102,7 +102,7 @@ import { runningToolActivity } from './mcp/call-context.js';
 import { onBackgroundExecChange, runningExecProcesses, stopExecProcess } from './codex/ownership.js';
 import { keychainNoticeReady } from './keychain-notice.js';
 import { runDiagnostics } from './diagnostics.js';
-import { collectReportFacts, readRecentLog, renderDiagnosticsReport, saveDiagnosticsReport, systemFacts, memoryFacts } from './diagnostics-report.js';
+import { collectReportFacts, readRecentLog, renderDiagnosticsReport, saveDiagnosticsReport, systemFacts, memoryFacts, windowPageFacts } from './diagnostics-report.js';
 import { answerUserRequest, clearProjectNote, getSessionOrNullIfMissing, listSessions, readTurnTraces } from './session/store.js';
 import { deleteSchedule, listScheduleItems, listSchedules, runScheduleNow, safeFailureReason, saveSchedule, scheduleRepeatSchema, setSchedulePaused } from './scheduled-runs.js';
 import { formatLogAsJson, formatLogForClipboard, getLog, logInfo, logWarn, onLog } from './logger.js';
@@ -1987,6 +1987,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     const now = Date.now();
     const facts = await collectReportFacts({ update: updateStatus(), sessions,
       inputs: await listInputs().catch(() => []), now }).catch(() => undefined);
+    const windowPage = await windowPageFacts(getWindow());
     const text = renderDiagnosticsReport({
       app: systemFacts(app), home: app.getPath('home'),
       bridge: await bridgeStatus(), extension: await companionDiagnostics().catch(() => null),
@@ -1999,6 +2000,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
       workerTexts: workers.flatMap(worker => [worker.task ?? '', worker.label ?? '', worker.result ?? '']),
       log: await readRecentLog(),
       memory: memoryFacts(getWindow()),
+      ...(windowPage ? { windowPage } : {}),
       ...(facts ? { facts } : {}),
       now
     });

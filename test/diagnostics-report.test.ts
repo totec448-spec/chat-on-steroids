@@ -13,7 +13,7 @@ vi.mock('../src/main/config.js', () => ({
   })
 }));
 
-const { renderDiagnosticsReport, reportableSettings } = await import('../src/main/diagnostics-report.js');
+const { renderDiagnosticsReport, reportableSettings, windowPageFacts } = await import('../src/main/diagnostics-report.js');
 
 const personal = ['jane', 'Clients', 'Acme', 'ClientWork', 'Jane Personal', 'tun_8f3k2m9q', 'cloudflared', 'private project notes',
   'jane-home', 'Rebuild budget model', 'Audit the Q3 invoices', 'jane.doe@example.com', 'invoices.xlsx', 'Steuer', 'Janes-MacBook', 'MacBook'];
@@ -145,5 +145,53 @@ describe('the diagnostics report', () => {
   it('leaves the memory section out when the system reports nothing', () => {
     expect(renderDiagnosticsReport(sources)).not.toContain('## Memory');
     expect(renderDiagnosticsReport({ ...sources, memory: [] })).not.toContain('## Memory');
+  });
+  // #2303: a window that holds 10 GiB after days could not be told apart from a busy loop or a
+  // retained page, because the report named only the size of the process. Numbers only again.
+  it('names what the app window page holds and how long it has been busy', () => {
+    const report = renderDiagnosticsReport({ ...sources,
+      memory: [{ kind: 'window', megabytes: 10436, cpuSeconds: 27.7 * 3600 }, { kind: 'main', megabytes: 519 }],
+      windowPage: { heapUsedMB: 312.4, heapTotalMB: 480, heapLimitMB: 4096, domNodes: 8421, openHours: 98.24 } });
+    const memory = report.slice(report.indexOf('## Memory'), report.indexOf('## Chats'));
+    expect(memory).toContain('App window: 10436 MB, 27.7 h of CPU time');
+    expect(memory).toContain('App window page: JavaScript heap 312 MB used of 480 MB (limit 4096 MB), 8421 page elements, open for 98.2 h');
+    expect(memory).toContain('Main process: 519 MB');
+    expect(memory).not.toContain('Main process: 519 MB,');
+  });
+  it('still reports the window process alone when the page cannot be asked', () => {
+    const memory = renderDiagnosticsReport({ ...sources, memory: [{ kind: 'window', megabytes: 900 }] });
+    expect(memory).toContain('App window: 900 MB\n');
+    expect(memory).not.toContain('App window page');
+    expect(memory).not.toContain('CPU time');
+  });
+});
+describe('windowPageFacts', () => {
+  const windowAnswering = (answer: () => Promise<unknown>) => ({ isDestroyed: () => false, webContents: { executeJavaScript: vi.fn(answer) } }) as never;
+  it('reads numbers from the window page and nothing else', async () => {
+    const window = windowAnswering(async () => ({ heapUsed: 327_680_000, heapTotal: 503_316_480, heapLimit: 4_294_967_296, domNodes: 8421, openMs: 353_664_000,
+      title: 'Jane private chat', text: 'secret words' }));
+    const facts = await windowPageFacts(window);
+    expect(facts).toEqual({ heapUsedMB: 312.5, heapTotalMB: 480, heapLimitMB: 4096, domNodes: 8421, openHours: 98.24 });
+    expect(JSON.stringify(facts)).not.toMatch(/Jane|secret/);
+    // A fixed script of numbers: no page text, title, address or storage is read.
+    const script = (window as { webContents: { executeJavaScript: { mock: { calls: string[][] } } } }).webContents.executeJavaScript.mock.calls[0]![0]!;
+    expect(script).not.toMatch(/textContent|innerText|innerHTML|title|location|localStorage|cookie|getSelection/);
+  });
+  it('gives nothing when the page does not answer, answers oddly, or the window is gone', async () => {
+    expect(await windowPageFacts(null)).toBeUndefined();
+    expect(await windowPageFacts({ isDestroyed: () => true } as never)).toBeUndefined();
+    expect(await windowPageFacts(windowAnswering(async () => { throw new Error('page crashed'); }))).toBeUndefined();
+    expect(await windowPageFacts(windowAnswering(async () => 'text'))).toBeUndefined();
+    expect(await windowPageFacts(windowAnswering(async () => ({ heapUsed: -1, heapTotal: Number.NaN, heapLimit: '1', domNodes: Infinity, openMs: null })))).toBeUndefined();
+    vi.useFakeTimers();
+    try {
+      const slow = windowPageFacts(windowAnswering(() => new Promise(() => undefined)));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await slow).toBeUndefined();
+    } finally { vi.useRealTimers(); }
+  });
+  it('leaves out a heap the page does not report, and keeps the elements and age', async () => {
+    const facts = await windowPageFacts(windowAnswering(async () => ({ heapUsed: null, heapTotal: null, heapLimit: null, domNodes: 120, openMs: 3_600_000 })));
+    expect(facts).toEqual({ domNodes: 120, openHours: 1 });
   });
 });
