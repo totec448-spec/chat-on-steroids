@@ -135,7 +135,7 @@ import {
   managedWorkerIsolationRequired,
   managedWorkerAllocationIdentity,
   validProviderSessionKey,
-  hasWorkerChats,
+  hasUnboundWorkerChats,
   swarmRunning,
   type Caller
 } from '../agents.js';
@@ -1719,13 +1719,13 @@ async function callerNow(startedAt: number, options: { exact?: boolean; runId?: 
   const requestOwnsTarget = !options.member || agentFamiliesForCaller(base).length > 0;
   const nativeProof = requestCorrelation(base.requestId);
   // A key two native chats both claimed identifies nobody, for the broker as for correlation.
-  const providerSessionKey = validProviderSessionKey(base.providerSessionKey) && !providerSessionConflicting(base.providerSessionKey) &&
+  let providerSessionKey = validProviderSessionKey(base.providerSessionKey) && !providerSessionConflicting(base.providerSessionKey) &&
     (!nativeProof || requestCorrelationMatchesProviderSession(nativeProof, base.providerSessionKey))
     ? base.providerSessionKey : null;
   // A provider key alone names a page-less ChatGPT Desktop caller. Broker workers are ChatGPT web
-  // chats that send the same metadata, so while any exists, a key that owns no family yet waits
-  // for page proof like any caller: an unproven worker call must not become a new prime.
-  const providerSkipsPage = providerSessionKey !== null && (!hasWorkerChats() ||
+  // chats that send the same metadata, so while a worker whose host session is not yet tied to its
+  // chat exists, a key that owns no family waits for page proof like any caller.
+  const providerSkipsPage = providerSessionKey !== null && (!hasUnboundWorkerChats() ||
     agentFamiliesForCaller({ ...base, providerSessionKey, conversationId: null }).length > 0);
   if (base.providerSessionKey && nativeProof && !providerSessionKey) {
     logWarn(`agents caller provider-session metadata contradicted native request proof ${base.requestId?.slice(0, 20) ?? '(no request id)'}`);
@@ -1740,6 +1740,13 @@ async function callerNow(startedAt: number, options: { exact?: boolean; runId?: 
       // outright, so two workers calling at the same moment are no longer a hard case.
       requestId: base.requestId
     })));
+  // No proof came while such a worker exists: this call may be that worker. Only spawn creates a
+  // family, so for spawn the key alone identifies nobody and the call is refused as unidentified,
+  // as before provider sessions. Other actions keep the key: it owns nothing, so it reaches nothing.
+  if (providerSessionKey && !providerSkipsPage && !resolved && options.exact) {
+    logWarn('agents spawn not attributed to a provider session: no page proof arrived while a worker chat has not identified its host session yet');
+    providerSessionKey = null;
+  }
   const caller: Caller = {
     ...base,
     providerSessionKey,

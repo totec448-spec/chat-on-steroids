@@ -481,6 +481,20 @@ export function providerSessionOwner(providerKey: string): RequestCorrelation | 
   return { ...anchor, providerSessionKeys: [...anchor.providerSessionKeys] };
 }
 
+/** Whether native page proof has bound some provider key to this exact conversation. */
+export function conversationHasProviderKey(conversationId: string): boolean {
+  for (const anchorKey of byProviderSession.values()) {
+    const anchor = anchorKey ? byRequest.get(anchorKey) : undefined;
+    if (anchor && !anchor.providerSessionAnchor && anchor.conversationId === conversationId) return true;
+  }
+  return false;
+}
+
+/** Test seam: whether a caller is currently waiting for this exact request's page proof. */
+export function awaitingRequestCorrelation(requestId: string): boolean {
+  return waiters.has(joinKey(requestId));
+}
+
 /** True once two native owners claimed the same provider key; such a key identifies nobody. */
 export function providerSessionConflicting(providerKey: string): boolean {
   return byProviderSession.get(providerKey) === null;

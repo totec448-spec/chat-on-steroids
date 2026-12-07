@@ -24,7 +24,7 @@ import { getChatModels, refreshForUnoffered } from './chat-models.js';
 import { resolveChatModel, type ChatModelOption } from '../shared/chat-models.js';
 import { logInfo, logWarn } from './logger.js';
 import { inheritWorkspace, releasePrimeWorkspace, bindAgentWorkspace } from './workspace.js';
-import { providerSessionOwner, requestCorrelation, requestCorrelationMatchesProviderSession, type RequestCorrelation } from './session/correlation.js';
+import { conversationHasProviderKey, providerSessionOwner, requestCorrelation, requestCorrelationMatchesProviderSession, type RequestCorrelation } from './session/correlation.js';
 import { getSession, findSessionByConversation, recordWorkerAssignment } from './session/store.js';
 import { continuationForSession, continuationForSourceConversation } from './session/continuation.js';
 
@@ -972,6 +972,15 @@ function noteSkippedPromotion(owner: Family, why: string): void {
  * key: for its creating request, or for any request of the same host session (a restart, or a
  * spawn without `x-request-id`). Proof for its request that carries another key never attaches it.
  */
+/** The proof captured before reconciliation awaited still attaches this family, unchanged. */
+function ownerProofHolds(owner: Family, proof: RequestCorrelation): boolean {
+  if (!owner.primeProviderSessionKey) return true;
+  const current = familyOwnerProof(owner);
+  if (current?.requestId === proof.requestId && current.conversationId === proof.conversationId) return true;
+  noteSkippedPromotion(owner, 'its host session binding changed while it was being attached');
+  return false;
+}
+
 function familyOwnerProof(owner: Family): RequestCorrelation | null {
   const own = owner.primeRequestId ? requestCorrelation(owner.primeRequestId) : null;
   if (!owner.primeProviderSessionKey) return own;
@@ -1030,6 +1039,8 @@ export function reconcileAgentRequestOwners(): Promise<void> {
           for (const agent of owner.agents.values()) {
             if (epoch !== requestOwnerEpoch) return;
             if (!allFamilies().includes(owner) || owner.primeConversationId) break;
+            // Each origin write follows an await; a key that became ambiguous meanwhile writes nothing more.
+            if (!ownerProofHolds(owner, proof)) break;
             if (agent.info.role !== 'worker' || !agent.info.conversationId) continue;
             await noteChatOrigin(agent.info.conversationId, { kind: 'worker',
               fromSessionId: parentSession.id, agentId: agent.info.id, task: agent.info.task });
@@ -1043,6 +1054,8 @@ export function reconcileAgentRequestOwners(): Promise<void> {
         if (latest.conversationId !== session.conversationId || [...parentBindings].some(([parent, binding]) =>
           !allFamilies().includes(parent) || parent.primeConversationId !== binding)) { requestOwnerRecoveryAgain = true; continue; }
         if (!allFamilies().includes(owner) || owner.primeConversationId || isWorkerConversation(target)) continue;
+        // Last check after the last await: a key that became conflicting or moved never attaches.
+        if (!ownerProofHolds(owner, proof)) continue;
         const handoff = continuationForSession(targetSessionId);
         // The durable session can already name B while the same handoff still owns the
         // broker's A -> B publication. Join its source projection so that publication moves
@@ -4845,12 +4858,16 @@ export function closableWorkerConversations(keep: number): string[] {
 }
 
 /**
- * Any broker worker, active, starting or dormant. Worker chats are ChatGPT web pages that also send
- * host session metadata, so while one exists a provider key that owns no family cannot skip page
- * proof: it may be a worker whose page has not proved it yet.
+ * A worker of an active family whose host session no page has tied to its chat yet. Worker chats
+ * are ChatGPT web pages that also send host session metadata, so while one exists an unknown
+ * provider key may be that worker: it must not skip page proof, and without proof it identifies
+ * nobody. Once a page-proven call of the worker carried its key, correlation knows the key
+ * belongs to that chat, and unknown keys can again only be page-less (desktop) conversations.
+ * Dormant families are excluded: waking one makes it active again.
  */
-export function hasWorkerChats(): boolean {
-  return allFamilies().some(family => [...family.agents.values()].some(agent => agent.info.role === 'worker'));
+export function hasUnboundWorkerChats(): boolean {
+  return [...runs.values()].some(run => [...run.agents.values()].some(agent => agent.info.role === 'worker' &&
+    (!agent.info.conversationId || !conversationHasProviderKey(agent.info.conversationId))));
 }
 
 /** Any dormant worker conversation remains an identity fence, reusable or terminal. */

@@ -53,7 +53,7 @@ import { resetWorkspaces, setWorkspaceFor } from '../src/main/workspace.js';
 import { DEFAULT_CAPABILITIES, type Capabilities, type Root } from '../src/shared/types.js';
 import { foldProgress, type ToolOutcome } from '../src/shared/session.js';
 import { emptyEvidence, inFlightMcpRequests, noteExec, noteOutcome, runInCallContext, type CallContext } from '../src/main/mcp/call-context.js';
-import { observeRequestCorrelation, requestCorrelation } from '../src/main/session/correlation.js';
+import { awaitingRequestCorrelation, observeRequestCorrelation, requestCorrelation } from '../src/main/session/correlation.js';
 import { WINDOWS_COMPUTER_METHODS, WINDOWS_COMPUTER_READ_METHODS } from '../src/shared/windows-computer.js';
 import { BROWSER_TOOLS, BROWSER_READ_TOOLS } from '../src/shared/browser-control.js';
 import { resetBlockedChatsForTests, setChatBlocked } from '../src/main/session/blocked-chats.js';
@@ -975,7 +975,9 @@ describe('surface boundaries', () => {
     // The worker's own page proves its request only after the call has arrived. The call must
     // wait for that proof instead of turning the worker's host session into a second prime.
     const pending = call('race-worker-spawn', 'race-worker-session', { action: 'spawn', workers: [{ task: 'Nested' }] });
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // Publish the proof only once the call is waiting for it, so the old code (which never waits)
+    // cannot pass by receiving an already proven request.
+    await vi.waitFor(() => expect(awaitingRequestCorrelation('race-worker-spawn')).toBe(true), { timeout: 10_000, interval: 10 });
     observeRequestCorrelation({ requestId: 'race-worker-spawn', conversationId: 'race-worker-chat', sessionId: workerSession.id,
       messageId: 'race-worker-message', tool: 'agents', observedAt: Date.now() });
     const body = decode(await pending);
@@ -983,6 +985,45 @@ describe('surface boundaries', () => {
     expect(JSON.stringify(body)).not.toContain('This OpenAI provider session is now the prime owner');
     expect(snapshotSwarm()?.activeRuns).toHaveLength(1);
     expect(snapshotSwarm()?.activeRuns?.[0]?.runId).toBe(runId);
+    resetAgentsForTests();
+  });
+
+  it('refuses an unproven provider-session spawn while a worker has not identified its host session', async () => {
+    everything();
+    resetAgentsForTests();
+    onSwarmPersistNow(async () => undefined);
+    onSpawnRequest(() => undefined);
+    getConfig().multiAgent.enabled = true;
+    getConfig().multiAgent.maxWorkers = 3;
+    getConfig().multiAgent.allowUnattributedCalls = false;
+    const call = (requestId: string, session: string, arguments_: Record<string, unknown>) => rawPost(endpoint.urls.core,
+      JSON.stringify({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name: 'agents', arguments: arguments_, _meta: {
+        'openai/session': session, 'openai/subject': 'timeout-subject'
+      } } }), { 'x-request-id': requestId });
+    const spawned = decode(await call('timeout-desktop-spawn', 'timeout-desktop-session', { action: 'spawn', workers: [{ task: 'Inspect' }] }));
+    const runId = spawned.result?.structuredContent?.run_id;
+    expect(bindConversation('worker-1', 'timeout-worker-chat', runId)).toBe(true);
+
+    // The worker's page never proves this call within the evidence window: it is refused, not a prime.
+    const refused = decode(await call('timeout-worker-spawn', 'timeout-worker-session', { action: 'spawn', workers: [{ task: 'Nested' }] }));
+    expect(failed({ body: refused })).toBe(true);
+    expect(JSON.stringify(refused)).toContain('UNIDENTIFIED_CALLER');
+    expect(snapshotSwarm()?.activeRuns).toHaveLength(1);
+
+    // Once a page-proven call of the worker carried its host session, an unknown key can only be a
+    // page-less conversation, so a second desktop conversation spawns without waiting for a page.
+    const workerSession = await createSession({ conversationId: 'timeout-worker-chat' });
+    // The worker's status call registers its host session for the request its page then proves.
+    const statusCall = call('timeout-worker-status', 'timeout-worker-session', { action: 'status' });
+    await vi.waitFor(() => expect(awaitingRequestCorrelation('timeout-worker-status')).toBe(true), { timeout: 10_000, interval: 10 });
+    observeRequestCorrelation({ requestId: 'timeout-worker-status', conversationId: 'timeout-worker-chat', sessionId: workerSession.id,
+      messageId: 'timeout-worker-status-message', tool: 'agents', observedAt: Date.now() });
+    expect(failed({ body: decode(await statusCall) })).toBe(false);
+    await vi.waitFor(() => expect(requestCorrelation('timeout-worker-status')?.providerSessionKeys?.length).toBe(1), { timeout: 10_000, interval: 10 });
+    const second = decode(await call('timeout-second-desktop-spawn', 'timeout-second-desktop-session', { action: 'spawn', workers: [{ task: 'Second' }] }));
+    expect(failed({ body: second })).toBe(false);
+    expect(second.result?.structuredContent?.run_id).not.toBe(runId);
+    expect(snapshotSwarm()?.activeRuns).toHaveLength(2);
     resetAgentsForTests();
   });
 

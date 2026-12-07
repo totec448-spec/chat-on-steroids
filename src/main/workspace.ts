@@ -31,7 +31,7 @@ import path from 'node:path';
 import { rawPromises as fs } from './rawfs.js';
 import type { Root } from '../shared/types.js';
 import { currentCall } from './mcp/call-context.js';
-import { requestCorrelation } from './session/correlation.js';
+import { providerSessionOwner, requestCorrelation } from './session/correlation.js';
 import { isSkillPath, isSkillVirtualPath } from './skill-access.js';
 import { isContained } from './sandbox.js';
 import { fsForRoot, type ProjectFs } from './remote/project-fs.js';
@@ -143,6 +143,12 @@ export function currentWorkspace(): Workspace | null {
       const sameSession = Boolean(call.caller.sessionId && owner.sessionId === call.caller.sessionId);
       if (!sameConversation && !sameSession) continue;
       if (!held || candidate.at > held.at) held = candidate;
+    }
+    // A folder learned before proof under this caller's own provider key moves to the chat only
+    // when native proof binds that exact key to this exact conversation; no other key is read.
+    const providerKey = call.caller.providerSessionKey;
+    if (!held && providerKey && providerSessionOwner(providerKey)?.conversationId === call.caller.conversationId) {
+      held = workspaces.get(`provider:${providerKey}`) ?? null;
     }
   }
   if (held) {

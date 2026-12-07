@@ -213,6 +213,25 @@ it('keeps the request id of promoted provider families so both restore', async (
   expect(broker.snapshotSwarm()!.activeRuns!.map(run => run.runId).sort()).toEqual([familyA.runId, familyB.runId].sort());
 });
 
+it('does not attach a provider family whose key becomes conflicting while reconciliation waits', async () => {
+  await permit(false);
+  const key = 'c3'.repeat(32);
+  const sessionA = await createSession({ conversationId: 'provider-conflict-a' });
+  const sessionB = await createSession({ conversationId: 'provider-conflict-b' });
+  const family = broker.spawn({ caller: { providerSessionKey: key }, workers: [{ task: 'Conflict' }] });
+  expect(await observeProviderSessionRequest('wfr_conflict_a', key)).toBe('unbound');
+  expect(await observeProviderSessionRequest('wfr_conflict_b', key)).toBe('unbound');
+  observeRequestCorrelation({ requestId: 'wfr_conflict_a', conversationId: 'provider-conflict-a', sessionId: sessionA.id,
+    messageId: 'provider-conflict-a-message', tool: 'agents', observedAt: Date.now() });
+  // Reconciliation captures proof A, then awaits session reads; meanwhile chat B also proves the key.
+  const reconciling = broker.reconcileAgentRequestOwners();
+  observeRequestCorrelation({ requestId: 'wfr_conflict_b', conversationId: 'provider-conflict-b', sessionId: sessionB.id,
+    messageId: 'provider-conflict-b-message', tool: 'agents', observedAt: Date.now() });
+  await reconciling;
+  await broker.reconcileAgentRequestOwners();
+  expect(broker.primeConversation(family.runId)).toBeNull();
+});
+
 it('rejects duplicate provider-session owners while restoring snapshot v8', async () => {
   await permit(false);
   const keyA = '1'.repeat(64), keyB = '2'.repeat(64);

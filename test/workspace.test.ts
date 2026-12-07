@@ -20,7 +20,7 @@ import {
   onBackgroundExecChange,
   resetExecOwnershipForTests
 } from '../src/main/codex/ownership.js';
-import { observeRequestCorrelation, resetCorrelationRegistryForTests } from '../src/main/session/correlation.js';
+import { observeProviderSessionRequest, observeRequestCorrelation, resetCorrelationRegistryForTests } from '../src/main/session/correlation.js';
 import { resetRequestPlansForTests } from '../src/main/session/request-plans.js';
 import { resolveIn } from '../src/main/mcp/kernel.js';
 import { SandboxError, resolvePath } from '../src/main/sandbox.js';
@@ -379,6 +379,23 @@ describe('run-scoped worker inheritance', () => {
     // A conversation-owned prime never hands its worker the provider workspace either.
     expect(runInCallContext(chatB, () => inheritWorkspace('worker-1', 'shared-key-chat-b', 'run-shared', 'wfr_shared_key_b'))).toBe(false);
     expect(workspaceEntries().find(row => row.key === 'agent:run-shared:worker-1')).toBeUndefined();
+  });
+
+  it('moves a provider-learned folder to the chat its key is proven for, and only that chat', async () => {
+    const key = 'd4'.repeat(32);
+    const project = { virtual: '/workspace/project', real: path.join(approved, 'project') };
+    expect(runAsProviderSession(key, 'wfr_learn_before_proof', () => setCurrentWorkspace(project))).toBe(true);
+    expect(await observeProviderSessionRequest('wfr_provider_proof', key)).toBe('unbound');
+    observeRequestCorrelation({ requestId: 'wfr_provider_proof', conversationId: 'proven-provider-chat', sessionId: 'proven-provider-session',
+      messageId: 'proven-provider-message', tool: 'read', observedAt: Date.now() });
+    const proven = asProviderSession(key, 'wfr_after_proof');
+    proven.caller.conversationId = 'proven-provider-chat';
+    expect(runInCallContext(proven, currentWorkspace)?.virtual).toBe('/workspace/project');
+    expect(workspaceEntries().find(row => row.key === 'chat:proven-provider-chat')?.virtual).toBe('/workspace/project');
+    // Another chat sending the same key, but not the one the key is proven for, gets nothing.
+    const other = asProviderSession(key, 'wfr_other_chat');
+    other.caller.conversationId = 'another-chat';
+    expect(runInCallContext(other, currentWorkspace)).toBeNull();
   });
 
   it('isolates two simultaneous worker-1 bootstraps and their exact bound chats', () => {
