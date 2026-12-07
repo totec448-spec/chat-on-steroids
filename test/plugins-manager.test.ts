@@ -770,6 +770,55 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
       value: 'bundle works',
     });
   });
+  it('keeps a saved MCPB installation whose manifest exceeds the import value limit, through restart and another save', async () => {
+    const bundle = path.join(dir, 'saved.mcpb');
+    const manifest = {
+      manifest_version: '0.3', name: 'saved-bundle', version: '1.0.0', description: 'Test bundle', author: { name: 'CoS' },
+      server: { type: 'node', entry_point: 'server/entry.cjs', mcp_config: { command: process.execPath, args: ['server/entry.cjs'] } },
+      user_config: { region: { type: 'string', title: 'Region', description: 'Region' } },
+    };
+    await fs.writeFile(bundle, zipSync({ 'manifest.json': strToU8(JSON.stringify(manifest)), 'server/entry.cjs': strToU8(fixture) }));
+    const row = (await manager.install({ source: { kind: 'mcpb', path: bundle }, config: { region: 'south' } })).plugins[0]!;
+    await manager.setEnabled(row.id, false);
+    await manager.close();
+    // A record the app saved before the import limit existed: valid manifest, far above 20 000 JSON values.
+    const stored = (await durableModule.readDurable<Array<{ launch: { manifest: Record<string, unknown> } }>>('plugins'))!;
+    stored[0]!.launch.manifest.keywords = Array(20_500).fill('k');
+    await durableModule.writeDurableNow('plugins', stored);
+
+    manager = new PluginManager();
+    await manager.initialize(dir);
+    expect(manager.snapshot().plugins.map(p => p.id)).toEqual([row.id]);
+    await manager.setEnabled(row.id, true); await manager.setEnabled(row.id, false); // any mutation saves the list again
+    await manager.close();
+    manager = new PluginManager();
+    await manager.initialize(dir);
+    const kept = manager.snapshot().plugins[0]!;
+    expect(kept.id).toBe(row.id);
+    expect(kept.config).toEqual({ region: 'south' });
+    expect(getLog().some(entry => entry.message.includes(`Plugin ${row.id}: saved record skipped`))).toBe(false);
+  });
+  it('logs which saved MCPB record is skipped when its manifest is invalid', async () => {
+    const bundle = path.join(dir, 'broken.mcpb');
+    const manifest = {
+      manifest_version: '0.3', name: 'broken-bundle', version: '1.0.0', description: 'Test bundle', author: { name: 'CoS' },
+      server: { type: 'node', entry_point: 'server/entry.cjs', mcp_config: { command: process.execPath, args: ['server/entry.cjs'] } },
+    };
+    await fs.writeFile(bundle, zipSync({ 'manifest.json': strToU8(JSON.stringify(manifest)), 'server/entry.cjs': strToU8(fixture) }));
+    const row = (await manager.install({ source: { kind: 'mcpb', path: bundle } })).plugins[0]!;
+    await manager.setEnabled(row.id, false);
+    await manager.close();
+    const stored = (await durableModule.readDurable<Array<{ launch: { manifest: Record<string, unknown> } }>>('plugins'))!;
+    stored[0]!.launch.manifest.unknown_key = 'secret-looking-value';
+    await durableModule.writeDurableNow('plugins', stored);
+    manager = new PluginManager();
+    await manager.initialize(dir);
+    expect(manager.snapshot().plugins).toEqual([]);
+    const lines = getLog().map(entry => entry.message).filter(message => message.includes(`Plugin ${row.id}: saved record skipped`));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('MCPB manifest is invalid');
+    expect(lines[0]).not.toContain('secret-looking-value');
+  });
   it('routes Streamable HTTP with encrypted bearer configuration and never retries a failed mutation', async () => {
     let calls = 0,
       authorization = '';
