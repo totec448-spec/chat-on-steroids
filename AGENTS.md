@@ -812,6 +812,9 @@ the derived request upgrades or replaces it and disables a contradictory key. Re
 retain `providerSessionAnchor`; these canonical call shards use the existing repair path to
 upgrade or relocate provenance and assets. The derived `providerSessionToolCalls` count bounds
 which sessions need that repair. History migration never promotes these calls to native proof.
+Separately, the `agents` broker accepts the validated scoped key itself as a provider-session
+principal when no page proof exists (ChatGPT Desktop has no page): see the broker section below.
+It never becomes a `conversationId`, transcript proof or Trust/Block subject.
 Known native requests reusing an already learned key skip the provider-admission queue without
 new writes. New bindings and derived owners stay serialized behind their durable commit;
 another chat's slow write cannot delay the known native path. Provider-session admission is
@@ -1011,7 +1014,7 @@ ordinary-tool custody but cannot invent a request plan or worker family.
 A request-owned family answers only to that request. Clients such as Codex send every tool call as a
 new request, so a later call is outside it: every refusal that would say AGENTS_BUSY (or "call spawn to
 start one") to a caller known only by its request id says AGENTS_NO_CHAT instead (`NoChatError`, a
-subclass): no ChatGPT chat identified, the run is out of reach, do not spawn again (#1841). It also
+subclass; a caller with a valid provider-session key is not request-only and owns its own family): no ChatGPT chat identified, the run is out of reach, do not spawn again (#1841). It also
 says that a chat open in another computer's browser is reached through that computer's Core (#2172): the
 Core of a computer whose browser does not hold the chat cannot identify it. The spawn
 reply of a request-owned prime (`primeOwnerSentence`) says the same up front and drops the "results arrive
@@ -4453,7 +4456,7 @@ supplies them. The `agents` tool description says so as a fact (`test/mcp.test.t
 a model asked for native subagents does not substitute workers silently. Do not emulate native
 operations or present workers as native ones.
 
-`agents.ts` is the one broker. Its run map and v7 `activeRuns` snapshot hold independent families;
+`agents.ts` is the one broker. Its run map and v8 `activeRuns` snapshot hold independent families;
 `maxWorkers` applies **per family**. `multiAgent.globalMaxWorkers` is a separate optional
 broker-wide worker-admission cap: `0` preserves the historical unlimited-across-families behavior,
 while a positive value limits slot-holding workers across every active family. Admission counts
@@ -4519,11 +4522,44 @@ family prevents a duplicate but remains hidden from status until accepted.
 A trusted local orchestrator can own broker workers through `localOwnerId`, a lowercase UUID
 supplied only by the authenticated local control API. It is a separate Caller/Run/DormantRun
 identity, never a claimed ChatGPT conversation or an unattributed MCP request. The broker's
-existing v7 active/dormant snapshots preserve it; restore refuses mixed local/chat/request
+existing v7/v8 active/dormant snapshots preserve it; restore refuses mixed local/chat/request/provider
 ownership. MCP arguments cannot set this principal. The active Setup profile is frozen at
 admission, and local control cannot adopt an unrelated ChatGPT prime or another local owner's
 run. No ChatGPT prime conversation is opened. Worker topology, capacity, workspace isolation,
 sleep/reuse, inboxes and browser-command fences remain owned by the existing broker.
+
+**Provider-session prime (ChatGPT Desktop).** A call whose ingress validated `openai/session` and
+`openai/subject` carries `providerSessionKey` (the scoped hash above) in `CallCaller`/`Caller`,
+transported by `inbound.ts`, never read from arguments. Without page proof it identifies the caller
+for `agents`: spawn stores `primeProviderSessionKey` with `primeConversationId: null`, and
+`ownsPrime`/`familiesForCaller` require the exact key. Other conversations, subjects, profiles and
+surfaces get distinct keys and cannot reach the family, even with its `run_id`. Broker workers are
+ChatGPT web chats that send the same metadata, and a page-less call cannot be told apart from a
+worker whose page proof is late (the same chat may even call through another Setup profile, with
+another key). So while any active family has workers (`hasActiveWorkers`), a key that owns no family
+waits for page proof like any caller, even when `allowUnattributedCalls` is on, and a `spawn` still
+unproven after that wait is refused as unidentified before its request id could stand in for an
+owner; other actions keep the key, which owns nothing. Consequence: a second desktop
+conversation cannot spawn while another family has active workers; it can once they sleep and that
+family parks. Without active workers, or for the key's own family, a desktop call does not wait. A
+key a page once proved for a worker's chat (`providerSessionOwner`) is that worker: `spawn` refuses it
+a prime, even while its family is parked; a worker key no page ever proved stays unknown. A
+key two native chats both claimed identifies nobody (`exactCaller` rechecks it at every ownership gate).
+Workspace uses `provider:<key>` only for callers no page proves, and only a provider-owned prime
+passes it to its workers; once native proof binds the key to a chat that has no workspace, the chat
+takes that folder, and forgetting a missing folder forgets that provider entry too (only entries
+unchanged since the check began); worker reports arrive in later MCP results of the same session; `status` returns
+`identity_mode: "provider-session"` and `conversation_id_available: false`. `openai/userAgent` is
+never used. The key is host-supplied correlation, not a signature: authentication remains the
+endpoint secret. A key that contradicts native request proof is dropped; missing or invalid metadata
+stays AGENTS_NO_CHAT; strict chat allowlisting refuses provider-only callers. Exact native proof
+bound to the family's own key promotes it to that conversation: proof for its creating request, or
+for any request of the same session (after a restart, or when the spawn had no `x-request-id`).
+Proof for its own request carrying another key never attaches it, and is logged once. Promotion keeps
+`primeRequestId` as the restore discriminator; a family without one is not promoted into a
+conversation that already has an ordinary family. Compact & Resume does not transfer it (a new session is a new key).
+Snapshot v8 adds `primeProviderSessionKey` to active and dormant families; v4–v7 restore unchanged,
+and invalid or duplicate keys are discarded.
 
 `agent-admission.ts` is the shared staged durability/worktree/measurement implementation for
 MCP and local entry points. Browser bootstraps/revivals follow committed admission only.

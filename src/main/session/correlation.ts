@@ -463,6 +463,34 @@ export function requestCorrelation(requestId: string | null | undefined): Reques
   return held ? { ...held, ...(held.providerSessionKeys ? { providerSessionKeys: [...held.providerSessionKeys] } : {}) } : null;
 }
 
+/** A returned correlation may be either the native anchor (key set) or a derived alias
+ * (single key + validated native anchor). Keep both forms equivalent for provider-session
+ * ownership; never accept the singular key without requestCorrelation()'s anchor validation. */
+export function requestCorrelationMatchesProviderSession(owner: RequestCorrelation | null, providerKey: string): boolean {
+  if (!PROVIDER_KEY.test(providerKey) || !owner) return false;
+  return owner.providerSessionKeys?.includes(providerKey) === true ||
+    Boolean(owner.providerSessionAnchor && owner.providerSessionKey === providerKey);
+}
+
+/** The native page proof a provider key is bound to; null while it is unbound or conflicting. */
+export function providerSessionOwner(providerKey: string): RequestCorrelation | null {
+  if (!PROVIDER_KEY.test(providerKey)) return null;
+  const anchorKey = byProviderSession.get(providerKey);
+  const anchor = anchorKey ? byRequest.get(anchorKey) : undefined;
+  if (!anchor || anchor.providerSessionAnchor || !anchor.providerSessionKeys?.includes(providerKey)) return null;
+  return { ...anchor, providerSessionKeys: [...anchor.providerSessionKeys] };
+}
+
+/** Test seam: whether a caller is currently waiting for this exact request's page proof. */
+export function awaitingRequestCorrelation(requestId: string): boolean {
+  return waiters.has(joinKey(requestId));
+}
+
+/** True once two native owners claimed the same provider key; such a key identifies nobody. */
+export function providerSessionConflicting(providerKey: string): boolean {
+  return byProviderSession.get(providerKey) === null;
+}
+
 function indexProviderOwner(owner: RequestCorrelation): void {
   for (const key of owner.providerSessionKeys ?? []) {
     const previousKey = byProviderSession.get(key);
