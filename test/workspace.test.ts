@@ -30,6 +30,7 @@ import {
   currentWorkspace,
   forgetMissingWorkspace,
   inheritWorkspace,
+  learnedEntriesFor,
   moveChatWorkspace,
   parkAgentWorkspace,
   primeWorkspace,
@@ -400,6 +401,20 @@ describe('run-scoped worker inheritance', () => {
     // Forgetting the folder (deleted on disk) also forgets the provider entry it was recovered from.
     runInCallContext(proven, () => forgetMissingWorkspace(project.real));
     expect(runInCallContext(proven, currentWorkspace)).toBeNull();
+    expect(workspaceEntries().find(row => row.key === `provider:${key}`)).toBeUndefined();
+  });
+
+  it('keeps a folder learned again while its missing-folder check was running', () => {
+    const key = 'e5'.repeat(32);
+    const project = { virtual: '/workspace/project', real: path.join(approved, 'project') };
+    expect(runAsProviderSession(key, 'wfr_check_learn', () => setCurrentWorkspace(project))).toBe(true);
+    // The check sees the folder missing, but another call learns it again before the check forgets it.
+    const seen = learnedEntriesFor(project.real);
+    expect(runAsProviderSession(key, 'wfr_check_relearn', () => setCurrentWorkspace(project))).toBe(true);
+    runAsProviderSession(key, 'wfr_check_forget', () => forgetMissingWorkspace(project.real, seen));
+    expect(workspaceEntries().find(row => row.key === `provider:${key}`)?.virtual).toBe('/workspace/project');
+    // Unchanged since the check, the entry goes.
+    runAsProviderSession(key, 'wfr_check_forget_again', () => forgetMissingWorkspace(project.real, learnedEntriesFor(project.real)));
     expect(workspaceEntries().find(row => row.key === `provider:${key}`)).toBeUndefined();
   });
 

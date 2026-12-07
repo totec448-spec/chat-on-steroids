@@ -43,7 +43,7 @@ import {
   resolvePath,
   type Resolved
 } from '../sandbox.js';
-import { currentWorkspace, forgetMissingWorkspace, learnWorkspace, setCurrentWorkspace } from '../workspace.js';
+import { currentWorkspace, forgetMissingWorkspace, learnedEntriesFor, learnWorkspace, setCurrentWorkspace } from '../workspace.js';
 import { lookupWorkerWorkspace, validateWorkerWorkspaceLease } from '../worktrees/index.js';
 import { getSessionProject, sessionSecretsShieldOff } from '../projects.js';
 import { shieldToolResult } from '../secrets-shield.js';
@@ -1405,6 +1405,8 @@ async function liveWorkspace(): Promise<{ workspace: { virtual: string; real: st
   // relative path and every command without a workdir fail with "Not found" for that folder.
   // A folder on a server (#1469) is checked there. Only a folder that is gone is forgotten: a
   // connection that failed keeps it, and the call that needs it says why it cannot reach it.
+  // What held the folder before the check: a call that learns it again meanwhile keeps its entry.
+  const seen = learnedEntriesFor(learned.real);
   const name = learned.virtual.split('/').find(part => part.length > 0)?.toLowerCase();
   const server = getConfig().roots.find(root => root.remote !== undefined && root.name.toLowerCase() === name);
   const exists = server
@@ -1412,7 +1414,7 @@ async function liveWorkspace(): Promise<{ workspace: { virtual: string; real: st
       (error: { code?: string }) => error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR')
     : await fs.stat(learned.real).then((stat) => stat.isDirectory(), () => false);
   if (exists) return { workspace: learned, missing: null };
-  forgetMissingWorkspace(learned.real);
+  forgetMissingWorkspace(learned.real, seen);
   return { workspace: null, missing: learned.virtual };
 }
 

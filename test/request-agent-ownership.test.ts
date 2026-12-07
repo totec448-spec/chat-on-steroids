@@ -118,6 +118,31 @@ it('uses a provider-session principal as a stable prime owner across separate MC
   expect(acknowledged?.messages.map(message => message.text).join('\n')).toContain('Parser reviewed');
 });
 
+it('refuses a new prime run to a parked worker known only by its page-proven provider key', async () => {
+  await permit(false);
+  const primeKey = 'f'.repeat(64), workerKey = '5'.repeat(64);
+  const profile = '44444444-4444-4444-8444-444444444444';
+  const prime = { providerSessionKey: primeKey, setupProfileId: profile, requestId: 'wfr_parked_prime' };
+  const spawned = broker.spawn({ caller: prime, workers: [{ task: 'Then park' }] });
+  expect(broker.bindConversation('worker-1', 'parked-worker-chat', spawned.runId)).toBe(true);
+  const workerSession = await createSession({ conversationId: 'parked-worker-chat' });
+  // One page-proven call of the worker tied its host session key to its chat.
+  expect(await observeProviderSessionRequest('wfr_parked_worker_proof', workerKey)).toBe('unbound');
+  observeRequestCorrelation({ requestId: 'wfr_parked_worker_proof', conversationId: 'parked-worker-chat', sessionId: workerSession.id,
+    messageId: 'parked-worker-proof', tool: 'agents', observedAt: Date.now() });
+  broker.finishAgent({ conversationId: 'parked-worker-chat', setupProfileId: profile }, 'Done');
+  expect(broker.releaseQuiescentRun({ allowPendingReports: true }, spawned.runId)).toBe(true);
+  expect(broker.hasActiveWorkers()).toBe(false);
+
+  // With no active family, a key-only call skips page proof. The worker's key must not start a prime.
+  expect(() => broker.spawn({ caller: { providerSessionKey: workerKey, setupProfileId: profile, requestId: 'wfr_parked_worker_spawn' },
+    workers: [{ task: 'Nested' }] })).toThrow(/WORKTREE_OWNER_UNAVAILABLE/);
+  expect(broker.snapshotSwarm()?.activeRuns ?? []).toHaveLength(0);
+  // The family's own provider owner still resumes it.
+  expect(() => broker.spawn({ caller: { ...prime, requestId: 'wfr_parked_prime_again' }, workers: [{ task: 'Resume' }] })).not.toThrow();
+  expect(broker.snapshotSwarm()?.activeRuns).toHaveLength(1);
+});
+
 it('persists provider-session ownership through active and dormant snapshot v8 restore', async () => {
   await permit(false);
   const providerSessionKey = 'c'.repeat(64);

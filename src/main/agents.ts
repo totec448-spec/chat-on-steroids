@@ -154,6 +154,16 @@ export class NoChatError extends AgentsBusyError {
   }
 }
 
+/** The refusal of a spawn whose caller nothing identifies. */
+export function unidentifiedCallerError(): IdentityLostError {
+  return new IdentityLostError(
+    'UNIDENTIFIED_CALLER: this app could not prove which ChatGPT conversation this call came from, so it will not ' +
+      'make this chat the prime agent of a run. No workers were created. The paired browser extension has to be ' +
+      'connected and this conversation has to be showing its connector activity; wait a moment and call ' +
+      'agents action=spawn again.'
+  );
+}
+
 /** Whether the caller is known only by this call's request id: no chat, no local owner. */
 function requestOnlyCaller(caller: Caller): boolean {
   return !caller.conversationId && !caller.localOwnerId && !validProviderSessionKey(caller.providerSessionKey) && Boolean(caller.requestId);
@@ -2289,14 +2299,7 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
   });
 
   const conversationId = input.caller.conversationId ?? null;
-  if (!hasCallerIdentity(input.caller)) {
-    throw new IdentityLostError(
-      'UNIDENTIFIED_CALLER: this app could not prove which ChatGPT conversation this call came from, so it will not ' +
-        'make this chat the prime agent of a run. No workers were created. The paired browser extension has to be ' +
-        'connected and this conversation has to be showing its connector activity; wait a moment and call ' +
-        'agents action=spawn again.'
-    );
-  }
+  if (!hasCallerIdentity(input.caller)) throw unidentifiedCallerError();
 
   if (run) {
     const caller = resolve(input.caller);
@@ -2310,8 +2313,14 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
     if (run.transfer) throw new AgentError("PRIME_TRANSFER_IN_PROGRESS: this prime is being compacted/resumed.");
   }
 
-  if (conversationId && (isWorkerConversation(conversationId) || retiredWorkerForConversation(conversationId) ||
-      retiredManagedWorkerConversations.has(conversationId))) {
+  // A call that came without page proof may still carry a provider key that a page once tied to a
+  // worker's chat. That key is the worker, even while its family is parked and no active run can
+  // resolve it, so it cannot start a prime either. A worker key no page ever proved stays unknown.
+  const keyConversation = !conversationId && validProviderSessionKey(input.caller.providerSessionKey)
+    ? providerSessionOwner(input.caller.providerSessionKey)?.conversationId ?? null : null;
+  const callerChat = conversationId ?? keyConversation;
+  if (callerChat && (isWorkerConversation(callerChat) || retiredWorkerForConversation(callerChat) ||
+      retiredManagedWorkerConversations.has(callerChat))) {
     throw new AgentError('WORKTREE_OWNER_UNAVAILABLE: retired worker conversations cannot create new prime runs or workers.');
   }
   if (input.caller.runId && !run && !dormantRunForCaller(input.caller)) throw busyFor(input.caller);

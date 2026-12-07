@@ -266,14 +266,30 @@ export function moveChatWorkspace(fromConversationId: string, toConversationId: 
  *
  * A worker that slept while its temporary folder was deleted would otherwise run its first
  * command after revival in that deleted folder and fail with "Not found". Request-scoped copies
- * of the same folder go too, or the next exact call would recover it from them again.
+ * of the same folder go too, or the next exact call would recover it from them again. Given the
+ * entries seen before the check, it forgets only those.
  */
-export function forgetMissingWorkspace(real: string): void {
-  for (const key of workspaceKeys()) if (workspaces.get(key)?.real === real) workspaces.delete(key);
+export function forgetMissingWorkspace(real: string, seen?: ReadonlyMap<string, Workspace>): void {
+  // Every write stores a new entry, so an entry other than the one seen was learned again since.
+  const gone = (key: string): boolean => {
+    const held = workspaces.get(key);
+    return held?.real === real && (!seen || seen.get(key) === held);
+  };
+  for (const key of workspaceKeys()) if (gone(key)) workspaces.delete(key);
   // A proven chat may have recovered this folder from its own provider entry; forget that too.
   const providerKey = currentCall()?.caller.providerSessionKey;
-  if (providerKey && workspaces.get(`provider:${providerKey}`)?.real === real) workspaces.delete(`provider:${providerKey}`);
-  for (const [key, held] of workspaces) if (key.startsWith('request:') && held.real === real) workspaces.delete(key);
+  if (providerKey && gone(`provider:${providerKey}`)) workspaces.delete(`provider:${providerKey}`);
+  for (const key of [...workspaces.keys()]) if (key.startsWith('request:') && gone(key)) workspaces.delete(key);
+}
+
+/**
+ * The entries that hold one folder right now. A check that awaits the filesystem passes them to
+ * {@link forgetMissingWorkspace}, which then leaves alone an entry another call learned meanwhile.
+ */
+export function learnedEntriesFor(real: string): ReadonlyMap<string, Workspace> {
+  const held = new Map<string, Workspace>();
+  for (const [key, entry] of workspaces) if (entry.real === real) held.set(key, entry);
+  return held;
 }
 
 /** Drops one conversation-scoped workspace without touching any agent-scoped mirror. */

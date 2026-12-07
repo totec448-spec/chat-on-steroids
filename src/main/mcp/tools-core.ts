@@ -136,6 +136,7 @@ import {
   managedWorkerAllocationIdentity,
   validProviderSessionKey,
   hasActiveWorkers,
+  unidentifiedCallerError,
   swarmRunning,
   type Caller
 } from '../agents.js';
@@ -1719,7 +1720,7 @@ async function callerNow(startedAt: number, options: { exact?: boolean; runId?: 
   const requestOwnsTarget = !options.member || agentFamiliesForCaller(base).length > 0;
   const nativeProof = requestCorrelation(base.requestId);
   // A key two native chats both claimed identifies nobody, for the broker as for correlation.
-  let providerSessionKey = validProviderSessionKey(base.providerSessionKey) && !providerSessionConflicting(base.providerSessionKey) &&
+  const providerSessionKey = validProviderSessionKey(base.providerSessionKey) && !providerSessionConflicting(base.providerSessionKey) &&
     (!nativeProof || requestCorrelationMatchesProviderSession(nativeProof, base.providerSessionKey))
     ? base.providerSessionKey : null;
   // A provider key alone names a page-less ChatGPT Desktop caller. Broker workers are ChatGPT web
@@ -1734,18 +1735,20 @@ async function callerNow(startedAt: number, options: { exact?: boolean; runId?: 
     nativeProof?.conversationId ??
     base.conversationId ??
     (providerSkipsPage ? null :
-    (allowRequest && requestOwnsTarget ? null : await awaitFreshCallOrigin('agents', startedAt, window, {
+    // A key that owns no family while workers are active is not a request-only client: it waits even
+    // when unattributed requests are allowed, or a worker could still start a family as a bare request.
+    (allowRequest && requestOwnsTarget && !providerSessionKey ? null : await awaitFreshCallOrigin('agents', startedAt, window, {
       ...options,
       // ChatGPT's own id for this request, when it sent one. It names the conversation
       // outright, so two workers calling at the same moment are no longer a hard case.
       requestId: base.requestId
     })));
   // No proof came while workers are active: this call may be one of them. Only spawn creates a
-  // family, so for spawn the key alone identifies nobody and the call is refused as unidentified,
-  // as before provider sessions. Other actions keep the key: it owns nothing, so it reaches nothing.
+  // family, so spawn is refused as unidentified here, before the request id alone could stand in
+  // for an owner. Other actions keep the key: it owns nothing, so it reaches nothing.
   if (providerSessionKey && !providerSkipsPage && !resolved && options.exact) {
     logWarn('agents spawn not attributed to a provider session: no page proof arrived while another family has active workers');
-    providerSessionKey = null;
+    throw unidentifiedCallerError();
   }
   const caller: Caller = {
     ...base,
