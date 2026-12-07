@@ -4042,5 +4042,18 @@
   "Goal and Loop let go": "Goal và Loop nhả ra",
   "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "Một lần chạy Goal hoặc Loop đã xong sẽ nhả các tab trình duyệt của nó, và Goal không còn kết thúc khi kế hoạch còn bước chưa xong.",
   "A newer browser engine": "Công cụ trình duyệt mới hơn",
-  "The built-in browser now runs on Electron 45 (Chromium 156).": "Trình duyệt tích hợp giờ chạy trên Electron 45 (Chromium 156)."
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "Trình duyệt tích hợp giờ chạy trên Electron 45 (Chromium 156).",
+  "Keep running when the tab is closed": "Tiếp tục làm việc khi đóng thẻ",
+  "Closing the tab will not stop Goal or Loop. Stop, Pause or Block still do.": "Đóng thẻ không dừng Goal hoặc Loop. Dừng, tạm dừng hoặc chặn vẫn có hiệu lực.",
+  "Waiting to reopen the closed tab once.": "Đang chờ mở lại thẻ đã đóng một lần.",
+  "The browser is closed or disconnected. Recovery waits until you open it.": "Trình duyệt đã đóng hoặc mất kết nối. Khôi phục chờ bạn mở trình duyệt.",
+  "The tab was not reopened: recovery is limited to once every three minutes.": "Không mở lại thẻ: chỉ được khôi phục một lần mỗi ba phút.",
+  "The tab was not reopened: automatic work is paused.": "Không mở lại thẻ: công việc tự động đang tạm dừng.",
+  "The tab was not reopened: no current authorized Goal or Loop work.": "Không mở lại thẻ: không có công việc Goal hoặc Loop hiện tại được phép.",
+  "The tab was not reopened: this browser cannot safely recover it.": "Không mở lại thẻ: trình duyệt này không thể khôi phục an toàn.",
+  "The tab was not reopened: recovery permission was withdrawn.": "Không mở lại thẻ: quyền khôi phục đã bị thu hồi.",
+  "The tab was already open again. Nothing was reloaded.": "Thẻ đã mở lại. Không tải lại nội dung.",
+  "The app reopened the closed tab.": "Ứng dụng đã mở lại thẻ đã đóng.",
+  "The tab could not be reopened. Open it yourself to resume work.": "Không thể mở lại thẻ. Hãy tự mở thẻ để tiếp tục công việc.",
+  "The browser did not confirm the reopen. No further attempt was authorized.": "Trình duyệt không xác nhận việc mở lại. Không có lần thử nào khác được phép."
 }
