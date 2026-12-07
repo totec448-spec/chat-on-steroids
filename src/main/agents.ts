@@ -24,7 +24,7 @@ import { getChatModels, refreshForUnoffered } from './chat-models.js';
 import { resolveChatModel, type ChatModelOption } from '../shared/chat-models.js';
 import { logInfo, logWarn } from './logger.js';
 import { inheritWorkspace, releasePrimeWorkspace, bindAgentWorkspace } from './workspace.js';
-import { conversationHasProviderKey, providerSessionOwner, requestCorrelation, requestCorrelationMatchesProviderSession, type RequestCorrelation } from './session/correlation.js';
+import { providerSessionConflicting, providerSessionOwner, requestCorrelation, requestCorrelationMatchesProviderSession, type RequestCorrelation } from './session/correlation.js';
 import { getSession, findSessionByConversation, recordWorkerAssignment } from './session/store.js';
 import { continuationForSession, continuationForSourceConversation } from './session/continuation.js';
 
@@ -855,7 +855,11 @@ function familyForAddress(runId: string): Family | null {
   return matches.length === 1 ? matches[0]! : null;
 }
 
-function exactCaller(caller: Caller): Caller {
+function exactCaller(input: Caller): Caller {
+  // Every ownership gate passes through here: a key two native chats both claimed, even while
+  // this call was awaiting, identifies nobody.
+  const caller = input.providerSessionKey && providerSessionConflicting(input.providerSessionKey)
+    ? { ...input, providerSessionKey: null } : input;
   const proof = requestCorrelation(caller.requestId);
   if (!proof) return caller;
   const providerMatches = !caller.providerSessionKey || requestCorrelationMatchesProviderSession(proof, caller.providerSessionKey);
@@ -4858,16 +4862,14 @@ export function closableWorkerConversations(keep: number): string[] {
 }
 
 /**
- * A worker of an active family whose host session no page has tied to its chat yet. Worker chats
- * are ChatGPT web pages that also send host session metadata, so while one exists an unknown
- * provider key may be that worker: it must not skip page proof, and without proof it identifies
- * nobody. Once a page-proven call of the worker carried its key, correlation knows the key
- * belongs to that chat, and unknown keys can again only be page-less (desktop) conversations.
- * Dormant families are excluded: waking one makes it active again.
+ * Any worker of an active family. Worker chats are ChatGPT web pages that also send host session
+ * metadata, and a page-less call cannot be told apart from a worker whose page proof is late (the
+ * same chat can even call through another Setup profile, with another key). So while one exists,
+ * a provider key that owns no family must wait for page proof, and without proof it cannot spawn.
+ * Dormant families are excluded: their workers sleep, and waking one makes it active again.
  */
-export function hasUnboundWorkerChats(): boolean {
-  return [...runs.values()].some(run => [...run.agents.values()].some(agent => agent.info.role === 'worker' &&
-    (!agent.info.conversationId || !conversationHasProviderKey(agent.info.conversationId))));
+export function hasActiveWorkers(): boolean {
+  return [...runs.values()].some(run => [...run.agents.values()].some(agent => agent.info.role === 'worker'));
 }
 
 /** Any dormant worker conversation remains an identity fence, reusable or terminal. */

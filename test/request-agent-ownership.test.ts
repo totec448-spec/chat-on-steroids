@@ -232,6 +232,22 @@ it('does not attach a provider family whose key becomes conflicting while reconc
   expect(broker.primeConversation(family.runId)).toBeNull();
 });
 
+it('stops a provider key from owning its family once two native chats claim it', async () => {
+  await permit(false);
+  const key = 'e5'.repeat(32);
+  const family = broker.spawn({ caller: { providerSessionKey: key }, workers: [{ task: 'Ambiguous' }] });
+  expect(broker.statusForCaller({ providerSessionKey: key }).runId).toBe(family.runId);
+  for (const suffix of ['a', 'b']) {
+    const session = await createSession({ conversationId: `provider-ambiguous-${suffix}` });
+    expect(await observeProviderSessionRequest(`wfr_ambiguous_${suffix}`, key)).toBe(suffix === 'a' ? 'unbound' : 'known');
+    observeRequestCorrelation({ requestId: `wfr_ambiguous_${suffix}`, conversationId: `provider-ambiguous-${suffix}`, sessionId: session.id,
+      messageId: `provider-ambiguous-${suffix}-message`, tool: 'agents', observedAt: Date.now() });
+  }
+  // The same caller a call captured before the conflict is now unidentified, not the family's prime.
+  expect(() => broker.statusForCaller({ providerSessionKey: key })).toThrow(/WORKER_IDENTITY_LOST/);
+  expect(() => broker.sendMessage({ providerSessionKey: key }, 'worker-1', 'Still prime?')).toThrow();
+});
+
 it('rejects duplicate provider-session owners while restoring snapshot v8', async () => {
   await permit(false);
   const keyA = '1'.repeat(64), keyB = '2'.repeat(64);

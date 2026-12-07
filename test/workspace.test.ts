@@ -28,6 +28,7 @@ import {
   activateAgentWorkspace,
   bindAgentWorkspace,
   currentWorkspace,
+  forgetMissingWorkspace,
   inheritWorkspace,
   moveChatWorkspace,
   parkAgentWorkspace,
@@ -396,6 +397,10 @@ describe('run-scoped worker inheritance', () => {
     const other = asProviderSession(key, 'wfr_other_chat');
     other.caller.conversationId = 'another-chat';
     expect(runInCallContext(other, currentWorkspace)).toBeNull();
+    // Forgetting the folder (deleted on disk) also forgets the provider entry it was recovered from.
+    runInCallContext(proven, () => forgetMissingWorkspace(project.real));
+    expect(runInCallContext(proven, currentWorkspace)).toBeNull();
+    expect(workspaceEntries().find(row => row.key === `provider:${key}`)).toBeUndefined();
   });
 
   it('isolates two simultaneous worker-1 bootstraps and their exact bound chats', () => {

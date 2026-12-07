@@ -270,6 +270,9 @@ export function moveChatWorkspace(fromConversationId: string, toConversationId: 
  */
 export function forgetMissingWorkspace(real: string): void {
   for (const key of workspaceKeys()) if (workspaces.get(key)?.real === real) workspaces.delete(key);
+  // A proven chat may have recovered this folder from its own provider entry; forget that too.
+  const providerKey = currentCall()?.caller.providerSessionKey;
+  if (providerKey && workspaces.get(`provider:${providerKey}`)?.real === real) workspaces.delete(`provider:${providerKey}`);
   for (const [key, held] of workspaces) if (key.startsWith('request:') && held.real === real) workspaces.delete(key);
 }
 

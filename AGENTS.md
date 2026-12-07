@@ -4526,14 +4526,17 @@ transported by `inbound.ts`, never read from arguments. Without page proof it id
 for `agents`: spawn stores `primeProviderSessionKey` with `primeConversationId: null`, and
 `ownsPrime`/`familiesForCaller` require the exact key. Other conversations, subjects, profiles and
 surfaces get distinct keys and cannot reach the family, even with its `run_id`. Broker workers are
-ChatGPT web chats that send the same metadata. While an active worker exists whose chat no
-page-proven call has tied to a provider key yet (`hasUnboundWorkerChats`), a key that owns no family
+ChatGPT web chats that send the same metadata, and a page-less call cannot be told apart from a
+worker whose page proof is late (the same chat may even call through another Setup profile, with
+another key). So while any active family has workers (`hasActiveWorkers`), a key that owns no family
 waits for page proof like any caller, and a `spawn` still unproven after that wait is refused as
-unidentified; other actions keep the key, which owns nothing. Without such workers, or for the
-key's own family, a desktop call does not wait. A key two native chats both claimed identifies nobody.
+unidentified; other actions keep the key, which owns nothing. Consequence: a second desktop
+conversation cannot spawn while another family has active workers; it can once they sleep and that
+family parks. Without active workers, or for the key's own family, a desktop call does not wait. A
+key two native chats both claimed identifies nobody (`exactCaller` rechecks it at every ownership gate).
 Workspace uses `provider:<key>` only for callers no page proves, and only a provider-owned prime
 passes it to its workers; once native proof binds the key to a chat that has no workspace, the chat
-takes that folder; worker reports arrive in later MCP results of the same session; `status` returns
+takes that folder, and forgetting a missing folder forgets that provider entry too; worker reports arrive in later MCP results of the same session; `status` returns
 `identity_mode: "provider-session"` and `conversation_id_available: false`. `openai/userAgent` is
 never used. The key is host-supplied correlation, not a signature: authentication remains the
 endpoint secret. A key that contradicts native request proof is dropped; missing or invalid metadata

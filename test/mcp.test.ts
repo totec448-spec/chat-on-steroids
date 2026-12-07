@@ -988,7 +988,7 @@ describe('surface boundaries', () => {
     resetAgentsForTests();
   });
 
-  it('refuses an unproven provider-session spawn while a worker has not identified its host session', async () => {
+  it('refuses an unproven provider-session spawn while another family has active workers', async () => {
     everything();
     resetAgentsForTests();
     onSwarmPersistNow(async () => undefined);
@@ -1003,27 +1003,30 @@ describe('surface boundaries', () => {
     const spawned = decode(await call('timeout-desktop-spawn', 'timeout-desktop-session', { action: 'spawn', workers: [{ task: 'Inspect' }] }));
     const runId = spawned.result?.structuredContent?.run_id;
     expect(bindConversation('worker-1', 'timeout-worker-chat', runId)).toBe(true);
-
-    // The worker's page never proves this call within the evidence window: it is refused, not a prime.
-    const refused = decode(await call('timeout-worker-spawn', 'timeout-worker-session', { action: 'spawn', workers: [{ task: 'Nested' }] }));
-    expect(failed({ body: refused })).toBe(true);
-    expect(JSON.stringify(refused)).toContain('UNIDENTIFIED_CALLER');
-    expect(snapshotSwarm()?.activeRuns).toHaveLength(1);
-
-    // Once a page-proven call of the worker carried its host session, an unknown key can only be a
-    // page-less conversation, so a second desktop conversation spawns without waiting for a page.
     const workerSession = await createSession({ conversationId: 'timeout-worker-chat' });
-    // The worker's status call registers its host session for the request its page then proves.
+
+    // Even after a page-proven call of the worker tied one host session to its chat, the same chat
+    // can call through another Setup profile with another key, which nothing distinguishes from a
+    // desktop conversation. So any unknown key stays on the page-proof path while workers are active.
     const statusCall = call('timeout-worker-status', 'timeout-worker-session', { action: 'status' });
     await vi.waitFor(() => expect(awaitingRequestCorrelation('timeout-worker-status')).toBe(true), { timeout: 10_000, interval: 10 });
     observeRequestCorrelation({ requestId: 'timeout-worker-status', conversationId: 'timeout-worker-chat', sessionId: workerSession.id,
       messageId: 'timeout-worker-status-message', tool: 'agents', observedAt: Date.now() });
     expect(failed({ body: decode(await statusCall) })).toBe(false);
-    await vi.waitFor(() => expect(requestCorrelation('timeout-worker-status')?.providerSessionKeys?.length).toBe(1), { timeout: 10_000, interval: 10 });
-    const second = decode(await call('timeout-second-desktop-spawn', 'timeout-second-desktop-session', { action: 'spawn', workers: [{ task: 'Second' }] }));
+
+    // The worker through another profile (a key never seen), whose page never proves this call: refused.
+    const refused = decode(await call('timeout-worker-spawn', 'timeout-worker-other-profile', { action: 'spawn', workers: [{ task: 'Nested' }] }));
+    expect(failed({ body: refused })).toBe(true);
+    expect(JSON.stringify(refused)).toContain('UNIDENTIFIED_CALLER');
+    expect(snapshotSwarm()?.activeRuns).toHaveLength(1);
+
+    // A second desktop conversation is indistinguishable, so it waits too: it can read but not spawn.
+    const second = decode(await call('timeout-second-desktop-status', 'timeout-second-desktop-session', { action: 'status' }));
     expect(failed({ body: second })).toBe(false);
-    expect(second.result?.structuredContent?.run_id).not.toBe(runId);
-    expect(snapshotSwarm()?.activeRuns).toHaveLength(2);
+    expect(second.result?.structuredContent).toMatchObject({ self: null, identity_mode: 'provider-session' });
+    // The first family's own desktop calls still skip page proof.
+    const own = decode(await call('timeout-desktop-status', 'timeout-desktop-session', { action: 'status' }));
+    expect(own.result?.structuredContent).toMatchObject({ run_id: runId, self: 'prime' });
     resetAgentsForTests();
   });
 
