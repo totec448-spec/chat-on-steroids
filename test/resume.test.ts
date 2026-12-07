@@ -549,7 +549,11 @@ describe('a brief longer than the app can type', () => {
     expect(text).not.toContain('[[COS_CONTEXT:');
     expect(text).not.toMatch(/middle of this brief.*left out/);
     expect(text.length).toBeLessThanOrEqual(MAX_CHATGPT_MESSAGE_CHARS);
-    expect(text.length).toBeGreaterThan(MAX_CHATGPT_MESSAGE_CHARS - 100);
+    // The shorter app-authored frame leaves space for the Core chip. Test the
+    // entire original brief, not how much of the ceiling the boilerplate fills.
+    expect(text.endsWith(brief)).toBe(true);
+    expect(text.length + 81).toBeLessThanOrEqual(MAX_CHATGPT_MESSAGE_CHARS);
+    expect(text).toBe(resumeBootstrapText(brief, continuation));
   });
 
   it('delivers the saved plan with the exact continuation marker inside the message limit', async () => {

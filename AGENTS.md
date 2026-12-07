@@ -4295,6 +4295,13 @@ aborted continuation. A confirmed destination receipt or committing transaction 
 visibly. The existing exhausted ordinary watchdog may retire only its exact ordinary ticket.
 On the replacement page a single native Send operation may follow one untouched exact-draft
 editor remount and wait for a recreated/disabled Send control, including after the Core mention.
+Mention validation uses the same authored-text projection as insertion and draft custody:
+provider-injected stylesheet/script elements in link previews do not become prompt text.
+Both native app-chip attribute forms are recognized for the exact requested connector.
+A real edit, lost text, attachment or revoked lease still refuses the send. Full-size saved
+handoffs use a shorter app-authored introduction on the wire (not a shorter brief) to leave room
+for the connector label. Earlier recorded bootstrap frames remain valid exact receipts; the
+ordinary brief storage budget is unchanged.
 Its existing readiness deadline and one durable dispatch authorization remain authoritative;
 no text is reinserted and no second authorization or click is granted. The actual native click,
 not the preceding authorization, starts receipt tracking. A proven untouched pre-click failure

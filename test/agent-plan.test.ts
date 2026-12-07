@@ -63,6 +63,21 @@ it('keeps the full plan and both brief ends within the replacement message budge
   expect(resumeBootstrapText(handoff.text)).toBe(bootstrap);
 });
 
+it('leaves connector-label headroom for an existing full-size handoff without changing its text or old receipts', () => {
+  const summary = ('TASK: preserve all evidence.\n'.repeat(4000)).slice(0, 95768);
+  const token = 'abcdefghijklmnopqrstuv';
+  const legacy = 'Continuing a Chat On Steroids session that was compacted. This is the brief the previous chat wrote about its own work; carry on from it rather than starting again.\n\n' + summary;
+  const marker = `[[CLF-RESUME:${token}]]\n\n`;
+  const bootstrap = resumeBootstrapText(summary, token);
+  expect(bootstrap.endsWith(summary)).toBe(true);
+  expect(bootstrap.length + 81).toBeLessThanOrEqual(MAX_CHATGPT_MESSAGE_CHARS);
+  expect(bootstrap.startsWith(marker)).toBe(true);
+  expect(resumeBootstrapMatches(bootstrap, summary)).toBe(true);
+  expect(resumeBootstrapMatches(marker + legacy, summary)).toBe(true);
+  expect(resumeBootstrapMatches(bootstrap.slice(0, -1), summary)).toBe(false);
+  expect(resumeBootstrapMatches(bootstrap + ' changed', summary)).toBe(false);
+});
+
 it('persists a plan across restart and replacement, fencing old chats and older calls', async () => {
   const session = await createSession({ conversationId: 'plan-source' });
   const other = await createSession({ conversationId: 'plan-other' });

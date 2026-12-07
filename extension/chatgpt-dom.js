@@ -2766,7 +2766,16 @@ var CLF_DOM = (() => {
   function promptWithoutMentions(box) {
     const clone = box.cloneNode(true);
     for (const chip of clone.querySelectorAll(APP_MENTION_CHIP)) chip.remove();
-    return String(clone.textContent || '').replace(/\s+/g, '');
+    // Use the same authored-text projection as insertion and draft custody.
+    // A rich link may inject a stylesheet when the mention redraws the editor.
+    return editorText(clone).replace(/\s+/g, '');
+  }
+
+  function appMentionNodes(box, path) {
+    return [...box.querySelectorAll(APP_MENTION_CHIP)].filter(node =>
+      (node.getAttribute('app-mention-path') || node.getAttribute('data-prompt-link-href')) === path &&
+      (!node.hasAttribute('app-mention-path') || !node.hasAttribute('data-prompt-link-href') ||
+        node.getAttribute('app-mention-path') === node.getAttribute('data-prompt-link-href')));
   }
 
   /**
@@ -2798,19 +2807,19 @@ var CLF_DOM = (() => {
       // the editor can hold text that one measure counts and the other does not, and that
       // difference alone must never stop a prompt that was already approved.
       const expected = plain();
-      const before = new Set(box.querySelectorAll('[app-mention-path]'));
+      const before = new Set(appMentionNodes(box, path));
       box.focus();
       const selection = document.getSelection();
       if (!selection || document.activeElement !== box) return null;
       selection.selectAllChildren(box);
       selection.collapseToEnd();
       if (!document.execCommand('insertHTML', false, ` ${token.outerHTML}`)) return plain() === expected ? null : false;
-      const added = [...box.querySelectorAll('[app-mention-path]')].find(node => !before.has(node) && node.getAttribute('app-mention-path') === path);
+      const added = appMentionNodes(box, path).find(node => !before.has(node));
       if (added && plain() === expected) return added;
       // The editor kept the markup as text, or changed the prompt: take the edit back and send
       // the prompt as it was. Only a prompt that cannot be restored is not sent.
       document.execCommand('undo', false);
-      const left = [...box.querySelectorAll(`[app-mention-path="${path}"]`)].filter(node => !before.has(node));
+      const left = appMentionNodes(box, path).filter(node => !before.has(node));
       for (const node of left) node.remove();
       return plain() === expected ? null : false;
     } catch {
@@ -2915,7 +2924,7 @@ var CLF_DOM = (() => {
         let mentionedDraft = null;
         let mentionPlain = '';
         let priorMentions = new Set();
-        const ownMentions = () => mentionAdded ? [...box.querySelectorAll(`[app-mention-path="${mention.path}"]`)].filter(node => !priorMentions.has(node)) : [];
+        const ownMentions = () => mentionAdded ? appMentionNodes(box, mention.path).filter(node => !priorMentions.has(node)) : [];
         const finish = (value, why = attempted ? 'not-accepted' : 'send-not-ready') => {
           if (done) return;
           if (!value) refused(why);
@@ -2950,7 +2959,8 @@ var CLF_DOM = (() => {
           // Only the prompt as it was approved may be sent, with or without the token. Named apart
           // from a user's edit: four worker wakes failed this way at once in #1086, all reported
           // as draft-changed, so the log could not say which step refused them.
-          if (promptWithoutMentions(box) !== mentionPlain) return finish(false, 'mention-changed');
+          if (promptWithoutMentions(box) !== mentionPlain ||
+              (resumeDraft && (!resumeDraft.unmodified() || hasComposerAttachments()))) return finish(false, 'mention-changed');
           mentionedDraft = draftText();
           const resume = resumeClick;
           resumeClick = null;
@@ -3001,7 +3011,7 @@ var CLF_DOM = (() => {
                 box.getAttribute('contenteditable') === 'false') return finish(false, 'send-not-ready');
             if (mention && !mentionTried) {
               mentionTried = true;
-              priorMentions = new Set(box.querySelectorAll('[app-mention-path]'));
+              priorMentions = new Set(appMentionNodes(box, mention.path));
               mentionPlain = promptWithoutMentions(box);
               const added = resumeDraft ? resumeDraft.editOwn(() => addAppMention(box, mention)) : addAppMention(box, mention);
               if (added === false) return finish(false, 'mention-not-restored');

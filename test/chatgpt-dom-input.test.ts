@@ -1330,6 +1330,73 @@ describe('Core app mention on app-owned sends (#861)', () => {
       expect(nativeClick).toHaveBeenCalledTimes(1);
     } finally { redraw.disconnect(); draft.dispose(); }
   });
+  it('sends a near-limit resume exactly once when the mention redraw injects link CSS and changes chip attributes', async () => {
+    const brief = ('TASK: preserve <literal> instructions and https://example.com/notes.\n').repeat(1600).slice(0, 95800);
+    box.textContent = brief;
+    document.execCommand = (command, _ui, value) => {
+      if (command !== 'insertHTML') return false;
+      const template = document.createElement('template');
+      template.innerHTML = value || '';
+      const token = template.content.querySelector('[app-mention-path]')!;
+      box.append(template.content);
+      queueMicrotask(() => {
+        token.removeAttribute('app-mention-path');
+        token.setAttribute('contenteditable', 'false');
+        const css = document.createElement('style');
+        css.textContent = '@supports (display:grid){.link-card{display:grid}}';
+        box.prepend(css);
+      });
+      return true;
+    };
+    const draft = api.captureComposerDraft(brief);
+    const authorize = vi.fn(async () => true);
+    const nativeClick = vi.fn();
+    const sent = vi.fn(() => {
+      expect(box.querySelector('[data-prompt-link-href]')?.getAttribute('data-prompt-link-href')).toBe(mention.path);
+      const clone = box.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll('style,[data-prompt-link-href]').forEach(node => node.remove());
+      expect(clone.textContent!.trim()).toBe(brief.trim());
+      mentionedUser(brief);
+      box.replaceChildren();
+    });
+    button.addEventListener('click', sent);
+    try {
+      const sending = api.send({ mention, resumeDraft: draft, beforeSend: authorize, onNativeClick: nativeClick });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(await sending).toBe(true);
+      expect(authorize).toHaveBeenCalledOnce();
+      expect(nativeClick).toHaveBeenCalledOnce();
+      expect(sent).toHaveBeenCalledOnce();
+    } finally { draft.dispose(); }
+  });
+  it('still refuses a truncated bootstrap even when the mention redraw injects harmless CSS', async () => {
+    const brief = 'TASK: ' + 'preserve all requirements. '.repeat(3500) + 'LAST REQUIRED STEP';
+    box.textContent = brief;
+    document.execCommand = (command, _ui, value) => {
+      if (command !== 'insertHTML') return false;
+      const template = document.createElement('template');
+      template.innerHTML = value || '';
+      box.append(template.content);
+      queueMicrotask(() => {
+        box.firstChild!.textContent = brief.slice(0, -18);
+        const css = document.createElement('style');
+        css.textContent = '.link-card{display:grid}';
+        box.prepend(css);
+      });
+      return true;
+    };
+    const draft = api.captureComposerDraft(brief);
+    const clicked = vi.fn();
+    button.addEventListener('click', clicked);
+    const explain = vi.fn();
+    try {
+      const sending = api.send({ mention, resumeDraft: draft, beforeSend: async () => true, explain });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(await sending).toBe(false);
+      expect(clicked).not.toHaveBeenCalled();
+      expect(explain).toHaveBeenCalledWith('mention-changed');
+    } finally { draft.dispose(); }
+  });
   it('clicks the Send control the editor drew again after the mention', async () => {
     redrawingEditor();
     let clicked = false;

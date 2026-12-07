@@ -90,7 +90,7 @@ export function handoffUserRequestsNotice(requests: readonly UserRequest[]): str
  * reconstructs that chat-facing conversation from the durable session after the local session
  * has been rebound. Sharing one formatter prevents those two model contexts from drifting.
  */
-export function resumeBootstrapText(summary: string, token = ''): string {
+function legacyResumeBootstrapText(summary: string, token = ''): string {
   const identity = destinationContinuationMarker(token);
   return (
     (identity ? `${identity}\n\n` : '') +
@@ -100,6 +100,18 @@ export function resumeBootstrapText(summary: string, token = ''): string {
         'its own work; carry on from it rather than starting again.\n\n') +
     summary
   );
+}
+
+/** The complete saved brief stays intact. Near the browser's message ceiling,
+ * spend fewer characters on our own introduction, leaving room for the
+ * connector chip (its display name can be up to 80 characters). The threshold
+ * depends only on the summary so receipt matching is independent of the token. */
+const COMPACT_RESUME_FRAME_AT = MAX_CHATGPT_MESSAGE_CHARS - 2_000;
+export function resumeBootstrapText(summary: string, token = ''): string {
+  if (summary.length < COMPACT_RESUME_FRAME_AT) return legacyResumeBootstrapText(summary, token);
+  const identity = destinationContinuationMarker(token);
+  return (identity ? `${identity}\n\n` : '') +
+    'Resume this CoS session from the brief below.\n\n' + summary;
 }
 
 /** Keep TASK and NEXT / DO NOT when a brief exceeds the replacement message budget. */
@@ -138,9 +150,10 @@ export function resumeBootstrapMatches(recorded: string, summary: string): boole
     return marker?.kind === 'RESUME' && prompt === prompt.trimStart() && prompt.slice(end, end + 2) === '\n\n'
       ? prompt.slice(end + 2) : prompt;
   };
-  const expected = canonical(resumeBootstrapText(summary));
+  // Pending or recorded bootstraps from older builds keep their exact old frame.
+  const expected = new Set([canonical(resumeBootstrapText(summary)), canonical(legacyResumeBootstrapText(summary))]);
   const normalized = canonical(recorded);
-  return strip(normalized) === expected || strip(unescapeMarkdown(normalized)) === expected;
+  return expected.has(strip(normalized)) || expected.has(strip(unescapeMarkdown(normalized)));
 }
 
 /**
@@ -253,7 +266,10 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
   // tool cannot supply it to the replacement model. Budget this same snapshot once.
   const planNotice = handoffPlanNotice(await readSessionPlan(input.sessionId)) +
     handoffUserRequestsNotice(await readSessionUserRequests(input.sessionId));
-  const overhead = resumeBootstrapText(text, input.continuationToken).length - text.length + planNotice.length;
+  // Keep the previous conservative brief budget even when the wire formatter
+  // uses its shorter introduction. Reopening a full-size saved brief must not
+  // shave off more of its contents merely to make space for the connector.
+  const overhead = legacyResumeBootstrapText(text, input.continuationToken).length - text.length + planNotice.length;
   const available = MAX_CHATGPT_MESSAGE_CHARS - overhead;
   if (input.preserveText && text.length > available) {
     throw new Error('handoff_context_exceeds_message_budget');

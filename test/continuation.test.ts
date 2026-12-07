@@ -191,6 +191,25 @@ describe('reopening from a saved summary (#1215)', () => {
     expect(await commitContinuation(reopened!.token, CHAT_B)).toBe(true);
   });
 
+  it('retries a nearly full saved brief with its exact contents and connector headroom', async () => {
+    const session = await createSession({ title: 'large saved handoff', conversationId: CHAT_A });
+    const text = 'TASK: preserve all authored instructions.\n' +
+      'Evidence and unfinished work.\n'.repeat(3500).slice(0, 95670) +
+      '\nNEXT: verify the final outstanding task.\nDO NOT: lose the record.';
+    const opened = await openContinuationNow(session.id, CHAT_A);
+    const first = await attachSummary(opened.token, text);
+    expect(first).not.toBeNull();
+    expect(first!.text).toBe(text);
+    expect(await abortContinuationNow(opened.token, 'the browser could not start the chat')).toBe(true);
+    const reopened = await reopenWithHandoffNow(session.id, first!.id);
+    expect(reopened).toMatchObject({ state: 'awaiting-chat' });
+    const claim = await claimContinuationNow(reopened!.token, 'page-b');
+    expect(claim?.summary).toBe(text);
+    expect(resumeBootstrapText(claim!.summary, reopened!.token).length + 81).toBeLessThanOrEqual(96000);
+    expect(await commitContinuation(reopened!.token, CHAT_B)).toBe(true);
+    expect(await attachedChat(session.id)).toBe(CHAT_B);
+  });
+
   it('refuses while a run is open, for an older summary, and once the session moved on', async () => {
     const { sessionId, token } = await readyContinuation();
     const handoffId = (await getSession(sessionId))!.lastHandoffId!;
