@@ -15,6 +15,8 @@ export function mainTexts(): Record<MainText, string> {
     'Open': t('Open'),
     'Show browser': t('Show browser'),
     'Hide browser': t('Hide browser'),
+    'Copy link address': t('Copy link address'),
+    'Copy image': t('Copy image'),
     'Connect': t('Connect'),
     'Disconnect': t('Disconnect'),
     'Quit': t('Quit'),

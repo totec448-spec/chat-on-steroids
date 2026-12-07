@@ -16,6 +16,8 @@ export const MAIN_TEXTS = [
   'Open',
   'Show browser',
   'Hide browser',
+  'Copy link address',
+  'Copy image',
   'Connect',
   'Disconnect',
   'Quit',
