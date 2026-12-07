@@ -19,7 +19,7 @@ vi.mock('electron', () => ({
     handle: (channel: string, handler: Handler) => handlers.set(channel, handler),
     removeHandler: (channel: string) => handlers.delete(channel)
   },
-  BrowserWindow: class {},
+  BrowserWindow: class { static fromWebContents() { return null; } },
   clipboard: { readText: () => '', writeText: () => undefined },
   dialog: { showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] as string[] })), showSaveDialog: vi.fn(async () => ({ canceled: true })), showMessageBox: vi.fn(async () => ({ response: 0 })) },
   shell: { openExternal: vi.fn(async () => undefined), openPath: vi.fn(async () => ''), showItemInFolder: vi.fn() },
@@ -91,6 +91,19 @@ const renameRoot = (payload: unknown): Promise<any> => handlers.get('roots:renam
 const removeRoot = (payload: unknown): Promise<any> => handlers.get('roots:remove')!(null, payload) as Promise<any>;
 const sessionEvents = (payload: unknown): Promise<any> => handlers.get('sessions:events')!(null, payload) as Promise<any>;
 const sessionList = (): Promise<any> => handlers.get('sessions:list')!(null, undefined) as Promise<any>;
+
+it('does not treat normalized Quick Chat accelerator aliases as a stale user edit', async () => {
+  const before = getConfig();
+  try {
+    await saveConfig({ ...before, ui: { ...before.ui, quickChatShortcut: 'ctrl+alt+k' } });
+    const base = getConfig();
+    await saveConfig({ ...base, ui: { ...base.ui, quickChatShortcut: 'Alt+J' } });
+    expect(await save({ ...base, ui: { ...base.ui, quickChatShortcut: 'Control+Alt+K' } }, base)).toMatchObject({ ok: true });
+    expect(getConfig().ui.quickChatShortcut).toBe('Alt+J');
+    expect(await save({ ...base, ui: { ...base.ui, quickChatShortcut: 'Control+Alt+L' } }, base)).toMatchObject({ ok: true });
+    expect(getConfig().ui.quickChatShortcut).toBe('Control+Alt+L');
+  } finally { await saveConfig(before); }
+});
 
 it('saves "Chats working at once" from Settings and refuses a value outside 0–10 (#1694)', async () => {
   const before = getConfig();
@@ -4168,8 +4181,8 @@ describe('removing a new chat before its first Send is confirmed', () => {
   });
 });
 
-it.each(['text drop', 'file drop', 'picker', 'local project', 'server snapshot'] as const)('keeps an aged draft attachment across %s and prunes it after release', async source => {
-  const event = { sender: {} };
+it.each(['text drop', 'file drop', 'picker', 'local project', 'server snapshot', 'other window'] as const)('keeps an aged draft attachment across %s and prunes it after release', async source => {
+  const event = { sender: new EventEmitter() };
   const stage = async (text: string) => {
     const result = await handlers.get('sessions:attachText')!(event, { text }) as any;
     expect(result.ok).toBe(true);
@@ -4186,7 +4199,11 @@ it.each(['text drop', 'file drop', 'picker', 'local project', 'server snapshot']
   for (const file of [kept, abandoned]) await fs.utimes(stagedPath(file.id), old, old);
   try {
     const hold = await retain([kept.id]);
-    if (source === 'text drop') await stage('Another attachment');
+    if (source === 'other window') {
+      const other = { sender: new EventEmitter() };
+      expect(await handlers.get('sessions:attachText')!(other, { text: 'Other window attachment' })).toMatchObject({ ok: true });
+      other.sender.emit('destroyed');
+    } else if (source === 'text drop') await stage('Another attachment');
     else if (source === 'file drop') {
       expect(await handlers.get('sessions:dropFiles')!(event, { files: [
         { name: 'drop.txt', bytes: new Uint8Array([1, 2, 3]) }
@@ -4243,7 +4260,7 @@ it('keeps an aged attachment when Send takes ownership during project-file stagi
   const { readInputAttachmentChunk } = await import('../src/main/session/input-attachments.js');
   await writeDurableNow('session-input', []);
   outbox.resetInputForTests();
-  const event = { sender: {} };
+  const event = { sender: new EventEmitter() };
   const { projectId } = await attachmentProjectFixture('staged-send-race');
   const staged = await handlers.get('sessions:attachText')!(event, { text: 'Draft becomes queued' }) as any;
   expect(staged.ok).toBe(true);
