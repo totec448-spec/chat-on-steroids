@@ -293,6 +293,58 @@ it('rejects duplicate provider-session owners while restoring snapshot v8', asyn
   expect(broker.statusForCaller({ ...callerB, requestId: 'wfr_provider_duplicate_b_after_restore' }).state.agents).toEqual([]);
 });
 
+it('discards a whole restored v8 family whose provider key is invalid', async () => {
+  await permit(false);
+  const profile = '77777777-7777-4777-8777-777777777777';
+  const kept = { providerSessionKey: '3'.repeat(64), setupProfileId: profile, requestId: 'wfr_invalid_key_kept' };
+  const damaged = { providerSessionKey: '4'.repeat(64), setupProfileId: profile, requestId: 'wfr_invalid_key_damaged' };
+  const keptRun = broker.spawn({ caller: kept, workers: [{ task: 'Keep this family' }] });
+  const damagedRun = broker.spawn({ caller: damaged, workers: [{ task: 'Lose this family' }] });
+  const active = structuredClone(broker.snapshotSwarm()!);
+  active.activeRuns!.find(run => run.runId === damagedRun.runId)!.primeProviderSessionKey = 'not-a-provider-key';
+
+  broker.resetAgentsForTests();
+  broker.restoreSwarm(active);
+  // The record goes whole: no family falls back to its request id or to an ownerless prime.
+  expect(broker.snapshotSwarm()?.activeRuns?.map(run => run.runId)).toEqual([keptRun.runId]);
+  expect(broker.statusForCaller({ ...kept, requestId: 'wfr_invalid_key_kept_after' }).runId).toBe(keptRun.runId);
+  getConfig().multiAgent.allowUnattributedCalls = true;
+  expect(broker.agentFamiliesForCaller({ requestId: damaged.requestId })).toEqual([]);
+  getConfig().multiAgent.allowUnattributedCalls = false;
+
+  // The same for a parked family.
+  broker.resetAgentsForTests();
+  for (const [index, caller] of [kept, damaged].entries()) {
+    const run = broker.spawn({ caller: { ...caller, requestId: `${caller.requestId}_parked` }, workers: [{ task: 'Then park' }] });
+    expect(broker.bindConversation('worker-1', `invalid-key-worker-${index}`, run.runId)).toBe(true);
+    broker.finishAgent({ conversationId: `invalid-key-worker-${index}`, setupProfileId: profile }, 'Done');
+    expect(broker.releaseQuiescentRun({ allowPendingReports: true }, run.runId)).toBe(true);
+  }
+  const dormant = structuredClone(broker.snapshotSwarm()!);
+  expect(dormant.dormantRuns).toHaveLength(2);
+  dormant.dormantRuns!.find(run => run.primeProviderSessionKey === damaged.providerSessionKey)!.primeProviderSessionKey = 'not-a-provider-key';
+  broker.resetAgentsForTests();
+  broker.restoreSwarm(dormant);
+  expect(broker.snapshotSwarm()?.dormantRuns?.map(run => run.primeProviderSessionKey)).toEqual([kept.providerSessionKey]);
+});
+
+it('gives a resumed desktop conversation, which arrives with a new provider key, no reach into the old family', async () => {
+  await permit(false);
+  const profile = '66666666-6666-4666-8666-666666666666';
+  const before = { providerSessionKey: '8'.repeat(64), setupProfileId: profile, requestId: 'wfr_resume_before' };
+  const after = { providerSessionKey: '9'.repeat(64), setupProfileId: profile, requestId: 'wfr_resume_after' };
+  const old = broker.spawn({ caller: before, workers: [{ task: 'Before Compact & Resume' }] });
+  // Compact & Resume moves only chat-owned primes: continuations are keyed by conversation. The
+  // resumed desktop conversation sends a new openai/session, so its key names a new principal.
+  expect(broker.agentFamiliesForCaller(after)).toEqual([]);
+  expect(broker.statusForCaller(after).state.agents).toEqual([]);
+  expect(() => broker.sendMessage({ ...after, runId: old.runId }, 'worker-1', 'Continue')).toThrow();
+  const fresh = broker.spawn({ caller: after, workers: [{ task: 'After resume' }] });
+  expect(fresh.runId).not.toBe(old.runId);
+  expect(broker.statusForCaller({ ...before, requestId: 'wfr_resume_before_again' }).runId).toBe(old.runId);
+  expect(broker.agentFamiliesForCaller(after)).toEqual([{ run_id: fresh.runId, running: true }]);
+});
+
 it('upgrades a provider-only owner only when the same request receives matching native page proof', async () => {
   await permit(false);
   const providerSessionKey = 'd'.repeat(64);

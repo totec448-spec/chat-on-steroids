@@ -1017,8 +1017,11 @@ describe('surface boundaries', () => {
       messageId: `timeout-worker-status-message-${tag}`, tool: 'agents', observedAt: Date.now() });
     expect(failed({ body: decode(await statusCall) })).toBe(false);
 
-    // The worker through another profile (a key never seen), whose page never proves this call: refused.
-    const refused = decode(await call(`timeout-worker-spawn-${tag}`, `timeout-worker-other-profile-${tag}`, { action: 'spawn', workers: [{ task: 'Nested' }] }));
+    // The worker through another profile (a key never seen), whose page never proves this call: it
+    // waits for proof, stops when the evidence window expires, and is refused.
+    const refusedCall = call(`timeout-worker-spawn-${tag}`, `timeout-worker-other-profile-${tag}`, { action: 'spawn', workers: [{ task: 'Nested' }] });
+    await vi.waitFor(() => expect(awaitingRequestCorrelation(`timeout-worker-spawn-${tag}`)).toBe(true), { timeout: 10_000, interval: 10 });
+    const refused = decode(await refusedCall);
     expect(failed({ body: refused })).toBe(true);
     expect(JSON.stringify(refused)).toContain('UNIDENTIFIED_CALLER');
     expect(snapshotSwarm()?.activeRuns).toHaveLength(1);
@@ -1030,7 +1033,9 @@ describe('surface boundaries', () => {
     expect(snapshotSwarm()?.activeRuns).toHaveLength(1);
 
     // A second desktop conversation is indistinguishable, so it waits too: it can read but not spawn.
-    const second = decode(await call(`timeout-second-desktop-status-${tag}`, `timeout-second-desktop-session-${tag}`, { action: 'status' }));
+    const secondCall = call(`timeout-second-desktop-status-${tag}`, `timeout-second-desktop-session-${tag}`, { action: 'status' });
+    await vi.waitFor(() => expect(awaitingRequestCorrelation(`timeout-second-desktop-status-${tag}`)).toBe(true), { timeout: 10_000, interval: 10 });
+    const second = decode(await secondCall);
     expect(failed({ body: second })).toBe(false);
     expect(second.result?.structuredContent).toMatchObject({ self: null, identity_mode: 'provider-session' });
     // The first family's own desktop calls still skip page proof.
@@ -3948,6 +3953,28 @@ describe('agent-maintained plans over MCP', () => {
       expect(requestCorrelation('blocked-provider-hidden')?.conversationId).toBe('blocked-provider-plan');
       expect(refused.result.content.map((part: { text?: string }) => part.text ?? '').join('\n')).toMatch(/blocked/i);
     } finally { await setChatBlocked('blocked-provider-plan', false); }
+  });
+
+  it('holds a provider-only call while a chat is blocked until page proof names its chat, then refuses it', async () => {
+    ctx.sessionTools = true;
+    const source = await createSession({ conversationId: 'blocked-late-provider-plan' });
+    const send = (requestId: string) => rawPost(endpoint.urls.core, JSON.stringify({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: {
+      name: 'update_plan', arguments: { plan: [{ step: 'Must not be recorded', status: 'in_progress' }] },
+      _meta: { 'openai/session': 'blocked-late-provider-token', 'openai/subject': 'blocked-late-provider-user' }
+    } }), { 'x-request-id': requestId });
+    await setChatBlocked('blocked-late-provider-plan', true);
+    try {
+      // A key no page has proved yet: the call must not run its tool as an unknown provider caller.
+      const pending = send('blocked-late-provider-first');
+      await vi.waitFor(() => expect(awaitingRequestCorrelation('blocked-late-provider-first')).toBe(true), { timeout: 10_000, interval: 10 });
+      expect(await readSessionPlan(source.id)).toBeFalsy();
+      observeRequestCorrelation({ requestId: 'blocked-late-provider-first', conversationId: 'blocked-late-provider-plan', sessionId: source.id,
+        messageId: 'blocked-late-provider-message', tool: '', observedAt: Date.now() });
+      const refused = decode(await pending);
+      expect(refused.result.isError).toBe(true);
+      expect(refused.result.content.map((part: { text?: string }) => part.text ?? '').join('\n')).toMatch(/blocked/i);
+      expect(await readSessionPlan(source.id)).toBeFalsy();
+    } finally { await setChatBlocked('blocked-late-provider-plan', false); }
   });
 
   it('completes the visible plan when a later request carries the same proven provider conversation', async () => {
