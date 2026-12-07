@@ -111,7 +111,10 @@ function showConnection(): void {
   let tunnel: HTMLInputElement | null = null;
   let key: HTMLInputElement | null = null;
   if (config.tunnel.kind === 'openai') {
-    body.append(button(() => t("Open Tunnels"), async () => { await run(window.api.openLink('https://platform.openai.com/settings/organization/tunnels')); }));
+    const tunnelsPage = 'https://platform.openai.com/settings/organization/tunnels';
+    body.append(button(() => t("Open Tunnels"), async () => { await run(window.api.openLink(tunnelsPage)); }));
+    // The built-in browser has no OpenAI Platform session of its own (#2394): Setup's button has this twin too.
+    if ((config.ui.chatBrowser ?? 'chrome') === 'cos') body.append(button(() => t("Open in another browser"), async () => { await run(window.api.openLink(tunnelsPage, { external: true })); }));
     tunnel = field(body, () => t("Plugins tunnel ID"), config.tunnel.pluginsTunnelId ?? '', false, () => t("Create a dedicated tunnel in the same workspace you use in ChatGPT."));
     tunnel.id = 'pluginsTunnelId'; tunnel.spellcheck = false; tunnel.autocomplete = 'off';
     const shared = el('p', 'hint is-required'); shared.id = 'pluginsTunnelIdShared'; shared.setAttribute('role', 'status');
