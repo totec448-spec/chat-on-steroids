@@ -3485,6 +3485,142 @@ it('loads the Web title check as opt-in and preserves it when an older settings 
   }
 });
 
+it('bases an opted-in native rename on the Web title confirmed when editing began', async () => {
+  const prior = getConfig();
+  const webTitle = await import('../src/main/web-chat-title.js');
+  const store = await import('../src/main/session/store.js');
+  const conversationId = '11111111-2222-4333-8444-555555555555';
+  const session = await createSession({ conversationId, title: 'Provisional local title' });
+  const editId = 'bbbbbbbb-2222-4333-8444-555555555555';
+  const prepare = () => handlers.get('sessions:prepareWebRename')!(null, { id: session.id, editId });
+  const rename = (title: string | null) => handlers.get('sessions:rename')!(null, { id: session.id, title, editId });
+  const offer = () => vi.waitFor(() => {
+    const offered = webTitle.offerWebChatTitleCheck('browser');
+    expect(offered).toBeDefined();
+    return offered!;
+  }, { timeout: 5_000 });
+  const logger = await import('../src/main/logger.js');
+  const info = vi.spyOn(logger, 'logInfo');
+  try {
+    await saveConfig({ ...prior, sessions: { ...prior.sessions, checkWebChatTitles: true, renameWebChatTitles: false } });
+    expect(await prepare()).toMatchObject({ ok: true, data: false });
+    expect(info).toHaveBeenCalledWith('web chat title: native rename preparation skipped (setting disabled)');
+    expect(await rename('First manual title')).toMatchObject({ ok: true });
+    expect(webTitle.offerWebChatTitleCheck('browser')).toBeUndefined();
+    await saveConfig({ ...getConfig(), sessions: { ...getConfig().sessions, renameWebChatTitles: true } });
+    expect(await prepare()).toMatchObject({ ok: true, data: true });
+    const snapshot = await offer();
+    expect(snapshot.rename).toBeUndefined();
+    const accountKey = 'a'.repeat(64);
+    expect(snapshot.accountProof).toBe(true);
+    expect(webTitle.acceptWebChatTitle('browser', { id: snapshot.id, conversationId, title: 'Actual Web title', accountKey })).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(await rename('New manual title')).toMatchObject({ ok: true });
+    expect(await store.getSession(session.id)).toMatchObject({ title: 'New manual title' });
+    const job = await offer();
+    expect(job).toMatchObject({ conversationId, rename: { expectedTitle: 'Actual Web title', title: 'New manual title', accountKey } });
+    expect(await rename(null)).toMatchObject({ ok: true });
+    await expect(webTitle.authorizeWebChatRename('browser', { id: job.id, conversationId, commit: true })).resolves.toBe(false);
+    expect(webTitle.acceptWebChatTitle('browser', { id: job.id, conversationId, title: null })).toBe(true);
+
+    expect(await prepare()).toMatchObject({ ok: true, data: true });
+    const lateSnapshot = await offer();
+    expect(await rename('Saved before Web confirmed')).toMatchObject({ ok: true });
+    expect(webTitle.acceptWebChatTitle('browser', { id: lateSnapshot.id, conversationId, title: 'Late Web title', accountKey })).toBe(true);
+    await Promise.resolve();
+    expect(webTitle.offerWebChatTitleCheck('browser')).toBeUndefined();
+    expect(await store.getSession(session.id)).toMatchObject({ title: 'Saved before Web confirmed' });
+
+    expect(await prepare()).toMatchObject({ ok: true, data: true });
+    const expiring = await offer();
+    expect(webTitle.acceptWebChatTitle('browser', { id: expiring.id, conversationId, title: 'Web title', accountKey })).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 120_000);
+      expect(await rename('Saved after baseline expiry')).toMatchObject({ ok: true });
+      expect(webTitle.offerWebChatTitleCheck('browser')).toBeUndefined();
+      expect(await store.getSession(session.id)).toMatchObject({ title: 'Saved after baseline expiry' });
+    } finally { vi.useRealTimers(); }
+
+    expect(await prepare()).toMatchObject({ ok: true, data: true });
+    const rebound = await offer();
+    expect(webTitle.acceptWebChatTitle('browser', { id: rebound.id, conversationId, title: 'Web title', accountKey })).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(await rename('Saved before rebinding')).toMatchObject({ ok: true });
+    const oldJob = await offer();
+    expect(oldJob.rename?.title).toBe('Saved before rebinding');
+    const successor = 'cccccccc-2222-4333-8444-555555555555';
+    expect(await rebindSession(session.id, conversationId, successor)).toBe(true);
+    await expect(webTitle.authorizeWebChatRename('browser', { id: oldJob.id, conversationId, commit: true })).resolves.toBe(false);
+    expect(await store.getSession(session.id)).toMatchObject({ conversationId: successor, title: 'Saved before rebinding' });
+  } finally {
+    info.mockRestore();
+    webTitle.cancelWebChatTitleCheck();
+    await saveConfig(prior);
+  }
+});
+
+it.each(['setting', 'browser'] as const)('invalidates native rename when the %s changes', async changed => {
+  const prior = getConfig();
+  const webTitle = await import('../src/main/web-chat-title.js');
+  const { getSession } = await import('../src/main/session/store.js');
+  const logger = await import('../src/main/logger.js');
+  const info = vi.spyOn(logger, 'logInfo');
+  const conversationId = '11111111-2222-4333-8444-555555555555';
+  const accountKey = 'a'.repeat(64);
+  const session = await createSession({ conversationId, title: 'Local' });
+  const editId = 'bbbbbbbb-2222-4333-8444-555555555555';
+  const enabled = { ...prior, ui: { ...prior.ui, chatBrowser: 'cos' as const },
+    sessions: { ...prior.sessions, renameWebChatTitles: true } };
+  const prepare = async () => {
+    expect(await handlers.get('sessions:prepareWebRename')!(null, { id: session.id, editId }))
+      .toMatchObject({ ok: true, data: true });
+    const snapshot = await vi.waitFor(() => {
+      const offered = webTitle.offerWebChatTitleCheck('browser');
+      expect(offered?.accountProof).toBe(true);
+      return offered!;
+    }, { timeout: 5_000 });
+    expect(webTitle.acceptWebChatTitle('browser', { id: snapshot.id, conversationId, title: 'Web', accountKey })).toBe(true);
+    await Promise.resolve();
+  };
+  const rename = (title: string) => handlers.get('sessions:rename')!(null, { id: session.id, title, editId });
+  const change = async () => {
+    const current = getConfig();
+    const next = changed === 'setting'
+      ? { ...current, sessions: { ...current.sessions, renameWebChatTitles: false } }
+      : { ...current, ui: { ...current.ui, chatBrowser: 'chrome' as const } };
+    expect(await save(next, current)).toMatchObject({ ok: true });
+  };
+  try {
+    await saveConfig(enabled);
+    await prepare();
+    await change();
+    expect(await rename('Local after invalidation')).toMatchObject({ ok: true });
+    expect(await getSession(session.id)).toMatchObject({ title: 'Local after invalidation' });
+    expect(webTitle.offerWebChatTitleCheck('browser')).toBeUndefined();
+    expect(info).toHaveBeenCalledWith(changed === 'setting'
+      ? 'web chat title: native rename skipped (setting disabled)'
+      : 'web chat title: native rename skipped (no current edit baseline)');
+
+    await saveConfig(enabled);
+    await prepare();
+    expect(await rename('Local while offer is pending')).toMatchObject({ ok: true });
+    const job = webTitle.offerWebChatTitleCheck('browser');
+    expect(job?.rename).toMatchObject({ title: 'Local while offer is pending' });
+    await change();
+    await expect(webTitle.authorizeWebChatRename('browser', { id: job!.id, conversationId, commit: true })).resolves.toBe(false);
+    expect(webTitle.offerWebChatTitleCheck('browser')).toBeUndefined();
+  } finally {
+    info.mockRestore();
+    webTitle.cancelWebChatTitleCheck();
+    await saveConfig(prior);
+  }
+});
+
 it('rejects a Web title result when the selected browser changes during the final session read', async () => {
   const prior = getConfig();
   const store = await import('../src/main/session/store.js');
