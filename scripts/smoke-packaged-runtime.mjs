@@ -212,6 +212,8 @@ const probe = String.raw`
     '@modelcontextprotocol/client',
     '@modelcontextprotocol/node'
   ]) appRequire(dependency);
+  const tokenizer = appRequire('gpt-tokenizer/encoding/o200k_base');
+  if (tokenizer.countTokens('Hello world') !== 2) throw new Error('Packaged context tokenizer probe failed');
   const png = await sharp({ create: { width: 2, height: 2, channels: 4, background: { r: 1, g: 2, b: 3, alpha: 1 } } }).png().toBuffer();
   const parser = new Parser();
   parser.setLanguage(Bash);

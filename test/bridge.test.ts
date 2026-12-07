@@ -4450,7 +4450,7 @@ describe('automatic compaction', () => {
   });
 
   const over = (): unknown[] => [
-    { kind: 'user_message', time: Date.now(), text: 'x'.repeat(44_000), messageId: 'over-the-line' }
+    { kind: 'user_message', time: Date.now(), text: 'x '.repeat(22_000), messageId: 'over-the-line' }
   ];
 
   async function withThreshold(tokens: number, run: () => Promise<void>): Promise<void> {
@@ -4690,7 +4690,7 @@ describe('automatic compaction', () => {
         calls: [{ messageId: 'blind-call', tool: 'read', order: 0, answered: false, requestId }]
       }] } });
       const call = () => recordToolCall({ tool: 'read', args: { paths: ['/project/mine.ts'] },
-        content: [{ type: 'text', text: 'x'.repeat(44_000) }], outcome: 'ok', durationMs: 1,
+        content: [{ type: 'text', text: 'x '.repeat(22_000) }], outcome: 'ok', durationMs: 1,
         startedAt: Date.now(), requestId });
       await call();
       expect((await getSession(sessionId))?.activeTurnId).toBeNull();
@@ -4747,7 +4747,7 @@ describe('automatic compaction', () => {
         const later = Math.max(Date.now(), endedAt + 1);
         const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
         try {
-          await call('x'.repeat(44_000));
+          await call('x '.repeat(22_000));
           await settled();
           expect((await getSession(sessionId))?.contextTokens).toBeGreaterThan(10_000);
           if (scenario === 'finished') expect(await sessionStoreModule.readCompletedFinal(sessionId, conversationId))
@@ -4828,7 +4828,7 @@ describe('automatic compaction', () => {
         const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
         try {
           await recordToolCall({ tool: 'read', args: { paths: ['/project/mine.ts'] },
-            content: [{ type: 'text', text: 'x'.repeat(44_000) }], outcome: 'ok', durationMs: 1,
+            content: [{ type: 'text', text: 'x '.repeat(22_000) }], outcome: 'ok', durationMs: 1,
             startedAt: Date.now(), requestId });
           await vi.waitFor(() => expect(held).toBe(true));
           await gate.entered;

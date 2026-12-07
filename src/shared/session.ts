@@ -69,6 +69,8 @@ export interface StoredText {
   truncated: boolean;
   /** Length of the original, so a summary can say what it lost. */
   chars: number;
+  /** Offline o200k_base text estimate captured before recorder clipping. */
+  contextTokenEstimate?: number;
   /** Asset holding the complete redacted text, present only when truncated. */
   assetId?: string;
   /**
@@ -274,6 +276,8 @@ export interface ToolCallRecord {
   /** Exact arguments as JSON. Cut inline past the cap, with the whole text in an asset. */
   args: StoredText;
   result: StoredText;
+  /** Textual context projection of an external MCP protocol result, separate from its audit JSON. */
+  resultContextTokens?: number;
   outcome: ToolOutcome;
   durationMs: number;
   summary: ActivitySummary;
@@ -427,6 +431,8 @@ export type SessionEvent =
       authoredText?: string;
       /** Estimated token weight of the complete native payload actually sent to ChatGPT. */
       wireTokenEstimate?: number;
+      /** Separate tokenizer estimate of the native wire text; legacy Usage stays unchanged. */
+      wireContextTokens?: number;
       /** Native badge on this exact user message. Missing means unobserved; null means absent. */
       reaction?: string | null;
       /** Its parent in ChatGPT's message tree ("root" for a chat's first question), as first seen. */
@@ -814,7 +820,7 @@ export interface SessionSummary {
   /** Rough local estimate for the whole session — never ChatGPT's private counter. */
   estimatedTokens: number;
   /**
-   * The same estimate, but only for what the *currently attached* ChatGPT chat is carrying.
+   * Offline tokenizer-based estimate for what the *currently attached* ChatGPT chat is carrying.
    *
    * This is what the composer meter fills against and what automatic compaction fires on,
    * and it is why one durable session surviving a compaction does not mean an ever-rising

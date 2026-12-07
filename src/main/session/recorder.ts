@@ -36,6 +36,7 @@ import { chatErrorMessageKey, MAXIMUM_LENGTH_NOTICE } from '../../shared/chat-er
 import { continuedRequestTurn, effectiveFinalTurnId, overlappingRequestTurns, recordedRequestTurn, responseTurnId, turnOpenAt } from '../../shared/chronology.js';
 import { getConfig } from '../config.js';
 import { logInfo, logWarn } from '../logger.js';
+import { estimateContextText, estimateProtocolResultTokens } from './context-estimate.js';
 import { requestTraceNote } from './request-trace.js';
 import { redactCredentialText } from '../redaction.js';
 import { currentCall, emptyEvidence, runningToolCalls, type CallEvidence } from '../mcp/call-context.js';
@@ -1298,7 +1299,8 @@ async function storeText(
   sessionId: string,
   text: string,
   cap: number,
-  owner?: RecordedTextOwner
+  owner?: RecordedTextOwner,
+  countContext = false
 ): Promise<StoredText> {
   const value = typeof text === 'string' ? text : String(text ?? '');
   if (value.length <= cap) return { text: value, truncated: false, chars: value.length };
@@ -1312,6 +1314,7 @@ async function storeText(
     text: `${value.slice(0, cap)}${note}`,
     truncated: true,
     chars: value.length,
+    ...(countContext ? { contextTokenEstimate: estimateContextText(value) } : {}),
     ...(assetId ? { assetId } : {})
   };
 }
@@ -1770,8 +1773,10 @@ async function fileToolCall(input: ToolCallInput, target: Target): Promise<ToolC
             : target.conversationId && input.requestId
               ? 'request_id'
               : 'unattributed',
-      args: await storeText(sessionId, redactCredentialText(safeJson(redactArgs(input.tool, input.args))), MAX_TOOL_ARGS_CHARS),
-      result: await storeText(sessionId, resultText, MAX_TOOL_RESULT_CHARS),
+      args: await storeText(sessionId, redactCredentialText(safeJson(redactArgs(input.tool, input.args))), MAX_TOOL_ARGS_CHARS, undefined, input.nested !== true),
+      result: await storeText(sessionId, resultText, MAX_TOOL_RESULT_CHARS, undefined, input.nested !== true && input.protocolResult === undefined),
+      ...(input.nested !== true && input.protocolResult !== undefined
+        ? { resultContextTokens: estimateProtocolResultTokens(resultText) } : {}),
       outcome: input.outcome,
       durationMs: input.durationMs,
       summary,
@@ -2693,7 +2698,7 @@ async function recordSupersededMessages(
           message: await storeText(sessionId, item.text ?? '', MAX_USER_MESSAGE_CHARS, {
             kind: 'user_message',
             messageId: item.messageId
-          }),
+          }, true),
           ...(conversationId ? { conversationId } : {}),
           ...(item.attachments?.length ? { attachments: item.attachments } : {}),
           ...(item.reaction !== undefined ? { reaction: item.reaction } : {}),
@@ -2713,7 +2718,7 @@ async function recordSupersededMessages(
             kind: 'assistant_message',
             messageId: item.messageId,
             providerMessageId: item.providerMessageId
-          }),
+          }, true),
           ...(item.renderedHtml
             ? {
                 renderedHtml: await storeText(sessionId, item.renderedHtml, 120_000, {
@@ -2823,7 +2828,7 @@ async function recordChatObservationsNow(
           message: await storeText(sessionId, item.text ?? '', MAX_USER_MESSAGE_CHARS, {
             kind: 'user_message',
             messageId: item.messageId
-          }),
+          }, true),
           ...(item.attachments?.length ? { attachments: item.attachments } : {}),
           ...(item.reaction !== undefined ? { reaction: item.reaction } : {}),
           ...(item.model ? { model: item.model } : {}),
@@ -2948,7 +2953,7 @@ async function recordChatObservationsNow(
             kind: 'assistant_message',
             messageId: item.messageId,
             providerMessageId: item.providerMessageId
-          }),
+          }, true),
           ...(item.renderedHtml
             ? {
                 renderedHtml: await storeText(sessionId, item.renderedHtml, 120_000, {

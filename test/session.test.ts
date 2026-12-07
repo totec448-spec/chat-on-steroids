@@ -11,6 +11,7 @@ import { APPROVAL_ANSWERED_TEXT, APPROVAL_PROGRESS_PREFIX, APPROVAL_WAITING_TEXT
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { estimateContextText, modelContextEventTokens } from '../src/main/session/context-estimate.js';
 import { positionOf } from '../src/shared/chronology.js';
 import sharp from 'sharp';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1153,7 +1154,7 @@ describe('session store', () => {
     const recovered = await getSession(summary.id);
     const expectedTokens = baseline.estimatedTokens - eventTokens(first.event) + eventTokens(terminal);
     expect(recovered).toMatchObject({ events: baseline.events, estimatedTokens: expectedTokens,
-      contextTokens: expectedTokens });
+      contextTokens: baseline.contextTokens - modelContextEventTokens(first.event) + modelContextEventTokens(terminal) });
     const rows = await readEvents(summary.id, { kinds: ['assistant_message'], from: 21 });
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ messageId: 'first', time: 100, origin: first.event.origin,
@@ -2232,7 +2233,7 @@ describe('session store', () => {
     expect(recovered?.userMessages).toBe(1);
     const expectedTokens = eventTokens(revised.event) + eventTokens(afterCrash);
     expect(recovered?.estimatedTokens).toBe(expectedTokens);
-    expect(recovered?.contextTokens).toBe(expectedTokens);
+    expect(recovered?.contextTokens).toBe(modelContextEventTokens(revised.event));
   });
 
   it('repairs a canonical message revision while building the read-only session list after restart', async () => {
@@ -2260,7 +2261,7 @@ describe('session store', () => {
     expect(listed?.userMessages).toBe(1);
     expect(listed?.events).toBe(1);
     expect(listed?.estimatedTokens).toBe(eventTokens(revised.event));
-    expect(listed?.contextTokens).toBe(eventTokens(revised.event));
+    expect(listed?.contextTokens).toBe(modelContextEventTokens(revised.event));
   });
 
   it('keeps retired revisions out of replacement pressure, including after a stale metadata restart', async () => {
@@ -2272,10 +2273,10 @@ describe('session store', () => {
     const fresh = await upsertMessageEvent(s.id, { kind: 'user_message', messageId: 'bootstrap', time: Date.now(), source: 'extension', conversationId: 'context-new', message: text('[[CLF-RESUME:context_token_012345]] New task') });
     await flushSessions();
     const late = await upsertMessageEvent(s.id, { ...old, message: text('x'.repeat(120000)) });
-    expect((await getSession(s.id))?.contextTokens).toBe(eventTokens(fresh.event));
+    expect((await getSession(s.id))?.contextTokens).toBe(modelContextEventTokens(fresh.event));
     resetSessionStoreForTests();
     const repaired = (await getSession(s.id))!;
-    expect(repaired.contextTokens).toBe(eventTokens(fresh.event));
+    expect(repaired.contextTokens).toBe(modelContextEventTokens(fresh.event));
     expect(repaired.estimatedTokens).toBe(eventTokens(late.event) + eventTokens(fresh.event));
     const metaFile = path.join(sessionsRoot(), s.id, 'meta.json');
     const meta = JSON.parse(await fs.readFile(metaFile, 'utf8'));
@@ -2283,7 +2284,7 @@ describe('session store', () => {
     meta.contextTokens = 999999;
     await fs.writeFile(metaFile, JSON.stringify(meta));
     resetSessionStoreForTests();
-    expect(await getSession(s.id)).toMatchObject({ contextStartSeq: fresh.event.origin, contextTokens: eventTokens(fresh.event) });
+    expect(await getSession(s.id)).toMatchObject({ contextStartSeq: fresh.event.origin, contextTokens: modelContextEventTokens(fresh.event) });
   });
 
   it('bounds bulk argument pressure without changing full lifetime accounting and gates immediate automatic re-compaction', async () => {
@@ -2299,7 +2300,7 @@ describe('session store', () => {
       } });
       const current = (await getSession(s.id))!;
       expect(current.estimatedTokens).toBe(eventTokens(call));
-      expect(current.contextTokens).toBe(eventTokens(call) - 15000);
+      expect(current.contextTokens).toBe(10001);
       expect(autoCompactionReady(current, true)).toBe(false);
       await flushSessions(); resetSessionStoreForTests();
       const restarted = (await getSession(s.id))!;
@@ -2307,6 +2308,72 @@ describe('session store', () => {
       expect(autoCompactionReady(restarted, true)).toBe(false);
       expect(autoCompactionReady({ ...restarted, retiredChatAt: { 'bulk-source': Date.now() - 301000 } }, true)).toBe(true);
     } finally { await enableRecording(); }
+  });
+
+  it('migrates version-one context without rewriting Usage or counting duplicate local projections', async () => {
+    const session = await createSession({ conversationId: 'migration-v2', title: 'Context migration' });
+    const text = (value: string) => ({ text: value, chars: value.length, truncated: false });
+    await upsertMessageEvent(session.id, { kind: 'user_message', source: 'extension', time: 10, messageId: 'native',
+      conversationId: 'migration-v2', message: text('Hello world') });
+    await upsertMessageEvent(session.id, { kind: 'user_message', source: 'app', time: 11, messageId: 'input:one',
+      inputId: 'one', message: text('Hello world') });
+    await appendEvent(session.id, { kind: 'agent_message', source: 'app', time: 12, messageId: 'report',
+      from: 'worker-1', to: 'prime', delivery: 'delivered', message: text('Hello world') });
+    await appendEvent(session.id, { kind: 'note', source: 'app', time: 13, message: text('Hello world') });
+    await appendEvent(session.id, { kind: 'tool_call', source: 'mcp', time: 14, call: {
+      callId: 'outer', conversationId: 'migration-v2', requestId: 'request', tool: 'read',
+      attribution: 'request_id', attributionMethod: 'request_id', args: text('{}'), result: text('Hello world'),
+      durationMs: 1, outcome: 'ok', summary: { title: 'Read', tone: 'neutral', kind: 'read' }
+    } });
+    await flushSessions();
+    const metaPath = path.join(sessionsRoot(), session.id, 'meta.json');
+    const meta = JSON.parse(await fs.readFile(metaPath, 'utf8'));
+    const lifetime = meta.estimatedTokens;
+    meta.__contextEstimate = 1;
+    meta.contextTokens = lifetime;
+    await fs.writeFile(metaPath, JSON.stringify(meta));
+    resetSessionStoreForTests();
+    expect(await getSession(session.id)).toMatchObject({ contextTokens: 5, estimatedTokens: lifetime, events: meta.events });
+    expect(JSON.parse(await fs.readFile(metaPath, 'utf8')).__contextEstimate).toBe(2);
+    resetSessionStoreForTests();
+    expect(await getSession(session.id)).toMatchObject({ contextTokens: 5, estimatedTokens: lifetime, events: meta.events });
+    expect(await readEvents(session.id)).toHaveLength(meta.events);
+  });
+
+  it('retains newly measured wire and clipped-text counts through sparse canonical observations and reopen', async () => {
+    const session = await createSession({ title: 'Context enrichment' });
+    const question = { kind: 'user_message' as const, source: 'app' as const, time: 10, messageId: 'native',
+      message: { text: 'Hello world', chars: 11, truncated: false } };
+    await upsertMessageEvent(session.id, question);
+    await upsertMessageEvent(session.id, { ...question, wireContextTokens: 30 });
+    await upsertMessageEvent(session.id, question);
+    const answer = { kind: 'assistant_message' as const, source: 'extension' as const, time: 11, messageId: 'reply',
+      final: true, message: { text: 'Hello world', chars: 110, truncated: true } };
+    await upsertMessageEvent(session.id, answer);
+    await upsertMessageEvent(session.id, { ...answer, message: { ...answer.message, contextTokenEstimate: 25 } });
+    await upsertMessageEvent(session.id, answer);
+    expect(await getSession(session.id)).toMatchObject({ contextTokens: 55 });
+    await flushSessions();
+    resetSessionStoreForTests();
+    expect(await getSession(session.id)).toMatchObject({ contextTokens: 55 });
+    expect(await readEvents(session.id, { kinds: ['assistant_message'] })).toMatchObject([
+      { message: { contextTokenEstimate: 25 } }
+    ]);
+  });
+
+  it('does not trigger at a character-heavy but token-light message, then triggers for genuine pressure', async () => {
+    const base = defaultConfig();
+    await saveConfig({ ...base, compaction: { ...base.compaction, auto: true, autoTokens: 10000 } });
+    try {
+      const session = await createSession({ conversationId: 'token-pressure', title: 'Token pressure' });
+      await appendEvent(session.id, { kind: 'user_message', source: 'extension', time: 1, messageId: 'a',
+        message: { text: 'x'.repeat(44000), chars: 44000, truncated: false } });
+      expect(await getSession(session.id)).toMatchObject({ contextTokens: 5500, estimatedTokens: 11000 });
+      expect(autoCompactionReady(await getSession(session.id))).toBe(false);
+      await appendEvent(session.id, { kind: 'user_message', source: 'extension', time: 2, messageId: 'b',
+        message: { text: 'x '.repeat(6000), chars: 12000, truncated: false } });
+      expect(autoCompactionReady(await getSession(session.id))).toBe(true);
+    } finally { await saveConfig(base); }
   });
 
   it.each([false, true])('migrates legacy return estimates once while preserving frontend resets (rebound=%s)', async rebound => {
@@ -2363,7 +2430,7 @@ describe('session store', () => {
       const summary = await createSession({ title: 'Astra policy', conversationId: 'conv-astra' });
       await appendEvent(summary.id, {
         time: Date.now(), source: 'extension', kind: 'user_message', messageId: 'astra-u',
-        message: { text: 'x'.repeat(44_000), chars: 44_000, truncated: false }
+        message: { text: 'x '.repeat(22_000), chars: 44_000, truncated: false }
       });
       expect(autoCompactionReady(await getSession(summary.id))).toBe(true);
       await observeSessionModel(summary.id, 'conv-astra', 'GPT-6 Pro', 200);
@@ -2404,7 +2471,7 @@ describe('session store', () => {
         kind: 'user_message',
         messageId: 'u1',
         turnId: 't-1',
-        message: { text: 'a'.repeat(44_000), truncated: false, chars: 44_000 }
+        message: { text: 'a '.repeat(22_000), truncated: false, chars: 44_000 }
       });
       expect(autoCompactionReady(await getSession(summary.id))).toBe(true);
 
@@ -2426,7 +2493,7 @@ describe('session store', () => {
         source: 'extension',
         kind: 'user_message',
         messageId: 'u1',
-        message: { text: 'a'.repeat(44_000), truncated: false, chars: 44_000 }
+        message: { text: 'a '.repeat(22_000), truncated: false, chars: 44_000 }
       });
       expect(autoCompactionReady(await getSession(summary.id))).toBe(false);
 
@@ -2450,7 +2517,7 @@ describe('session store', () => {
         source: 'extension',
         kind: 'user_message',
         messageId: 'u1',
-        message: { text: 'r'.repeat(44_000), truncated: false, chars: 44_000 }
+        message: { text: 'r '.repeat(22_000), truncated: false, chars: 44_000 }
       });
       await endSession(summary.id);
       await reopenSession(summary.id);
@@ -2816,7 +2883,7 @@ describe('canonical recorder 1.8', () => {
       const expected = estimateTokens(JSON.stringify(args)) + 10000 + estimateTokens(call!.summary.title);
       const after = (await getSession(sessionId))!;
       expect(after.estimatedTokens - before.estimatedTokens).toBe(expected);
-      expect(after.contextTokens).toBe(estimateTokens('h'.repeat(13237)) + expected);
+      expect(after.contextTokens).toBe(3310 + estimateContextText(JSON.stringify(args)) + 10000);
       expect(autoCompactionReady(after)).toBe(true);
     } finally { await enableRecording(); }
   });
@@ -2829,7 +2896,7 @@ describe('canonical recorder 1.8', () => {
     await upsertMessageEvent(opened.id, revision(20000));
     await upsertMessageEvent(opened.id, revision(60000));
     await upsertMessageEvent(opened.id, revision(60000));
-    expect(await getSession(opened.id)).toMatchObject({ estimatedTokens: 15000, contextTokens: 15000 });
+    expect(await getSession(opened.id)).toMatchObject({ estimatedTokens: 15000, contextTokens: Math.ceil(3 * 60000 / 17) });
   });
 
   it('refuses rejected native-image owners before writing preview assets', async () => {

@@ -78,6 +78,7 @@ it('preserves structured results, resource blocks and metadata through the share
   const events = (await Promise.all(sessions.map(session => readEvents(session.id)))).flat();
   const call = events.find(event => event.kind === 'tool_call' && event.call.tool === plugin.declaration.name);
   expect(call?.kind === 'tool_call' ? call.call.result.text : '').toContain('structuredContent');
+  expect(call?.kind === 'tool_call' ? call.call.resultContextTokens : undefined).toEqual(expect.any(Number));
   expect(JSON.stringify(events)).not.toContain('credential-fixture');
 });
 it('rejects stale calls after disabling and fails closed in read-only mode regardless of upstream annotations', async () => {

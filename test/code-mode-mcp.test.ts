@@ -12,6 +12,7 @@ import { setChatBlocked, resetBlockedChatsForTests } from '../src/main/session/b
 import { startMcpServer, type McpEndpoint } from '../src/main/mcp/server.js';
 import type { ToolContext } from '../src/main/mcp/kernel.js';
 import { currentCall } from '../src/main/mcp/call-context.js';
+import { modelContextEventTokens } from '../src/main/session/context-estimate.js';
 import { eventTokens } from '../src/shared/session.js';
 import * as backend from '../src/main/codex/read-backend.js';
 import * as desktopBackend from '../src/main/computer/index.js';
@@ -299,7 +300,7 @@ it('initializes, discovers and executes the actual model-facing MCP contract wit
   expect(outer.call.nested).toBeUndefined();
   expect(eventTokens(outer)).toBeGreaterThan(0);
   expect(await getSession(who.session.id)).toMatchObject({
-    estimatedTokens: eventTokens(outer), contextTokens: eventTokens(outer), toolCalls: 3
+    estimatedTokens: eventTokens(outer), contextTokens: modelContextEventTokens(outer), toolCalls: 3
   });
   expect(JSON.stringify(events.filter(event => event.call.tool === 'read'))).toContain('PRIVATE_ALPHA');
   expect(JSON.stringify(events.filter(event => event.call.tool === 'exec'))).not.toContain('PRIVATE_ALPHA');

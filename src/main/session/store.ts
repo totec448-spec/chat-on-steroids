@@ -53,6 +53,7 @@ import { turnTrace, type TurnTrace } from '../../shared/turn-trace.js';
 import { sameUserRequest, USER_REQUEST_LIMITS, userRequestSchema, userRequestsFileSchema, type UserRequest } from '../../shared/user-requests.js';
 import { getConfig } from '../config.js';
 import { logError, logInfo, logWarn } from '../logger.js';
+import { CONTEXT_ESTIMATE_VERSION, modelContextEventTokens, storedContextTokens } from './context-estimate.js';
 
 /**
  * Caps on how much of a value is written *inline*, into the JSONL line itself.
@@ -532,7 +533,7 @@ async function writeSummary(summary: SessionSummary, historySeq: number): Promis
   const target = path.join(dir, 'meta.json');
   const backup = path.join(dir, 'meta.backup.json');
   const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
-  const persisted: PersistedSummary = { ...summary, [META_HISTORY_SEQ]: historySeq, [META_CANONICAL_PROJECTION]: 1, [META_TOKEN_ESTIMATE]: 1, [META_CONTEXT_ESTIMATE]: 1 };
+  const persisted: PersistedSummary = { ...summary, [META_HISTORY_SEQ]: historySeq, [META_CANONICAL_PROJECTION]: 1, [META_TOKEN_ESTIMATE]: 1, [META_CONTEXT_ESTIMATE]: CONTEXT_ESTIMATE_VERSION };
   await fs.mkdir(dir, { recursive: true });
   try {
     await writeFileDurably(tmp, JSON.stringify(persisted, null, 2));
@@ -939,9 +940,7 @@ function contextWeight(summary: SessionSummary, event: SessionEvent): number {
     const retiredAt = Math.max(0, ...Object.values(summary.retiredChatAt ?? {}));
     if (retiredAt && owner !== summary.conversationId && (event.time < retiredAt || (turn && turn.time < retiredAt))) return 0;
   }
-  const tokens = eventTokens(event);
-  return event.kind === 'tool_call' && event.call.nested !== true
-    ? tokens - Math.max(0, storedTextTokens(event.call.args) - MAX_TOOL_RESULT_TOKENS) : tokens;
+  return modelContextEventTokens(event);
 }
 
 /**
@@ -1009,7 +1008,7 @@ async function rebuildSummaryFromHistory(
           event.call.conversationId && event.call.conversationId !== checkpoint.conversationId) {
         historicalReturnReduction += Math.max(0, storedTextTokens(event.call.result) - MAX_TOOL_RESULT_TOKENS);
       }
-      applyToSummary(rebuilt, event, 'in-place');
+      applyToSummary(rebuilt, event, 'in-place', !scope);
       if (scope) scopedContext += contextWeight(scope, event);
       collectIdentity(event);
       sawProjected = true;
@@ -1043,12 +1042,14 @@ async function rebuildSummaryFromHistory(
   } finally {
     await handle?.close().catch(() => undefined);
   }
+  let replayed = 0;
   for (const message of [...messages.values()].sort((left, right) => left.seq - right.seq)) {
+    if (++replayed % 32 === 0) await new Promise<void>(resolve => setImmediate(resolve));
     if (!sawProjected) {
       rebuilt.startedAt = message.time;
       rebuilt.updatedAt = message.time;
     }
-    applyToSummary(rebuilt, message, 'in-place');
+    applyToSummary(rebuilt, message, 'in-place', !scope);
     if (scope) scopedContext += contextWeight(scope, message);
     collectIdentity(message);
     sawProjected = true;
@@ -1275,7 +1276,7 @@ export function answerLine(text: string): string | null {
  * hold) or built in place (a summary nobody has yet, as a rebuild's). Either way the maps are current for
  * the finish accounting below, which resolves a turn through them.
  */
-function applyToSummary(summary: SessionSummary, event: SessionEvent, identity: 'copy' | 'in-place' = 'copy'): void {
+function applyToSummary(summary: SessionSummary, event: SessionEvent, identity: 'copy' | 'in-place' = 'copy', countContext = true): void {
   applyTurnIdentity(summary, event, { inPlace: identity === 'in-place' });
   summary.events += 1;
   // Never backwards. A tool call is written once the app knows which chat it belongs to,
@@ -1286,7 +1287,7 @@ function applyToSummary(summary: SessionSummary, event: SessionEvent, identity: 
   const tokens = eventTokens(event);
   summary.estimatedTokens += tokens;
   // What the attached chat is carrying. Reset by a compaction rebind; see rebindSession.
-  summary.contextTokens += contextWeight(summary, event);
+  if (countContext) summary.contextTokens += contextWeight(summary, event);
   if (event.kind === 'user_message') summary.userMessages += 1;
   if (event.kind === 'tool_call') {
     summary.toolCalls += 1;
@@ -1660,6 +1661,18 @@ export function upsertMessageEvent(
       // every streaming observation.
       const sameMessage =
         previous?.kind === normalizedEvent.kind && storedTextEqual(previous.message, normalizedEvent.message);
+      // Identical sparse observations must not erase a pre-clipping estimate.
+      if (sameMessage && previous && normalizedEvent.message.contextTokenEstimate === undefined &&
+          previous.message.contextTokenEstimate !== undefined) {
+        normalizedEvent.message = { ...normalizedEvent.message, contextTokenEstimate: previous.message.contextTokenEstimate };
+      }
+      // Legacy app-authored full wire bodies may later be replaced by the visible
+      // authored text. Preserve the tokenizer count before that projection is lost.
+      if (normalizedEvent.kind === 'user_message' && previous?.kind === 'user_message' &&
+          normalizedEvent.wireContextTokens === undefined && previous.wireContextTokens === undefined &&
+          previous.wireTokenEstimate !== undefined && previous.wireTokenEstimate <= Math.ceil(previous.message.chars / 4)) {
+        normalizedEvent.wireContextTokens = storedContextTokens(previous.message);
+      }
 
       const nextEvent: NewMessageEvent =
         previous?.kind === 'assistant_message' && normalizedEvent.kind === 'assistant_message'
@@ -1697,6 +1710,7 @@ export function upsertMessageEvent(
                 authoredAt: previous.authoredAt ?? normalizedEvent.authoredAt,
                 authoredText: normalizedEvent.authoredText ?? previous.authoredText,
                 wireTokenEstimate: normalizedEvent.wireTokenEstimate ?? previous.wireTokenEstimate,
+                wireContextTokens: normalizedEvent.wireContextTokens ?? previous.wireContextTokens,
                 reaction: normalizedEvent.reaction === undefined ? previous.reaction : normalizedEvent.reaction,
                 // Where it sits in ChatGPT's tree, and which version it replaced, do not change once known.
                 parentId: previous.parentId ?? normalizedEvent.parentId,
@@ -1767,6 +1781,7 @@ export function upsertMessageEvent(
         previous &&
         previous.kind === nextEvent.kind &&
         sameMessage &&
+        nextEvent.message.contextTokenEstimate === previous.message.contextTokenEstimate &&
         nextEvent.authoredAt === previous.authoredAt &&
         nextEvent.model === previous.model &&
         nextEvent.reasoningEffort === previous.reasoningEffort &&
@@ -1781,7 +1796,7 @@ export function upsertMessageEvent(
             previous.resolvedModel === nextEvent.resolvedModel &&
             JSON.stringify(previous.references) === JSON.stringify(nextEvent.references))) &&
         (nextEvent.kind !== 'user_message' || previous.kind !== 'user_message' ||
-          (nextEvent.reaction === previous.reaction && nextEvent.parentId === previous.parentId && nextEvent.replaces === previous.replaces && nextEvent.replacesConfirmed === previous.replacesConfirmed && nextEvent.automatic === previous.automatic && nextEvent.conversationId === previous.conversationId && nextEvent.inputId === previous.inputId && nextEvent.authoredText === previous.authoredText && nextEvent.wireTokenEstimate === previous.wireTokenEstimate && nextEvent.inputDelivery === previous.inputDelivery && JSON.stringify(nextEvent.assets) === JSON.stringify(previous.assets) && JSON.stringify(nextEvent.retiredImageAssetIds) === JSON.stringify(previous.retiredImageAssetIds) && JSON.stringify(nextEvent.attachments) === JSON.stringify(previous.attachments))) &&
+          (nextEvent.reaction === previous.reaction && nextEvent.parentId === previous.parentId && nextEvent.replaces === previous.replaces && nextEvent.replacesConfirmed === previous.replacesConfirmed && nextEvent.automatic === previous.automatic && nextEvent.conversationId === previous.conversationId && nextEvent.inputId === previous.inputId && nextEvent.authoredText === previous.authoredText && nextEvent.wireTokenEstimate === previous.wireTokenEstimate && nextEvent.wireContextTokens === previous.wireContextTokens && nextEvent.inputDelivery === previous.inputDelivery && JSON.stringify(nextEvent.assets) === JSON.stringify(previous.assets) && JSON.stringify(nextEvent.retiredImageAssetIds) === JSON.stringify(previous.retiredImageAssetIds) && JSON.stringify(nextEvent.attachments) === JSON.stringify(previous.attachments))) &&
         (previous.turnId ?? undefined) === settledTurnId &&
         (nextEvent.agent === undefined || previous.agent === nextEvent.agent) &&
         JSON.stringify(nextEvent.retiredTextAssetIds) === JSON.stringify(previous.retiredTextAssetIds) &&
@@ -3354,7 +3369,7 @@ function normalizeSummary(id: string, raw: string): MetaCheckpoint | null {
       historySeq,
       canonicalProjectionCurrent: canonicalProjection === 1,
       tokenEstimateCurrent: tokenEstimate === 1,
-      contextEstimateCurrent: contextEstimate === 1,
+      contextEstimateCurrent: contextEstimate === CONTEXT_ESTIMATE_VERSION,
       outcomeCountersMissing,
       activityBoundaryMissing,
       workerLineMissing,

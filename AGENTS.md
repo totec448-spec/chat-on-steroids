@@ -2744,13 +2744,27 @@ tokens per call; the original argument length and lifetime Usage remain intact. 
 automatic compaction waits five minutes after a committed resume, including new browser
 tickets; manual compaction, existing tickets and exact hard-limit recovery are not delayed.
 
-Each MCP return contributes at most **10,000 estimated tokens**, using its original recorded
-text length before applying that cap. Arguments and the activity title retain their separate
-lifetime estimates; authored messages are not capped by this rule. This is local estimation policy,
-not independently verified provider truncation. `shared/session.ts::eventTokens()` owns the
-return rule for context and Usage; the store scopes and bounds current context pressure. Existing metadata and Usage caches invalidate their old estimates;
-reconstruction preserves rebind resets, applying old-frontend return reductions only to lifetime
-totals. Recorded results, overflow assets and actual MCP responses retain their existing bounds.
+Current pressure uses the main-process `session/context-estimate.ts` offline tokenizer
+(`gpt-tokenizer`, pinned `o200k_base` encoding), not the legacy characters/4 Usage estimator.
+It counts complete ordinary text, samples five evenly spaced 8 Ki-code-unit windows above
+128 Ki code units, and saves pre-clipping counts on new truncated records. Older clipped
+records estimate omitted text from their preview's token density (characters/4 only when
+there is no usable preview); replay deliberately does not reopen or rewrite overflow assets.
+Exact synthetic tool-input identities, broker audit entries, local notes, error banners,
+activity titles and progress are not additional model-facing messages. Missing outer tool
+records can therefore understate context; their audit records and Usage remain intact.
+New external MCP records preserve their protocol JSON for history but separately estimate
+textual content, distinct structured data and textual resources, excluding binary encodings
+and protocol metadata; exact duplicate structured fallback text is counted once.
+Repeated real calls/results still count separately. Native wire prompt counts survive sparse
+page observations, including app-added instructions. Legacy wire-only counts remain approximate.
+Each current MCP argument and result contributes at most **10,000 estimated tokens** independently.
+That is retained local policy, not measured provider truncation. Lifetime `eventTokens()` and
+Usage remain unchanged. Context checkpoint version 2 replays the attached frontend once, not
+retired text; unscoped legacy checkpoints retain the earlier approximate delta fallback.
+Recorded results, overflow assets, actual responses, user data and thresholds are unchanged.
+The baseline encoding is not a claim about the active model's exact tokenizer, hidden prompts,
+reasoning, images, provider retention or context capacity.
 Code-mode children are recorded with dispatcher-proven `nested: true`: they remain audit/tool
 activity but contribute neither context tokens nor Usage billing calls. Only the outer exchange
 counts. Legacy rows lack this proof and keep their old estimate; request ids and timing are not

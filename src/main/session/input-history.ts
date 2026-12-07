@@ -1,5 +1,6 @@
 import type { InputEntry } from './input.js';
 import { estimateTokens } from '../../shared/session.js';
+import { estimateContextText } from './context-estimate.js';
 import { authoredTextOf, browserInputModel } from '../../shared/input.js';
 import { getSession, observeSessionModel, readAsset, readEvents, upsertMessageEvent, writeAsset } from './store.js';
 import { validateInputImages } from './input-images.js';
@@ -33,6 +34,7 @@ export async function recordDeliveredInput(entry: Readonly<InputEntry>, anchorCo
     ...(confirmed && entry.edit && !messageId.startsWith('input:') && messageId !== entry.edit.messageId
       ? { replaces: entry.edit.messageId, replacesConfirmed: true as const } : {}),
     wireTokenEstimate: estimateTokens(text),
+    wireContextTokens: estimateContextText(text),
     ...(messageId.startsWith('input:') && entry.toolTurnId ? { turnId: entry.toolTurnId } : {}),
     // The chat keeps saying the message was a scheduled run after the outbox row is gone.
     ...(entry.scheduled ? { scheduled: { dueAt: entry.scheduled.dueAt, late: entry.scheduled.late } } : {}),
