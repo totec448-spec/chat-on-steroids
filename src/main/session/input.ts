@@ -327,7 +327,9 @@ export async function sessionInputPolicy(sessionId: string, observedActivity?: I
   if (current?.conversationId !== session.conversationId || current?.activeTurnId !== session.activeTurnId)
     return { queueAtFinish: false, canInject: false, injectionTurnId: null, directTurn: null, browserAllowed: false, settled: false };
   const terminal = end?.kind === 'turn_end' && !!end.turnId && end.outcome !== 'unknown';
-  const settled = (terminal && ((end.outcome === 'completed' && !activity.possible && !activity.exact) ||
+  // A stalled end ("no visible progress for ten minutes") settles like a completed one, but only once nothing can still be
+  // working: a message typed into that turn went by tool and no completed end would ever release it (#2284, 8 h 38 min).
+  const settled = (terminal && (((end.outcome === 'completed' || end.outcome === 'stalled') && !activity.possible && !activity.exact) ||
     (end.outcome === 'failed' && end.reason === 'thinking_failed'))) ||
     (!astra && !!completed && !activity.possible && !activity.exact);
   const executing = inFlightToolCalls(session.conversationId) > 0;
@@ -2426,7 +2428,7 @@ const OWN_UNSENT_MAX = 5;
 
 /**
  * The exact texts this app put into a chat's composer that never reached Send (#1922): claimed by a page,
- * then failed or withdrawn before any Send was authorized, with nothing attached. ChatGPT can keep such a
+ * then failed or withdrawn before any Send was authorized, or clicked without a receipt (#2391), with nothing attached. ChatGPT can keep such a
  * text after the composer changes under it, and every later message for that chat was then refused as if
  * it were the person's draft. A page that finds exactly one of these in the composer replaces it.
  */
@@ -2438,8 +2440,12 @@ export async function ownUnsentTexts(conversationId: string, exceptId: string, n
   return rows
     .filter(row => row.id !== exceptId && row.conversationId === conversationId && (row.state === 'failed' || row.state === 'cancelled') &&
       // Only a claim that needed Send authorization proves, by its missing authorization, that Send never ran;
-      // an older saved claim without it may have been sent (CodeRabbit on #2028).
-      row.requiresAuthorization === true && row.offeredAt !== undefined && row.sendAuthorizedAt === undefined && row.deliveredAt === undefined &&
+      // an older saved claim without it may have been sent (CodeRabbit on #2028). The one authorized claim
+      // listed is a Send the page clicked and could not prove: it left its own text in the composer, and no
+      // later message could replace it (#2391). That text is still exactly the app's own, so replacing it
+      // loses nothing; a Send that did go out would have emptied the composer.
+      row.requiresAuthorization === true && row.offeredAt !== undefined && row.deliveredAt === undefined &&
+      (row.sendAuthorizedAt === undefined || row.error === UNCONFIRMED_SEND) &&
       !row.companionInputId && !companions.has(row.id) &&
       !row.images?.length && !row.attachments?.length && now - row.createdAt < OWN_UNSENT_MS)
     .sort((a, b) => b.createdAt - a.createdAt)

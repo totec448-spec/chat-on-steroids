@@ -10,6 +10,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PluginSnapshot } from '../src/shared/plugins.js';
 import type { BridgeStatus, ConnectionStatus, UpdateStatus } from '../src/shared/types.js';
+import { emptyEvidence, holdWhileSettling, setRequestOwner, trackInFlight, type CallContext } from '../src/main/mcp/call-context.js';
 import { makeTempDir, removeTempDir } from './helpers.js';
 
 vi.mock('electron', () => ({
@@ -157,9 +158,72 @@ describe('local control API listener', () => {
     expect(status.body).toMatchObject({
       connection: { state: 'disconnected' },
       bridge: { running: false },
-      toolCalls: { running: 0, inFlightMcpRequests: 0 }
+      toolCalls: { running: 0, inFlightMcpRequests: 0, active: [] }
     });
     expect(JSON.stringify(status.body)).not.toContain(token);
+  });
+
+  it('lists running attributed and unproven calls without exposing their arguments or request identity', async () => {
+    await controlApi.startControlApi();
+    const { port, token } = await readEndpoint();
+    const auth = { authorization: `Bearer ${token}` };
+    const readStatus = () => request(port, '/v1/status', { headers: auth });
+    const now = Date.now();
+    const makeCall = (tool: string, startedAt: number, conversationId: string | null): CallContext => ({
+      tool,
+      startedAt,
+      activity: { title: 'Running private command argument', kind: 'run' },
+      transportKey: 'private transport key',
+      agent: null,
+      caller: { transportKey: null, requestId: 'private request id', conversationId },
+      outcome: null,
+      evidence: emptyEvidence()
+    });
+    const unknown = makeCall('exec_command', now - 2, null);
+    const owned = makeCall('read', now - 1, 'conversation-a');
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const calls = [owned, unknown].map(call => trackInFlight(call, () => held));
+    try {
+      const status = await readStatus();
+      expect(status.status).toBe(200);
+      expect(status.body.toolCalls).toMatchObject({
+        running: 2,
+        active: [
+          { name: 'exec_command', startedAt: unknown.startedAt, conversationId: null },
+          { name: 'read', startedAt: owned.startedAt, conversationId: 'conversation-a' }
+        ]
+      });
+      expect(JSON.stringify(status.body.toolCalls)).not.toContain('private');
+      setRequestOwner(id => id === 'private request id' ? 'conversation-b' : null);
+      expect((await readStatus()).body.toolCalls.active[0].conversationId).toBe('conversation-b');
+      expect((await readStatus()).body.toolCalls.active[1].conversationId).toBe('conversation-a');
+    } finally {
+      setRequestOwner(() => null);
+      release();
+      await Promise.all(calls);
+    }
+    expect((await readStatus()).body.toolCalls).toMatchObject({ running: 0, active: [] });
+  });
+
+  it('does not present a settling-only call as running', async () => {
+    await controlApi.startControlApi();
+    const { port, token } = await readEndpoint();
+    const context: CallContext = {
+      tool: 'read', startedAt: Date.now(), transportKey: null, agent: null,
+      caller: { transportKey: null, requestId: null, conversationId: null },
+      outcome: null, evidence: emptyEvidence()
+    };
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    holdWhileSettling(context, held);
+    try {
+      const status = await request(port, '/v1/status', { headers: { authorization: `Bearer ${token}` } });
+      expect(status.body.toolCalls).toMatchObject({ running: 0, settling: 1, inFlight: 1, active: [] });
+    } finally {
+      release();
+      await held;
+    }
   });
 
   it('answers a failure in the owner behind a route with a plain 500 that names nothing', async () => {
@@ -237,7 +301,10 @@ describe('status projection', () => {
       bridge,
       plugins,
       update,
-      toolCalls: { running: 1, settling: 0, inFlight: 1, inFlightMcpRequests: 2 }
+      toolCalls: {
+        running: 1, settling: 0, inFlight: 1, inFlightMcpRequests: 2,
+        active: [{ name: 'read', startedAt: 123, conversationId: null }]
+      }
     });
     const text = JSON.stringify(projected);
     for (const secret of [secretPath, 'plugin-secret-value', pluginConfigSecret, 'C:\\\\private', `sk-${'a'.repeat(24)}`]) {
@@ -251,6 +318,26 @@ describe('status projection', () => {
       { id: 'p1', name: 'Plugin', enabled: true, status: 'error', enabledTools: 1, error: 'request failed with token sk-***' }
     ]);
     expect(projected.update).toEqual(update);
-    expect(projected.toolCalls).toEqual({ running: 1, settling: 0, inFlight: 1, inFlightMcpRequests: 2 });
+    expect(projected.toolCalls).toEqual({
+      running: 1, settling: 0, inFlight: 1, inFlightMcpRequests: 2,
+      active: [{ name: 'read', startedAt: 123, conversationId: null }]
+    });
+  });
+
+  it('bounds the active snapshot and masks credentials before truncating tool names', () => {
+    const active = [
+      { name: `read ${'x'.repeat(193)} sk-${'a'.repeat(24)}`, startedAt: 0, conversationId: null, requestId: secretPath },
+      ...Array.from({ length: 100 }, (_, index) => ({ name: 'read', startedAt: index + 1, conversationId: null }))
+    ];
+    const projected = controlApi.projectStatus({
+      connection, bridge, plugins, update,
+      toolCalls: { running: active.length, settling: 0, inFlight: active.length, inFlightMcpRequests: active.length, active }
+    });
+    expect(projected.toolCalls.running).toBe(101);
+    expect(projected.toolCalls.active).toHaveLength(100);
+    expect(projected.toolCalls.active[0]).toEqual({
+      name: `read ${'x'.repeat(193)} [`.slice(0, 200), startedAt: 0, conversationId: null
+    });
+    expect(JSON.stringify(projected.toolCalls)).not.toContain(secretPath);
   });
 });

@@ -3518,13 +3518,14 @@ export async function closeConversation(conversationId: string, dismissBrowserRe
  * appending into a session that has moved; without the mapping its next observation starts
  * a fresh session of its own, which is the honest outcome.
  *
- * Pure map work and total, because the commit calls it only once the durable session write
- * has landed and nothing after that point is allowed to fail.
+ * Recovery can publish the move again after its durable completion write failed. If B
+ * already has this session's recorder, preserve B's own turns and page identities.
+ * Only initialize when B does not already have that recorder.
  */
 export function rebindConversation(sessionId: string, fromConversationId: string, toConversationId: string): void {
   const previous = conversations.get(fromConversationId);
   if (previous?.sessionId === sessionId) conversations.delete(fromConversationId);
-  conversations.set(toConversationId, {
+  if (conversations.get(toConversationId)?.sessionId !== sessionId) conversations.set(toConversationId, {
     conversationId: toConversationId,
     sessionId,
     turnStartedAt: null,

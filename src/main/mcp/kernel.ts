@@ -27,7 +27,7 @@ import { WINDOWS_COMPUTER_STATE_INPUT_METHODS } from '../../shared/windows-compu
 
 import { rawPromises as fs } from '../rawfs.js';
 import { randomUUID } from 'node:crypto';
-import { beginToolTiming, inboundRequestId, inboundPublication, inboundProviderRequest } from './inbound.js';
+import { beginToolTiming, inboundRequestId, inboundPublication, inboundProviderRequest, inboundProviderSessionKey } from './inbound.js';
 import { McpServer, type ServerContext } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { Capabilities, RemoteFolder, Root } from '../../shared/types.js';
@@ -43,7 +43,7 @@ import {
   resolvePath,
   type Resolved
 } from '../sandbox.js';
-import { currentWorkspace, forgetMissingWorkspace, learnWorkspace, setCurrentWorkspace } from '../workspace.js';
+import { currentWorkspace, forgetMissingWorkspace, learnedEntriesFor, learnWorkspace, setCurrentWorkspace } from '../workspace.js';
 import { lookupWorkerWorkspace, validateWorkerWorkspaceLease } from '../worktrees/index.js';
 import { getSessionProject, sessionSecretsShieldOff } from '../projects.js';
 import { shieldToolResult } from '../secrets-shield.js';
@@ -576,9 +576,10 @@ function withUnattributedNotice(
   result: ToolResult,
   requestId: string | null,
   allowUnattributed: boolean,
-  provisional = false
+  provisional = false,
+  providerSessionKey?: string | null
 ): ToolResult {
-  if (conversationId) return result;
+  if (conversationId || providerSessionKey) return result;
   const requestOwnershipNotice =
     'This request id owns its workspace, update_plan, terminals and agents/subagents. Use the process and run ids returned to this request; later exact proof attaches that state to its chat. ';
   if (provisional) return { ...result, content: [...result.content, { type: 'text', text:
@@ -696,13 +697,15 @@ export async function dispatch(
     recordingContext: parent?.recordingContext ?? (inboundProviderRequest() && requestId ? captureRecordingContext(Date.now()) : null),
     publication: parent?.publication ?? inboundPublication() ?? { completedAt: null, failed: false },
     startedAt: Date.now(),
+    tool: name,
     activity: summarizeRunningCall(name, args, emptyEvidence()),
     transportKey,
     agent: null,
     allowUnattributed: getConfig().multiAgent.allowUnattributedCalls,
     caller: parent
       ? { ...parent.caller }
-      : { transportKey, requestId, conversationId: null, sessionId: null, setupProfileId },
+      : { transportKey, requestId, conversationId: null, sessionId: null, setupProfileId,
+        providerSessionKey: inboundProviderSessionKey() },
     outcome: null,
     evidence: emptyEvidence()
   };
@@ -1202,7 +1205,8 @@ async function dispatchTracked(
     deliveryFenced ? baseResult : withInbox(context.caller, context.agent, baseResult, isFinish),
     context.caller.requestId,
     context.allowUnattributed === true,
-    recordingContextCurrent(context.recordingContext)
+    recordingContextCurrent(context.recordingContext),
+    context.caller.providerSessionKey
   );
   if (!nested && recoveredWorkerRole && !deliveryFenced) delivered = {
     ...delivered,
@@ -1401,6 +1405,8 @@ async function liveWorkspace(): Promise<{ workspace: { virtual: string; real: st
   // relative path and every command without a workdir fail with "Not found" for that folder.
   // A folder on a server (#1469) is checked there. Only a folder that is gone is forgotten: a
   // connection that failed keeps it, and the call that needs it says why it cannot reach it.
+  // What held the folder before the check: a call that learns it again meanwhile keeps its entry.
+  const seen = learnedEntriesFor(learned.real);
   const name = learned.virtual.split('/').find(part => part.length > 0)?.toLowerCase();
   const server = getConfig().roots.find(root => root.remote !== undefined && root.name.toLowerCase() === name);
   const exists = server
@@ -1408,7 +1414,7 @@ async function liveWorkspace(): Promise<{ workspace: { virtual: string; real: st
       (error: { code?: string }) => error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR')
     : await fs.stat(learned.real).then((stat) => stat.isDirectory(), () => false);
   if (exists) return { workspace: learned, missing: null };
-  forgetMissingWorkspace(learned.real);
+  forgetMissingWorkspace(learned.real, seen);
   return { workspace: null, missing: learned.virtual };
 }
 

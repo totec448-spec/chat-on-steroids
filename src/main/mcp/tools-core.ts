@@ -134,6 +134,9 @@ import {
   stagePrimeMessage,
   managedWorkerIsolationRequired,
   managedWorkerAllocationIdentity,
+  validProviderSessionKey,
+  hasActiveWorkers,
+  unidentifiedCallerError,
   swarmRunning,
   type Caller
 } from '../agents.js';
@@ -151,7 +154,7 @@ import {
   recordAgentMessage
 } from '../session/recorder.js';
 import { findSessionByConversation, readRecentEvents } from '../session/store.js';
-import { requestCorrelation } from '../session/correlation.js';
+import { providerSessionConflicting, requestCorrelation, requestCorrelationMatchesProviderSession } from '../session/correlation.js';
 import {
   adoptAgent,
   fail,
@@ -1582,6 +1585,10 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
         const status = statusForCaller(caller);
         const me = status.self;
         const state = status.state;
+        const providerSessionOwner = !caller.conversationId && validProviderSessionKey(caller.providerSessionKey);
+        const providerSessionNotice = providerSessionOwner
+          ? '\n\nIdentity: provider session. CoS can manage this worker family and return reports through MCP in this same session, but it has no ChatGPT conversation ID or transcript access.'
+          : '';
         const families = agentFamiliesForCaller(caller);
         const familyNotice = families.length > 1
           ? `\n\nYour worker families: ${families.map(family => `${family.run_id} (${family.running ? 'active' : 'retained'})`).join(', ')}. Use run_id to select a family; worker names are local to that family.`
@@ -1590,9 +1597,10 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
         if (!me && !families.length && isRequestOnlyCaller(caller)) throw new NoChatError();
         if (!me) return {
           content: [{ type: 'text' as const, text: families.length
-            ? `Select one of your worker families with run_id.${familyNotice}`
-            : 'No workers or retained worker history belong to this caller. Use agents action=spawn if the task needs workers.' }],
+            ? `Select one of your worker families with run_id.${familyNotice}${providerSessionNotice}`
+            : 'No workers or retained worker history belong to this caller. Use agents action=spawn if the task needs workers.' + providerSessionNotice }],
           structuredContent: { action: 'status', run_id: null, self: null, agents: [], free_worker_slots: status.freeWorkerSlots,
+            ...(providerSessionOwner ? { identity_mode: 'provider-session', conversation_id_available: false } : {}),
             ...(families.length > 1 ? { available_runs: families } : {}) }
         };
         const failed = state.agents.filter((info) => info.state === 'failed');
@@ -1657,13 +1665,14 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
                 // A status check is a glance, not a stopping point. Without this the table reads
                 // like an answer to hand back to the user, and a prime that has just looked at its
                 // workers stops mid-run to report what it saw.
-                familyNotice + '\n\nThis is the current stats, keep working.'
+                familyNotice + providerSessionNotice + '\n\nThis is the current stats, keep working.'
             }
           ],
           structuredContent: {
             action: 'status',
             run_id: status.runId,
             self: me.id,
+            ...(providerSessionOwner ? { identity_mode: 'provider-session', conversation_id_available: false } : {}),
             free_worker_slots: slots,
             ...(families.length > 1 ? { available_runs: families } : {}),
             agents: state.agents.map((info) => ({
@@ -1709,22 +1718,49 @@ async function callerNow(startedAt: number, options: { exact?: boolean; runId?: 
   const window = base.requestId ? (options.exact ? SPAWN_EVIDENCE_MS : IDENTITY_EVIDENCE_MS) : PRIME_EVIDENCE_MS;
   const allowRequest = Boolean(base.requestId && (currentCall()?.allowUnattributed ?? getConfig().multiAgent.allowUnattributedCalls));
   const requestOwnsTarget = !options.member || agentFamiliesForCaller(base).length > 0;
+  const nativeProof = requestCorrelation(base.requestId);
+  // A key two native chats both claimed identifies nobody, for the broker as for correlation.
+  const providerSessionKey = validProviderSessionKey(base.providerSessionKey) && !providerSessionConflicting(base.providerSessionKey) &&
+    (!nativeProof || requestCorrelationMatchesProviderSession(nativeProof, base.providerSessionKey))
+    ? base.providerSessionKey : null;
+  // A provider key alone names a page-less ChatGPT Desktop caller. Broker workers are ChatGPT web
+  // chats that send the same metadata, so while an active family has workers, a key that owns no
+  // family waits for page proof like any caller.
+  const providerSkipsPage = providerSessionKey !== null && (!hasActiveWorkers() ||
+    agentFamiliesForCaller({ ...base, providerSessionKey, conversationId: null }).length > 0);
+  if (base.providerSessionKey && nativeProof && !providerSessionKey) {
+    logWarn(`agents caller provider-session metadata contradicted native request proof ${base.requestId?.slice(0, 20) ?? '(no request id)'}`);
+  }
   const resolved =
+    nativeProof?.conversationId ??
     base.conversationId ??
-    requestCorrelation(base.requestId)?.conversationId ??
-    (allowRequest && requestOwnsTarget ? null : await awaitFreshCallOrigin('agents', startedAt, window, {
+    (providerSkipsPage ? null :
+    // A key that owns no family while workers are active is not a request-only client: it waits even
+    // when unattributed requests are allowed, or a worker could still start a family as a bare request.
+    (allowRequest && requestOwnsTarget && !providerSessionKey ? null : await awaitFreshCallOrigin('agents', startedAt, window, {
       ...options,
       // ChatGPT's own id for this request, when it sent one. It names the conversation
       // outright, so two workers calling at the same moment are no longer a hard case.
       requestId: base.requestId
-    }));
+    })));
+  // No proof came while workers are active: this call may be one of them. Only spawn creates a
+  // family, so spawn is refused as unidentified here, before the request id alone could stand in
+  // for an owner. Other actions keep the key: it owns nothing, so it reaches nothing.
+  if (providerSessionKey && !providerSkipsPage && !resolved && options.exact) {
+    logWarn('agents spawn not attributed to a provider session: no page proof arrived while another family has active workers');
+    throw unidentifiedCallerError();
+  }
   const caller: Caller = {
     ...base,
+    providerSessionKey,
     conversationId: resolved,
     runId: options.runId
   };
   const call = currentCall();
-  if (call) call.caller.runId = options.runId;
+  if (call) {
+    call.caller.runId = options.runId;
+    call.caller.providerSessionKey = providerSessionKey;
+  }
   if (resolved) {
     const call = currentCall();
     if (call) call.caller.conversationId = resolved;
@@ -1739,7 +1775,7 @@ async function callerNow(startedAt: number, options: { exact?: boolean; runId?: 
     // conversations still hit AGENTS_BUSY exactly as before.
     await repairPrimeFromResumeShadow(resolved);
   }
-  if (!resolved && !allowRequest) {
+  if (!resolved && !allowRequest && !providerSessionKey) {
     logWarn(
       base.requestId
         ? `agents caller not identified: no page evidence matched HTTP request ${base.requestId.slice(0, 20)}…`

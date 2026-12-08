@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ app: {}, dialog: {}, shell: {} }));
+vi.mock('../src/main/logger.js', async importOriginal => ({ ...(await importOriginal<typeof import('../src/main/logger.js')>()), logInfo: vi.fn() }));
 vi.mock('../src/main/config.js', () => ({
   getConfig: () => ({
     connectorSuffix: 'Janes-MacBook',
@@ -13,7 +14,8 @@ vi.mock('../src/main/config.js', () => ({
   })
 }));
 
-const { renderDiagnosticsReport, reportableSettings } = await import('../src/main/diagnostics-report.js');
+const { renderDiagnosticsReport, reportableSettings, windowPageFacts } = await import('../src/main/diagnostics-report.js');
+const { logInfo } = await import('../src/main/logger.js');
 
 const personal = ['jane', 'Clients', 'Acme', 'ClientWork', 'Jane Personal', 'tun_8f3k2m9q', 'cloudflared', 'private project notes',
   'jane-home', 'Rebuild budget model', 'Audit the Q3 invoices', 'jane.doe@example.com', 'invoices.xlsx', 'Steuer', 'Janes-MacBook', 'MacBook'];
@@ -91,11 +93,12 @@ describe('the diagnostics report', () => {
     const report = renderDiagnosticsReport({ ...sources, extension: { status: {}, environment: {
       browser: { name: 'Google Chrome', version: '154.0.7400.12' },
       tabs: { open: 5, discarded: 1, frozen: 1, loading: 0, grouped: 2, inBackgroundWindow: 0 },
-      page: { composer: true, sendArea: true, modelMenu: false, plusMenu: true, language: 'de-DE' } } } });
+      page: { composer: true, sendArea: true, modelMenu: false, plusMenu: true, renameControl: false, language: 'de-DE' } } } });
     expect(report).toContain('## Browser and ChatGPT page');
     expect(report).toContain('Browser: Google Chrome 154.0.7400.12');
     expect(report).toContain('ChatGPT tabs: 5 open, 1 discarded, 1 frozen, 0 loading, 2 in a tab group, 0 in the app\'s background window');
     expect(report).toContain('Page checks (most recently used ChatGPT tab): composer found, send area found, model menu NOT found, + menu found, page language de-DE');
+    expect(report).toContain('Native rename: chat row and options NOT found. Menu item and editor are checked during an opted-in rename.');
     const none = renderDiagnosticsReport({ ...sources, extension: { status: {}, environment: { browser: { name: 'Firefox', version: '144.0' },
       tabs: { open: 0, discarded: 0, frozen: 0, loading: 0, grouped: 0, inBackgroundWindow: 0 }, page: null } } });
     expect(none).toContain('Page checks: no awake ChatGPT tab answered');
@@ -144,5 +147,73 @@ describe('the diagnostics report', () => {
   it('leaves the memory section out when the system reports nothing', () => {
     expect(renderDiagnosticsReport(sources)).not.toContain('## Memory');
     expect(renderDiagnosticsReport({ ...sources, memory: [] })).not.toContain('## Memory');
+  });
+  // #2303: a window that holds 10 GiB after days could not be told apart from a busy loop or a
+  // retained page, because the report named only the size of the process. Numbers only again.
+  it('names what the app window page holds and how long it has been busy', () => {
+    const report = renderDiagnosticsReport({ ...sources,
+      memory: [{ kind: 'window', megabytes: 10436, cpuSeconds: 27.7 * 3600 }, { kind: 'main', megabytes: 519 }],
+      windowPage: { heapUsedMB: 312.4, heapTotalMB: 480, heapLimitMB: 4096, domNodes: 8421, openHours: 98.24 } });
+    const memory = report.slice(report.indexOf('## Memory'), report.indexOf('## Chats'));
+    expect(memory).toContain('App window: 10436 MB, 27.7 h of CPU time');
+    expect(memory).toContain('App window page: JavaScript heap 312 MB used of 480 MB (limit 4096 MB), 8421 page elements, open for 98.2 h');
+    expect(memory).toContain('Main process: 519 MB');
+    expect(memory).not.toContain('Main process: 519 MB,');
+  });
+  it('still reports the window process alone when the page cannot be asked', () => {
+    const memory = renderDiagnosticsReport({ ...sources, memory: [{ kind: 'window', megabytes: 900 }] });
+    expect(memory).toContain('App window: 900 MB\n');
+    expect(memory).not.toContain('App window page');
+    expect(memory).not.toContain('CPU time');
+  });
+});
+describe('windowPageFacts', () => {
+  const windowAnswering = (answer: () => Promise<unknown>) => ({ isDestroyed: () => false, webContents: { executeJavaScript: vi.fn(answer) } }) as never;
+  it('reads numbers from the window page and nothing else', async () => {
+    const window = windowAnswering(async () => ({ heapUsed: 327_680_000, heapTotal: 503_316_480, heapLimit: 4_294_967_296, domNodes: 8421, openMs: 353_664_000,
+      title: 'Jane private chat', text: 'secret words' }));
+    const facts = await windowPageFacts(window);
+    expect(facts).toEqual({ heapUsedMB: 312.5, heapTotalMB: 480, heapLimitMB: 4096, domNodes: 8421, openHours: 98.24 });
+    expect(JSON.stringify(facts)).not.toMatch(/Jane|secret/);
+    // A fixed script of numbers: no page text, title, address or storage is read.
+    const script = (window as { webContents: { executeJavaScript: { mock: { calls: string[][] } } } }).webContents.executeJavaScript.mock.calls[0]![0]!;
+    expect(script).not.toMatch(/textContent|innerText|innerHTML|title|location|localStorage|cookie|getSelection/);
+  });
+  it('gives nothing when the page does not answer, answers oddly, or the window is gone', async () => {
+    expect(await windowPageFacts(null)).toBeUndefined();
+    expect(await windowPageFacts({ isDestroyed: () => true } as never)).toBeUndefined();
+    expect(await windowPageFacts(windowAnswering(async () => { throw new Error('page crashed'); }))).toBeUndefined();
+    expect(await windowPageFacts(windowAnswering(async () => 'text'))).toBeUndefined();
+    expect(await windowPageFacts(windowAnswering(async () => ({ heapUsed: -1, heapTotal: Number.NaN, heapLimit: '1', domNodes: Infinity, openMs: null })))).toBeUndefined();
+    vi.useFakeTimers();
+    try {
+      const slow = windowPageFacts(windowAnswering(() => new Promise(() => undefined)));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await slow).toBeUndefined();
+    } finally { vi.useRealTimers(); }
+  });
+  it('writes one fixed-reason log line for each way the page numbers are left out, and never page data', async () => {
+    const reasons = async (window: Parameters<typeof windowPageFacts>[0]) => {
+      vi.mocked(logInfo).mockClear();
+      await windowPageFacts(window);
+      return vi.mocked(logInfo).mock.calls.map(call => String(call[0]));
+    };
+    expect(await reasons(null)).toEqual(['diagnostics: app window page numbers left out (no window)']);
+    expect(await reasons(windowAnswering(async () => { throw new Error('Jane private chat crashed'); })))
+      .toEqual(['diagnostics: app window page numbers left out (the page could not be asked)']);
+    expect(await reasons(windowAnswering(async () => 'secret words'))).toEqual(['diagnostics: app window page numbers left out (the page gave no numbers)']);
+    vi.useFakeTimers();
+    try {
+      vi.mocked(logInfo).mockClear();
+      const slow = windowPageFacts(windowAnswering(() => new Promise(() => undefined)));
+      await vi.advanceTimersByTimeAsync(5_000);
+      await slow;
+      expect(vi.mocked(logInfo).mock.calls.map(call => String(call[0]))).toEqual(['diagnostics: app window page numbers left out (the page did not answer in 3 s)']);
+    } finally { vi.useRealTimers(); }
+    expect(await reasons(windowAnswering(async () => ({ heapUsed: null, domNodes: 5, openMs: 1 })))).toEqual([]);
+  });
+  it('leaves out a heap the page does not report, and keeps the elements and age', async () => {
+    const facts = await windowPageFacts(windowAnswering(async () => ({ heapUsed: null, heapTotal: null, heapLimit: null, domNodes: 120, openMs: 3_600_000 })));
+    expect(facts).toEqual({ domNodes: 120, openHours: 1 });
   });
 });

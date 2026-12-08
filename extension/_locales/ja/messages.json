@@ -324,7 +324,7 @@
     "message": "送信前に ChatGPT のエディターが入力可能になりませんでした。"
   },
   "content_delivery_existing_draft": {
-    "message": "ChatGPT に未送信の下書きがあります。再試行する前に Chrome でその下書きを送信するか削除してください。"
+    "message": "ChatGPT に未送信の下書きがあります。再試行する前に このブラウザーでその下書きを送信するか削除してください。"
   },
   "content_delivery_signed_out": {
     "message": "このブラウザーでは ChatGPT にサインインしていません。そこで ChatGPT にサインインしてから、もう一度送信してください。"

@@ -24,7 +24,7 @@ import { getChatModels, refreshForUnoffered } from './chat-models.js';
 import { resolveChatModel, type ChatModelOption } from '../shared/chat-models.js';
 import { logInfo, logWarn } from './logger.js';
 import { inheritWorkspace, releasePrimeWorkspace, bindAgentWorkspace } from './workspace.js';
-import { requestCorrelation } from './session/correlation.js';
+import { providerSessionConflicting, providerSessionOwner, requestCorrelation, requestCorrelationMatchesProviderSession, type RequestCorrelation } from './session/correlation.js';
 import { getSession, findSessionByConversation, recordWorkerAssignment } from './session/store.js';
 import { continuationForSession, continuationForSourceConversation } from './session/continuation.js';
 
@@ -154,9 +154,19 @@ export class NoChatError extends AgentsBusyError {
   }
 }
 
+/** The refusal of a spawn whose caller nothing identifies. */
+export function unidentifiedCallerError(): IdentityLostError {
+  return new IdentityLostError(
+    'UNIDENTIFIED_CALLER: this app could not prove which ChatGPT conversation this call came from, so it will not ' +
+      'make this chat the prime agent of a run. No workers were created. The paired browser extension has to be ' +
+      'connected and this conversation has to be showing its connector activity; wait a moment and call ' +
+      'agents action=spawn again.'
+  );
+}
+
 /** Whether the caller is known only by this call's request id: no chat, no local owner. */
 function requestOnlyCaller(caller: Caller): boolean {
-  return !caller.conversationId && !caller.localOwnerId && Boolean(caller.requestId);
+  return !caller.conversationId && !caller.localOwnerId && !validProviderSessionKey(caller.providerSessionKey) && Boolean(caller.requestId);
 }
 
 /**
@@ -167,6 +177,9 @@ function requestOnlyCaller(caller: Caller): boolean {
 export function primeOwnerSentence(caller: Caller, runId: string): string {
   const exact = exactCaller(caller);
   if (exact.conversationId) return `This conversation is now the prime agent of run ${runId}. `;
+  if (validProviderSessionKey(exact.providerSessionKey)) return `This OpenAI provider session is now the prime owner of run ${runId}. ` +
+    'The family is isolated by the host-provided session and user metadata; it is not linked to the ChatGPT transcript. ' +
+    'Workers report through later MCP tool results in this same session. ';
   if (!requestOnlyCaller(exact)) return `This request is now the prime agent of run ${runId}. `;
   return `This request is now the prime agent of run ${runId}. It came without a ChatGPT chat the app could identify, ` +
     'so only later tool calls of this same request can reach the run. A call that arrives as a new request (a client ' +
@@ -322,6 +335,8 @@ interface Run {
   primeConversationId: string | null;
   /** Inbound HTTP request that created this family before its chat was known. */
   primeRequestId?: string;
+  /** Stable host-provided MCP conversation principal when no page conversation id exists. */
+  primeProviderSessionKey?: string;
   /** Trusted local control API principal; never a claimed ChatGPT conversation. */
   localOwnerId?: string;
   startedAt: number;
@@ -395,6 +410,7 @@ interface DormantRun {
   setupProfileId?: string;
   primeConversationId: string | null;
   primeRequestId?: string;
+  primeProviderSessionKey?: string;
   localOwnerId?: string;
   startedAt: number;
   parkedAt: number;
@@ -769,6 +785,8 @@ export interface Caller {
   conversationId?: string | null;
   /** Transport-provided request ID, never a model argument. */
   requestId?: string | null;
+  /** Hashed OpenAI session principal, scoped by Setup profile and connector surface. */
+  providerSessionKey?: string | null;
   sessionId?: string | null;
   /** Setup profile of the MCP endpoint generation that accepted this call. */
   setupProfileId?: string | null;
@@ -777,7 +795,7 @@ export interface Caller {
 }
 
 type Family = Run | DormantRun;
-type FamilyOwner = Pick<Run, 'primeConversationId' | 'primeRequestId' | 'localOwnerId' | 'setupProfileId'>;
+type FamilyOwner = Pick<Run, 'primeConversationId' | 'primeRequestId' | 'primeProviderSessionKey' | 'localOwnerId' | 'setupProfileId'>;
 
 /** Parked fleets keep their last incarnation, even when several have the same prime. */
 function familyKey(owner: Family): string {
@@ -847,28 +865,44 @@ function familyForAddress(runId: string): Family | null {
   return matches.length === 1 ? matches[0]! : null;
 }
 
-function exactCaller(caller: Caller): Caller {
+function exactCaller(input: Caller): Caller {
+  // Every ownership gate passes through here: a key two native chats both claimed, even while
+  // this call was awaiting, identifies nobody.
+  const caller = input.providerSessionKey && providerSessionConflicting(input.providerSessionKey)
+    ? { ...input, providerSessionKey: null } : input;
   const proof = requestCorrelation(caller.requestId);
-  return proof && !caller.conversationId
-    ? { ...caller, conversationId: proof.conversationId, sessionId: proof.sessionId }
-    : caller;
+  if (!proof) return caller;
+  const providerMatches = !caller.providerSessionKey || requestCorrelationMatchesProviderSession(proof, caller.providerSessionKey);
+  if (!providerMatches) return { ...caller, conversationId: proof.conversationId, sessionId: proof.sessionId, providerSessionKey: null };
+  return {
+    ...caller,
+    ...(!caller.conversationId ? { conversationId: proof.conversationId, sessionId: proof.sessionId } : {})
+  };
 }
 
 function hasCallerIdentity(caller: Caller): boolean {
   if (caller.localOwnerId) return validLocalOwner(caller.localOwnerId) && !caller.conversationId && !caller.requestId;
-  return Boolean(caller.conversationId || (getConfig().multiAgent.allowUnattributedCalls && caller.requestId));
+  return Boolean(caller.conversationId || validProviderSessionKey(caller.providerSessionKey) ||
+    (getConfig().multiAgent.allowUnattributedCalls && caller.requestId));
 }
 
 function validLocalOwner(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 }
 
+export function validProviderSessionKey(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+}
+
 function ownsPrime(caller: Caller, owner: FamilyOwner): boolean {
   if (owner.localOwnerId) return hasCallerIdentity(caller) && caller.localOwnerId === owner.localOwnerId;
   if (caller.localOwnerId) return false;
+  if (owner.primeProviderSessionKey) return validProviderSessionKey(caller.providerSessionKey) &&
+    caller.providerSessionKey === owner.primeProviderSessionKey;
   // Once attached, only the current frontend owns the fleet. In particular, an old request
   // from A cannot recover prime authority after the durable session has moved to B.
   if (owner.primeConversationId) return caller.conversationId === owner.primeConversationId;
+  if (caller.providerSessionKey) return false;
   return Boolean(owner.primeRequestId && !requestCorrelation(owner.primeRequestId) &&
     !caller.conversationId && getConfig().multiAgent.allowUnattributedCalls && caller.requestId === owner.primeRequestId);
 }
@@ -908,7 +942,9 @@ function familiesForCaller(input: Caller, includeUnpublished = false): Family[] 
     const stagedRequest = includeUnpublished && unpublished && owner.primeRequestId &&
       (owner.primeRequestId === caller.requestId || Boolean(caller.conversationId &&
         requestCorrelation(owner.primeRequestId)?.conversationId === caller.conversationId));
-    return setupProfileMatches(caller, owner) && (stagedRequest || belongsToFamilyIdentity(caller, owner));
+    const stagedProvider = includeUnpublished && unpublished && validProviderSessionKey(owner.primeProviderSessionKey) &&
+      caller.providerSessionKey === owner.primeProviderSessionKey;
+    return setupProfileMatches(caller, owner) && (stagedRequest || stagedProvider || belongsToFamilyIdentity(caller, owner));
   });
 }
 
@@ -934,6 +970,42 @@ let requestOwnerEpoch = 0;
 /** Rebuild the fleet projection from exact request proof and the durable current frontend.
  * No request is relabelled as a newer turn. Workers discovered after an anonymous spawn keep
  * their worker role; their already-accepted fleet is entrusted to the real root prime. */
+const skippedPromotions = new Set<string>();
+/** One log line per family and reason; never the provider key or host metadata. */
+function noteSkippedPromotion(owner: Family, why: string): void {
+  const key = `${familyKey(owner)}:${why}`;
+  if (skippedPromotions.has(key)) return;
+  skippedPromotions.add(key);
+  if (skippedPromotions.size > 256) skippedPromotions.delete(skippedPromotions.values().next().value!);
+  logInfo(`multi-agent: provider-owned family ${familyKey(owner)} not attached to a conversation: ${why}`);
+}
+
+/**
+ * Exact page proof that may attach a provisional family to its conversation. A request-owned
+ * family needs proof for its own request. A provider-owned family needs proof carrying its own
+ * key: for its creating request, or for any request of the same host session (a restart, or a
+ * spawn without `x-request-id`). Proof for its request that carries another key never attaches it.
+ */
+/** The proof captured before reconciliation awaited still attaches this family, unchanged. */
+function ownerProofHolds(owner: Family, proof: RequestCorrelation): boolean {
+  if (!owner.primeProviderSessionKey) return true;
+  const current = familyOwnerProof(owner);
+  if (current?.requestId === proof.requestId && current.conversationId === proof.conversationId) return true;
+  noteSkippedPromotion(owner, 'its host session binding changed while it was being attached');
+  return false;
+}
+
+function familyOwnerProof(owner: Family): RequestCorrelation | null {
+  const own = owner.primeRequestId ? requestCorrelation(owner.primeRequestId) : null;
+  if (!owner.primeProviderSessionKey) return own;
+  if (own) {
+    if (requestCorrelationMatchesProviderSession(own, owner.primeProviderSessionKey)) return own;
+    noteSkippedPromotion(owner, 'page proof for its request carries another host session');
+    return null;
+  }
+  return providerSessionOwner(owner.primeProviderSessionKey);
+}
+
 export function reconcileAgentRequestOwners(): Promise<void> {
   requestOwnerRecoveryAgain = true;
   if (requestOwnerRecovery) return requestOwnerRecovery;
@@ -943,8 +1015,8 @@ export function reconcileAgentRequestOwners(): Promise<void> {
       requestOwnerRecoveryAgain = false;
       let attached = false;
       for (const owner of allFamilies()) {
-        if (owner.primeConversationId || !owner.primeRequestId || unpublishedRuns.has(owner as Run)) continue;
-        const proof = requestCorrelation(owner.primeRequestId);
+        if (owner.primeConversationId || unpublishedRuns.has(owner as Run)) continue;
+        const proof = familyOwnerProof(owner);
         if (!proof) continue;
         const session = await getSession(proof.sessionId);
         if (!session?.conversationId || !session.chatIds.includes(proof.conversationId)) continue;
@@ -981,6 +1053,8 @@ export function reconcileAgentRequestOwners(): Promise<void> {
           for (const agent of owner.agents.values()) {
             if (epoch !== requestOwnerEpoch) return;
             if (!allFamilies().includes(owner) || owner.primeConversationId) break;
+            // Each origin write follows an await; a key that became ambiguous meanwhile writes nothing more.
+            if (!ownerProofHolds(owner, proof)) break;
             if (agent.info.role !== 'worker' || !agent.info.conversationId) continue;
             await noteChatOrigin(agent.info.conversationId, { kind: 'worker',
               fromSessionId: parentSession.id, agentId: agent.info.id, task: agent.info.task });
@@ -994,6 +1068,8 @@ export function reconcileAgentRequestOwners(): Promise<void> {
         if (latest.conversationId !== session.conversationId || [...parentBindings].some(([parent, binding]) =>
           !allFamilies().includes(parent) || parent.primeConversationId !== binding)) { requestOwnerRecoveryAgain = true; continue; }
         if (!allFamilies().includes(owner) || owner.primeConversationId || isWorkerConversation(target)) continue;
+        // Last check after the last await: a key that became conflicting or moved never attaches.
+        if (!ownerProofHolds(owner, proof)) continue;
         const handoff = continuationForSession(targetSessionId);
         // The durable session can already name B while the same handoff still owns the
         // broker's A -> B publication. Join its source projection so that publication moves
@@ -1001,7 +1077,16 @@ export function reconcileAgentRequestOwners(): Promise<void> {
         const transferring = handoff && allFamilies().some(family => family !== owner &&
           family.primeConversationId === handoff.from && family.transfer?.from === handoff.from);
         if (transferring) target = handoff!.from;
+        // The request id stays as the restore discriminator, as for request-owned families. A
+        // provider family created without one would collide with that conversation's ordinary
+        // family on restore, so it stays provider-owned and reachable by its key.
+        if (!owner.primeRequestId && allFamilies().some(family => family !== owner &&
+          family.primeConversationId === target && !family.primeRequestId)) {
+          noteSkippedPromotion(owner, 'its conversation already has a family and this one has no request id to tell them apart');
+          continue;
+        }
         owner.primeConversationId = target;
+        owner.primeProviderSessionKey = undefined;
         owner.agents.get(PRIME_ID)!.info.conversationId = target;
         for (const agent of owner.agents.values()) agent.info.primeConversationId = target;
         // A handoff already in progress owns fleets discovered before its commit too.
@@ -1108,6 +1193,7 @@ function reactivateDormantRun(dormant: DormantRun): Run | null {
     setupProfileId: dormant.setupProfileId,
     primeConversationId: dormant.primeConversationId,
     primeRequestId: dormant.primeRequestId,
+    primeProviderSessionKey: dormant.primeProviderSessionKey,
     localOwnerId: dormant.localOwnerId,
     // The browser-command fence gets a new incarnation id, but this is still the same prime's
     // worker history. Keep the original history start instead of pretending the workers were
@@ -1709,6 +1795,7 @@ function parkRun(run: Run | null, reason: string): boolean {
     setupProfileId: current.setupProfileId,
     primeConversationId: current.primeConversationId,
     primeRequestId: current.primeRequestId,
+    primeProviderSessionKey: current.primeProviderSessionKey,
     localOwnerId: current.localOwnerId,
     startedAt: current.startedAt,
     parkedAt: Date.now(),
@@ -2212,14 +2299,7 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
   });
 
   const conversationId = input.caller.conversationId ?? null;
-  if (!hasCallerIdentity(input.caller)) {
-    throw new IdentityLostError(
-      'UNIDENTIFIED_CALLER: this app could not prove which ChatGPT conversation this call came from, so it will not ' +
-        'make this chat the prime agent of a run. No workers were created. The paired browser extension has to be ' +
-        'connected and this conversation has to be showing its connector activity; wait a moment and call ' +
-        'agents action=spawn again.'
-    );
-  }
+  if (!hasCallerIdentity(input.caller)) throw unidentifiedCallerError();
 
   if (run) {
     const caller = resolve(input.caller);
@@ -2233,8 +2313,14 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
     if (run.transfer) throw new AgentError("PRIME_TRANSFER_IN_PROGRESS: this prime is being compacted/resumed.");
   }
 
-  if (conversationId && (isWorkerConversation(conversationId) || retiredWorkerForConversation(conversationId) ||
-      retiredManagedWorkerConversations.has(conversationId))) {
+  // A call that came without page proof may still carry a provider key that a page once tied to a
+  // worker's chat. That key is the worker, even while its family is parked and no active run can
+  // resolve it, so it cannot start a prime either. A worker key no page ever proved stays unknown.
+  const keyConversation = !conversationId && validProviderSessionKey(input.caller.providerSessionKey)
+    ? providerSessionOwner(input.caller.providerSessionKey)?.conversationId ?? null : null;
+  const callerChat = conversationId ?? keyConversation;
+  if (callerChat && (isWorkerConversation(callerChat) || retiredWorkerForConversation(callerChat) ||
+      retiredManagedWorkerConversations.has(callerChat))) {
     throw new AgentError('WORKTREE_OWNER_UNAVAILABLE: retired worker conversations cannot create new prime runs or workers.');
   }
   if (input.caller.runId && !run && !dormantRunForCaller(input.caller)) throw busyFor(input.caller);
@@ -2263,7 +2349,9 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
         runId: randomUUID(),
         setupProfileId: setupProfileId(input.caller.setupProfileId),
         primeConversationId: conversationId,
-        primeRequestId: conversationId ? undefined : input.caller.requestId!,
+        primeRequestId: conversationId ? undefined : input.caller.requestId ?? undefined,
+        primeProviderSessionKey: conversationId ? undefined : validProviderSessionKey(input.caller.providerSessionKey)
+          ? input.caller.providerSessionKey : undefined,
         localOwnerId: input.caller.localOwnerId,
         startedAt: Date.now(),
         agents: new Map([[PRIME_ID, makePrime(conversationId)]]),
@@ -4782,6 +4870,17 @@ export function closableWorkerConversations(keep: number): string[] {
   return stopped.slice(0, surplus).map((entry) => entry.conversationId);
 }
 
+/**
+ * Any worker of an active family. Worker chats are ChatGPT web pages that also send host session
+ * metadata, and a page-less call cannot be told apart from a worker whose page proof is late (the
+ * same chat can even call through another Setup profile, with another key). So while one exists,
+ * a provider key that owns no family must wait for page proof, and without proof it cannot spawn.
+ * Dormant families are excluded: their workers sleep, and waking one makes it active again.
+ */
+export function hasActiveWorkers(): boolean {
+  return [...runs.values()].some(run => [...run.agents.values()].some(agent => agent.info.role === 'worker'));
+}
+
 /** Any dormant worker conversation remains an identity fence, reusable or terminal. */
 export function hasDormantWorkerLeases(): boolean {
   for (const dormant of dormantRuns.values()) {
@@ -5284,6 +5383,7 @@ interface DormantRunSnapshot {
   setupProfileId?: string;
   primeConversationId: string | null;
   primeRequestId?: string;
+  primeProviderSessionKey?: string;
   localOwnerId?: string;
   startedAt: number;
   parkedAt: number;
@@ -5292,20 +5392,21 @@ interface DormantRunSnapshot {
 
 export interface SwarmSnapshot {
   /**
-   * 7 adds provisional request owners and multiple recovered fleets per prime. 6 introduced
-   * independent activeRuns plus dormant histories. Top-level fields remain a sole-run
-   * compatibility projection; versions 6/7 restore from activeRuns.
+   * 8 adds provider-session prime owners. 7 adds provisional request owners and multiple
+   * recovered fleets per prime. 6 introduced independent activeRuns plus dormant histories.
+   * Top-level fields remain a sole-run compatibility projection; versions 6–8 restore from activeRuns.
    * Versions 4/5 migrate their single active incarnation; versions
    * before 4 are discarded because their worker identity depended on routing codes this build
    * cannot honour.
    */
-  version: 4 | 5 | 6 | 7;
-  activeRuns?: Array<{ runId: string; formerRunIds?: string[]; setupProfileId?: string; primeConversationId: string | null; primeRequestId?: string; localOwnerId?: string; startedAt: number; agents: SerializedAgent[] }>;
+  version: 4 | 5 | 6 | 7 | 8;
+  activeRuns?: Array<{ runId: string; formerRunIds?: string[]; setupProfileId?: string; primeConversationId: string | null; primeRequestId?: string; primeProviderSessionKey?: string; localOwnerId?: string; startedAt: number; agents: SerializedAgent[] }>;
   savedAt: number;
   /** Top-level fields are the active incarnation; all are null/empty while only history remains. */
   runId: string | null;
   setupProfileId?: string;
   primeConversationId: string | null;
+  primeProviderSessionKey?: string;
   localOwnerId?: string;
   startedAt: number | null;
   agents: SerializedAgent[];
@@ -5399,7 +5500,7 @@ const archivedAssignments = new Map<string, string>();
  * pruning. Callers do not wait on it, so it never rejects: a malformed entry is skipped.
  */
 export async function archiveWorkerAssignments(snapshot: SwarmSnapshot | null): Promise<void> {
-  if (!snapshot || ![4, 5, 6, 7].includes(snapshot.version) || !Number.isFinite(snapshot.savedAt)) return;
+  if (!snapshot || ![4, 5, 6, 7, 8].includes(snapshot.version) || !Number.isFinite(snapshot.savedAt)) return;
   const groups = snapshot.version >= 6 && Array.isArray(snapshot.activeRuns)
     ? snapshot.activeRuns : [{ agents: snapshot.agents }];
   const workers = [...groups, ...(Array.isArray(snapshot.dormantRuns) ? snapshot.dormantRuns : [])]
@@ -5459,19 +5560,23 @@ function buildSwarmSnapshot(includeUnpublished: boolean): SwarmSnapshot | null {
   // Legacy top-level projection is deliberately empty with multiple owners. Version 6 readers
   // use activeRuns exclusively; retaining a sole-owner projection keeps older diagnostic readers useful.
   const sole = active.length === 1 ? active[0] : null;
-  const snapshot: SwarmSnapshot = { version: 7, savedAt: Date.now(), runId: sole?.runId ?? null,
+  const snapshot: SwarmSnapshot = { version: 8, savedAt: Date.now(), runId: sole?.runId ?? null,
     ...(sole?.setupProfileId ? { setupProfileId: sole.setupProfileId } : {}),
-    primeConversationId: sole?.primeConversationId ?? null, startedAt: sole?.startedAt ?? null,
+    primeConversationId: sole?.primeConversationId ?? null,
+    ...(sole?.primeProviderSessionKey ? { primeProviderSessionKey: sole.primeProviderSessionKey } : {}),
+    startedAt: sole?.startedAt ?? null,
     agents: sole ? serializeAgents(sole.agents, includeUnpublished) : [],
     activeRuns: active.map(r => ({ runId: r.runId, ...(r.formerRunIds?.length ? { formerRunIds: r.formerRunIds } : {}),
       ...(r.setupProfileId ? { setupProfileId: r.setupProfileId } : {}), primeConversationId: r.primeConversationId,
       primeRequestId: r.primeRequestId,
+      primeProviderSessionKey: r.primeProviderSessionKey,
       localOwnerId: r.localOwnerId,
       startedAt: r.startedAt, agents: serializeAgents(r.agents, includeUnpublished) })),
     ...(retiredManagedWorkerConversations.size ? { managedRetiredConversations: [...retiredManagedWorkerConversations] } : {}),
     dormantRuns: dormant.map(h => ({ ...(h.formerRunIds?.length ? { formerRunIds: h.formerRunIds } : {}),
       ...(h.setupProfileId ? { setupProfileId: h.setupProfileId } : {}), primeConversationId: h.primeConversationId, startedAt: h.startedAt,
       primeRequestId: h.primeRequestId,
+      primeProviderSessionKey: h.primeProviderSessionKey,
       localOwnerId: h.localOwnerId,
       parkedAt: h.parkedAt, agents: serializeAgents(h.agents, includeUnpublished) })) };
   const offers = collectManagedWorktreeCleanupOffers([
@@ -5562,7 +5667,7 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
   persistedCriticalRevision = 0;
   criticalPersistFlight = null;
   if (!snapshot || !Array.isArray(snapshot.agents)) return;
-  if (snapshot.version !== 4 && snapshot.version !== 5 && snapshot.version !== 6 && snapshot.version !== 7) {
+  if (snapshot.version !== 4 && snapshot.version !== 5 && snapshot.version !== 6 && snapshot.version !== 7 && snapshot.version !== 8) {
     logInfo('multi-agent: discarded a run saved by an older build — spawn again to start a new one.');
     return;
   }
@@ -5605,14 +5710,18 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
   const ordinaryPrimes = new Set<string>();
 
   const occupiedRequests = new Set<string>();
+  const occupiedProviderKeys = new Set<string>();
   const validRequestOwner = (value: unknown): value is string =>
     typeof value === 'string' && /^[a-z0-9_-]{1,100}$/i.test(value);
-  const acceptOwner = (primeConversationId: string | null, agents: Map<string, Agent>, primeRequestId?: string, localOwnerId?: string): boolean => {
+  const acceptOwner = (primeConversationId: string | null, agents: Map<string, Agent>, primeRequestId?: string,
+    localOwnerId?: string, primeProviderSessionKey?: string): boolean => {
     const prime = agents.get(PRIME_ID);
     if (!prime || prime.info.role !== 'prime' || prime.info.conversationId !== primeConversationId) return false;
-    if (localOwnerId !== undefined && (!validLocalOwner(localOwnerId) || primeConversationId || primeRequestId)) return false;
-    if (!primeConversationId && !validRequestOwner(primeRequestId) && !validLocalOwner(localOwnerId)) return false;
+    if (localOwnerId !== undefined && (!validLocalOwner(localOwnerId) || primeConversationId || primeRequestId || primeProviderSessionKey)) return false;
+    if (primeProviderSessionKey !== undefined && (!validProviderSessionKey(primeProviderSessionKey) || primeConversationId || localOwnerId)) return false;
+    if (!primeConversationId && !validRequestOwner(primeRequestId) && !validLocalOwner(localOwnerId) && !validProviderSessionKey(primeProviderSessionKey)) return false;
     if (primeRequestId && (!validRequestOwner(primeRequestId) || occupiedRequests.has(primeRequestId))) return false;
+    if (primeProviderSessionKey && occupiedProviderKeys.has(primeProviderSessionKey)) return false;
     if (primeConversationId && (occupiedWorkers.has(primeConversationId) ||
       (snapshot.version < 7 && occupiedPrimes.has(primeConversationId)) ||
       (!primeRequestId && ordinaryPrimes.has(primeConversationId)))) return false;
@@ -5629,13 +5738,15 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
       if (!primeRequestId) ordinaryPrimes.add(primeConversationId);
     }
     if (primeRequestId) occupiedRequests.add(primeRequestId);
+    if (primeProviderSessionKey) occupiedProviderKeys.add(primeProviderSessionKey);
     return true;
   };
 
   if (snapshot.version >= 5 && Array.isArray(snapshot.dormantRuns)) {
     for (const saved of snapshot.dormantRuns) {
       if (!saved || (!(typeof saved.primeConversationId === 'string' && saved.primeConversationId) &&
-        !(snapshot.version === 7 && saved.primeConversationId === null && (validRequestOwner(saved.primeRequestId) || validLocalOwner(saved.localOwnerId)))) || !Array.isArray(saved.agents)) {
+        !(snapshot.version >= 7 && saved.primeConversationId === null && (validRequestOwner(saved.primeRequestId) || validLocalOwner(saved.localOwnerId) ||
+          (snapshot.version >= 8 && validProviderSessionKey(saved.primeProviderSessionKey))))) || !Array.isArray(saved.agents)) {
         repaired = true;
         continue;
       }
@@ -5653,7 +5764,9 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
         ? previousRunId : randomUUID();
       const restoredSetupProfileId = setupProfileId(saved.setupProfileId);
       if (saved.setupProfileId !== undefined && !restoredSetupProfileId) repaired = true;
-      if (dormantRuns.has(runId) || !acceptOwner(saved.primeConversationId, restored.agents, snapshot.version === 7 ? saved.primeRequestId : undefined, saved.localOwnerId)) {
+      if (dormantRuns.has(runId) || !acceptOwner(saved.primeConversationId, restored.agents,
+        snapshot.version >= 7 ? saved.primeRequestId : undefined, saved.localOwnerId,
+        snapshot.version >= 8 ? saved.primeProviderSessionKey : undefined)) {
         repaired = true;
         logWarn(`multi-agent: discarded conflicting dormant history for ${saved.primeConversationId}`);
         continue;
@@ -5667,7 +5780,8 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
         formerRunIds: savedFormerRunIds(saved.formerRunIds, runId),
         ...(restoredSetupProfileId ? { setupProfileId: restoredSetupProfileId } : {}),
         primeConversationId: saved.primeConversationId,
-        primeRequestId: snapshot.version === 7 ? saved.primeRequestId : undefined,
+        primeRequestId: snapshot.version >= 7 ? saved.primeRequestId : undefined,
+        primeProviderSessionKey: snapshot.version >= 8 ? saved.primeProviderSessionKey : undefined,
         localOwnerId: saved.localOwnerId,
         startedAt: Number.isFinite(saved.startedAt) ? saved.startedAt : snapshot.savedAt || Date.now(),
         parkedAt: Number.isFinite(saved.parkedAt) ? saved.parkedAt : snapshot.savedAt || Date.now(),
@@ -5684,7 +5798,8 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
     if (!saved) { repaired = true; continue; }
     const hasActive =
       ((typeof saved.primeConversationId === 'string' && Boolean(saved.primeConversationId)) ||
-        (snapshot.version === 7 && saved.primeConversationId === null && (('primeRequestId' in saved && validRequestOwner(saved.primeRequestId)) || validLocalOwner(saved.localOwnerId)))) &&
+        (snapshot.version >= 7 && saved.primeConversationId === null && (('primeRequestId' in saved && validRequestOwner(saved.primeRequestId)) ||
+          validLocalOwner(saved.localOwnerId) || (snapshot.version >= 8 && validProviderSessionKey(saved.primeProviderSessionKey))))) &&
       typeof saved.runId === 'string' &&
       Boolean(saved.runId) &&
       Array.isArray(saved.agents);
@@ -5694,11 +5809,13 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
     }
     if (hasActive) {
       const primeConversationId = saved.primeConversationId;
-      const primeRequestId = snapshot.version === 7 && 'primeRequestId' in saved && validRequestOwner(saved.primeRequestId)
+      const primeRequestId = snapshot.version >= 7 && 'primeRequestId' in saved && validRequestOwner(saved.primeRequestId)
         ? saved.primeRequestId : undefined;
+      const primeProviderSessionKey = snapshot.version >= 8 ? saved.primeProviderSessionKey : undefined;
       const restored = deserializeAgents(saved.agents, snapshot.savedAt);
       repaired ||= restored.repaired;
-      if (runs.has(saved.runId!) || dormantRuns.has(saved.runId!) || !acceptOwner(primeConversationId, restored.agents, primeRequestId, saved.localOwnerId)) {
+      if (runs.has(saved.runId!) || dormantRuns.has(saved.runId!) ||
+          !acceptOwner(primeConversationId, restored.agents, primeRequestId, saved.localOwnerId, primeProviderSessionKey)) {
         logWarn(`multi-agent: discarded active run for ${primeConversationId} because its conversation ownership conflicted`);
         repaired = true;
       } else {
@@ -5720,6 +5837,7 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
           ...(restoredSetupProfileId ? { setupProfileId: restoredSetupProfileId } : {}),
           primeConversationId,
           primeRequestId,
+          primeProviderSessionKey,
           localOwnerId: saved.localOwnerId,
           startedAt: Number.isFinite(saved.startedAt) ? (saved.startedAt as number) : snapshot.savedAt || Date.now(),
           agents: restored.agents,

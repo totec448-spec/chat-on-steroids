@@ -784,6 +784,49 @@ it.each([
   } finally { clock.mockRestore(); }
 });
 
+it.each(['valid', 'invalid', 'explicit pending', 'fresh', 'existing', 'no evidence', 'skipped versions'])('reuses only eligible fresh-chat selection evidence (%s)', async kind => {
+  const catalog = await import('../src/main/chat-models.js');
+    const models = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['high'] }];
+  const updated = [...models, { id: 'new-model', label: 'New model', efforts: ['medium'] }];
+  const observedAt = Date.now() - (kind === 'fresh' ? 1000 : 3600_001);
+  catalog.resetChatModelsForTests();
+  try {
+    await writeDurableNow('chat-models', { observedAt, models });
+    await catalog.restoreChatModels();
+    // Even an available signed-in page must not start a separate discovery.
+    expect((await post('/status', { openConversations: [], chatGptSignedIn: true, modelCatalogPageAvailable: true })).body.modelCatalogRequest).toBeNull();
+    const conversationId = kind === 'existing' ? randomUUID() : null;
+    const session = conversationId ? await createSession({ title: 'Existing chat', conversationId }) : null;
+    const row = await input.enqueueInput({ ...message(session?.id ?? null, 'off'), mode: 'auto', model: 'gpt-example', reasoningEffort: 'high' });
+    const claim = { id: row.id, owner: 'selection-page', conversationId, requiresAuthorization: true };
+    const claimed = (await post('/input/claim', claim)).body;
+    expect(claimed.input).toBeTruthy();
+    expect(claimed.collectSelectionCatalog).toBe(kind === 'fresh' || kind === 'existing' ? undefined : true);
+    if (kind === 'explicit pending') catalog.requestChatModels(true);
+    const evidence = kind === 'invalid' ? [...models, ...models] : updated;
+    const authorize = { ...claim, authorize: true, ...(kind === 'skipped versions' ? { selectionCatalogStatus: 'incomplete' } : kind === 'no evidence' ? {} : { selectionCatalog: evidence }) };
+    expect((await post('/input/claim', { ...authorize, owner: 'wrong-page' })).body.ok).toBe(false);
+    expect(catalog.getChatModels().models).toEqual(models);
+    expect((await post('/input/claim', authorize)).body.ok).toBe(true);
+    expect(catalog.getChatModels().models).toEqual(kind === 'valid' ? updated : models);
+    if (kind === 'skipped versions') {
+      expect(catalog.getChatModels().observedAt).toBe(observedAt);
+      expect(catalog.pendingChatModelRequest()).toBeNull();
+      await flushDurable(); catalog.resetChatModelsForTests(); await catalog.restoreChatModels();
+      expect(catalog.getChatModels()).toMatchObject({ state: 'ready', models, observedAt });
+    }
+    expect((await post('/input/claim', authorize)).body.ok).toBe(false);
+    if (kind === 'valid') {
+      expect(catalog.pendingChatModelRequest()).toBeNull();
+      expect(pushed).toHaveBeenCalledWith('chatModels:changed', expect.objectContaining({ state: 'ready', models: updated }));
+      await flushDurable(); catalog.resetChatModelsForTests(); await catalog.restoreChatModels();
+      expect(catalog.getChatModels().models).toEqual(updated);
+    }
+  } finally {
+    catalog.resetChatModelsForTests(); await writeDurableNow('chat-models', null);
+  }
+});
+
 it('refreshes account models after an owned picker failure without authorizing another tab', async () => {
   const catalog = await import('../src/main/chat-models.js');
   catalog.resetChatModelsForTests();
@@ -1339,6 +1382,36 @@ it.each(['auto', 'after-turn'] as const)('reserves the failed-view five-minute w
       now += 300000;
       expect((await input.pendingBrowserInputs()).some(r => r.id === row.id)).toBe(true);
     }
+  } finally { clock.mockRestore(); }
+});
+
+// #2284: a message typed into a Pro turn takes the tool route. That turn then ended as "stalled" (ten minutes with no
+// progress) and the message stayed queued for 8 h 38 min, because only a completed end (or a stop) released a tool-route
+// message to the browser. Once the stalled turn's activity window is over and no call runs, nothing is left to wait for.
+it('releases a message typed into a Pro turn that ended stalled once nothing is working (#2284)', async () => {
+  const bridge = await import('../src/main/bridge.js');
+  let now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    const conversationId = randomUUID();
+    const session = await createSession({ title: 'Stalled Pro turn', conversationId });
+    await post('/events', { conversationId, events: [
+      { kind: 'model_selection', model: 'gpt-6-pro', time: now },
+      { kind: 'turn_start', turnId: 'stalled-source', time: now }
+    ] });
+    await attributedMcp(conversationId);
+    const typed = await input.enqueueInput({ ...message(session.id, 'off'), automation: undefined, text: 'Try again with the smaller file', mode: 'auto' });
+    expect(typed.transportIntent).toBe('tool');
+    now += 10 * 60_000;
+    await post('/events', { conversationId, events: [{ kind: 'turn_end', turnId: 'stalled-source', outcome: 'stalled', time: now }] });
+    await bridge.sweepStaleSwarm(now);
+    input.resetInputForTests();
+    // Eight hours later nothing has changed in the chat and the message is still waiting.
+    now += 8 * 60 * 60_000;
+    await bridge.sweepStaleSwarm(now);
+    const waiting = (await input.pendingBrowserInputs()).filter(row => row.conversationId === conversationId);
+    expect(waiting.map(row => row.id)).toEqual([typed.id]);
+    expect((await post('/input/claim', { id: typed.id, owner: 'free-page', conversationId, requiresAuthorization: true })).body.input?.text).toBe(typed.text);
   } finally { clock.mockRestore(); }
 });
 

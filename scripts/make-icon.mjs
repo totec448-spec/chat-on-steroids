@@ -38,11 +38,15 @@ function paeth(left, up, upperLeft) {
   return upDistance <= upperLeftDistance ? up : upperLeft;
 }
 
-/** Decode the one controlled RGBA source PNG without adding a native image dependency. */
-function decodeSourcePng(encoded) {
+/**
+ * Decode a non-interlaced 8-bit RGBA PNG (every scanline filter) without adding a native image
+ * dependency. Serves the controlled source art and the extension-icon comparison; throws on
+ * anything else so callers can treat it as "not the same image".
+ */
+function decodeSourcePng(encoded, label = 'artwork/app-icon-source.png') {
   const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   if (encoded.length < signature.length || !encoded.subarray(0, 8).equals(signature)) {
-    throw new Error('artwork/app-icon-source.png is not a PNG');
+    throw new Error(`${label} is not a PNG`);
   }
 
   let width = 0;
@@ -370,9 +374,41 @@ console.log(
   `Wrote build/icon.ico (${ICO_SIZES.join(', ')}), build/icon.png, build/icon-preview.png, build/runtime-icon.png, build/installerHeader.bmp and build/installerSidebar.bmp`
 );
 
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+/**
+ * IHDR (width, height, depth, colour type, interlace) plus the reconstructed pixels: the image
+ * itself, independent of which zlib compressed it or which filter each scanline used. Null for
+ * anything that is not a whole, valid PNG (signature, chunk bounds, CRCs, IHDR first, IEND last
+ * with nothing after it) or whose format the decoder does not handle, so a damaged or unknown
+ * file is regenerated rather than kept as "equal".
+ */
+function pngImage(bytes) {
+  if (bytes.length < PNG_SIGNATURE.length || !bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return null;
+  const chunks = [];
+  let offset = PNG_SIGNATURE.length;
+  while (offset + 12 <= bytes.length) {
+    const length = bytes.readUInt32BE(offset), end = offset + 12 + length;
+    if (end > bytes.length || bytes.readUInt32BE(end - 4) !== crc32(bytes.subarray(offset + 4, end - 4))) return null;
+    chunks.push([bytes.toString('ascii', offset + 4, offset + 8), bytes.subarray(offset + 8, end - 4)]);
+    offset = end;
+    if (chunks.at(-1)[0] === 'IEND') break;
+  }
+  if (offset !== bytes.length || chunks[0]?.[0] !== 'IHDR' || chunks.at(-1)?.[0] !== 'IEND') return null;
+  try {
+    return Buffer.concat([chunks[0][1], decodeSourcePng(bytes, 'extension icon').pixels]);
+  } catch {
+    return null;
+  }
+}
+// The extension icons feed the extension build stamp. Deflate output differs between zlib versions,
+// so keep the committed bytes when the image is unchanged; otherwise every build host would ship a
+// "new" extension that the running Companion is asked to reload into.
 const iconsDir = path.join(root, 'extension', 'icons');
 mkdirSync(iconsDir, { recursive: true });
 for (const size of EXTENSION_SIZES) {
-  writeFileSync(path.join(iconsDir, `icon${size}.png`), pngFor(size));
+  const file = path.join(iconsDir, `icon${size}.png`), png = pngFor(size);
+  let current = null;
+  try { current = pngImage(readFileSync(file)); } catch { /* missing or unreadable: write it */ }
+  if (!current || !current.equals(pngImage(png))) writeFileSync(file, png);
 }
 console.log(`Wrote extension/icons/icon{${EXTENSION_SIZES.join(',')}}.png`);

@@ -18,7 +18,7 @@ import { chatLines, crashLines, errorSummaryLines, installKind, installLines, sy
 import type { CompanionDiagnostics, CompanionEnvironment, UpdateStatus } from '../shared/types.js';
 import { getConfig } from './config.js';
 import { goalSwitchFor } from './goal.js';
-import { flushLogFile, logFilePath } from './logger.js';
+import { flushLogFile, logFilePath, logInfo } from './logger.js';
 import { dialogLabel, mainText } from './main-texts.js';
 import { scrubText, type ScrubContext } from './report-scrub.js';
 import { startupLines } from './startup-timing.js';
@@ -41,12 +41,16 @@ export interface DiagnosticsReportSources {
   log: string;
   /** Every process of the app with what it is for; numbers only. */
   memory?: ProcessMemory[];
+  /** What the app window's page holds, as numbers; absent when the page could not be asked (#2303). */
+  windowPage?: WindowPageStats;
   /** Lines from `diagnostics-facts.ts`: numbers, states and option names; error samples are scrubbed here. */
   facts?: { install: string[]; system: string[]; crashes: string[]; errors: string[]; tools: string[]; chats: string[]; startup?: string[] };
   now: number;
 }
 
-export interface ProcessMemory { kind: 'main' | 'window' | 'chatgpt' | 'page' | 'gpu' | 'other'; megabytes: number }
+export interface ProcessMemory { kind: 'main' | 'window' | 'chatgpt' | 'page' | 'gpu' | 'other'; megabytes: number; cpuSeconds?: number }
+/** The app window page's own numbers: JavaScript heap, page elements and how long the page has been open. */
+export interface WindowPageStats { heapUsedMB?: number; heapTotalMB?: number; heapLimitMB?: number; domNodes?: number; openHours?: number }
 
 /** Settings keys that name, address or unlock something. Never reported, whatever their value. */
 const PRIVATE_SETTING = /(tunnel|profile|path|root|folder|prompt|url|key|token|secret|name|email|instruction|objective|allowlist|rules|binary|suffix|^id$|Id$)/i;
@@ -80,7 +84,7 @@ function json(value: unknown): string[] {
  * inside the app, so "the app uses 7 GB" is usually those pages (#1312); the sizes are listed
  * largest first so one runaway page stands out.
  */
-function memoryLines(processes: ProcessMemory[]): string[] {
+function memoryLines(processes: ProcessMemory[], page?: WindowPageStats): string[] {
   const of = (kind: ProcessMemory['kind']) => processes.filter(process => process.kind === kind).map(process => process.megabytes).sort((a, b) => b - a);
   const sum = (sizes: number[]) => Math.round(sizes.reduce((total, size) => total + size, 0));
   const line = (label: string, sizes: number[], count = false) => sizes.length ? [`${label}${count ? ` (${sizes.length})` : ''}: ${sum(sizes)} MB`] : [];
@@ -88,7 +92,7 @@ function memoryLines(processes: ProcessMemory[]): string[] {
   return [
     `Total: ${sum(processes.map(process => process.megabytes))} MB in ${processes.length} processes`,
     ...(pages.length ? [`ChatGPT pages in the built-in browser (${pages.length}): ${sum(pages)} MB — ${pages.map(size => Math.round(size)).join(', ')}`] : []),
-    ...line('App window', of('window')),
+    ...windowLines(processes, page),
     ...line('Main process', of('main')),
     ...line('Graphics', of('gpu')),
     ...line('Other pages', of('page'), true),
@@ -96,6 +100,21 @@ function memoryLines(processes: ProcessMemory[]): string[] {
   ];
 }
 
+/** The window process with its CPU time, then what its page holds: a leak and a busy loop look different here (#2303). */
+function windowLines(processes: ProcessMemory[], page?: WindowPageStats): string[] {
+  const windows = processes.filter(process => process.kind === 'window');
+  if (!windows.length) return [];
+  const cpu = windows.reduce((total, process) => total + (process.cpuSeconds ?? 0), 0);
+  const heap = page?.heapUsedMB === undefined ? '' : `JavaScript heap ${Math.round(page.heapUsedMB)} MB used` +
+    (page.heapTotalMB === undefined ? '' : ` of ${Math.round(page.heapTotalMB)} MB`) +
+    (page.heapLimitMB === undefined ? '' : ` (limit ${Math.round(page.heapLimitMB)} MB)`);
+  const parts = [heap, page?.domNodes === undefined ? '' : `${page.domNodes} page elements`,
+    page?.openHours === undefined ? '' : `open for ${page.openHours.toFixed(1)} h`].filter(Boolean);
+  return [
+    `App window: ${Math.round(windows.reduce((total, process) => total + process.megabytes, 0))} MB` + (cpu > 0 ? `, ${(cpu / 3600).toFixed(1)} h of CPU time` : ''),
+    ...(parts.length ? [`App window page: ${parts.join(', ')}`] : [])
+  ];
+}
 /** The app's processes as the system reports them, each named by what runs in it. */
 export function memoryFacts(window: BrowserWindow | null): ProcessMemory[] {
   try {
@@ -109,11 +128,44 @@ export function memoryFacts(window: BrowserWindow | null): ProcessMemory[] {
     return app.getAppMetrics().map(metric => ({
       kind: metric.type === 'Browser' ? 'main' as const : metric.type === 'GPU' ? 'gpu' as const
         : metric.type !== 'Tab' ? 'other' as const : metric.pid === appWindow ? 'window' as const : chatgpt.has(metric.pid) ? 'chatgpt' as const : 'page' as const,
-      megabytes: metric.memory.workingSetSize / 1024
+      megabytes: metric.memory.workingSetSize / 1024,
+      ...(Number.isFinite(metric.cpu?.cumulativeCPUUsage) ? { cpuSeconds: metric.cpu.cumulativeCPUUsage } : {})
     }));
   } catch { return []; }
 }
 
+/**
+ * A fixed script that returns numbers only: the page's heap, how many elements it holds and how long
+ * it has been open. It reads no text, title, address or storage, so nothing from a chat can be in it.
+ */
+const WINDOW_PAGE_SCRIPT = `(() => { const m = performance.memory; return { heapUsed: m ? m.usedJSHeapSize : null,
+  heapTotal: m ? m.totalJSHeapSize : null, heapLimit: m ? m.jsHeapSizeLimit : null,
+  domNodes: document.getElementsByTagName('*').length, openMs: Math.round(performance.now()) }; })()`;
+/** What the app window's page holds; undefined when it cannot be asked within a few seconds (#2303). */
+export async function windowPageFacts(window: BrowserWindow | null): Promise<WindowPageStats | undefined> {
+  // One fixed reason per way the numbers are left out; never the page's answer or an error's text.
+  const leftOut = (reason: string): undefined => { logInfo(`diagnostics: app window page numbers left out (${reason})`); return undefined; };
+  if (!window || window.isDestroyed()) return leftOut('no window');
+  const timedOut = Symbol('timeout');
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const answer: unknown = await Promise.race([
+      window.webContents.executeJavaScript(WINDOW_PAGE_SCRIPT),
+      new Promise<typeof timedOut>(resolve => { timer = setTimeout(() => resolve(timedOut), 3_000); timer.unref?.(); })
+    ]);
+    if (answer === timedOut) return leftOut('the page did not answer in 3 s');
+    if (!answer || typeof answer !== 'object') return leftOut('the page gave no numbers');
+    const raw = answer as Record<string, unknown>;
+    const count = (value: unknown, unit: number, places: number): number | undefined =>
+      typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round((value / unit) * places) / places : undefined;
+    const facts: WindowPageStats = {
+      heapUsedMB: count(raw.heapUsed, 1048576, 10), heapTotalMB: count(raw.heapTotal, 1048576, 10), heapLimitMB: count(raw.heapLimit, 1048576, 10),
+      domNodes: count(raw.domNodes, 1, 1), openHours: count(raw.openMs, 3_600_000, 100)
+    };
+    const known = Object.fromEntries(Object.entries(facts).filter(([, value]) => value !== undefined)) as WindowPageStats;
+    return Object.keys(known).length ? known : leftOut('the page gave no numbers');
+  } catch { return leftOut('the page could not be asked'); } finally { if (timer) clearTimeout(timer); }
+}
 /** The app's own folder (the .app bundle on macOS): what a silent update has to write. */
 function appFolder(): string {
   const exe = process.execPath;
@@ -173,7 +225,8 @@ function environmentLines(extension: unknown): string[] {
     `Browser: ${browser.name}${browser.version ? ` ${browser.version}` : ''}`,
     `ChatGPT tabs: ${tabs.open} open, ${tabs.discarded} discarded, ${tabs.frozen} frozen, ${tabs.loading} loading, ${tabs.grouped} in a tab group, ${tabs.inBackgroundWindow} in the app's background window`,
     page
-      ? `Page checks (most recently used ChatGPT tab): composer ${found(page.composer)}, send area ${found(page.sendArea)}, model menu ${found(page.modelMenu)}, + menu ${found(page.plusMenu)}, page language ${page.language ?? 'unknown'}`
+      ? `Page checks (most recently used ChatGPT tab): composer ${found(page.composer)}, send area ${found(page.sendArea)}, model menu ${found(page.modelMenu)}, + menu ${found(page.plusMenu)}, page language ${page.language ?? 'unknown'}` +
+        `\nNative rename: chat row and options ${typeof page.renameControl === 'boolean' ? found(page.renameControl) : 'not checked'}. Menu item and editor are checked during an opted-in rename.`
       : 'Page checks: no awake ChatGPT tab answered'
   ];
 }
@@ -201,7 +254,7 @@ export function renderDiagnosticsReport(sources: DiagnosticsReportSources): stri
     '',
     `Created ${new Date(sources.now).toISOString()}.`,
     'This file is meant for a bug report. It contains versions, settings (on/off values, numbers and option names),',
-    'the connection state, memory use per kind of process, pending work (step names and times) and the app log.',
+    'the connection state, memory use per kind of process and what the app window page holds, pending work (step names and times) and the app log.',
     'Personal details are replaced: your user name, folder and file names, chat titles, tasks, email addresses,',
     'keys and private addresses become tags like <p:1a2b>. Please read it before you share it.'
   ];
@@ -223,7 +276,7 @@ export function renderDiagnosticsReport(sources: DiagnosticsReportSources): stri
       ? [sources.selfTest.summary, ...sources.selfTest.checks.map(check => `- ${check.name}: ${check.status} — ${check.detail}`)].map(scrub)
       : ['(not available)']),
     section('Settings', reportableSettings(getConfig())),
-    ...(sources.memory?.length ? [section('Memory', memoryLines(sources.memory))] : []),
+    ...(sources.memory?.length ? [section('Memory', memoryLines(sources.memory, sources.windowPage))] : []),
     section('Chats', [`${sources.sessions.length} chat(s), ${ended} ended, ${sources.projects.length} project(s)`]),
     ...(sources.facts ? [
       section('Active chats', sources.facts.chats.map(scrub)),

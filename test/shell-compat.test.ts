@@ -307,6 +307,19 @@ it('outlines a running turn in ChatGPT\'s order: sentences, this app\'s calls, r
   expect(JSON.stringify(trace)).not.toContain('PRIVATE_HIDDEN_GROUP');
   expect(JSON.stringify(trace)).not.toContain('NEVER_COPY_TOOL_ARGS');
 });
+it('reads the turns when the main area carries the focus-area marker instead of the main-surface one (#2362)', async () => {
+  const f = fixture();
+  // A newer ChatGPT shell layout marks its main area only as the main focus area.
+  const main = f.doc.querySelector('[data-app-shell-main-surface]')!;
+  main.removeAttribute('data-app-shell-main-surface');
+  main.setAttribute('data-app-shell-focus-area', 'main');
+  const reply = await f.ask();
+  expect(reply.turns).toHaveLength(1);
+  expect(reply.turns[0].question).toBe(USER);
+  // A conversation outside the main area is still not read.
+  main.removeAttribute('data-app-shell-focus-area');
+  expect((await f.ask()).turns).toHaveLength(0);
+});
 it('names the user message that opened each turn, so its outline is filed under the right one (#1301)', async () => {
   const f = fixture();
   expect((await f.ask()).turns[0].question).toBe(USER);
@@ -430,6 +443,60 @@ it('requires the final item and successful turn, while retaining exact messages 
   f.entry.turn.items.push({ type: 'assistant-message', messageId: OTHER, content: 'retry underway', phase: 'final_answer', completed: false });
   expect((await f.ask()).turns[0].endMessageId).toBeNull();
 });
+it('reads the final when the shell search key becomes positional', async () => {
+  const f = fixture();
+  const shell = f.doc.querySelector('[data-turn-key]')!;
+  shell.querySelector('[data-content-search-turn-key]')!.setAttribute('data-content-search-turn-key', 'fallback-turn-0');
+  for (const slot of shell.querySelectorAll('[data-content-search-unit-key]')) {
+    slot.setAttribute('data-content-search-unit-key', slot.getAttribute('data-content-search-unit-key')!.replace(TURN, 'fallback-turn-0'));
+  }
+  expect((await f.ask()).turns[0]).toMatchObject({ turnId: TURN, endMessageId: null });
+  f.entry.turn.status = 'complete'; f.entry.turn.items[2].completed = true;
+  expect((await f.ask()).turns[0]).toMatchObject({ turnId: TURN, endMessageId: ANSWER });
+  expect(f.api.messages().map((m: any) => m.id)).toEqual([USER, ANSWER]);
+  shell.setAttribute('data-turn-key', OTHER);
+  expect((await f.ask()).turns).toEqual([]);
+});
+
+it('reads a shell exchange whose native and search keys are the opening message id', async () => {
+  const f = fixture();
+  const shell = f.doc.querySelector('[data-turn-key]')!;
+  const search = shell.querySelector('[data-content-search-turn-key]')!;
+  search.setAttribute('data-content-search-turn-key', USER);
+  for (const slot of shell.querySelectorAll('[data-content-search-unit-key]')) {
+    slot.setAttribute('data-content-search-unit-key', slot.getAttribute('data-content-search-unit-key')!.replace(TURN, USER));
+  }
+  expect((await f.ask()).turns).toMatchObject([{ turnId: TURN, endMessageId: null }]);
+  f.entry.turn.status = 'complete'; f.entry.turn.items[2].completed = true;
+  expect((await f.ask()).turns).toMatchObject([{ turnId: TURN, endMessageId: ANSWER }]);
+  expect(f.api.messages().map((m: any) => m.id)).toEqual([USER, ANSWER]);
+  search.setAttribute('data-content-search-turn-key', OTHER);
+  expect((await f.ask()).turns).toEqual([]);
+  search.setAttribute('data-content-search-turn-key', USER);
+  shell.setAttribute('data-turn-key', OTHER);
+  expect((await f.ask()).turns).toEqual([]);
+});
+
+it('keeps adjacent shell exchanges separate when the search index repeats a positional key', async () => {
+  const f = fixture();
+  const second = addExchange(f, 2, 'Second question');
+  f.entry.turn.status = 'complete'; f.entry.turn.items[2].completed = true;
+  second.finish();
+  for (const section of f.doc.querySelectorAll('[data-turn-key]')) {
+    const search = section.querySelector('[data-content-search-turn-key]')!;
+    const key = search.getAttribute('data-content-search-turn-key')!;
+    search.setAttribute('data-content-search-turn-key', 'fallback-turn-0');
+    for (const slot of section.querySelectorAll('[data-content-search-unit-key]')) {
+      slot.setAttribute('data-content-search-unit-key', slot.getAttribute('data-content-search-unit-key')!.replace(key, 'fallback-turn-0'));
+    }
+  }
+  expect((await f.ask()).turns).toMatchObject([
+    { turnId: TURN, endMessageId: ANSWER },
+    { turnId: second.entry.id, endMessageId: second.answerId }
+  ]);
+  expect(f.api.messages().map((m: any) => m.id)).toEqual([USER, ANSWER, second.userId, second.answerId]);
+});
+
 it('reports an explicit per-call completion without a synthetic result message', async () => {
   const f = fixture(); f.entry.turn.items[1].items[1].completed = true;
   const turn = (await f.ask()).turns[0]; expect(turn.calls[0].answered).toBe(true);
@@ -1500,7 +1567,7 @@ it('hides a prompt frame the composer escaped on readback', async () => {
   expect(raw.hasAttribute('data-clf-prompt-hidden')).toBe(true);
 });
 
-it('delivers three successive shell inputs with exact receipts and completed answers', async () => {
+it.each(['exchange', 'opening'] as const)('delivers three successive shell inputs with exact receipts and completed answers (%s key)', async keyMode => {
   const f = fixture(), edit = editing(f);
   f.entry.turn.status = 'complete'; f.entry.turn.items[2].completed = true;
   let offered: any, latest: ReturnType<typeof addExchange>, count = 0;
@@ -1508,6 +1575,13 @@ it('delivers three successive shell inputs with exact receipts and completed ans
   f.doc.querySelector('button[type="submit"]')!.addEventListener('click', event => {
     event.preventDefault(); const text = edit.serialize(); submitted.push(text);
     latest = addExchange(f, ++count, text); edit.box.replaceChildren();
+    if (keyMode === 'opening') {
+      const section = f.doc.querySelector(`[data-turn-key="${latest.userId}"]`)!;
+      section.querySelector('[data-content-search-turn-key]')!.setAttribute('data-content-search-turn-key', latest.userId);
+      for (const slot of section.querySelectorAll('[data-content-search-unit-key]')) {
+        slot.setAttribute('data-content-search-unit-key', slot.getAttribute('data-content-search-unit-key')!.replace(latest.entry.id, latest.userId));
+      }
+    }
   });
   const r = await recorder(f, { desktop_input: m => ({ ok: true, data: m.authorize || m.ack || m.fail ? { ok: true } : { input: offered } }) });
   for (let at = 1; at <= 3; at++) {

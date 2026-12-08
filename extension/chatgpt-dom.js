@@ -26,7 +26,7 @@ var CLF_DOM = (() => {
   // @ehkogh/#318: an alternate exchange contains both roles. Keep the native
   // structure intact; the MAIN reader supplies exact message ids on its slots.
   const LEGACY_TURN = 'section[data-testid^="conversation-turn"]';
-  const SHELL_TURN = '[data-app-shell-main-surface] [data-thread-find-target="conversation"] [data-turn-key]';
+  const SHELL_TURN = ':is([data-app-shell-main-surface], [data-app-shell-focus-area="main"]) [data-thread-find-target="conversation"] [data-turn-key]';
   const SHELL_UNIT = '[data-content-search-unit-key]';
   // September 2026 search-unit rollout: the user/assistant rows are direct children of a
   // data-turn-key container rather than section[data-testid] or data-content-search units.
@@ -469,6 +469,26 @@ var CLF_DOM = (() => {
     }, '');
   }
 
+  const CHAT_TITLE_LINK = 'a[data-sidebar-item="true"][href], nav a[href], [role="navigation"] a[href], a[aria-current="page"][href]';
+
+  function chatTitleLinkId(link) {
+    const url = new URL(link.href, location.href);
+    return url.origin === location.origin ? conversationFromPath(url.pathname) : null;
+  }
+
+  function chatTitleVisible(node) {
+    return node.getClientRects().length > 0 && !node.closest('[hidden],[aria-hidden="true"],[inert]');
+  }
+
+  function sidebarLinkTitle(link) {
+    if (link.querySelector('input,textarea,[contenteditable="true"]')) return null;
+    const label = link.querySelector('[dir="auto"]') ?? link;
+    const visibleTitle = label.textContent?.trim();
+    const attributeTitle = link.getAttribute('title')?.trim();
+    if (visibleTitle && attributeTitle && visibleTitle !== attributeTitle) return null;
+    return visibleTitle || attributeTitle || null;
+  }
+
   /** Confirm the current page title against the sidebar link for this exact chat. */
   function confirmedConversationTitle(expected) {
     return safe(() => {
@@ -477,22 +497,118 @@ var CLF_DOM = (() => {
       if (conversationId() !== expected) return null;
       const title = conversationTitle();
       if (!title) return null;
-      const selector = 'a[data-sidebar-item="true"][href], nav a[href], [role="navigation"] a[href], a[aria-current="page"][href]';
-      const rows = [...document.querySelectorAll(selector)].filter(link => {
-        const target = new URL(link.href, location.href);
-        return target.origin === location.origin && conversationFromPath(target.pathname) === expected &&
-          !link.closest('[hidden],[aria-hidden="true"],[inert]') && link.getClientRects().length > 0;
-      });
-      if (!rows.length || !rows.every(link => {
-        if (link.querySelector('input,textarea,[contenteditable="true"]')) return false;
-        const label = link.querySelector('[dir="auto"]') ?? link;
-        const visibleTitle = label.textContent?.trim();
-        const attributeTitle = link.getAttribute('title')?.trim();
-        if (visibleTitle && attributeTitle && visibleTitle !== attributeTitle) return false;
-        return (visibleTitle || attributeTitle) === title;
-      })) return null;
+      const rows = [...document.querySelectorAll(CHAT_TITLE_LINK)].filter(link =>
+        chatTitleLinkId(link) === expected && chatTitleVisible(link));
+      if (!rows.length || !rows.every(link => sidebarLinkTitle(link) === title)) return null;
       return title;
     }, null);
+  }
+
+  /** undefined for older sidebar markup, null for an ambiguous or inactive marked row. */
+  function nativeRenameSidebarLink(expected) {
+    const rows = [...document.querySelectorAll('[role="group"][data-sidebar-archive-chatgpt-id]')]
+      .filter(row => row.getAttribute('data-sidebar-archive-chatgpt-id') === expected && chatTitleVisible(row));
+    if (!rows.length) return undefined;
+    if (rows.length !== 1) return null;
+    const links = [...rows[0].querySelectorAll('a[href]')].filter(chatTitleVisible);
+    return links.length === 1 && links[0].getAttribute('aria-current') === 'page' &&
+      chatTitleLinkId(links[0]) === expected ? links[0] : null;
+  }
+
+  /** Read the active native row's title even when the tab caption still describes another chat. */
+  function nativeConversationTitle(expected) {
+    return safe(() => {
+      if (conversationId() !== expected) return null;
+      const link = nativeRenameSidebarLink(expected);
+      if (link === undefined) return confirmedConversationTitle(expected);
+      const title = link && sidebarLinkTitle(link);
+      return title && title.length <= 200 ? title : null;
+    }, null);
+  }
+
+  const CHAT_RENAME_LABELS = new Set([
+    'rename', 'cambiar nombre', 'cambiar el nombre', 'renombrar', 'umbenennen', 'renommer', '名前を変更', '이름 바꾸기',
+    '이름 변경', 'renomear', 'переименовать', 'yeniden adlandır', 'đổi tên', '重命名', '重新命名'
+  ]);
+
+  function nativeChatRenameControl(expected, oldTitle) {
+    if (nativeConversationTitle(expected) !== oldTitle) return null;
+    const nativeLink = nativeRenameSidebarLink(expected);
+    const links = nativeLink ? [nativeLink] : document.querySelectorAll(CHAT_TITLE_LINK);
+    const eligible = new Map();
+    for (const link of links) {
+      if (!chatTitleVisible(link) || chatTitleLinkId(link) !== expected) continue;
+      // Some sidebars put the options inside the link. Others put it next to the link in
+      // the row wrapper, which can also outlive the link when the editor replaces it.
+      const rows = new Set([link, link.parentElement, link.parentElement?.parentElement, link.closest('[role="group"]')]);
+      for (const row of rows) {
+        if (!row || row.matches('nav,[role="navigation"],body')) continue;
+        const links = row === link ? [link] : [...row.querySelectorAll('a[href]')].filter(chatTitleVisible);
+        if (links.length !== 1 || links[0] !== link) continue;
+        const triggers = [...row.querySelectorAll('button[aria-haspopup="menu"],[role="button"][aria-haspopup="menu"],button[data-testid^="history-item-"][data-testid$="-options"]')]
+          .filter(button => !button.disabled && button.getAttribute('aria-disabled') !== 'true' &&
+            button.getAttribute('aria-expanded') !== 'true' && chatTitleVisible(button));
+        if (triggers.length === 1) eligible.set(triggers[0], { trigger: triggers[0], row });
+      }
+    }
+    return eligible.size === 1 ? eligible.values().next().value : null;
+  }
+
+  function nativeChatRenameItem(trigger) {
+    const menuId = trigger.getAttribute('aria-controls');
+    if (!trigger.isConnected) return null;
+    const menus = [...document.querySelectorAll('[role="menu"]')].filter(menu =>
+      chatTitleVisible(menu) && (menuId && menu.id === menuId ||
+        trigger.id && menu.getAttribute('aria-labelledby') === trigger.id));
+    if (menus.length !== 1) return null;
+    const [menu] = menus;
+    const items = [...menu.querySelectorAll('[role="menuitem"]')].filter(item => {
+      if (item.closest('[role="menu"]') !== menu || item.getAttribute('aria-disabled') === 'true' ||
+          item.disabled || !chatTitleVisible(item)) return false;
+      if (item.matches('[data-testid="rename-chat"],[data-testid="rename-chat-menu-item"]')) return true;
+      // Some native menus expose no action id. Keep the localized caption fallback limited
+      // to the exact row's menu and require a unique match (covered with Spanish captions).
+      const label = item.cloneNode(true);
+      label.querySelectorAll('[aria-hidden="true"],kbd').forEach(node => node.remove());
+      return CHAT_RENAME_LABELS.has(label.textContent.trim().replace(/\s+/g, ' ').toLowerCase());
+    });
+    return items.length === 1 ? items[0] : null;
+  }
+
+  function nativeChatRenameInput(row, expected, oldTitle, previousInputs) {
+    if (!row.isConnected || conversationId() !== expected) return null;
+    const marked = row.getAttribute('data-sidebar-archive-chatgpt-id');
+    if (marked === null ? conversationTitle() !== oldTitle : marked !== expected) return null;
+    const inputs = [...row.querySelectorAll('input:not([type]),input[type="text"]')].filter(input =>
+      !previousInputs.has(input) && !input.disabled && !input.readOnly && chatTitleVisible(input));
+    const active = document.activeElement;
+    return inputs.length === 1 && inputs[0].value === oldTitle &&
+      (active === inputs[0] || active === document.body || row.contains(active)) ? inputs[0] : null;
+  }
+
+  function readRenameAccount(conversation) {
+    return new Promise(resolve => {
+      const nonce = crypto.randomUUID();
+      const finish = proof => {
+        clearTimeout(timer);
+        window.removeEventListener('message', receive);
+        resolve(proof);
+      };
+      const receive = event => {
+        const data = event.data;
+        if (event.source !== window || event.origin !== location.origin ||
+            data?.source !== 'clf-rename-account-reply' || data.nonce !== nonce) return;
+        const key = data.proof?.accountKey;
+        if (typeof key === 'string' && /^[a-f0-9]{64}$/.test(key)) finish({ accountKey: key });
+        else {
+          const reason = data.proof?.reason;
+          finish({ reason: reason === 'account-mismatch' || reason === 'workspace-chat' ? reason : 'account-unconfirmed' });
+        }
+      };
+      const timer = setTimeout(() => finish({ reason: 'account-unconfirmed' }), 1000);
+      window.addEventListener('message', receive);
+      window.postMessage({ source: 'clf-rename-account-ask', nonce, conversationId: conversation }, location.origin);
+    });
   }
 
   /**
@@ -877,7 +993,18 @@ var CLF_DOM = (() => {
     const events = ['input', 'change', 'keydown', 'pointerdown', 'paste', 'drop'];
     const changed = event => { if (event.isTrusted) touched = true; };
     for (const name of events) host?.addEventListener(name, changed, true);
-    const same = () => !touched && stillCurrent() && composer() === box && box?.isConnected && compact(editorText(box)) === insertedText;
+    // Keep the existing refusal conditions, but distinguish them in upload diagnostics.
+    // These fixed codes never include draft text, file names or event contents.
+    const untouchedFailure = () => {
+      if (touched) return 'attachment-draft-changed-trusted-interaction';
+      if (!stillCurrent()) return 'attachment-draft-changed-target-revoked';
+      const current = composer();
+      if (current !== box) return current ? 'attachment-draft-changed-editor-replaced' : 'attachment-draft-changed-editor-missing';
+      if (!box?.isConnected) return 'attachment-draft-changed-editor-missing';
+      if (compact(editorText(box)) !== insertedText) return 'attachment-draft-changed-text';
+      return null;
+    };
+    const same = () => !untouchedFailure();
     const ownsAttachments = () => {
       if (!same() || !host) return false;
       const current = [...host.querySelectorAll('button[aria-label]')].filter(node => composerFileName(node));
@@ -887,6 +1014,7 @@ var CLF_DOM = (() => {
     return {
       attachments(nodes) { if (same()) files = [...nodes]; },
       untouched: same,
+      untouchedFailure,
       current: ownsAttachments,
       async clear() {
         if (!ownsAttachments() || !host) return false;
@@ -1833,6 +1961,31 @@ var CLF_DOM = (() => {
   function accessNoticeSince(since) {
     return lastAccessNotice && lastAccessNotice.at >= since ? lastAccessNotice.text : '';
   }
+  /**
+   * ChatGPT's notice for a conversation that reached its length limit (#2284): one sentence and a
+   * "Start new chat" button. The chat takes no more messages and no reload changes that, so it is not a
+   * transport failure to retry. Matched as the whole sentence only, English as measured, and only around
+   * its own button, never in authored prose.
+   */
+  const MAXIMUM_LENGTH_NOTICE = /^You['\u2019]ve reached the maximum length for this conversation, but you can keep talking by starting a new chat\.?$/i;
+  function maximumLengthNotice(button) {
+    return safe(() => {
+      if (!/^start new chat$/i.test((button.textContent || '').replace(/\s+/g, ' ').trim())) return null;
+      if (!displayed(button) || onKeptPage(button) || button.getClientRects().length === 0 ||
+          button.closest(`${OWN_SURFACES}, .markdown, [data-message-author-role], [hidden], [inert], [aria-hidden="true"]`)) return null;
+      const label = (button.innerText || button.textContent || '').replace(/\s+/g, ' ').trim();
+      let node = button.parentElement;
+      for (let up = 0; node && up < 6 && node !== document.body; up++, node = node.parentElement) {
+        if (node.closest && node.closest(OWN_SURFACES)) return null;
+        if ((node.textContent || '').length >= 500) return null;
+        const value = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!displayed(node) || !value.endsWith(label)) continue;
+        const notice = value.slice(0, -label.length).trim();
+        if (MAXIMUM_LENGTH_NOTICE.test(notice)) return { text: notice, node };
+      }
+      return null;
+    }, null);
+  }
   function errors() {
     return safe(() => {
       const out = [];
@@ -1882,6 +2035,15 @@ var CLF_DOM = (() => {
         if (!failure || texts.has(failure.text)) continue;
         texts.add(failure.text);
         out.push({ ...failure, turnId: null, recoverable: true });
+      }
+      // Each visible card is its own occurrence, as for the other failures below: two cards with one
+      // sentence are two notices, and only the same card read twice is one.
+      const noticeCards = new Set();
+      for (const button of document.querySelectorAll('button')) {
+        const full = maximumLengthNotice(button);
+        if (!full || noticeCards.has(full.node)) continue;
+        noticeCards.add(full.node);
+        out.push({ ...full, turnId: null, recoverable: false });
       }
       for (const turn of turns()) {
         if (turn.role !== 'assistant') continue;
@@ -2079,7 +2241,7 @@ var CLF_DOM = (() => {
     }
     // Another app's chip left in the text: its label must not pass for a connector name once ours is gone (CodeRabbit on #2185).
     if (!removed || clone.querySelector(APP_MENTION_CHIP)) return null;
-    return compactDraft(editorText(clone));
+    return compactDraft(editorLines(clone));
   }
 
   /**
@@ -2095,7 +2257,7 @@ var CLF_DOM = (() => {
       if (!composerWritable()) return 'readonly';
       if (generating() || stopButton()) return 'busy';
       if (hasComposerAttachments()) return 'attachment';
-      const text = compactDraft(editorText(box));
+      const text = compactDraft(editorLines(box));
       if (!text) return 'empty';
       const kind = residueKind(text);
       if (!kind) return 'other';
@@ -2193,7 +2355,10 @@ var CLF_DOM = (() => {
     return safe(() => {
       const box = composer();
       if (!composerWritable() || generating() || stopButton() || hasComposerAttachments()) return false;
-      const text = compactDraft(editorText(box));
+      // With its line breaks, as the brief was typed (#2379): compactDraft drops a backslash only when a line
+      // break follows it, and textContent has none, so a line ending in a backslash (a shell continuation)
+      // read as a different text and the app's own handoff counted as foreign.
+      const text = compactDraft(editorLines(box));
       if (!text || !pattern.test(text)) return false;
       if (!owned(text)) {
         const bare = withoutOwnMentions(box);
@@ -3321,7 +3486,9 @@ var CLF_DOM = (() => {
       const check = () => {
         if (finished) return;
         if (!stillCurrent()) return finish(false, 'attachment-target-changed');
-        if (draft?.untouched && !draft.untouched()) return finish(false, 'attachment-draft-changed');
+        const draftFailure = draft?.untouchedFailure ? draft.untouchedFailure() :
+          draft?.untouched && !draft.untouched() ? 'attachment-draft-changed' : null;
+        if (draftFailure) return finish(false, draftFailure);
         const host = composerBox() || composerActions()?.host;
         if (!host) { waitingFor = 'attachment-composer-unavailable'; return; }
         waitingFor = 'attachment-tile-unconfirmed';
@@ -3546,12 +3713,14 @@ var CLF_DOM = (() => {
   function pageChecks() {
     return safe(() => {
       const language = document.documentElement.getAttribute('lang') || '';
+      const chat = conversationId(), title = chat && nativeConversationTitle(chat);
       return {
         composer: Boolean(composer()),
         sendArea: Boolean(composerActions()),
         modelMenu: Boolean(modelPickerTrigger()),
         // The October 2026 composer marks it only as its add-context navigation target.
         plusMenu: Boolean(document.querySelector('[data-composer-navigation-target="add-context"],#composer-plus-btn,[data-testid="composer-plus-btn"]')),
+        ...(chat ? { renameControl: Boolean(title && nativeChatRenameControl(chat, title)) } : {}),
         language: /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(language) ? language : null
       };
     }, { composer: false, sendArea: false, modelMenu: false, plusMenu: false, language: null });
@@ -3703,7 +3872,7 @@ var CLF_DOM = (() => {
       // `home` is the version to come back to: with no row for it in the list there is no way back, so the
       // list is not used to leave it (#2305: a version in the "Older models" submenu has no row at all).
       async version(version, home) {
-        const before = await state(); if (!before) return null;
+        const before = await state(); if (!before || !stillCurrent()) return null;
         const versionRows = () => [...(picker()?.querySelectorAll('[role="menuitemradio"]') || [])].filter(shown);
         if (before.version === version && !versionRows().length) return before;
         const label = before.versions.find(v => v.id === version)?.label;
@@ -3714,8 +3883,8 @@ var CLF_DOM = (() => {
         // as long as a list still opening (#2305: older models sit in a submenu and have no row here).
         const listWasOpen = versionRows().length > 0;
         if (!listWasOpen) {
-          const toggle = [...picker().querySelectorAll('[role="menuitem"][aria-expanded], [role="menuitem"][data-model-picker-view-toggle]')].filter(shown);
-          if (toggle.length !== 1) return null;
+          const toggle = [...(picker()?.querySelectorAll('[role="menuitem"][aria-expanded], [role="menuitem"][data-model-picker-view-toggle]') || [])].filter(shown);
+          if (toggle.length !== 1 || !stillCurrent()) return null;
           toggle[0].click();
         }
         const homeLabel = home && home !== version ? before.versions.find(v => v.id === home)?.label : undefined;
@@ -3814,43 +3983,114 @@ var CLF_DOM = (() => {
       result.set(choice.familyId, entry);
     }
   }
-  async function inspectModelSettings(stillCurrent = () => true, failure = () => {}) {
-    const ui = modelPickerAccess(stillCurrent), original = await ui.open();
-    if (!original) { await ui.close(); failure('picker_unavailable'); return null; }
+  // A separately reported native reasoning trigger is additional proof only
+  // when MAIN has stamped it as the owner of this route. Legacy pickers have
+  // no such control, and do not require one.
+  function nativeReasoningOwned() {
+    const trigger = modelPickerTrigger();
+    return trigger?.getAttribute('data-composer-navigation-target') === 'reasoning' &&
+      trigger.getAttribute('data-clf-picker-route') === location.pathname;
+  }
+  function nativeReasoningMatches(effort, nativeOwned) {
+    // Fiber can retain High while the separate native control says Medium or
+    // disappears. Preserve the old layout and non-standard effort mappings.
+    const native = nativeOwned ? modelPickerTrigger() : null;
+    return !nativeOwned || !['none', 'low', 'medium', 'high'].includes(effort) ||
+      (native?.getAttribute('data-composer-navigation-target') === 'reasoning' &&
+        native.getAttribute('data-clf-picker-route') === location.pathname &&
+        native.getAttribute('data-selected-reasoning-effort') === effort);
+  }
+  async function inspectModelSettings(stillCurrent = () => true, failure = () => {}, cleanupCurrent = stillCurrent) {
+    let interrupted = false, cleaning = false, ownershipLost = false, inspectedPanel = null;
+    const route = location.pathname;
+    const interrupt = event => { if (event.isTrusted) ownershipLost = true; };
+    const owned = () => {
+      const panel = cleaning && document.querySelector(PICKER);
+      if (location.pathname !== route || !cleanupCurrent() || (panel && inspectedPanel && panel !== inspectedPanel)) ownershipLost = true;
+      return !ownershipLost;
+    };
+    const inspecting = () => {
+      if (!owned() || !stillCurrent()) interrupted = true;
+      return !interrupted;
+    };
+    const canTouch = () => {
+      const active = inspecting();
+      if (!cleaning) return active;
+      // Busy/expiry can revoke inspection, not cleanup of this same picker.
+      // A replacement panel or a person's native input revokes ownership instead.
+      return owned();
+    };
+    if (!inspecting()) return null;
+    let nativeOwned = nativeReasoningOwned();
+    const ui = modelPickerAccess(canTouch, () => { nativeOwned = nativeOwned || nativeReasoningOwned(); });
     const result = new Map();
-    let restored = false, closed = false;
+    let original = null, previous = null, restored = false, closed = false, skipped = 0;
+    document.addEventListener('pointerdown', interrupt, true);
+    document.addEventListener('keydown', interrupt, true);
     try {
+      original = await ui.open();
+      inspectedPanel = document.querySelector(PICKER);
+      if (!original) { failure('picker_unavailable'); return null; }
+      previous = original.choices.find(c => c.bucket === original.currentBucket);
+      if (!nativeReasoningMatches(previous.effort, nativeOwned)) { failure('restore_failed'); return null; }
       // One observation per version, not one mutation per effort. Computed choices
       // include account/workspace denials which the raw global preset list does not prove.
       // A version that cannot be read (#2305: ChatGPT's older models sit in a submenu with no row in the
       // version list) is skipped and named; one such version used to fail the whole catalog.
       // The version the picker opened on is read as it stands. Leaving it needs a row to come back to: a
       // current version with none (also in the submenu) is never left, so the picker is not moved off it.
-      let skipped = 0;
       collectModelChoices(result, original);
       for (const version of original.versions) {
+        if (!inspecting()) break;
         if (version.id === original.version) continue;
         const state = await ui.version(version.id, original.version);
+        if (!inspecting()) break;
         if (!state) { skipped += 1; continue; }
+        inspectedPanel = document.querySelector(PICKER);
         collectModelChoices(result, state);
       }
       if (!result.size) throw new Error('model_unconfirmed');
-      if (skipped) failure('versions_skipped');
     } catch { failure('model_unconfirmed'); result.clear(); }
     finally {
-      // A picker that never left the opening version is already home, whichever view it shows.
-      const at = stillCurrent() ? await ui.state() : null;
-      if (stillCurrent() && (at?.version === original.version || await ui.version(original.version))) {
-        const state = await ui.bucket(original.currentBucket);
-        const previous = original.choices.find(c => c.bucket === original.currentBucket);
+      cleaning = true;
+      const matchesOriginal = state => {
         const selected = state?.choices.find(c => c.bucket === state.currentBucket);
-        restored = selected?.id === previous.id && selected?.effort === previous.effort;
+        return state?.version === original?.version && selected && previous &&
+          selected.id === previous.id && selected.familyId === previous.familyId && selected.effort === previous.effort;
+      };
+      try {
+        if (original && canTouch()) {
+          const at = await ui.state();
+          // A picker that never left the opening version is already home. If it
+          // has been closed externally, never reopen it to repair the selection.
+          if (matchesOriginal(at)) restored = true;
+          else if (document.querySelector(PICKER) && canTouch() &&
+              (at?.version === original.version || await ui.version(original.version))) {
+            restored = Boolean(matchesOriginal(await ui.bucket(original.currentBucket)));
+          }
+        }
+      } catch { restored = false; }
+      finally {
+        try { closed = await ui.close(); }
+        catch { closed = false; }
+        try {
+          // Escape itself can change the selection (#2085). Verify the closed
+          // native state before allowing any catalog to replace the saved one.
+          if (restored && closed) restored = Boolean(canTouch() && matchesOriginal(await readPickerState()) && canTouch() &&
+            nativeReasoningMatches(previous.effort, nativeOwned || nativeReasoningOwned()));
+        } catch { restored = false; }
+        finally {
+          document.removeEventListener('pointerdown', interrupt, true);
+          document.removeEventListener('keydown', interrupt, true);
+        }
       }
-      closed = await ui.close();
     }
     if (!restored) failure('restore_failed');
     if (!closed) failure('picker_close_failed');
-    return restored && closed && stillCurrent() && result.size ? [...result.values()] : null;
+    if (!inspecting()) { failure('inspection_failed'); return null; }
+    if (!restored || !closed || !result.size) return null;
+    if (skipped) failure('versions_skipped');
+    return [...result.values()];
   }
   /**
    * Why the last model/effort selection was not confirmed, in a few words for the log and the failure
@@ -3867,7 +4107,7 @@ var CLF_DOM = (() => {
     }
     return [...byFamily].slice(0, 6).map(([key, efforts]) => `${String(key).slice(0, 24)}:${[...efforts].join('/')}`).join(' ').slice(0, 160);
   }, '');
-  async function selectModelSettings(model, effort, stillCurrent = () => true, diagnostic) {
+  async function selectModelSettings(model, effort, stillCurrent = () => true, diagnostic, onCatalog) {
     modelSelectionWhy = '';
     const started = Date.now(), pair = choice => choice ? { model: choice.id, effort: choice.effort } : null;
     const trace = { attempt: 1, phase: 'passive', outcome: 'pending', failure: null, failedPhase: null, failedVersion: null,
@@ -3898,23 +4138,6 @@ var CLF_DOM = (() => {
       if (trace.failedPhase === null) { trace.failedPhase = trace.phase; trace.failedVersion = trace.targetVersion; trace.failure = !stillCurrent() ? 'owner-lost' : code || 'unknown'; }
       return false;
     };
-    // A separately reported native reasoning trigger is additional proof only
-    // when MAIN has stamped it as the owner of this route. Legacy pickers have
-    // no such control, and do not require one.
-    const nativeReasoningOwned = () => {
-      const trigger = modelPickerTrigger();
-      return trigger?.getAttribute('data-composer-navigation-target') === 'reasoning' &&
-        trigger.getAttribute('data-clf-picker-route') === location.pathname;
-    };
-    const nativeReasoningMatches = (effort, nativeOwned) => {
-      // Fiber can retain High while the separate native control says Medium or
-      // disappears. Preserve the old layout and non-standard effort mappings.
-      const native = nativeOwned ? modelPickerTrigger() : null;
-      return !nativeOwned || !['none', 'low', 'medium', 'high'].includes(effort) ||
-        (native?.getAttribute('data-composer-navigation-target') === 'reasoning' &&
-          native.getAttribute('data-clf-picker-route') === location.pathname &&
-          native.getAttribute('data-selected-reasoning-effort') === effort);
-    };
     const confirmAfterClose = async (expected, version, nativeOwned) => {
       if (!stillCurrent()) return selectionFailed('the chat changed meanwhile', 'owner-lost');
       const after = await readPickerState(); observe(after);
@@ -3925,7 +4148,7 @@ var CLF_DOM = (() => {
         current.effort === expected.effort && nativeReasoningMatches(current.effort, nativeOwned || nativeReasoningOwned()) ||
         selectionFailed('the model or reasoning effort changed after closing the picker', 'changed');
     };
-    let result = false;
+    let result = false, discovered = null;
     const choose = async () => {
       if (!model && !effort) return true;
       let nativeOwned = nativeReasoningOwned();
@@ -3994,6 +4217,9 @@ var CLF_DOM = (() => {
         // Every available choice of the requested model, read once across versions, so the effort
         // can be resolved against what the account actually offers before anything is moved.
         const offered = [], seen = [], skipped = [];
+        const catalog = typeof onCatalog === 'function' ? new Map() : null;
+        const versions = original.versions.map(v => v.id).sort().join('\u0000');
+        let complete = true;
         // The opening version first, as it stands and without opening the version list: an exact request that it
         // already offers (a model id and effort it holds) is selected right there. Opening the list is the step that
         // can leave the picker with no row to come back by (#2305), so it is only taken when the request needs it.
@@ -4015,12 +4241,18 @@ var CLF_DOM = (() => {
           // elsewhere is refused as unreadable instead of moving the picker (Haz and CodeRabbit on #2307).
           const state = version.id === original.version ? original : await ui.version(version.id, original.version);
           if (!state) { skipped.push(version.id); continue; }
+          if (catalog) {
+            complete = complete && state.versions.map(v => v.id).sort().join('\u0000') === versions;
+            collectModelChoices(catalog, state);
+          }
           for (const choice of state.choices) {
             seen.push(choice);
             const rank = choice.available ? modelRank(choice) : 0;
             if (rank) offered.push({ version: version.id, choice, rank });
           }
         }
+        // A successful selection can still have read only part of the account catalog (#2305).
+        if (catalog && complete && !skipped.length && catalog.size) discovered = [...catalog.values()];
         /*
          * An effort the account no longer offers resolves to the nearest one it does.
          *
@@ -4103,7 +4335,11 @@ var CLF_DOM = (() => {
       if (selected && !closed) return selectionFailed('the picker did not close', 'close-failed');
       return selected && closed && confirmAfterClose(expectedChoice, expectedVersion, nativeOwned);
     };
-    try { result = await choose(); return result; }
+    try {
+      result = await choose();
+      if (result && discovered && stillCurrent()) try { onCatalog(discovered); } catch { /* Catalog collection never controls Send. */ }
+      return result;
+    }
     finally {
       if (!result && !modelSelectionWhy) selectionFailed(!stillCurrent() ? 'the chat changed meanwhile' : 'the selection was not confirmed', !stillCurrent() ? 'owner-lost' : 'unknown');
       trace.outcome = result ? 'confirmed' : 'failed';
@@ -4371,15 +4607,15 @@ var CLF_DOM = (() => {
     }, null);
   }
 
-  /** Types a Project name the way React sees a person typing it. */
-  function fillProjectName(input, name) {
+  /** Sets a native text input the way React sees a person typing it. */
+  function fillNativeTextInput(input, value) {
     return safe(() => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
       if (!setter) return false;
       input.focus();
-      setter.call(input, name);
+      setter.call(input, value);
       input.dispatchEvent(new Event('input', { bubbles: true }));
-      return input.value === name;
+      return input.value === value;
     }, false);
   }
 
@@ -4432,7 +4668,7 @@ var CLF_DOM = (() => {
     revealSidebar,
     projectIdsShown,
     projectsShown,
-    fillProjectName,
+    fillNativeTextInput,
     projectHomeId,
     sidebarListsProject,
     enterProject,
@@ -4491,6 +4727,11 @@ var CLF_DOM = (() => {
     conversationFromPath,
     conversationTitle,
     confirmedConversationTitle,
+    nativeConversationTitle,
+    nativeChatRenameControl,
+    nativeChatRenameItem,
+    nativeChatRenameInput,
+    readRenameAccount,
     turns,
     presentationTurns,
     messages,

@@ -24,6 +24,7 @@ beforeEach(async () => {
   await write('docs/licenses/plugins/inventory.json', '[]');
   await write('docs/licenses/codex/LICENSE', 'Codex license fixture\n');
   await write('docs/licenses/codex/NOTICE', 'Codex notice fixture\n');
+  await write('docs/licenses/mcpb/LICENSE', 'MCPB license fixture\n');
   await write('docs/licenses/phosphor/LICENSE', 'Phosphor license fixture\n');
   await write('docs/licenses/atkinson-hyperlegible-next/LICENSE', 'Atkinson Hyperlegible Next license fixture\n');
   for (const name of ['README.md', 'COMPONENT-NOTICES.txt', 'LGPL-3.0.txt', 'GPL-3.0.txt', 'MPL-2.0.txt']) await write(`docs/licenses/native/${name}`, `Fixture ${name}\n`);
@@ -37,6 +38,8 @@ it('preserves license and NOTICE text; check mode leaves the shipped inventory u
   expect(notice).toContain('Fixture attribution\n');
   expect(notice).toContain('Codex license fixture\n');
   expect(notice).toContain('Codex notice fixture\n');
+  // The MCPB manifest port in src/main/plugins keeps the upstream MIT license with it.
+  expect(notice).toContain('MCPB license fixture\n');
   // The bundled Appearance font is not an npm dependency, so its OFL text is added by hand.
   expect(notice).toContain('Atkinson Hyperlegible Next license fixture\n');
   await write('THIRD-PARTY-NOTICES.txt', 'other platform inventory');

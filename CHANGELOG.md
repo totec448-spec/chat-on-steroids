@@ -9,6 +9,50 @@ The app and the browser extension in `extension/` are versioned together. **Relo
 extension after updating the app**. If their bridge protocols are incompatible,
 the app refuses the extension and asks you to reload the matching copy.
 
+## [2.1.58] — Answers recorded again on ChatGPT's new page layout, queues that release sooner, and Electron 45
+ChatGPT changed its page on 2 December and the app stopped recording answers on some accounts; it reads both layouts again. Stuck turns, queues and browser tabs release sooner, a suspended tab is no longer reloaded forever, and the built-in browser moves to Electron 45 (Chromium 156).
+### 👉 After updating
+- Nothing to do. The browser extension updates itself. If you run the unpacked extension from a checkout, reload it: the main fix of this release is in the extension.
+### 💪 Better
+- **Answers are recorded again on ChatGPT's new page layout.** On 2 December ChatGPT began serving pages where a turn's key is the id of its opening message, and some pages mark the main area only as the main focus area. The extension's page-model reader rejected every turn on such a page, so answers shown in ChatGPT never reached the app, Compact & Resume stalled at "Writing the handoff", and Continue could not read its last question (#2362, #2365). The reader now accepts both layouts, still joins every turn to its exact messages by identity, and never reads the page text as a substitute. (#2363, #2367)
+- **Automatic Compact & Resume survives ChatGPT's message editor disappearing for a moment.** The handoff Send waits for the editor to come back instead of giving up. (#2330)
+- **A Normal chat is released from a Compact & Resume whose new chat never answered, and the timeline says why.** The chat takes messages again and the card explains how to continue from the saved summary, in your language; a long status wraps instead of running off the edge. (#2336, #2341)
+- **A Stop the app gives up on ends the turn.** When no page holds the chat, the turn ends so queued messages go out. (#2339)
+- **A message typed into a turn that ended as "no visible progress" goes out.** It is sent once nothing is working instead of staying queued for hours. (#2354)
+- **A finished Goal or Loop run releases the browser tabs it used.** Another session can take them; the tabs are not closed or refreshed. (#2355)
+- **A suspended tab is no longer reloaded forever.** After five reloads with no sign of life from the page, the app stops and says so in the log. Any activity from the page starts the count over. (#2361)
+- **Goal no longer ends while the chat's plan has unfinished steps.** The helper is told which steps are open. (#2350)
+- **New ChatGPT models show up without a manual refresh.** The saved catalog is refreshed from the model choices the app's own fresh-chat selection already reads, only when it is at least an hour old. The picker is never opened just for this. (#2269)
+### 🔧 For developers
+- **Electron 45.5.0 (Chromium 156).** Checked on macOS, Windows and Linux: unit tests, UI checks, the packaged apps' runtime smoke tests and the native modules (`node-pty`, `tree-sitter`, `koffi`, `sharp`). (#2345)
+- Three indirect dependencies updated to remove advisories that did not affect the app (hono, `@hono/node-server`, node-forge), plus the regular package and GitHub Actions updates. (#2342, #2359, #2360)
+### Thank you
+- **@whenyoufind** for the fix for the new page layout (#2363), and **@wing9c**, **@biersack1515**, **@GrimmLiddell**, **@thaobeoo123**, **@StickLick**, **@shayena84-byte** and **@kipoleg** for the reports, the live inspections and the confirmation that led to it (#2362, #2365).
+- **@aaiyer** for the parallel fix and live check (#2366).
+- **@lavalava45** for the editor-remount fix (#2330) and **@Kilian-Sosa** for the model catalog refresh (#2269).
+- **@mpknott** and **@0xConsole** for the careful reports behind the Stop, queue, reload and Goal fixes (#2284, #2357), and **@htjrwns96-cloud** for the tab release request (#2286).
+
+## [2.1.57] — Linux windows that stay reachable, file names that stay whole, and uploads that no longer stick
+On Linux, closing the window on a desktop without a tray no longer hides the app out of reach; file names with a backslash or invalid text work on macOS and Linux; a message no longer sticks when ChatGPT renames an uploaded file; and a command killed by a signal says so
+### 👉 After updating
+- Nothing to do. The browser extension updates itself.
+### 💪 Better
+- **Closing the window on a Linux desktop without a tray minimizes it.** The app no longer hides the window when nothing can show it again. It looks for a tray watcher, minimizes when there is none, and says which one it did in the log.
+- **Files and Git handle backslashes in file names on macOS and Linux.** A backslash is part of the name there, not a folder separator. The Files panel, the Git panel and search hits keep the real name. Windows is unchanged.
+- **One file name that is not valid UTF-8 no longer empties the Git panel.** That file is left out, the log says how many were left out, and the panel shows a notice when more changes exist than it can show.
+- **Messages no longer stick when ChatGPT renames an uploaded file.** ChatGPT can accept a file as `Attached text(1).txt` when `Attached text.txt` is already there. The app now accepts a numeric suffix when exactly the requested files arrived, and still refuses unrelated names and extra files.
+- **A command killed by a signal reports an exit status.** A worker command ended by `kill -9`, or by the out-of-memory killer, came back as "Completed" with no status. It now reports 128 plus the signal number (137 for SIGKILL), as a shell does, so a crash no longer looks like a finished build. macOS and Linux only.
+- **The browser tool tells an outside tool which listed browser is the built-in one.** `browser_tabs` now says, for each browser, whether it is the app's own (`cos`), an outside browser (`browser`) or unknown (an older extension). It is read-only and adds no new permission.
+- **Cut labels read whole at small window sizes.** The Setup steps, the settings search box and the composer model button no longer cut a useful word in the longer languages, and a screen reader still reads each step's name.
+- **The bridge answers 400, not 500, to a body that is not JSON.** A body of `null` counts as empty.
+### 🔧 For developers
+- **Development builds show a DEV badge beside the name.** A checkout run from source now shows a small DEV badge beside the name in the sidebar and the header instead of the "(dev)" suffix added in 2.1.56. The window title, the tray tooltip and About keep the suffix. Installed and canary builds are unchanged.
+- The window checks wait until the window has its requested size, show their window on Linux, and no longer read their own script as an output folder.
+### Thank you
+- **@Haz4rdovisk** for the upload collision fix (#2317) and for reviewing the visible changes.
+- **@leeworm** for the request behind the built-in browser field (#482).
+- **@27mfp** for the reports on the UI checks (#2233, #2234) that led to the Linux and window-size fixes.
+
 ## [2.1.56] — Stuck turns you can end, a steadier model choice, and a big round of fixes
 A Stop now ends a turn that no browser page holds, a requested reasoning level opens the chat without a model setting, Goal chats stop stalling on short answers, very long recordings open in a second instead of minutes, and files, Git commits and workers hold up better when something is interrupted.
 ### 👉 After updating

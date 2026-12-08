@@ -2997,6 +2997,26 @@ describe('own messages that never reached Send', () => {
     // A message is never its own leftover.
     expect(await ownUnsentTexts('conversation-a', rows[0]!.id, now)).toEqual(['frozen delivery text']);
   });
+
+  // #2391: a Send the page clicked and could not prove left the app's own text in the composer, and every
+  // later message for that chat was refused as if it were the person's draft.
+  it('also lists a message whose Send was clicked but whose receipt never came', async () => {
+    const unconfirmed = 'Stopped waiting for delivery confirmation. The message may already have been sent; it will not be resent.';
+    const base = { sessionId, mode: 'auto' as const, dueAt: 0, model: null, reasoningEffort: null, owner: null, conversationId: 'conversation-a', offeredAt: now, requiresAuthorization: true, sendAuthorizedAt: now - 10, state: 'cancelled' as const, createdAt: now - 1_000 };
+    const row = (text: string, extra: Partial<InputEntry> = {}): InputEntry => ({ ...base, id: randomUUID(), text, ...extra } as InputEntry);
+    await writeDurableNow('session-input', [
+      row('clicked, receipt never came', { error: unconfirmed }),
+      // Authorized, but nothing says the page lost its receipt: it may have been sent and answered.
+      row('clicked, then lost without that report'),
+      row('clicked, then confirmed late', { error: unconfirmed, deliveredAt: now }),
+      row('clicked, with an image', { error: unconfirmed, images: [{ name: 'a.webp', dataUrl: 'data:image/webp;base64,AAAA' }] }),
+      row('clicked, in another chat', { error: unconfirmed, conversationId: 'conversation-b' }),
+      row('clicked, yesterday', { error: unconfirmed, createdAt: now - 25 * 60 * 60_000 }),
+      row('clicked, but never authorized to need it', { error: unconfirmed, requiresAuthorization: undefined })
+    ]);
+    resetInputForTests();
+    expect(await ownUnsentTexts('conversation-a', 'someone-else', now)).toEqual(['clicked, receipt never came']);
+  });
 });
 
 // CodeRabbit on #2066: Stop for an answer that already ended withdraws the app's own unsent Continues,

@@ -48,8 +48,8 @@ Loop:
 
 /** Closing role reminders carry no competing microtask policy. Wire syntax belongs to goal.ts. */
 const PROMPTER_TRAILER = 'Write an instruction TO the executor now, not its answer or a claim of work. Keep the whole brief and user corrections in view; bundle the remaining useful work into a coherent assignment.';
-export const GOAL_SYSTEM_TRAILER = `${PROMPTER_TRAILER} Use NO_REPLY only when the whole user request is clearly complete.`;
-export const GOAL_OBJECTIVE_TRAILER = `${PROMPTER_TRAILER} Read the saved objective together with the original task. Use NO_REPLY only when the whole requested outcome is clearly complete.`;
+export const GOAL_SYSTEM_TRAILER = `${PROMPTER_TRAILER} Use NO_REPLY only when the whole user request is clearly complete, or when the only work left is an action only the user can take and no instruction to the executor can advance it. That is the one exception to the Goal rule above, which otherwise stands.`;
+export const GOAL_OBJECTIVE_TRAILER = `${PROMPTER_TRAILER} Read the saved objective together with the original task. Use NO_REPLY only when the whole requested outcome is clearly complete, or when the only work left is an action only the user can take and no instruction to the executor can advance it. That is the one exception to the Goal rule above, which otherwise stands.`;
 export const GOAL_LOOP_TRAILER = `${PROMPTER_TRAILER} Loop must continue: build on the result with a substantial pass within the same brief. Do not fall back to a tiny fix, repeated report or worker setup.`;
 export const GOAL_LOOP_STOP_REFUSED = 'Loop requires a continuation. Write one instruction to the executor for a substantial useful pass within the whole brief, building on completed work. Do not output a status report or NO_REPLY.';
 

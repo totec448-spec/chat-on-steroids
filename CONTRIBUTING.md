@@ -4,7 +4,7 @@ Chat On Steroids is a Windows/macOS/Linux beta maintained by one person. Bug rep
 
 ## Before a pull request
 
-No separate issue is needed: describe the problem and the change in the PR. For anything beyond a small fix, open a draft PR early and agree on the behavior there before building it out. Security problems must be reported privately through [`SECURITY.md`](SECURITY.md), not as an issue or PR.
+No separate issue is needed: describe the problem and the change in the PR. For anything beyond a small fix, open a draft PR early and agree on the behavior there before building it out (a draft is for that talk only, and [drafts are not reviewed](#pull-requests)). Security problems must be reported privately through [`SECURITY.md`](SECURITY.md), not as an issue or PR.
 
 Keep changes narrow. Preserve existing permission, identity and recovery behavior unless the issue specifically requires changing it. Avoid unrelated formatting, generated output, local debugging material and private data. In screenshots, logs and examples, replace real usernames, local paths, chat text, IDs and credentials with obvious placeholders such as `C:\Users\you\project` or `/home/you/project`.
 
@@ -67,7 +67,7 @@ The `canary` prerelease is a test build of `main`, rebuilt automatically after e
 
 ## New features
 
-New features and changes of behavior come as pull requests, not as issues. Open a draft PR early with a short description of the problem and the behavior you propose, and agree on it there before building it out. Feature requests opened as issues are closed with a pointer here.
+New features and changes of behavior come as pull requests, not as issues. Open a draft PR early with a short description of the problem and the behavior you propose, and agree on it there before building it out. A draft is for that conversation: the maintainer answers questions about the behavior there, but does not review the code, approve the checks or merge it until you click **Ready for review**. Feature requests opened as issues are closed with a pointer here.
 
 ## Issues
 
@@ -84,13 +84,13 @@ Issues are closed as soon as their fix is merged to `main`; the fix ships with t
 
 ## Pull requests
 
-This project is maintained by one person, so review time is the scarce part. A PR is reviewed only when **CI and the "PR checklist" check are green**. When one of them fails, the PR is turned back into a draft (label `not-ready`); fix it and click **Ready for review** to put it back in the queue. The checklist runs automatically on every PR and on every edit of its description; its log says exactly what is missing. Use the pull request template and it passes by itself.
+This project is maintained by one person, so review time is the scarce part. A PR is reviewed only when **CI and the "PR checklist" check are green**. When one of them fails, the PR is turned back into a draft (label `not-ready`); fix it and click **Ready for review** to put it back in the queue. **A draft is never reviewed**, whether you opened it that way or the bot turned it into one: no code review, no approval of the fork's checks and no merge until the PR is marked ready. Questions about the behavior are answered on a draft, but a draft that is waiting for a code review is not forgotten: it is waiting for you to click the button. The checklist runs automatically on every PR and on every edit of its description; its log says exactly what is missing. Use the pull request template and it passes by itself.
 
 Maintainers are happy to fix small things before merging, but they do not build out, debug or finish a change from scratch, and a pull request whose checks fail is not reviewed until you fix it. AI-assisted contributions are welcome when you have run, understood and tested every line yourself: you are responsible for the whole change, and a PR is not a request for someone else to finish it.
 
 What every PR needs:
 
-1. **Why and what, in the PR itself.** The root cause or user problem, and the behavior change, in a few sentences each. No separate issue is needed; discussion happens on the PR. When it closes an issue, write `Fixes #123` so the issue closes on merge. For anything beyond a small fix, open a draft PR early and agree on the behavior there before building it out.
+1. **Why and what, in the PR itself.** The root cause or user problem, and the behavior change, in a few sentences each. No separate issue is needed; discussion happens on the PR. When it closes an issue, write `Fixes #123` so the issue closes on merge. For anything beyond a small fix, open a draft PR early and agree on the behavior there before building it out; the maintainer discusses the behavior on a draft but does not review its code.
 2. **A test that fails without the change.** Name it in the PR. The "Fail-first test" check proves it: it runs your changed tests against `main`'s code, and at least one must fail there. Only when a test is truly impossible, write `No test: <reason>`; when your tests only follow a refactor, write `Fail-first: n/a <reason>`.
 3. **Rare and edge cases, handled.** Say under `## Edge cases` which ones your change handles and how: empty or missing input, a restart or reload midway, two things happening at once, a slow or failed network, Windows and macOS, other languages, old saved data, an older extension. Cover the likely ones with tests and name them. A bug that only shows up sometimes is still a bug for the person who meets it. When none apply, write `No edge cases: <reason>`. (Required for PRs that change code, opened from October 21, 2026 on; so are rules 4 to 9.)
 4. **Every language.** Every new text a person sees ships in all 12 languages with your PR: interface text, timeline notes, notifications and the extension's texts. Tick it in the checklist. (Renderer strings are also checked by the tests.)
@@ -107,12 +107,14 @@ What every PR needs:
 15. **Docs with contracts.** A change to the preload API, IPC handlers or `src/shared` types updates the matching part of [`AGENTS.md`](AGENTS.md) in the same PR, or states `No contract change: <reason>`. The same applies to new recorded fields, bridge routes and extension messages.
 16. **Maintainer edits allowed.** Keep "Allow edits by maintainers" on, so a maintainer can make a small fix before merging instead of another review round. Your authorship stays. It is not a way to leave work unfinished.
 17. **No stacks out of order.** A PR that builds on another one says `Depends on #N` and stays a draft until #N is merged; then rebase it on `main`.
+18. **No AI-tool trailer in commits.** A commit message has no `Co-Authored-By` trailer that names an AI tool or its address (for example `Co-Authored-By: Claude Code <noreply@anthropic.com>`) and no "Generated with …" footer. AI-assisted work is welcome, and you stay the author and answer for every line. The trailer adds no credit, and `main` carries none. Human co-authors stay, as described under [Credit and attribution](#credit-and-attribution). If a commit has such a trailer, amend it and force-push, or say so on the PR and a maintainer does it on your branch (rule 16).
 
 What reviews look for, beyond the checks:
 
 - **Every change serves the linked issue.** No extra behavior changes "while at it", even small ones; open a separate issue for them.
 - **Nothing depends on ChatGPT's wording.** Decide behavior from structure, ids and machine fields, never from visible English text. ChatGPT is used in many languages; if text is unavoidable, include a non-English case in the test.
 - **Interface changes are checked in the real app.** Besides `npm run verify:ui`, run the change in a real build and show it in the screenshots or a short clip.
+- **The maintainer decides visible changes.** A change to what a person sees is reviewed and merged by the maintainer once the checks are green, with no fixed waiting period for another reviewer. Anyone may still comment on the PR before it merges.
 - **Automatic reviews come first.** CodeRabbit reviews every pull request that is not a draft (Dependabot's excepted), and every push to it, within a few minutes. It only comments; it never pushes to your branch. Its settings are in [`.coderabbit.yaml`](.coderabbit.yaml). Fix what it finds, or answer in its thread why not (you can reply to it there, and `@coderabbitai review` asks for a fresh review). Its comments don't block a merge on their own, but a maintainer reads them before merging.
 - **Answer review comments or fix red checks when you can.** After 3 quiet days a bot leaves one friendly reminder, and 3 days later it closes the PR. If only a small fix is missing, a maintainer may finish it instead. Any push or reply, even "I need more time", resets the clock, and a closed PR can be reopened at any time.
 

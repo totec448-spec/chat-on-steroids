@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const source = readFileSync(new URL('../extension/chatgpt-dom.js', import.meta.url), 'utf8');
 interface DomApi {
   insertPrompt(text: string, mode?: boolean | 'append', failure?: (reason: string) => void): boolean;
+  clearResumeResidue(): boolean;
   enterProject(entry: { id: string; sourceConversationId: string }, current?: () => boolean,
     failure?: (reason: string) => void): Promise<boolean>;
   setConnectorApps(value: { core?: Array<{ appId: string; linkId: string | null; name: string | null }> } | null): boolean;
@@ -20,7 +21,7 @@ interface DomApi {
   visibleModelSelection(): { model: string; reasoningEffort?: string } | null;
   hasComposerAttachments(): boolean;
   stopGeneration(current: () => boolean): boolean;
-  inspectModelSettings(current?: () => boolean, failure?: (reason: string) => void): Promise<Array<{id: string; label: string; efforts: string[]}> | null>;
+  inspectModelSettings(current?: () => boolean, failure?: (reason: string) => void, cleanupCurrent?: () => boolean): Promise<Array<{id: string; label: string; efforts: string[]}> | null>;
   send(options?: { acceptanceTimeoutMs?: number; stillCurrent?: () => boolean; beforeSend?: () => Promise<boolean>;
     mention?: { path: string; name: string } | null; explain?: (why: string) => void }): Promise<boolean>;
   selectModelSettings(model: string | null, effort: string | null, current?: () => boolean): Promise<boolean>;
@@ -128,6 +129,44 @@ it('reads the September search-unit renderer without legacy message attributes',
     expect.objectContaining({ id: 'search-user', role: 'user', text: 'Search unit question', turnId: 'search-turn' }),
     expect.objectContaining({ id: 'search-assistant', role: 'assistant', text: 'Search unit answer', turnId: 'search-turn' })
   ]);
+});
+
+describe('a restored handoff the app typed itself (#2379)', () => {
+  beforeEach(() => {
+    document.execCommand = (command, _ui, value) => {
+      const selection = document.getSelection();
+      if (document.activeElement !== box || !selection?.rangeCount) return false;
+      const range = selection.getRangeAt(0);
+      if (command === 'delete') { range.deleteContents(); return true; }
+      if (command !== 'insertHTML') return false;
+      range.deleteContents();
+      const template = document.createElement('template');
+      template.innerHTML = value || '';
+      range.insertNode(template.content);
+      return true;
+    };
+  });
+  // A handoff holds shell commands, and a line that ends in a backslash is a line continuation. The editor shows
+  // the line break as <br>, which textContent drops, so the backslash lost the newline it was written before.
+  it.each([
+    ['a line that ends in a backslash', 'Run the build:\nnpm run build \\\n  --watch\n\nDone.'],
+    ['two lines and a backslash at the end of the first', 'First line \\\nSecond line'],
+    ['plain paragraphs', 'First paragraph.\n\nSecond paragraph.']
+  ])('clears its own handoff with %s', (_name, body) => {
+    const handoff = `[[CLF-HANDOFF:abcdefghijklmnopqrst]]\n\n${body}`;
+    expect(api.insertPrompt(handoff, true)).toBe(true);
+    expect(box.textContent).not.toBe('');
+    expect(api.clearResumeResidue()).toBe(true);
+    expect(box.textContent).toBe('');
+  });
+
+  it('keeps a handoff that a person added to', () => {
+    const handoff = '[[CLF-HANDOFF:abcdefghijklmnopqrst]]\n\nnpm run build \\\n  --watch';
+    expect(api.insertPrompt(handoff, true)).toBe(true);
+    box.append(' And one more thing.');
+    expect(api.clearResumeResidue()).toBe(false);
+    expect(box.textContent).toContain('And one more thing.');
+  });
 });
 
 describe('one native HTML edit for prepared text', () => {
@@ -1596,12 +1635,45 @@ describe('native image readiness', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(settled).toHaveBeenCalledExactlyOnceWith(false);
       await expect(delivery).resolves.toBe(false);
-      expect(refusal).toHaveBeenCalledExactlyOnceWith('attachment-draft-changed');
+      expect(refusal).toHaveBeenCalledExactlyOnceWith('attachment-draft-changed-text');
       expect(record).not.toHaveBeenCalled();
       expect(authorize).not.toHaveBeenCalled();
       expect(click).not.toHaveBeenCalled();
       expect(box.textContent).toBe('New user draft');
     } finally { draft.dispose(); }
+  });
+  it.each(['editor-replaced', 'editor-missing', 'target-revoked', 'trusted-interaction'])('reports attachment draft refusal (%s) without submitting', async reason => {
+    const input = upload(); input.accept = '';
+    const host = input.form!;
+    const listen = vi.spyOn(host, 'addEventListener');
+    let current = true;
+    const draft = api.captureComposerDraft('Exact app prompt', () => current);
+    const refusal = vi.fn();
+    const authorize = vi.fn(async () => true);
+    const click = vi.fn(); button.addEventListener('click', click);
+    try {
+      const file = new dom.window.File(['image bytes'], 'capture.png', { type: 'image/png' });
+      const uploadResult = api.uploadImages([], () => true, draft, [file], refusal);
+      const delivery = uploadResult.then(ready => ready && draft.current() && api.send({ beforeSend: authorize }));
+      await vi.advanceTimersByTimeAsync(0);
+      if (reason === 'editor-replaced') box.replaceWith(box.cloneNode(true));
+      if (reason === 'editor-missing') box.remove();
+      if (reason === 'target-revoked') current = false;
+      if (reason === 'trusted-interaction') {
+        // JSDOM cannot synthesize trusted browser events. Exercise the captured listener's predicate.
+        const handler = listen.mock.calls.find(([type]) => type === 'pointerdown')?.[1] as EventListener;
+        expect(handler).toBeTypeOf('function');
+        handler.call(host, { isTrusted: true } as Event);
+      }
+      host.insertAdjacentHTML('beforeend', '<button type="button" aria-label="Remove file: capture.png"></button>');
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(delivery).resolves.toBe(false);
+      expect(refusal).toHaveBeenCalledExactlyOnceWith(`attachment-draft-changed-${reason}`);
+      expect(authorize).not.toHaveBeenCalled();
+      expect(click).not.toHaveBeenCalled();
+      // With the editor gone there is no composer text left to preserve.
+      expect(api.composerText()).toBe(reason === 'editor-missing' ? '' : 'Exact app prompt');
+    } finally { draft.dispose(); listen.mockRestore(); }
   });
   it.each([['a different name repeated', 'other.zipother.zip'], ['the name and more', 'notes.zip (copy)'], ['the name three times', 'notes.zipnotes.zipnotes.zip']])(
     'still refuses an open label that is not the shown name or exactly it twice (%s)', (_case, label) => {
@@ -2029,6 +2101,53 @@ describe('transport-card scan cost', () => {
     expect(api.errors()).toEqual([
       expect.objectContaining({ text: 'Stream cache expired', recoverable: true })
     ]);
+  });
+
+  // ChatGPT's own notice for a full conversation (reported on #2284): red text in an outlined card with a
+  // "Start new chat" button. The chat takes no more messages, so it is not a transport failure to retry.
+  it('records ChatGPT\'s maximum-length notice as a failure no reload can repair', () => {
+    const card = document.createElement('div');
+    card.innerHTML = '<p>You\u2019ve reached the maximum length for this conversation, but you can keep talking by starting a new chat.</p><button>Start new chat</button>';
+    document.body.append(card);
+
+    expect(api.errors()).toEqual([expect.objectContaining({
+      text: 'You\u2019ve reached the maximum length for this conversation, but you can keep talking by starting a new chat.',
+      recoverable: false
+    })]);
+  });
+
+  it('does not take the notice on a retained page that CSS hides for the maximum-length notice', () => {
+    const kept = document.createElement('div');
+    kept.setAttribute('data-app-shell-page-surface', 'true');
+    kept.style.display = 'none';
+    kept.innerHTML = '<p>You\u2019ve reached the maximum length for this conversation, but you can keep talking by starting a new chat.</p><button>Start new chat</button>';
+    document.body.append(kept);
+
+    expect(api.errors()).toEqual([]);
+  });
+
+  it('keeps two visible notice cards with the same sentence as two occurrences', () => {
+    for (let at = 0; at < 2; at++) {
+      const card = document.createElement('div');
+      card.innerHTML = '<p>You\u2019ve reached the maximum length for this conversation, but you can keep talking by starting a new chat.</p><button>Start new chat</button>';
+      document.body.append(card);
+    }
+
+    const found = api.errors() as Array<{ node?: unknown }>;
+    expect(found).toHaveLength(2);
+    expect(found[0]!.node).not.toBe(found[1]!.node);
+  });
+
+  it.each([
+    ['the same words written in an answer', '<div class="markdown"><p>You\'ve reached the maximum length for this conversation, but you can keep talking by starting a new chat.</p><button>Start new chat</button></div>'],
+    ['other words beside the button', '<p>You have reached the daily limit for this feature.</p><button>Start new chat</button>'],
+    ['the sentence with extra text around it', '<p>Note: you\'ve reached the maximum length for this conversation, but you can keep talking by starting a new chat. Please read the guide.</p><button>Start new chat</button>']
+  ])('does not take %s for the maximum-length notice', (_name, html) => {
+    const card = document.createElement('div');
+    card.innerHTML = html;
+    document.body.append(card);
+
+    expect(api.errors()).toEqual([]);
   });
 
   it.each([500, 5000])('rejects a %i-character container before reading its rendered text', length => {
