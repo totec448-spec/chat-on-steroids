@@ -260,6 +260,21 @@ describe('a linked bot', () => {
     expect(telegram.sent().map(row => row.text)).toEqual(['No chats on this page.', 'Use /chats followed by a positive page number.', 'Use /chats followed by a positive page number.']);
   });
 
+  it('logs why a pending chat list is discarded when details are disabled', async () => {
+    const options = { link: linked(), details: true };
+    const telegram = current = fakeTelegram(options);
+    let resolveChats!: (rows: Array<{ sessionId: string; title: string }>) => void;
+    telegram.chats.mockImplementationOnce(() => new Promise(resolve => { resolveChats = resolve; }));
+    telegram.bot.start();
+    telegram.queue(telegram.message(ME, '/chats'));
+    await vi.waitFor(() => expect(telegram.chats).toHaveBeenCalledTimes(1));
+    options.details = false;
+    resolveChats([{ sessionId: 's1', title: 'Private chat title' }]);
+    await telegram.settled();
+    expect(telegram.sent()).toHaveLength(0);
+    expect(telegram.logs).toContain('telegram: /chats discarded because the link or chat details changed');
+  });
+
   it('does not disclose chat names when details are disabled', async () => {
     const telegram = current = fakeTelegram({ link: linked() });
     telegram.chats.mockResolvedValue([{ sessionId: 's1', title: 'Private chat title' }]);

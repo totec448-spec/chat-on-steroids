@@ -200,7 +200,10 @@ export function createTelegram(deps: TelegramDeps) {
       return;
     }
     const chats = await deps.chats();
-    if (deps.link() !== link || !deps.details()) return;
+    if (deps.link() !== link || !deps.details()) {
+      deps.log('telegram: /chats discarded because the link or chat details changed');
+      return;
+    }
     const pages = Math.ceil(chats.length / CHATS_PER_PAGE);
     if (page > pages) {
       deps.log('telegram: /chats page is empty or out of range');
