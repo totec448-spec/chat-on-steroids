@@ -4044,5 +4044,14 @@
   "Goal and Loop let go": "Goal과 Loop가 놓아 줍니다",
   "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "끝난 Goal 또는 Loop 실행은 브라우저 탭을 풀어 주고, Goal은 계획에 남은 단계가 있는 동안 끝나지 않습니다.",
   "A newer browser engine": "더 새로운 브라우저 엔진",
-  "The built-in browser now runs on Electron 45 (Chromium 156).": "내장 브라우저가 이제 Electron 45(Chromium 156)로 실행됩니다."
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "내장 브라우저가 이제 Electron 45(Chromium 156)로 실행됩니다.",
+  "A steadier Compact & Resume, sends that no longer block the chat, a right-click menu in the built-in browser, and renames that reach ChatGPT.": "더 안정적인 압축 후 계속, 채팅을 막지 않는 전송, 내장 브라우저의 오른쪽 클릭 메뉴, ChatGPT까지 닿는 이름 변경.",
+  "A steadier Compact & Resume": "더 안정적인 압축 후 계속",
+  "A restored handoff and a repeated journal entry no longer stall it.": "복원된 인수인계와 반복된 저널 항목 때문에 더 이상 멈추지 않습니다.",
+  "Sends no longer block the chat": "전송이 채팅을 막지 않습니다",
+  "A message whose delivery was never confirmed no longer stops every later message.": "전달이 확인되지 않은 메시지가 이후의 모든 메시지를 막지 않습니다.",
+  "Right-click in the built-in browser": "내장 브라우저에서 오른쪽 클릭",
+  "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "내장 브라우저의 페이지에서 잘라내기, 복사, 붙여넣기, 선택, 링크와 이미지 복사 메뉴를 쓸 수 있습니다.",
+  "Renames reach ChatGPT": "이름 변경이 ChatGPT에도 반영됨",
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "선택 설정을 켜면 여기서 이름을 바꿀 때 열려 있는 ChatGPT 채팅의 이름도 바뀝니다."
 }

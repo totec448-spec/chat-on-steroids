@@ -14,6 +14,15 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.1.59': {
+    lead: () => t("A steadier Compact & Resume, sends that no longer block the chat, a right-click menu in the built-in browser, and renames that reach ChatGPT."),
+    highlights: [
+      { icon: 'i-retry', title: () => t("A steadier Compact & Resume"), text: () => t("A restored handoff and a repeated journal entry no longer stall it.") },
+      { icon: 'i-stop', title: () => t("Sends no longer block the chat"), text: () => t("A message whose delivery was never confirmed no longer stops every later message.") },
+      { icon: 'i-gear', title: () => t("Right-click in the built-in browser"), text: () => t("Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.") },
+      { icon: 'i-chat', title: () => t("Renames reach ChatGPT"), text: () => t("An opt-in setting renames the open ChatGPT chat when you rename it here.") }
+    ]
+  },
   '2.1.58': {
     lead: () => t("Answers recorded again on ChatGPT's new layout, queues that release sooner, endless reloads stopped, and Electron 45."),
     highlights: [

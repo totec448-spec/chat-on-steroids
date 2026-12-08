@@ -4214,5 +4214,14 @@
   "Goal and Loop let go": "Goal e Loop largam",
   "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "Uma execução concluída de Goal ou Loop liberta os seus separadores do navegador, e o Goal já não termina enquanto o plano tiver passos em aberto.",
   "A newer browser engine": "Um motor de navegador mais recente",
-  "The built-in browser now runs on Electron 45 (Chromium 156).": "O navegador integrado passa a funcionar com o Electron 45 (Chromium 156)."
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "O navegador integrado passa a funcionar com o Electron 45 (Chromium 156).",
+  "A steadier Compact & Resume, sends that no longer block the chat, a right-click menu in the built-in browser, and renames that reach ChatGPT.": "Compactar e retomar mais estável, envios que já não bloqueiam a conversa, um menu de contexto no navegador integrado e mudanças de nome que chegam ao ChatGPT.",
+  "A steadier Compact & Resume": "Compactar e retomar mais estável",
+  "A restored handoff and a repeated journal entry no longer stall it.": "Uma transferência restaurada e uma entrada repetida do diário já não o bloqueiam.",
+  "Sends no longer block the chat": "Os envios já não bloqueiam a conversa",
+  "A message whose delivery was never confirmed no longer stops every later message.": "Uma mensagem cuja entrega nunca foi confirmada já não impede todas as mensagens seguintes.",
+  "Right-click in the built-in browser": "Clique direito no navegador integrado",
+  "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "As páginas do navegador integrado passam a ter um menu para cortar, copiar, colar e selecionar, e para copiar ligações e imagens.",
+  "Renames reach ChatGPT": "A mudança de nome chega ao ChatGPT",
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Uma definição opcional muda o nome da conversa aberta no ChatGPT quando é mudado aqui."
 }

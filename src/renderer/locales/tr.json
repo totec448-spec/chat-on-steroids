@@ -4129,5 +4129,14 @@
   "Goal and Loop let go": "Hedef ve Döngü bırakıyor",
   "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "Biten bir Hedef veya Döngü çalışması tarayıcı sekmelerini serbest bırakıyor ve Hedef, planda açık adımlar varken artık bitmiyor.",
   "A newer browser engine": "Daha yeni bir tarayıcı motoru",
-  "The built-in browser now runs on Electron 45 (Chromium 156).": "Yerleşik tarayıcı artık Electron 45 (Chromium 156) üzerinde çalışıyor."
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "Yerleşik tarayıcı artık Electron 45 (Chromium 156) üzerinde çalışıyor.",
+  "A steadier Compact & Resume, sends that no longer block the chat, a right-click menu in the built-in browser, and renames that reach ChatGPT.": "Daha kararlı Sıkıştır ve sürdür, sohbeti artık engellemeyen gönderimler, yerleşik tarayıcıda sağ tık menüsü ve ChatGPT'ye ulaşan yeniden adlandırmalar.",
+  "A steadier Compact & Resume": "Daha kararlı Sıkıştır ve sürdür",
+  "A restored handoff and a repeated journal entry no longer stall it.": "Geri yüklenen bir devir notu ve tekrarlanan bir günlük kaydı artık onu durdurmuyor.",
+  "Sends no longer block the chat": "Gönderimler artık sohbeti engellemiyor",
+  "A message whose delivery was never confirmed no longer stops every later message.": "Teslimi hiç onaylanmayan bir mesaj artık sonraki tüm mesajları durdurmuyor.",
+  "Right-click in the built-in browser": "Yerleşik tarayıcıda sağ tık",
+  "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "Yerleşik tarayıcının sayfalarında artık kes, kopyala, yapıştır, seç ile bağlantı ve görsel kopyalama menüsü var.",
+  "Renames reach ChatGPT": "Yeniden adlandırma ChatGPT'ye ulaşır",
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "İsteğe bağlı bir ayar, burada yeniden adlandırıldığında açık ChatGPT sohbetini de yeniden adlandırır."
 }

@@ -4299,5 +4299,14 @@
   "Goal and Loop let go": "Цель и Цикл отпускают вкладки",
   "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "Завершённый запуск Цель или Цикл освобождает свои вкладки браузера, а Цель больше не завершается, пока в плане есть открытые шаги.",
   "A newer browser engine": "Более новый движок браузера",
-  "The built-in browser now runs on Electron 45 (Chromium 156).": "Встроенный браузер теперь работает на Electron 45 (Chromium 156)."
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "Встроенный браузер теперь работает на Electron 45 (Chromium 156).",
+  "A steadier Compact & Resume, sends that no longer block the chat, a right-click menu in the built-in browser, and renames that reach ChatGPT.": "Более стабильное Сжать и продолжить, отправка, которая больше не блокирует чат, контекстное меню во встроенном браузере и переименования, доходящие до ChatGPT.",
+  "A steadier Compact & Resume": "Стабильнее Сжать и продолжить",
+  "A restored handoff and a repeated journal entry no longer stall it.": "Восстановленная передача и повторная запись журнала больше не вешают его.",
+  "Sends no longer block the chat": "Отправка больше не блокирует чат",
+  "A message whose delivery was never confirmed no longer stops every later message.": "Сообщение, доставка которого так и не подтвердилась, больше не останавливает все следующие.",
+  "Right-click in the built-in browser": "Правый клик во встроенном браузере",
+  "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "Страницы встроенного браузера теперь имеют меню: вырезать, копировать, вставить, выделить, а также копировать ссылки и изображения.",
+  "Renames reach ChatGPT": "Переименование доходит до ChatGPT",
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Необязательная настройка переименовывает открытый чат в ChatGPT, когда его переименовывают здесь."
 }

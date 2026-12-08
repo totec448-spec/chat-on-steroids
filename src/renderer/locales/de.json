@@ -4129,5 +4129,14 @@
   "Goal and Loop let go": "Goal und Loop lassen los",
   "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "Ein beendeter Goal- oder Loop-Lauf gibt seine Browser-Tabs frei, und Goal endet nicht mehr, solange der Plan offene Schritte hat.",
   "A newer browser engine": "Eine neuere Browser-Engine",
-  "The built-in browser now runs on Electron 45 (Chromium 156).": "Der integrierte Browser läuft jetzt auf Electron 45 (Chromium 156)."
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "Der integrierte Browser läuft jetzt auf Electron 45 (Chromium 156).",
+  "A steadier Compact & Resume, sends that no longer block the chat, a right-click menu in the built-in browser, and renames that reach ChatGPT.": "Stabileres Komprimieren & Fortsetzen, Sendungen, die den Chat nicht mehr blockieren, ein Rechtsklick-Menü im integrierten Browser und Umbenennungen, die ChatGPT erreichen.",
+  "A steadier Compact & Resume": "Stabileres Komprimieren & Fortsetzen",
+  "A restored handoff and a repeated journal entry no longer stall it.": "Eine wiederhergestellte Übergabe und ein wiederholter Journal-Eintrag lassen es nicht mehr hängen.",
+  "Sends no longer block the chat": "Senden blockiert den Chat nicht mehr",
+  "A message whose delivery was never confirmed no longer stops every later message.": "Eine Nachricht, deren Zustellung nie bestätigt wurde, hält nicht mehr jede spätere Nachricht auf.",
+  "Right-click in the built-in browser": "Rechtsklick im integrierten Browser",
+  "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "Seiten im integrierten Browser haben jetzt ein Menü zum Ausschneiden, Kopieren, Einfügen und Auswählen sowie zum Kopieren von Links und Bildern.",
+  "Renames reach ChatGPT": "Umbenennen erreicht ChatGPT",
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Eine optionale Einstellung benennt den offenen ChatGPT-Chat um, wenn er hier umbenannt wird."
 }
