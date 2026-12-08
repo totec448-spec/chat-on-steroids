@@ -133,11 +133,11 @@ With **Allow actions** on, this sends a message and **starts a new chat** (no `s
 
 ```powershell
 $body = @{ id = [guid]::NewGuid().ToString(); text = 'Hello from a script' } | ConvertTo-Json
-Invoke-RestMethod "$base/v1/inputs" -Method Post -Headers $headers -ContentType 'application/json' -Body $body
+Invoke-RestMethod "$base/v1/inputs" -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $body
 ```
 
 The folder is `~/Library/Application Support/chat-on-steroids/control-api` on macOS and
-`~/.config/chat-on-steroids/control-api` on Linux. The app removes `endpoint.json` when it stops, but a
+`$XDG_CONFIG_HOME/chat-on-steroids/control-api` on Linux (`~/.config` when that is not set). The app removes `endpoint.json` when it stops, but a
 crash can leave both files behind, so a script must still be prepared for the port not answering
 (that is also how to tell a hung or dead app from a running one).
 The same warning as above applies: whoever can read these files can read and write your chats.
