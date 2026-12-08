@@ -1635,12 +1635,45 @@ describe('native image readiness', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(settled).toHaveBeenCalledExactlyOnceWith(false);
       await expect(delivery).resolves.toBe(false);
-      expect(refusal).toHaveBeenCalledExactlyOnceWith('attachment-draft-changed');
+      expect(refusal).toHaveBeenCalledExactlyOnceWith('attachment-draft-changed-text');
       expect(record).not.toHaveBeenCalled();
       expect(authorize).not.toHaveBeenCalled();
       expect(click).not.toHaveBeenCalled();
       expect(box.textContent).toBe('New user draft');
     } finally { draft.dispose(); }
+  });
+  it.each(['editor-replaced', 'editor-missing', 'target-revoked', 'trusted-interaction'])('reports attachment draft refusal (%s) without submitting', async reason => {
+    const input = upload(); input.accept = '';
+    const host = input.form!;
+    const listen = vi.spyOn(host, 'addEventListener');
+    let current = true;
+    const draft = api.captureComposerDraft('Exact app prompt', () => current);
+    const refusal = vi.fn();
+    const authorize = vi.fn(async () => true);
+    const click = vi.fn(); button.addEventListener('click', click);
+    try {
+      const file = new dom.window.File(['image bytes'], 'capture.png', { type: 'image/png' });
+      const uploadResult = api.uploadImages([], () => true, draft, [file], refusal);
+      const delivery = uploadResult.then(ready => ready && draft.current() && api.send({ beforeSend: authorize }));
+      await vi.advanceTimersByTimeAsync(0);
+      if (reason === 'editor-replaced') box.replaceWith(box.cloneNode(true));
+      if (reason === 'editor-missing') box.remove();
+      if (reason === 'target-revoked') current = false;
+      if (reason === 'trusted-interaction') {
+        // JSDOM cannot synthesize trusted browser events. Exercise the captured listener's predicate.
+        const handler = listen.mock.calls.find(([type]) => type === 'pointerdown')?.[1] as EventListener;
+        expect(handler).toBeTypeOf('function');
+        handler.call(host, { isTrusted: true } as Event);
+      }
+      host.insertAdjacentHTML('beforeend', '<button type="button" aria-label="Remove file: capture.png"></button>');
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(delivery).resolves.toBe(false);
+      expect(refusal).toHaveBeenCalledExactlyOnceWith(`attachment-draft-changed-${reason}`);
+      expect(authorize).not.toHaveBeenCalled();
+      expect(click).not.toHaveBeenCalled();
+      // With the editor gone there is no composer text left to preserve.
+      expect(api.composerText()).toBe(reason === 'editor-missing' ? '' : 'Exact app prompt');
+    } finally { draft.dispose(); listen.mockRestore(); }
   });
   it.each([['a different name repeated', 'other.zipother.zip'], ['the name and more', 'notes.zip (copy)'], ['the name three times', 'notes.zipnotes.zipnotes.zip']])(
     'still refuses an open label that is not the shown name or exactly it twice (%s)', (_case, label) => {

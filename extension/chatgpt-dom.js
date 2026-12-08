@@ -993,7 +993,18 @@ var CLF_DOM = (() => {
     const events = ['input', 'change', 'keydown', 'pointerdown', 'paste', 'drop'];
     const changed = event => { if (event.isTrusted) touched = true; };
     for (const name of events) host?.addEventListener(name, changed, true);
-    const same = () => !touched && stillCurrent() && composer() === box && box?.isConnected && compact(editorText(box)) === insertedText;
+    // Keep the existing refusal conditions, but distinguish them in upload diagnostics.
+    // These fixed codes never include draft text, file names or event contents.
+    const untouchedFailure = () => {
+      if (touched) return 'attachment-draft-changed-trusted-interaction';
+      if (!stillCurrent()) return 'attachment-draft-changed-target-revoked';
+      const current = composer();
+      if (current !== box) return current ? 'attachment-draft-changed-editor-replaced' : 'attachment-draft-changed-editor-missing';
+      if (!box?.isConnected) return 'attachment-draft-changed-editor-missing';
+      if (compact(editorText(box)) !== insertedText) return 'attachment-draft-changed-text';
+      return null;
+    };
+    const same = () => !untouchedFailure();
     const ownsAttachments = () => {
       if (!same() || !host) return false;
       const current = [...host.querySelectorAll('button[aria-label]')].filter(node => composerFileName(node));
@@ -1003,6 +1014,7 @@ var CLF_DOM = (() => {
     return {
       attachments(nodes) { if (same()) files = [...nodes]; },
       untouched: same,
+      untouchedFailure,
       current: ownsAttachments,
       async clear() {
         if (!ownsAttachments() || !host) return false;
@@ -3474,7 +3486,9 @@ var CLF_DOM = (() => {
       const check = () => {
         if (finished) return;
         if (!stillCurrent()) return finish(false, 'attachment-target-changed');
-        if (draft?.untouched && !draft.untouched()) return finish(false, 'attachment-draft-changed');
+        const draftFailure = draft?.untouchedFailure ? draft.untouchedFailure() :
+          draft?.untouched && !draft.untouched() ? 'attachment-draft-changed' : null;
+        if (draftFailure) return finish(false, draftFailure);
         const host = composerBox() || composerActions()?.host;
         if (!host) { waitingFor = 'attachment-composer-unavailable'; return; }
         waitingFor = 'attachment-tile-unconfirmed';
