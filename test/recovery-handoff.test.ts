@@ -8,6 +8,8 @@ const state = vi.hoisted(() => ({
   priorHandoff: null as unknown,
   overflow: new Map<string, string>(),
   overflowReads: [] as string[],
+  budget: 90_000,
+  snapshots: [] as string[],
   recentReads: [] as { limit: number; kinds: string[] }[]
 }));
 
@@ -22,10 +24,18 @@ vi.mock('../src/main/session/store.js', () => ({
       options.kinds.includes(event.kind) && (!options.acceptEvent || options.acceptEvent(event))).slice(-limit);
   }),
   readHandoff: vi.fn(async () => state.priorHandoff),
+  RECOVERY_INSTRUCTION_SNAPSHOT_BYTES: 8 * 1024 * 1024,
+  saveRecoveryInstructions: vi.fn(async (_sessionId: string, text: string) => {
+    state.snapshots.push(text);
+    return 'a'.repeat(64);
+  }),
   readOverflowText: vi.fn(async (_sessionId: string, assetId: string) => {
     state.overflowReads.push(assetId);
     return state.overflow.get(assetId) ?? null;
   })
+}));
+vi.mock('../src/main/session/handoff.js', () => ({
+  recordedRecoveryPacketBudget: vi.fn(async () => state.budget)
 }));
 
 const { buildRecordedRecoveryBrief } = await import('../src/main/session/recovery-handoff.js');
@@ -72,6 +82,8 @@ beforeEach(() => {
   state.overflow = new Map();
   state.overflowReads = [];
   state.recentReads = [];
+  state.budget = 90_000;
+  state.snapshots = [];
 });
 
 it('keeps every authored user instruction and correction in order while excluding automation prompts', async () => {
@@ -180,9 +192,48 @@ it('refuses to silently drop a truncated instruction when its overflow asset is 
   await expect(buildRecordedRecoveryBrief('session-id', 'chat-a')).rejects.toThrow('recorded_user_history_unavailable');
 });
 
-it('refuses to silently truncate user instructions that cannot fit in one recovery message', async () => {
-  state.events = [user(1, 'A'.repeat(40_001))];
-  await expect(buildRecordedRecoveryBrief('session-id', 'chat-a')).rejects.toThrow('recorded_user_history_exceeds_recovery_budget');
+it('recovers the entire authored history of a long session above the former 38k limit', async () => {
+  const bodies = Array.from({ length: 136 }, (_, i) => `Instruction ${i}: ` + 'a'.repeat(500) + ' \n');
+  state.events = bodies.map((body, index) => user(index + 1, body));
+  state.budget = 86_000;
+  const brief = await buildRecordedRecoveryBrief('session-id', 'chat-a');
+  for (const body of bodies) expect(brief).toContain(body);
+  expect(brief.length).toBeLessThanOrEqual(state.budget);
+  expect(state.snapshots).toEqual([]);
+});
+
+it('reserves the exact remaining budget for instructions before allocating optional evidence', async () => {
+  const body = 'A'.repeat(70_000);
+  state.events = [user(1, body), assistant(2, 'B'.repeat(3000))];
+  state.budget = 73_000;
+  const brief = await buildRecordedRecoveryBrief('session-id', 'chat-a', { handoffPrompt: 'P'.repeat(20000) });
+  expect(brief).toContain(body);
+  expect(brief.length).toBeLessThanOrEqual(state.budget);
+  expect(state.snapshots).toEqual([]);
+});
+
+it('pages the exact ordered instructions, including restored overflow, when one message cannot fit', async () => {
+  const first = 'A'.repeat(60_000);
+  const second = 'B'.repeat(50_000) + ' LAST CORRECTION \n';
+  state.events = [user(1, first), user(2, 'preview', { message: stored('preview', {
+    truncated: true, chars: second.length, assetId: 'overflow-large'
+  }) })];
+  state.overflow.set('overflow-large', second);
+  const brief = await buildRecordedRecoveryBrief('session-id', 'chat-a', { allowPagedInstructions: true });
+  expect(brief).toContain('recovery://' + 'a'.repeat(64) + '/0');
+  expect(brief).toContain('Before acting on the task');
+  expect(brief).not.toContain(first);
+  expect(brief.length).toBeLessThanOrEqual(state.budget);
+  expect(state.snapshots).toHaveLength(1);
+  expect(state.snapshots[0]).toContain(first);
+  expect(state.snapshots[0]).toContain(second);
+  expect(state.snapshots[0]!.indexOf(first)).toBeLessThan(state.snapshots[0]!.indexOf(second));
+});
+
+it('refuses paged recovery explicitly if Core Read is unavailable', async () => {
+  state.events = [user(1, 'A'.repeat(100_000))];
+  await expect(buildRecordedRecoveryBrief('session-id', 'chat-a')).rejects.toThrow('recorded_recovery_read_required');
+  expect(state.snapshots).toEqual([]);
 });
 
 it('refuses a stale source conversation after the session has moved', async () => {

@@ -5374,6 +5374,84 @@ export async function readOverflowText(sessionId: string, assetId: string, maxBy
 
 // --------------------------------------------------------------- handoffs
 
+// Unlike ordinary overflow assets, these immutable instruction snapshots must
+// survive asset retirement. They belong to the durable session, not a project
+// directory or an arbitrary filesystem path. The reader exposes only pages
+// referenced by the current committed handoff to that same attached chat.
+export const RECOVERY_INSTRUCTION_SNAPSHOT_BYTES = 8 * 1024 * 1024;
+export const RECOVERY_INSTRUCTION_PAGE_CHARS = 12_000;
+const recoverySnapshotMarker = (id: string) => `Recovery instruction snapshot: recovery://${id}/0`;
+
+// Keep the precise JavaScript string (including an isolated UTF-16 surrogate)
+// and verify bytes before parsing. Never let a growing file exceed the cap.
+async function readRecoverySnapshot(file: string): Promise<Buffer | null> {
+  if (!(await fs.lstat(file)).isFile()) return null;
+  const handle = await fs.open(file, 'r');
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > RECOVERY_INSTRUCTION_SNAPSHOT_BYTES) return null;
+    const buffer = Buffer.alloc(stat.size + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    return offset === stat.size ? buffer.subarray(0, offset) : null;
+  } finally { await handle.close(); }
+}
+
+export async function saveRecoveryInstructions(sessionId: string, text: string): Promise<string> {
+  assertSessionId(sessionId);
+  const serialized = JSON.stringify(text);
+  if (!text || Buffer.byteLength(serialized) > RECOVERY_INSTRUCTION_SNAPSHOT_BYTES)
+    throw new Error('recorded_user_history_exceeds_recovery_budget');
+  const id = createHash('sha256').update(serialized, 'utf8').digest('hex');
+  const dir = path.join(sessionDir(sessionId), 'recovery-instructions');
+  await fs.mkdir(dir, { recursive: true });
+  const target = path.join(dir, `${id}.json`);
+  const tmp = `${target}.${randomUUID()}.tmp`;
+  try {
+    await writeFileDurably(tmp, serialized);
+    // Exclusive publication: an existing immutable snapshot must match, not be replaced.
+    try { await fs.link(tmp, target); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      const old = await readRecoverySnapshot(target);
+      if (!old || !old.equals(Buffer.from(serialized, 'utf8')))
+        throw new Error('recorded_user_history_unavailable');
+    }
+  } finally { await fs.rm(tmp, { force: true }).catch(() => undefined); }
+  return id;
+}
+
+export async function readRecoveryInstructionPage(
+  sessionId: string, conversationId: string, id: string, offset: number
+): Promise<{ text: string; offset: number; total: number; next: number | null } | null> {
+  assertSessionId(sessionId);
+  if (!/^[a-f0-9]{64}$/.test(id) || !Number.isSafeInteger(offset) || offset < 0) return null;
+  const session = await getSession(sessionId);
+  if (session?.conversationId !== conversationId || !session.lastCommittedResumeHandoffId) return null;
+  const handoff = await readHandoff(sessionId, session.lastCommittedResumeHandoffId);
+  if (!handoff || !handoff.text.split('\n').includes(recoverySnapshotMarker(id))) return null;
+  const target = path.join(sessionDir(sessionId), 'recovery-instructions', `${id}.json`);
+  try {
+    const bytes = await readRecoverySnapshot(target);
+    if (!bytes || createHash('sha256').update(bytes).digest('hex') !== id) return null;
+    const data: unknown = JSON.parse(bytes.toString('utf8'));
+    if (typeof data !== 'string' || offset >= data.length) return null;
+    const splitsPair = (index: number) => index > 0 && index < data.length &&
+      /[\uD800-\uDBFF]/.test(data[index - 1]!) && /[\uDC00-\uDFFF]/.test(data[index]!);
+    if (splitsPair(offset)) return null;
+    let end = Math.min(data.length, offset + RECOVERY_INSTRUCTION_PAGE_CHARS);
+    if (splitsPair(end)) end--;
+    const latest = await getSession(sessionId);
+    if (latest?.conversationId !== conversationId ||
+        latest.lastCommittedResumeHandoffId !== session.lastCommittedResumeHandoffId) return null;
+    return { text: data.slice(offset, end), offset, total: data.length, next: end < data.length ? end : null };
+  } catch { return null; }
+}
+
 export async function saveHandoff(handoff: Handoff): Promise<void> {
   assertSessionId(handoff.sessionId);
   const dir = path.join(sessionDir(handoff.sessionId), 'handoffs');

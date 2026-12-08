@@ -56,6 +56,8 @@ import {
   readActivityEvents,
   readRecentEvents,
   readRecoveryUserEvents,
+  saveRecoveryInstructions,
+  readRecoveryInstructionPage,
   readToolEditReview,
   readLatestUserMessage,
   turnHasMcpCall,
@@ -2542,6 +2544,41 @@ describe('handoff storage', () => {
     sourceEvents: 3,
     sourceTokens: 120,
     notes: []
+  });
+
+  it('reads complete immutable recovery snapshots only from their committed replacement, across restart', async () => {
+    const source = await createSession({ conversationId: 'recovery-page-source' });
+    const unrelated = await createSession({ conversationId: 'recovery-page-unrelated' });
+    const original = 'x'.repeat(11999) + '😀' + '\n' + 'Preserve this exact instruction. \n'.repeat(1800) + '\uD800';
+    const id = await saveRecoveryInstructions(source.id, original);
+    expect(await saveRecoveryInstructions(source.id, original)).toBe(id);
+    const savedId = 'recovery-page-handoff';
+    await saveHandoff({ ...handoff(source.id, savedId, 1000), text: `Recovery instruction snapshot: recovery://${id}/0` });
+    expect(await readRecoveryInstructionPage(source.id, 'recovery-page-source', id, 0)).toBeNull();
+    expect(await rebindSession(source.id, 'recovery-page-source', 'recovery-page-destination', savedId)).toBe(true);
+    expect(await readRecoveryInstructionPage(source.id, 'recovery-page-source', id, 0)).toBeNull();
+    expect(await readRecoveryInstructionPage(unrelated.id, 'recovery-page-unrelated', id, 0)).toBeNull();
+    expect(await readRecoveryInstructionPage(source.id, 'recovery-page-destination', '../escape', 0)).toBeNull();
+    expect(await readRecoveryInstructionPage(source.id, 'recovery-page-destination', id, 12000)).toBeNull();
+    await flushSessions();
+    resetSessionStoreForTests();
+    let offset: number | null = 0;
+    let collected = '';
+    while (offset !== null) {
+      const page = await readRecoveryInstructionPage(source.id, 'recovery-page-destination', id, offset);
+      expect(page).not.toBeNull();
+      expect(page!.offset).toBe(offset);
+      expect(page!.total).toBe(original.length);
+      expect(page!.text.length).toBeLessThanOrEqual(12000);
+      collected += page!.text;
+      offset = page!.next;
+    }
+    expect(collected).toBe(original);
+    await fs.writeFile(path.join(sessionsRoot(), source.id, 'recovery-instructions', id + '.json'), 'corrupt fixture');
+    expect(await readRecoveryInstructionPage(source.id, 'recovery-page-destination', id, 0)).toBeNull();
+    await expect(saveRecoveryInstructions(source.id, original)).rejects.toThrow('recorded_user_history_unavailable');
+    await deleteSession(source.id);
+    await deleteSession(unrelated.id);
   });
 
   it('saves, reads back and reports the newest across sessions', async () => {

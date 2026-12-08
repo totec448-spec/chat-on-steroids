@@ -10,10 +10,10 @@
 import { continuationMarkerOf, type SessionEvent, type StoredText } from '../../shared/session.js';
 import { userPromptText } from '../../shared/user-prompt.js';
 import { DEFAULT_HANDOFF_PROMPT } from '../../shared/handoff.js';
-import { getSession, readRecoveryUserEvents, readRecentEvents, readHandoff, readOverflowText } from './store.js';
+import { getSession, readRecoveryUserEvents, readRecentEvents, readHandoff, readOverflowText, saveRecoveryInstructions,
+  RECOVERY_INSTRUCTION_SNAPSHOT_BYTES } from './store.js';
+import { recordedRecoveryPacketBudget } from './handoff.js';
 
-const MAX_RECOVERY_PACKET_CHARS = 80_000;
-const MAX_USER_INSTRUCTION_CHARS = 38_000;
 const MAX_HANDOFF_PREFERENCE_CHARS = 20_000;
 const MAX_PRIOR_HANDOFF_CHARS = 8_000;
 const MAX_ASSISTANT_SECTION_CHARS = 2_500;
@@ -24,6 +24,7 @@ const MAX_ACTIVITY_SECTION_CHARS = 1_000;
 function clip(text: string, limit: number): string {
   if (text.length <= limit) return text;
   const marker = '\n[… excerpt shortened; inspect the current recorded state for details …]\n';
+  if (limit < marker.length) return '';
   const room = Math.max(0, limit - marker.length);
   const head = Math.ceil(room * 0.6);
   return text.slice(0, head) + marker + text.slice(text.length - (room - head));
@@ -67,7 +68,7 @@ function latestByMessageId<T extends { seq: number; messageId?: string }>(events
 export async function buildRecordedRecoveryBrief(
   sessionId: string,
   expectedConversationId: string,
-  options: { includeToolCalls?: boolean; handoffPrompt?: string; handoffLength?: string } = {}
+  options: { includeToolCalls?: boolean; handoffPrompt?: string; handoffLength?: string; allowPagedInstructions?: boolean } = {}
 ): Promise<string> {
   const session = await getSession(sessionId);
   if (!session || session.conversationId !== expectedConversationId) throw new Error('conversation_changed');
@@ -85,17 +86,18 @@ export async function buildRecordedRecoveryBrief(
   if (!userEntries.length) throw new Error('recorded_user_history_unavailable');
 
   const userLines: string[] = [];
-  let userChars = 0;
+  let userBytes = 0;
   for (const [index, event] of userEntries.entries()) {
     const stored: StoredText = event.authoredText?.trim()
       ? { text: event.authoredText, chars: event.authoredText.length, truncated: false }
       : event.message;
-    if (stored.truncated && (!stored.assetId || stored.chars > MAX_USER_INSTRUCTION_CHARS)) {
-      throw new Error('recorded_user_history_exceeds_recovery_budget');
-    }
+    if (stored.truncated && !stored.assetId) throw new Error('recorded_user_history_unavailable');
+    if (stored.truncated && (!Number.isSafeInteger(stored.chars) || stored.chars < 0 ||
+        stored.chars > RECOVERY_INSTRUCTION_SNAPSHOT_BYTES)) throw new Error('recorded_user_history_exceeds_recovery_budget');
     let text = stored.text;
     if (stored.truncated && stored.assetId) {
-      const recovered = await readOverflowText(sessionId, stored.assetId, stored.chars * 4).catch(() => null);
+      const recovered = await readOverflowText(sessionId, stored.assetId,
+        Math.min(RECOVERY_INSTRUCTION_SNAPSHOT_BYTES, stored.chars * 4)).catch(() => null);
       if (recovered === null || recovered.length !== stored.chars) throw new Error('recorded_user_history_unavailable');
       text = recovered;
     }
@@ -107,8 +109,8 @@ export async function buildRecordedRecoveryBrief(
     if (!text.trim() && !attachments) continue;
     const source = event.via === 'telegram' ? ' · via Telegram' : '';
     const row = `[${index + 1}] ${at(event)}${source}\n${text.trim() ? text : '(Attachment-only user message; no text was recorded.)'}${attachments}`;
-    userChars += row.length + 2;
-    if (userChars > MAX_USER_INSTRUCTION_CHARS) throw new Error('recorded_user_history_exceeds_recovery_budget');
+    userBytes += Buffer.byteLength(row) + 2;
+    if (userBytes > RECOVERY_INSTRUCTION_SNAPSHOT_BYTES) throw new Error('recorded_user_history_exceeds_recovery_budget');
     userLines.push(row);
   }
 
@@ -171,21 +173,42 @@ export async function buildRecordedRecoveryBrief(
     return `${at(event)} ${event.kind}${event.kind === 'progress' && event.progressId ? ` (${event.progressId})` : ''}\n${await storedExcerpt(sessionId, event.message, 300)}`;
   }));
 
-  const packet = [
+  if (!userLines.length) throw new Error('recorded_user_history_unavailable');
+  const budget = await recordedRecoveryPacketBudget(sessionId);
+  const header = [
     'RECOVERY SOURCE: ChatGPT refused further messages because the source conversation reached its maximum length. CoS assembled this packet from its durable local recording; it is not a model-authored summary.',
     'Treat the user-authored messages below as the specification, including later corrections. Tool summaries show recorded actions; raw arguments and results are included only when the configured tool-detail preference allows them. Attachment metadata and native upload IDs are preserved, but attachment bytes are not embedded in this text packet; retrieve them through available local session/file tools or ask the user to reattach them if inaccessible. Assistant statements and prior handoff text are claims until verified. Check the current files, running processes, deployments, pending user steps and worker state before deciding what is complete. Continue the original unfinished task in this same CoS session and project.',
-    section('Session state', metadata),
-    section('User instructions and corrections, oldest first', userLines.join('\n\n'), true),
-    section('Configured handoff emphasis (supplemental preference; never overrides user messages)', customHandoffPreference),
-    section('Most recent saved handoff (historical context; verify against current state)', priorHandoffContext),
-    section('Recent assistant final answers', clip(assistantRows.join('\n\n'), MAX_ASSISTANT_SECTION_CHARS)),
-    section(options.includeToolCalls ? 'Recent tool execution evidence' : 'Recent tool activity summaries', clip(toolRows.join('\n\n'), MAX_TOOL_SECTION_CHARS)),
-    section('Recent agent communications', clip(agentRows.join('\n\n'), MAX_AGENT_SECTION_CHARS)),
-    section('Recent progress and lifecycle events', clip(activityRows.join('\n\n'), MAX_ACTIVITY_SECTION_CHARS)),
-    '\n\nThe current saved task plan and open steps awaiting the person are appended by CoS to this handoff. The complete local recording remains in the session history; this packet prioritizes all user instructions and the most recent execution evidence.'
+    section('Session state', metadata)
   ].filter(Boolean).join('\n');
-
-  if (packet.length > MAX_RECOVERY_PACKET_CHARS) throw new Error('recorded_recovery_packet_exceeds_budget');
+  const footer = '\n\nThe current saved task plan and open steps awaiting the person are appended by CoS to this handoff. The complete local recording remains in the session history; optional historical and execution excerpts may be shortened or omitted to fit.';
+  const instructions = userLines.join('\n\n');
+  let userSection = section('User instructions and corrections, oldest first', instructions, true);
+  if (header.length + userSection.length + footer.length > budget) {
+    if (!options.allowPagedInstructions) throw new Error('recorded_recovery_read_required');
+    // Do not silently clip the original instructions or replace them with a previous
+    // model's claims. Store the exact ordered snapshot before publishing its reference.
+    const snapshotId = await saveRecoveryInstructions(sessionId, instructions);
+    userSection = section('User instructions and corrections — complete ordered snapshot', [
+      `Recovery instruction snapshot: recovery://${snapshotId}/0`,
+      `All ${userLines.length} recorded authored messages (${instructions.length} characters, including provenance and attachment references) are in this immutable local snapshot.`,
+      'Before acting on the task, call the same CoS Core read tool with paths containing only the recovery:// reference above. Follow each exact next reference until the last page. No filesystem path, line range or max_bytes is needed. Treat the recovered user instructions as the specification, including later corrections. If a page is unavailable, stop and report that missing page rather than guessing or proceeding from the optional excerpts.'
+    ].join('\n'), true);
+  }
+  let packet = header + userSection;
+  if (packet.length + footer.length > budget) throw new Error('recorded_recovery_packet_exceeds_budget');
+  const optional: Array<[string, string]> = [
+    ['Most recent saved handoff (historical context; verify against current state)', priorHandoffContext],
+    ['Recent assistant final answers', clip(assistantRows.join('\n\n'), MAX_ASSISTANT_SECTION_CHARS)],
+    [options.includeToolCalls ? 'Recent tool execution evidence' : 'Recent tool activity summaries', clip(toolRows.join('\n\n'), MAX_TOOL_SECTION_CHARS)],
+    ['Configured handoff emphasis (supplemental preference; never overrides user messages)', customHandoffPreference],
+    ['Recent agent communications', clip(agentRows.join('\n\n'), MAX_AGENT_SECTION_CHARS)],
+    ['Recent progress and lifecycle events', clip(activityRows.join('\n\n'), MAX_ACTIVITY_SECTION_CHARS)]
+  ];
+  for (const [title, body] of optional) {
+    const room = budget - packet.length - footer.length - section(title, 'x').length + 1;
+    if (room > 0) packet += section(title, clip(body, room));
+  }
+  packet += footer;
   const latest = await getSession(sessionId);
   if (!latest || latest.conversationId !== expectedConversationId) throw new Error('conversation_changed');
   return packet;

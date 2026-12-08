@@ -114,6 +114,15 @@ export function resumeBootstrapText(summary: string, token = ''): string {
     'Resume this CoS session from the brief below.\n\n' + summary;
 }
 
+/** The recovery builder must prioritize authored instructions over optional evidence,
+ * after reserving the same plan and pending-request suffix as prepareHandoff. A
+ * maximal marker length leaves room for whichever continuation token is minted. */
+export async function recordedRecoveryPacketBudget(sessionId: string): Promise<number> {
+  const notice = handoffPlanNotice(await readSessionPlan(sessionId)) +
+    handoffUserRequestsNotice(await readSessionUserRequests(sessionId));
+  return MAX_CHATGPT_MESSAGE_CHARS - legacyResumeBootstrapText('', 'x'.repeat(64)).length - notice.length;
+}
+
 /** Keep TASK and NEXT / DO NOT when a brief exceeds the replacement message budget. */
 function boundBrief(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;

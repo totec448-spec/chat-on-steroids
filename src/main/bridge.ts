@@ -3413,12 +3413,16 @@ async function resumeRecordedHistoryOnce(sessionId: string, expectedConversation
     brief = await buildRecordedRecoveryBrief(sessionId, id, {
       includeToolCalls: getConfig().goal.includeToolCalls === true,
       handoffPrompt: getConfig().compaction.handoffPrompt ?? DEFAULT_HANDOFF_PROMPT,
-      handoffLength: getConfig().compaction.handoffLength
+      handoffLength: getConfig().compaction.handoffLength,
+      allowPagedInstructions: getConfig().capabilities.read === true
     });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     if (reason === 'recorded_user_history_exceeds_recovery_budget') {
-      throw new Error('The recorded user instructions are too large for one recovery message. Use a saved handoff or export the session history and continue in smaller parts.');
+      throw new Error('The recorded history exceeds the local recovery scan or snapshot safety limit. Your recording is preserved. Use a saved handoff or export the session history.');
+    }
+    if (reason === 'recorded_recovery_read_required') {
+      throw new Error('The original instructions need several recovery pages. Enable the Core Read capability in Settings, then retry recorded-history recovery. No instructions were discarded.');
     }
     if (reason === 'recorded_user_history_unavailable') {
       throw new Error('Some original user instructions could not be read from the local session recording, so no recovery handoff was created.');

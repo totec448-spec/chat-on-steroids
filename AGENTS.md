@@ -2744,6 +2744,20 @@ tokens per call; the original argument length and lifetime Usage remain intact. 
 automatic compaction waits five minutes after a committed resume, including new browser
 tickets; manual compaction, existing tickets and exact hard-limit recovery are not delayed.
 
+Hard-limit recorded-history recovery reserves the actual saved plan/request and bootstrap
+budget, not a fixed 38,000-character user-history allowance. All readable authored messages
+and attachment references retain their order and exact recorded text; optional evidence
+shrinks first. If the complete instructions cannot fit, a content-addressed, immutable
+session-local snapshot (8 MiB safety cap) is saved before the bootstrap names its reference.
+The same Core read tool returns at most 12,000 UTF-16 code units per recovery:// page,
+without splitting surrogate pairs. Only the exact currently attached session with the
+committed handoff referencing that snapshot and live Read permission may retrieve it.
+Request identity is resolved before normal access and retired-chat checks; no arbitrary
+filesystem paths or other sessions are accepted. The bootstrap tells the new model to
+read all pages before acting and stop on missing data. Missing source text, scan limits,
+disabled Read for paged recovery and corrupt snapshots remain explicit refusals, not
+silent instruction loss. Snapshot retention follows the session, not ordinary asset eviction.
+
 Current pressure uses the main-process `session/context-estimate.ts` offline tokenizer
 (`gpt-tokenizer`, pinned `o200k_base` encoding), not the legacy characters/4 Usage estimator.
 It counts complete ordinary text, samples five evenly spaced 8 Ki-code-unit windows above

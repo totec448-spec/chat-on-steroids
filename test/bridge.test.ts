@@ -3605,6 +3605,47 @@ describe('automatic compaction', () => {
     expect(controls.sessionId).toBe(session.id);
   });
 
+  it.each([false, true])('recovers accumulated authored history above 38k without dropping instructions (paged: %s)', async paged => {
+    await pair();
+    const chat = randomUUID(), destination = randomUUID();
+    const session = await createSession({ title: 'large recorded recovery', conversationId: chat });
+    const bodies = Array.from({ length: paged ? 20 : 12 }, (_, index) =>
+      `Original instruction ${index}: ` + `row ${index} detail. `.repeat(450) + '\nKeep this correction.');
+    for (const [index, body] of bodies.entries()) {
+      await sessionStoreModule.upsertMessageEvent(session.id, {
+        kind: 'user_message', source: 'extension', time: Date.now() + index, messageId: `large-${index}`,
+        conversationId: chat, message: { text: body, chars: body.length, truncated: false }
+      });
+    }
+    expect(bodies.join('').length).toBeGreaterThan(38000);
+    await recordChatObservations(chat, [{ kind: 'chat_error', time: Date.now() + 100,
+      text: "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.", recoverable: false }]);
+    await resumeFromRecordedHistory(session.id, chat);
+    const ticket = continuationForSession(session.id)!;
+    expect(ticket.state).toBe('awaiting-chat');
+    const saved = await sessionStoreModule.readHandoff(session.id, ticket.handoffId!);
+    expect(saved).not.toBeNull();
+    const claim = await claimContinuationNow(ticket.token, 'large-destination');
+    expect(claim?.summary).toBe(saved!.text);
+    expect(await commitContinuation(ticket.token, destination)).toBe(true);
+    if (!paged) {
+      expect(saved!.text).not.toContain('Recovery instruction snapshot:');
+      for (const body of bodies) expect(saved!.text).toContain(body);
+    } else {
+      const id = /Recovery instruction snapshot: recovery:\/\/([a-f0-9]{64})\/0/.exec(saved!.text)?.[1];
+      expect(id).toBeDefined();
+      let offset: number | null = 0, collected = '';
+      while (offset !== null) {
+        const page = await sessionStoreModule.readRecoveryInstructionPage(session.id, destination, id!, offset);
+        expect(page).not.toBeNull();
+        collected += page!.text;
+        offset = page!.next;
+      }
+      for (const body of bodies) expect(collected).toContain(body);
+    }
+    expect((await getSession(session.id))?.conversationId).toBe(destination);
+  });
+
   it('automatically continues a maximum-length chat from a durable notice without duplicating the handoff', async () => {
     await pair();
     const chat = randomUUID();

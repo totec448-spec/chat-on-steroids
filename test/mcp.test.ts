@@ -36,6 +36,8 @@ import {
   createSession,
   initSessionStore,
   readRecentEvents,
+  saveHandoff,
+  saveRecoveryInstructions,
   rebindSession,
   readSessionPlan,
   readSessionUserRequests,
@@ -643,6 +645,46 @@ describe('endpoint hardening', () => {
 // ---------------------------------------------------------------------------
 
 describe('surface boundaries', () => {
+  it('reads recovery pages only with exact current-session proof and live Read permission', async () => {
+    ctx.caps = withCaps({ read: true });
+    const source = await createSession({ conversationId: 'recovery-http-source' });
+    const unrelated = await createSession({ conversationId: 'recovery-http-other' });
+    const original = 'RECORDED ORIGINAL TASK. ' + 'Preserve all corrections. '.repeat(1000);
+    const snapshot = await saveRecoveryInstructions(source.id, original);
+    const reference = `recovery://${snapshot}/0`;
+    const handoffId = 'recovery-http-handoff';
+    await saveHandoff({
+      id: handoffId, sessionId: source.id, createdAt: Date.now(),
+      text: `Recovery instruction snapshot: ${reference}`,
+      sourceEvents: 1, sourceTokens: 10, notes: []
+    });
+    expect(await rebindSession(source.id, 'recovery-http-source', 'recovery-http-destination', handoffId)).toBe(true);
+    const send = (requestId: string | null, paths = [reference]) => modern('tools/call',
+      { name: 'read', arguments: { paths } }, requestId ? { 'x-request-id': requestId } : {});
+    const prove = (requestId: string, sessionId: string, conversationId: string) => observeRequestCorrelation({
+      requestId, sessionId, conversationId, messageId: `message-${requestId}`, tool: 'read', observedAt: Date.now()
+    });
+    expect(failed(await send(null))).toBe(true);
+    expect(prove('recovery-http-foreign', unrelated.id, 'recovery-http-other')).toBe('stored');
+    expect(failed(await send('recovery-http-foreign'))).toBe(true);
+    expect(prove('recovery-http-retired', source.id, 'recovery-http-source')).toBe('stored');
+    expect(failed(await send('recovery-http-retired'))).toBe(true);
+    const pending = send('recovery-http-late');
+    await vi.waitFor(() => expect(inFlightMcpRequests()).toBeGreaterThan(0));
+    expect(prove('recovery-http-late', source.id, 'recovery-http-destination')).toBe('stored');
+    const first = await pending;
+    expect(failed(first)).toBe(false);
+    expect(textOf(first)).toContain(original.slice(0, 12000));
+    expect(textOf(first)).toContain(`Next: recovery://${snapshot}/12000`);
+    expect(failed(await send('recovery-http-late', [reference, '/workspace/notes.txt']))).toBe(true);
+    expect(prove('recovery-http-next', source.id, 'recovery-http-destination')).toBe('stored');
+    const second = await send('recovery-http-next', [`recovery://${snapshot}/12000`]);
+    expect(failed(second)).toBe(false);
+    expect(textOf(second)).toContain(original.slice(12000, 24000));
+    ctx.caps = withCaps({ read: false, browse: true, metadata: true });
+    expect(failed(await send('recovery-http-next'))).toBe(true);
+  });
+
   it('dispatches a known native request while another chat waits for its provider commit', async () => {
     const durable = await import('../src/main/durable.js');
     durable.initDurableStore(path.join(base, 'fast-native-admission'));

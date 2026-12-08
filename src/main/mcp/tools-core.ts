@@ -150,7 +150,7 @@ import {
   awaitFreshCallOrigin,
   recordAgentMessage
 } from '../session/recorder.js';
-import { findSessionByConversation, readRecentEvents } from '../session/store.js';
+import { findSessionByConversation, readRecentEvents, readRecoveryInstructionPage } from '../session/store.js';
 import { requestCorrelation } from '../session/correlation.js';
 import {
   adoptAgent,
@@ -297,7 +297,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
           'Paths may contain * ? and ** and are expanded here. Every result starts with a header giving size, timestamps and line count. ' +
           `The line-number prefix is display metadata, not file content — strip it before quoting text into apply_patch. ` +
           `start_line/end_line apply to every file the call resolves to; a path may instead carry its own range as path:12-40 or path:12, so several ranges of one file fit in one call. A typical 1,500-line source file fits in the default read: do not pre-paginate it. ` +
-          `Batch related paths in one call; only continue from a line when the returned header says more lines follow. Text is bounded at about ${formatBytes(MAX_READ_BYTES)}; images have a separate ${MAX_READ_IMAGES}-image, ${formatBytes(MAX_READ_IMAGE_BYTES)} base64 budget and view_image's per-file validation.`,
+          `Batch related paths in one call; only continue from a line when the returned header says more lines follow. Text is bounded at about ${formatBytes(MAX_READ_BYTES)}; images have a separate ${MAX_READ_IMAGES}-image, ${formatBytes(MAX_READ_IMAGE_BYTES)} base64 budget and view_image's per-file validation. For a recorded-history recovery:// reference in your committed bootstrap, read that exact reference alone, without line ranges or max_bytes, and follow its next page until complete.`,
         inputSchema: z
           .object({
             paths: z
@@ -330,6 +330,19 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
             return fail(
               'TOOL_DISABLED: read is disabled by the current Chat On Steroids permissions. Ask the user to enable reading in the app.'
             );
+          }
+          if (paths.some(item => item.startsWith('recovery:'))) {
+            if (!caps.read) return fail('TOOL_DISABLED: recovery instructions require the Read capability.');
+            const match = paths.length === 1 && /^recovery:\/\/([a-f0-9]{64})\/(0|[1-9]\d*)$/.exec(paths[0]!);
+            if (!match || start_line !== undefined || end_line !== undefined || max_bytes !== undefined)
+              return fail('Read exactly one recovery:// reference, without ranges or max_bytes.');
+            const caller = currentCaller();
+            if (!caller.conversationId || !caller.sessionId)
+              return failIdentity('Exact attached session identity is required to read recovery instructions.');
+            const page = await readRecoveryInstructionPage(caller.sessionId, caller.conversationId, match[1]!, Number(match[2]));
+            if (!page) return fail('Recovery page unavailable for this attached session. Do not guess the missing instructions.');
+            return ok(`Recovery instruction snapshot — characters ${page.offset}–${page.offset + page.text.length} of ${page.total}.\n` +
+              (page.next === null ? 'Final page.\n\n' : `Next: recovery://${match[1]}/${page.next}\n\n`) + page.text);
           }
           const targets: ReadTarget[] = [];
           const notes: string[] = [];
