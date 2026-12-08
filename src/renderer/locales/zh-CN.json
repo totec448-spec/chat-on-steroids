@@ -4044,5 +4044,14 @@
   "Goal and Loop let go": "目标 和 循环 会放手",
   "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "已结束的 目标 或 循环 运行会释放它用过的浏览器标签页，计划中仍有未完成步骤时 目标 不再结束。",
   "A newer browser engine": "更新的浏览器引擎",
-  "The built-in browser now runs on Electron 45 (Chromium 156).": "内置浏览器现在运行在 Electron 45（Chromium 156）上。"
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "内置浏览器现在运行在 Electron 45（Chromium 156）上。",
+  "A steadier Compact & Resume, sends that no longer block the chat, a right-click menu in the built-in browser, and renames that reach ChatGPT.": "更稳定的压缩并继续、不再堵住聊天的发送、内置浏览器的右键菜单，以及能同步到 ChatGPT 的重命名。",
+  "A steadier Compact & Resume": "更稳定的压缩并继续",
+  "A restored handoff and a repeated journal entry no longer stall it.": "恢复的交接内容和重复的日志条目不再让它卡住。",
+  "Sends no longer block the chat": "发送不再堵住聊天",
+  "A message whose delivery was never confirmed no longer stops every later message.": "一条始终未确认送达的消息，不再拦住之后的所有消息。",
+  "Right-click in the built-in browser": "内置浏览器中的右键菜单",
+  "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "内置浏览器的页面现在有菜单，可剪切、复制、粘贴、全选，也可复制链接和图片。",
+  "Renames reach ChatGPT": "重命名同步到 ChatGPT",
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "开启可选设置后，在这里重命名聊天时，已打开的 ChatGPT 聊天也会一并重命名。"
 }

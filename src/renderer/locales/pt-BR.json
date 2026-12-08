@@ -4214,5 +4214,14 @@
   "Goal and Loop let go": "Goal e Loop soltam",
   "A finished Goal or Loop run frees its browser tabs, and Goal no longer ends while the plan has open steps.": "Uma execução concluída de Goal ou Loop libera suas abas do navegador, e o Goal não termina mais enquanto o plano tiver passos em aberto.",
   "A newer browser engine": "Um motor de navegador mais novo",
-  "The built-in browser now runs on Electron 45 (Chromium 156).": "O navegador integrado agora roda no Electron 45 (Chromium 156)."
+  "The built-in browser now runs on Electron 45 (Chromium 156).": "O navegador integrado agora roda no Electron 45 (Chromium 156).",
+  "A steadier Compact & Resume, sends that no longer block the chat, a right-click menu in the built-in browser, and renames that reach ChatGPT.": "Compactar e retomar mais estável, envios que não bloqueiam mais a conversa, um menu de contexto no navegador integrado e renomeações que chegam ao ChatGPT.",
+  "A steadier Compact & Resume": "Compactar e retomar mais estável",
+  "A restored handoff and a repeated journal entry no longer stall it.": "Uma transferência restaurada e uma entrada repetida do diário não o travam mais.",
+  "Sends no longer block the chat": "Envios não bloqueiam mais a conversa",
+  "A message whose delivery was never confirmed no longer stops every later message.": "Uma mensagem cuja entrega nunca foi confirmada não impede mais todas as mensagens seguintes.",
+  "Right-click in the built-in browser": "Clique direito no navegador integrado",
+  "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "As páginas do navegador integrado agora têm um menu para recortar, copiar, colar e selecionar, e para copiar links e imagens.",
+  "Renames reach ChatGPT": "A renomeação chega ao ChatGPT",
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Uma configuração opcional renomeia a conversa aberta no ChatGPT quando ela é renomeada aqui."
 }
