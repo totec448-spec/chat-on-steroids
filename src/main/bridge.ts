@@ -105,6 +105,7 @@ import {
   goalReplySourceTurn,
   consumeGoalReplyForInputNow,
   goalSwitchFor,
+  goalObjectiveSavePending,
   goalViewFor, goalOutcomeFor,
   pendingGoalReplies,
   recordGoalPickupAttemptNow,
@@ -115,6 +116,7 @@ import {
   setGoalReplyActiveNow,
   withdrawSilenceGoalReplyNow,
   setGoalObjectiveNow,
+  beginNamedGoalSave, commitNamedGoalSave, namedGoalSaveCurrent,
   setGoalSwitchNow,
   startGoalDraft,
   onGoalChange
@@ -2561,6 +2563,7 @@ export type SessionControlsView = {
   loopAfterTurn?: boolean;
   proLoopDelivery?: boolean;
   objective: string;
+  objectiveSavePending?: boolean;
   activeTurnId: string | null;
   /**
    * A turn this chat's page still holds open although the app no longer counts it as work (its
@@ -2643,7 +2646,6 @@ export function sessionHoldsTurn(session: SessionSummary): boolean {
 }
 export async function sessionControlsFor(sessionId: string): Promise<SessionControlsView> {
   const id = await controlledConversation(sessionId);
-  const control = goalSwitchFor(id);
   const blocked = goalBlockReason(id);
   const session = await getSession(sessionId);
   if (session?.conversationId !== id) throw new Error('conversation_changed');
@@ -2665,6 +2667,10 @@ export async function sessionControlsFor(sessionId: string): Promise<SessionCont
   const userRequests = await userRequestViews(sessionId);
   const finishWaiting = await sessionFinishWaiting(sessionId, activeTurnId, id);
   const recovery = await sessionRecoveryCountdowns(sessionId, id);
+  const goalWait = blocked || !goalActiveFor(id) ? null : draft ? draftReviewWait(id, draft.stage)
+    : await goalWaitFor(id, sessionId, Date.now(), session.browserRecoveryDismissedAt !== undefined);
+  const lastSummary = await stuckSummaryOffer(sessionId, session);
+  const control = goalSwitchFor(id);
   return { sessionId, plan, userRequests, conversationId: id, activeTurnId, heldTurnId, finishHeld,
     recovery,
     queueAtFinish: !blocked && inputPolicy.queueAtFinish, canInject: !blocked && inputPolicy.canInject,
@@ -2672,15 +2678,15 @@ export async function sessionControlsFor(sessionId: string): Promise<SessionCont
     finishGoalDraft: getSessionFinishDraft(sessionId, activeTurnId),
     finishWaiting,
     goalDraft: draft ? { stage: draft.stage, model: draft.model, text: draft.text.slice(-8000), error: draft.error } : null,
-    goalWait: blocked || !goalActiveFor(id) ? null : draft ? draftReviewWait(id, draft.stage)
-      : await goalWaitFor(id, sessionId, Date.now(), session.browserRecoveryDismissedAt !== undefined),
+    goalWait,
     stopPending: commands.some(c => c.spec.type === 'stop' && c.spec.sessionId === sessionId && c.spec.turnId === activeTurnId),
     objective: goalObjectiveFor(id),
+    ...(goalObjectiveSavePending(id) ? { objectiveSavePending: true } : {}),
     loopAfterTurn: control.afterTurn,
     proLoopDelivery: control.enabled && getConfig().ui.finishTool === true && session.selectedModel?.conversationId === id &&
       supportsFinishAutomation(control.mode, session.selectedModel.model, session.selectedModel.reasoningEffort),
     automation: goalArmedFor(id) && !blocked ? control.enabled ? control.mode : 'goal' : 'off',
-    blocked, job: resumeJobFor(sessionId), lastSummary: await stuckSummaryOffer(sessionId, session), pageless: pagelessChats.has(id) };
+    blocked, job: resumeJobFor(sessionId), lastSummary, pageless: pagelessChats.has(id) };
 }
 
 /**
@@ -3085,41 +3091,59 @@ async function pendingStopCommands(): Promise<Array<{ id: string; conversationId
   return pending;
 }
 /** Switch activation cannot spend a live generation or silence-recovery window. */
-function activateConversationGoalReply(id: string, active: boolean): Promise<boolean> {
+function activateConversationGoalReply(id: string, active: boolean, stagedToken?: string, owns = () => true): Promise<boolean> {
+  if (!owns()) { logInfo(`goal: ${id} switch receipt superseded`); return Promise.resolve(false); }
   const grant = activeUntil.get(id);
   const idle = (silenceSourceTurnId?: string) => {
+    if (stagedToken && observationWritesInFlight) throw new Error('observation write in flight');
     const live = liveConversations().find(row => row.conversationId === id);
-    return activeUntil.get(id) === grant && runningToolCalls(id) === 0 &&
+    return owns() && activeUntil.get(id) === grant && runningToolCalls(id) === 0 &&
       (!chatIsWorking(id) || (!!silenceSourceTurnId && live?.activeTurnId === silenceSourceTurnId)) &&
       observationWritesInFlight === 0 && (!grant || grant.until <= Date.now());
   };
-  return setGoalReplyActiveNow(id, active, idle);
+  return setGoalReplyActiveNow(id, active, idle, stagedToken);
 }
 
-/** Both UIs write the existing objective/switch/ticket authorities in the same order. */
+/** Both UIs keep a named save paused until its objective and ticket are durable. */
 async function saveConversationObjective(id: string, text: string, named: 'goal' | 'loop' | null,
   assertCurrent: () => Promise<void> = async () => undefined, from = 'the ChatGPT page') {
   await assertCurrent();
   if (goalWorkerChat(id)) throw new Error('goal_worker_chat');
   if (text.trim() && await conversationWasSuperseded(id)) throw new Error('conversation_superseded');
   if (text.trim() && isChatBlocked(id)) throw new Error('chat_blocked');
-  let chatSwitch: { enabled: boolean; mode: 'goal' | 'loop' } | null = null;
+  let staged: string | undefined;
+  const on = text.trim().length > 0;
+  const durable = async <T>(part: 'switch' | 'objective' | 'ticket', write: Promise<T>): Promise<T> => {
+    try { return await write; } catch (error) {
+      if (!named && part === 'objective') throw error;
+      logWarn(`goal: ${id} ${part} was not accepted: ${(error as Error).message}`);
+      throw new Error(`goal_${part}_not_durable`);
+    }
+  };
   if (named) {
     const held = goalSwitchFor(id);
-    const on = text.trim().length > 0;
     const which = on ? named : held.enabled ? held.mode : named;
     await assertCurrent();
-    try { chatSwitch = await setGoalSwitchNow(id, which, on, undefined, `${from} (objective saved)`); }
-    catch { throw new Error('goal_switch_not_durable'); }
+    staged = await durable('switch', beginNamedGoalSave(id, which));
   }
-  await assertCurrent();
-  const objective = await setGoalObjectiveNow(id, text);
-  await assertCurrent();
-  try {
-    await activateConversationGoalReply(id,
-      goalActiveFor(id) && getConfig().sessions.record && await goalKeyPresent(goalModeFor(id)));
+  const assertSaveCurrent = async () => {
+    await assertCurrent();
+    if (staged && (await conversationWasSuperseded(id) || !namedGoalSaveCurrent(id, staged) || goalWorkerChat(id) || (on && isChatBlocked(id)))) {
+      logInfo(`goal: ${id} named objective save superseded or fenced`);
+      throw new Error('conversation_changed');
+    }
+  };
+  await assertSaveCurrent();
+  const objective = await durable('objective', setGoalObjectiveNow(id, text, staged));
+  await assertSaveCurrent();
+  await durable('ticket', (async () => {
+    const active = (staged ? on && !goalFencedChat(id) : goalActiveFor(id)) && getConfig().sessions.record && await goalKeyPresent(goalModeFor(id));
+    await assertSaveCurrent();
+    await activateConversationGoalReply(id, active, staged);
     forgetGoalWatch(id);
-  } catch { throw new Error('goal_ticket_not_durable'); }
+  })());
+  await assertSaveCurrent();
+  const chatSwitch = staged ? await durable('switch', commitNamedGoalSave(id, staged, on, from)) : null;
   notifyBrowserActivity(id);
   changed();
   return { objective, ...(chatSwitch ? { enabled: chatSwitch.enabled, own: true, mode: chatSwitch.mode } : {}) };
@@ -3207,17 +3231,19 @@ export async function setSessionAutomation(sessionId: string, automation: Sessio
   const mode = automation === 'off' ? goalSwitchFor(id).mode : automation;
   const wasOn = goalSwitchFor(id).enabled;
   // The existing reply setter retires drafts and durably closes the pickup for Off.
-  const held = await setGoalSwitchNow(id, mode, automation !== 'off', afterTurn, from);
-  if (!loopAfterTurnFor(id) && goalPendingReplyFor(id)?.silencePro) await revokeSilenceLoop(id);
+  let owns = () => false;
+  const held = await setGoalSwitchNow(id, mode, automation !== 'off', afterTurn, from, check => { owns = check; });
+  if (owns() && !loopAfterTurnFor(id) && goalPendingReplyFor(id)?.silencePro) await revokeSilenceLoop(id);
   const keyPresent = held.enabled && await goalKeyPresent(mode);
   if (await controlledConversation(sessionId) !== id) throw new Error('conversation_changed');
   const live = goalSwitchFor(id);
   await activateConversationGoalReply(id, held.enabled && live.enabled && live.mode === held.mode && !goalBlockReason(id)
-    && getConfig().sessions.record && keyPresent);
+    && getConfig().sessions.record && keyPresent, undefined, owns);
+  if (!owns()) return sessionControlsFor(sessionId);
   forgetGoalWatch(id);
   notifyBrowserActivity(id);
   changed();
-  for (const listener of automationListeners) { try { listener(sessionId, automation !== 'off', from); } catch { /* a listener never fails a switch */ } }
+  for (const listener of automationListeners) { try { listener(sessionId, held.enabled && goalSwitchFor(id).enabled, from); } catch { /* a listener never fails a switch */ } }
   if (automation === 'off' && wasOn) void releaseTabsOfEndedRun(sessionId, `Goal or Loop was turned off${from ? ` by ${from}` : ''}`);
   return sessionControlsFor(sessionId);
 }
@@ -4612,6 +4638,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // This chat's own goal, and never a worker's: the loop is off there whatever is
       // stored, and reporting one would let the page offer to drive a chat the prime owns.
       objective: superseded || goalWorkerChat(id) ? '' : goalObjectiveFor(id),
+      ...(!superseded && !goalWorkerChat(id) && goalObjectiveSavePending(id) ? { objectiveSavePending: true } : {}),
       // Why the switch is drawn off when the user did not turn it off. Without this the
       // menu says "Goal off" in a worker chat and looks like a setting that failed to save.
       // 'blocked' is the user's own block from the app, which suspends the loop with the
@@ -5828,8 +5855,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         goal: scoped ? config.goal : applyGoalSwitch(config.goal, which, goal ?? loop)
       };
     });
+    let owns = () => false;
     const chatSwitch = scoped
-      ? await setGoalSwitchNow(settingsConversation as string, which as 'goal' | 'loop', (goal ?? loop) as boolean, undefined, 'the ChatGPT page')
+      ? await setGoalSwitchNow(settingsConversation as string, which as 'goal' | 'loop', (goal ?? loop) as boolean, undefined, 'the ChatGPT page', check => { owns = check; })
       : null;
     if (auto === false) {
       try {
@@ -5848,11 +5876,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // `chatSwitch.mode === which` also covers retrying the same POST after the ticket write
       // failed but the separate switch file landed. The second request must repair the ticket
       // instead of deciding there is no transition left to perform.
-      if (before !== null && !chatSwitch.enabled) {
+      if (owns() && before !== null && !chatSwitch.enabled) {
         // The page turned a running Goal or Loop off: the run is over, so its tab claims go too (#2286).
         void (async () => {
           const owner = await findSessionByConversation(settingsConversation as string, { requireUnique: true });
-          if (owner) await releaseTabsOfEndedRun(owner.id, 'Goal or Loop was turned off by the ChatGPT page');
+          if (owner && owns()) await releaseTabsOfEndedRun(owner.id, 'Goal or Loop was turned off by the ChatGPT page');
         })();
       }
       if (before !== (chatSwitch.enabled ? chatSwitch.mode : null) || chatSwitch.mode === which) {
@@ -5862,9 +5890,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           // On (including Goal <-> Loop) re-arms the latest stable final under the new mode.
           await activateConversationGoalReply(
             chatId,
-            chatSwitch.enabled && getConfig().sessions.record && (await goalKeyPresent(chatSwitch.mode))
+            chatSwitch.enabled && getConfig().sessions.record && (await goalKeyPresent(chatSwitch.mode)), undefined, owns
           );
-          forgetGoalWatch(chatId);
+          if (owns()) forgetGoalWatch(chatId);
         } catch (err) {
           logWarn(`bridge: Goal ticket for ${chatId} did not follow its switch — ${err instanceof Error ? err.message : String(err)}`);
           return json(res, 503, { error: 'goal_ticket_not_durable', retryable: true }, origin);
@@ -5896,6 +5924,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           // on the same frame — the next poll is a second away and the Off it just chose would
           // read as an inherited one until then.
           own: chatSwitch !== null,
+          ...(scoped && goalObjectiveSavePending(settingsConversation as string) ? { objectiveSavePending: true } : {}),
           mode: chatSwitch ? chatSwitch.mode : next.goal.mode,
           ...goalProgressFor(chatSwitch ? chatSwitch.mode : next.goal.mode),
           hasKey: await goalKeyPresent(chatSwitch ? chatSwitch.mode : next.goal.mode)
