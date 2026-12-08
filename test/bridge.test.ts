@@ -20390,6 +20390,54 @@ describe('app requests to stop one exact active turn', () => {
       expect(await sessionControlsFor(sessionId)).toMatchObject({ activeTurnId: null, heldTurnId: null });
     } finally { vi.useRealTimers(); }
   });
+  it('keeps a pageless held turn open when /events renews the same turn during the controls read (#2284)', async () => {
+    const { stopSessionTurn, sessionControlsFor } = await import('../src/main/bridge.js');
+    const { promises: fs } = await import('node:fs');
+    const conversationId = 'e8888888-aaaa-4bbb-8ccc-666666666666';
+    vi.useFakeTimers();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let entered!: () => void;
+    const readingControls = new Promise<void>(resolve => { entered = resolve; });
+    const openFile = fs.open.bind(fs);
+    let spy: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      const sessionId = await active(conversationId, 'renewed-held-turn');
+      await request('POST', '/events', { body: { conversationId, events: [
+        { kind: 'chat_error', time: Date.now(), turnId: 'renewed-held-turn', recoverable: true,
+          text: 'Connection interrupted. Waiting for the complete answer' }
+      ] } });
+      for (let pass = 0; pass < 30; pass++) {
+        const status = (await request('POST', '/status', { browser: 'eeeeeeeeeeeeeeee7777', body: { openConversations: [] } })).body;
+        if (!(status.repairs as Array<{ conversationId: string }>).some(row => row.conversationId === conversationId) &&
+            (await sessionControlsFor(sessionId)).pageless) break;
+      }
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+      expect(await sessionControlsFor(sessionId)).toMatchObject({ activeTurnId: null, heldTurnId: 'renewed-held-turn', pageless: true });
+      let planOpens = 0;
+      spy = vi.spyOn(fs, 'open').mockImplementation((async (...args: Parameters<typeof fs.open>) => {
+        if (String(args[0]).includes(sessionId) && String(args[0]).endsWith('plan.json')) {
+          planOpens += 1;
+          if (planOpens === 2) { entered(); await gate; }
+        }
+        return openFile(...args);
+      }) as typeof fs.open);
+      const stopping = stopSessionTurn(sessionId, 'renewed-held-turn');
+      await readingControls;
+      await request('POST', '/events', { body: { conversationId, events: [
+        { kind: 'assistant_message', time: Date.now(), turnId: 'renewed-held-turn', text: 'still streaming', messageId: 'a-renewed', state: 'streaming', activeNow: true }
+      ] } });
+      release();
+      await stopping;
+      expect((await getSession(sessionId))?.activeTurnId).toBe('renewed-held-turn');
+      expect((await readEvents(sessionId, { kinds: ['turn_end'] })).filter(event => event.kind === 'turn_end')).toEqual([]);
+      expect((await request('GET', '/status')).body.stopTurns).toHaveLength(1);
+    } finally {
+      release();
+      spy?.mockRestore();
+      vi.useRealTimers();
+    }
+  });
   it('ends an unheld turn once when two Stops arrive together (CodeRabbit on #2291)', async () => {
     const { stopSessionTurn } = await import('../src/main/bridge.js');
     const { promises: fs } = await import('node:fs');
