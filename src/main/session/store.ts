@@ -2762,7 +2762,57 @@ export async function readHandoffResponse(sessionId: string, conversationId: str
   const text = final.message.truncated
     ? final.message.assetId ? await readOverflowText(sessionId, final.message.assetId) : null
     : final.message.text;
-  return text?.trim() ? { status: 'complete', text, messageId: final.messageId! } : pending;
+  return text?.trim() && text.length === final.message.chars && entry.nextSeq === revision &&
+    entry.summary.conversationId === conversationId
+    ? { status: 'complete', text, messageId: final.messageId! } : pending;
+}
+
+/** Explicit desktop selection is distinct from automatic marked-response capture.
+ * Only the exact canonical, completed answer in this attached frontend is eligible.
+ * Later questions make the selection stale unless their exact app-owned source
+ * receipt proves they were compaction requests. No transcript text comes from IPC. */
+export async function readSelectedHandoffAnswer(
+  sessionId: string, conversationId: string, messageId: string, seq: number,
+  ownsSourcePrompt: (token: string, messageId: string) => boolean
+): Promise<string | null> {
+  const entry = await ensureOpen(sessionId);
+  await settleSessionWrites(sessionId);
+  const summary = entry.summary;
+  if (summary.conversationId !== conversationId || summary.activeTurnId) return null;
+  const answer = entry.messages.get(`assistant_message\u0000${messageId}`);
+  if (answer?.kind !== 'assistant_message' || answer.seq !== seq || answer.final !== true ||
+      answer.retracted === true || !answer.message.text.trim()) return null;
+  const start = recoverContextStart(summary, entry.messages.values());
+  const turn = answer.turnId ? summary.timelineTurns?.[answer.turnId] : undefined;
+  if (start === undefined || positionOf(answer) < start || !turn || turn.origin < start ||
+      turn.endOrigin === undefined || turn.endOrigin < positionOf(answer)) return null;
+  const revision = entry.nextSeq;
+  const owns = (row: SessionEvent | undefined): boolean => {
+    if (row?.kind !== 'user_message' || !row.messageId || positionOf(row) < start ||
+        (row.conversationId && row.conversationId !== conversationId)) return false;
+    const marker = continuationMarkerOf(row.message.text);
+    return marker?.kind === 'HANDOFF' && ownsSourcePrompt(marker.token, row.messageId);
+  };
+  // Read the journal as well as canonical rows: older recordings may have user
+  // questions that were never migrated to canonical message storage.
+  const later = await readRecentEventsFromDisk(sessionId, MAX_EVENT_TAIL, {
+    kinds: ['user_message'], after: positionOf(answer), orderByOrigin: true
+  });
+  if (later.length >= MAX_EVENT_TAIL || later.some(row => !owns(row))) return null;
+  const question = turn.questionId ? entry.messages.get('user_message\u0000' + turn.questionId) : undefined;
+  if (!later.length && !owns(question)) return null;
+  const ends = await readRecentEventsFromDisk(sessionId, MAX_EVENT_TAIL, {
+    kinds: ['turn_start', 'turn_end'], after: turn.origin - 1, orderByOrigin: true
+  });
+  const boundary = ends.filter(event => event.turnId === answer.turnId).at(-1);
+  if (ends.length >= MAX_EVENT_TAIL || boundary?.kind !== 'turn_end' || boundary.outcome !== 'completed') return null;
+  const stored = answer.message;
+  const text = stored.truncated
+    ? stored.assetId ? await readOverflowText(sessionId, stored.assetId, RECOVERY_INSTRUCTION_SNAPSHOT_BYTES) : null
+    : stored.text;
+  if (!text || text.length !== stored.chars || !text.trim() || entry.nextSeq !== revision ||
+      entry.summary.conversationId !== conversationId || entry.summary.activeTurnId) return null;
+  return text;
 }
 
 /** Recorded local execution, not a native tool label or a request-id sighting alone. */

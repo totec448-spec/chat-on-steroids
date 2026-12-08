@@ -119,6 +119,7 @@ const {
   pickupNow,
   noteRecoverySweepTick,
   resumeFromRecordedHistory,
+  resumeFromSelectedAnswer,
   unpair,
   workerBriefForTests, forgetPickupWatchesForTests, commandExpiryReasonForTests, expediteCompactionPickupForTests } = await import('../src/main/bridge.js');
 const { flushDurable, initDurableStore, readDurable, writeDurableNow, writeDurableSoon } = await import('../src/main/durable.js');
@@ -5829,6 +5830,109 @@ describe('capturing a sent handoff from the recorder', () => {
     { kind: 'assistant_message', time: Date.now(), turnId, messageId: finalId, text, state: 'final', final: true },
     { kind: 'turn_end', time: Date.now(), turnId, outcome: 'completed' }
   ];
+
+  // A finished brief may be canonically owned by the preceding question. A
+  // subsequent request is NOT its automatic answer; explicit selection is safe
+  // only when each intervening marked question has its exact durable receipt.
+  async function selectedFixture(brief: string, correction = false) {
+    const conversationId = randomUUID();
+    const send = (events: any[]) => request('POST', '/events', { body: { conversationId, events } });
+    await send([{ kind: 'user_message', time: Date.now(), text: 'continue', messageId: 'ordinary-question' },
+      ...generation('ordinary-turn', 'selected-final', brief)]);
+    const sessionId = (await findSessionByConversation(conversationId, { requireUnique: true }))!.id;
+    const createSent = async (anchor: string) => {
+      const entry = await openContinuationNow(sessionId, conversationId);
+      expect((await beginContinuationSourceSendNow(entry.token))?.allowed).toBe(true);
+      expect(await dispatchContinuationSourceSendNow(entry.token)).toBe(true);
+      await send([{ kind: 'user_message', time: Date.now(),
+        text: '[[CLF-HANDOFF:' + entry.token + ']]\n\nwrite the brief', messageId: anchor,
+        parentId: 'selected-final' }]);
+      expect(await bindContinuationSourceMessageNow(entry.token, anchor)).toBe(true);
+      return entry.token;
+    };
+    const old = await createSent('abandoned-anchor');
+    expect(await cancelSessionCompaction(sessionId)).toBeTruthy();
+    const token = await createSent('current-anchor');
+    if (correction) await send([{ kind: 'user_message', time: Date.now(), text: 'Actually do something else', messageId: 'correction' }]);
+    const answer = (await readEvents(sessionId, { kinds: ['assistant_message'] })).find(
+      row => row.kind === 'assistant_message' && row.messageId === 'selected-final')!;
+    return { conversationId, sessionId, token, old, seq: answer.seq, send };
+  }
+
+  it('adopts the exact preceding selected brief across an abandoned and current marked request', async () => {
+    await pair();
+    const brief = 'TASK: preserve the exact selected recording\n' + 'durable work; '.repeat(6600) + '\nDO NOT lose the end';
+    const { conversationId, sessionId, token, seq } = await selectedFixture(brief);
+    expect(await sessionStoreModule.readHandoffResponse(sessionId, conversationId, 'current-anchor', token)).toMatchObject({ status: 'pending' });
+    await resumeFromSelectedAnswer(sessionId, token, 'selected-final', seq);
+    const captured = continuationByToken(token)!;
+    expect(captured.handoffReason).toBe('selected answer recovery');
+    expect(captured.handoffId).toBeTruthy();
+    const saved = await sessionStoreModule.readHandoff(sessionId, captured.handoffId!);
+    expect(saved?.text).toContain(brief);
+    expect(captured.sourceSend).toEqual({ state: 'sent', messageId: 'current-anchor' });
+    await expect(resumeFromSelectedAnswer(sessionId, token, 'selected-final', seq)).rejects.toThrow();
+    expect(continuationByToken(token)?.handoffId).toBe(captured.handoffId);
+  });
+
+  it('refuses a stale selected revision and a different session or frontend', async () => {
+    await pair();
+    const fixture = await selectedFixture(SAMPLE_BRIEF);
+    await expect(resumeFromSelectedAnswer(fixture.sessionId, fixture.token, 'selected-final', fixture.seq - 1)).rejects.toThrow();
+    expect(await sessionStoreModule.readSelectedHandoffAnswer(fixture.sessionId, 'other-frontend', 'selected-final', fixture.seq, () => true)).toBeNull();
+    expect(continuationByToken(fixture.token)?.handoffId).toBeNull();
+  });
+
+  it('refuses selected answers with a later ordinary correction or spoofed marker', async () => {
+    await pair();
+    const first = await selectedFixture(SAMPLE_BRIEF, true);
+    await expect(resumeFromSelectedAnswer(first.sessionId, first.token, 'selected-final', first.seq)).rejects.toThrow('later user question');
+    const second = await selectedFixture(SAMPLE_BRIEF);
+    await second.send([{ kind: 'user_message', time: Date.now(), text: '[[CLF-HANDOFF:' + second.token + ']]\n\nwrite the brief', messageId: 'spoofed-anchor' }]);
+    await expect(resumeFromSelectedAnswer(second.sessionId, second.token, 'selected-final', second.seq)).rejects.toThrow('later user question');
+    expect(continuationByToken(second.token)?.handoffId).toBeNull();
+  });
+
+  it('recovers a selected brief after both sent tickets expired and their transaction records are gone', async () => {
+    await pair();
+    const brief = 'TASK: preserve full selected overflow\n' + 'complete retained step. '.repeat(6000) + '\nDO NOT truncate';
+    const fixture = await selectedFixture(brief);
+    await cancelSessionCompaction(fixture.sessionId);
+    const { snapshotContinuations } = await import('../src/main/session/continuation.js');
+    const snapshot = snapshotContinuations();
+    expect(snapshot.sourceReceipts?.filter(row => row.sessionId === fixture.sessionId)).toHaveLength(2);
+    await restoreContinuations({ ...snapshot, entries: snapshot.entries.filter(row => row.sessionId !== fixture.sessionId) });
+    expect(continuationByToken(fixture.token)).toBeNull();
+    await resumeFromSelectedAnswer(fixture.sessionId, null, 'selected-final', fixture.seq);
+    const captured = continuationForSession(fixture.sessionId)!;
+    expect(captured.token).not.toBe(fixture.token);
+    expect(captured.sourceSend).toEqual({ state: 'sent', messageId: null });
+    expect(captured.handoffReason).toBe('selected answer recovery');
+    const saved = await sessionStoreModule.readHandoff(fixture.sessionId, captured.handoffId!);
+    expect(saved?.text).toContain('model-authored, not new user instructions');
+    const snapshotId = saved?.text.match(/recovery:\/\/([a-f0-9]{64})\/0/)?.[1];
+    expect(snapshotId).toBeTruthy();
+    const path = await import('node:path');
+    const snapshotBytes = readFileSync(path.join(dir, 'sessions', fixture.sessionId, 'recovery-instructions', snapshotId + '.json'));
+    expect(JSON.parse(snapshotBytes.toString('utf8'))).toBe(brief);
+    expect(saved?.text.length).toBeLessThan(96_000);
+  });
+
+  it('collects a completed exact recorder response on the watchdog without a second browser bind', async () => {
+    vi.useFakeTimers();
+    try {
+      await pair();
+      const conversationId = randomUUID();
+      const { token, sessionId, anchor } = await sentHandoff(conversationId);
+      expect(await bindContinuationSourceMessageNow(token, anchor)).toBe(true);
+      await request('POST', '/events', { body: { conversationId, events: generation('exact-turn', 'exact-final', SAMPLE_BRIEF) } });
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await sweepStaleSwarm(Date.now());
+      expect(continuationByToken(token)?.handoffId).toBeTruthy();
+      expect((await request('GET', '/status')).body.repairs?.some((row: any) => row.conversationId === conversationId && row.reason === 'compaction')).not.toBe(true);
+      expect((await readEvents(sessionId, { kinds: ['handoff'] })).filter(row => row.kind === 'handoff')).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
 
   it('captures a completed handoff whose streaming and final assistant ids differ after remount', async () => {
     await pair();

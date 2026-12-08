@@ -2758,6 +2758,20 @@ read all pages before acting and stop on missing data. Missing source text, scan
 disabled Read for paged recovery and corrupt snapshots remain explicit refusals, not
 silent instruction loss. Snapshot retention follows the session, not ordinary asset eviction.
 
+Compact & Resume's writing watchdog first checks the durable recorder for an exact completed
+response to the sent marker before requesting another reload. A completed answer that actually
+precedes the marker is not automatically attributed to it. For that case the person may explicitly
+choose Use this answer as handoff on the recorded final answer. The desktop sends only the selected
+canonical message identity and revision, not its text. The main process verifies the attached
+frontend, completed turn, exact revision and full stored text; intervening user questions must
+have exact app-owned source receipts. Abandoned sent requests without a handoff or destination
+attempt retain bounded source receipts (seven days, at most 256), independent of ticket expiry.
+Missing proof, later ordinary questions, retired frontends and changed answers are refused.
+The selection fences the source under the existing continuation checkpoint, including when
+opening a new local ticket after expiry, and never sends another source prompt. Oversized selected
+model-authored briefs use the same immutable paged recovery mechanism rather than truncation.
+Capture remains single-flight and the ordinary destination receipt commits the same session.
+
 Current pressure uses the main-process `session/context-estimate.ts` offline tokenizer
 (`gpt-tokenizer`, pinned `o200k_base` encoding), not the legacy characters/4 Usage estimator.
 It counts complete ordinary text, samples five evenly spaced 8 Ki-code-unit windows above

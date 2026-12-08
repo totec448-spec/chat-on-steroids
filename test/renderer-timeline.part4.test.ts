@@ -1498,6 +1498,29 @@ it('offers copy and Markdown or HTML export under the answer of a completed turn
   expect(api.exportMarkdown.mock.calls.length).toBe(calls);
 });
 
+it('adopts only the explicitly confirmed completed answer with exact identity and revision', async () => {
+  const reply: SessionEvent = { kind: 'assistant_message', seq: 2, origin: 2, time: T0, source: 'extension',
+    turnId: 'done-turn', messageId: 'selected-answer', message: text('Completed brief. '.repeat(40)), final: true, state: 'final' };
+  const { w } = await boot([reply, { seq: 3, time: T0 + 1000, source: 'extension', kind: 'turn_end', turnId: 'done-turn', outcome: 'completed' }]);
+  const api = (w as any).api;
+  const controls = { sessionId: summary([]).id, conversationId: 'chat-b', automation: 'off', activeTurnId: null,
+    blocked: '', selectedAnswerRecoveryAvailable: true, job: { stage: 'handoff-pending', busy: true, token: TOKEN, sourceSend: { state: 'sent' } } };
+  api.getSessionControls = vi.fn(async () => ({ ok: true, data: controls }));
+  api.resumeFromSelectedAnswer = vi.fn(async () => ({ ok: true, data: controls }));
+  w.confirm = vi.fn(() => false);
+  const action = [...w.document.querySelectorAll<HTMLButtonElement>('.answer-export-choice')].find(button => button.textContent === 'Use this answer as handoff')!;
+  expect(action).toBeTruthy();
+  action.click(); await settle();
+  expect(api.resumeFromSelectedAnswer).not.toHaveBeenCalled();
+  w.confirm = vi.fn(() => true);
+  action.click(); await settle();
+  expect(api.resumeFromSelectedAnswer).toHaveBeenCalledTimes(1);
+  expect(api.resumeFromSelectedAnswer).toHaveBeenCalledWith(summary([]).id, TOKEN, 'selected-answer', 2);
+  api.getSessionControls = vi.fn(async () => ({ ok: true, data: { ...controls, job: null } }));
+  action.click(); await settle();
+  expect(api.resumeFromSelectedAnswer).toHaveBeenLastCalledWith(summary([]).id, null, 'selected-answer', 2);
+});
+
 it('does not offer copy or export after an interrupted turn', async () => {
   const reply: SessionEvent = { kind: 'assistant_message', seq: 1, time: T0, source: 'extension', turnId: 'cut-turn', messageId: 'cut', message: text('Half an answer'), final: true, state: 'final' };
   const { w } = await boot([reply, { seq: 2, time: T0 + 1_000, source: 'extension', kind: 'turn_end', turnId: 'cut-turn', outcome: 'interrupted' }]);

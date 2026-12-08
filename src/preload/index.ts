@@ -439,6 +439,8 @@ const api = {
   resumeFromHandoff: (id: string, handoffId: string) => call<SessionControlsView>('sessions:resumeFromHandoff', { id, handoffId }),
   resumeFromRecordedHistory: (id: string, conversationId: string) =>
     call<SessionControlsView>('sessions:resumeFromRecordedHistory', { id, conversationId }),
+  resumeFromSelectedAnswer: (id: string, token: string | null, messageId: string, seq: number) =>
+    call<SessionControlsView>('sessions:resumeFromSelectedAnswer', { id, token, messageId, seq }),
   cancelSessionCompaction: (id: string) => call<SessionControlsView>('sessions:cancelCompaction', { id }),
   draftTaskPlan: (text: string, backend: 'api' | 'chatgpt', requestId?: string) => call<string[]>('sessions:plan', { text, backend, requestId }),
   sendInput: (input: InputArgs) => call<InputEntry>('sessions:send', input),

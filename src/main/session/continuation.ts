@@ -241,7 +241,7 @@ interface Continuation {
   summary: string;
   handoffId: string | null;
   /** Why this handoff was captured; persisted so restart repair records the right timeline reason. */
-  handoffReason: 'compact and resume' | 'maximum length recovery';
+  handoffReason: 'compact and resume' | 'maximum length recovery' | 'selected answer recovery';
   /**
    * The capture in flight, or the settled one. The single-flight lock for {@link attachSummary}.
    */
@@ -273,6 +273,47 @@ interface Continuation {
 
 /** At most one continuation per session, and at most one open per prime chat. */
 const byToken = new Map<string, Continuation>();
+// Retain small, exact source receipts separately from terminal transaction lifetimes.
+// These never reopen a ticket or authorize a send. They only prove app-owned prompts
+// when a person explicitly selects a recorded answer after a failed compaction.
+type AbandonedSourceReceipt = { token: string; sessionId: string; from: string; messageId: string; abortedAt: number };
+const abandonedSourceReceipts = new Map<string, AbandonedSourceReceipt>();
+const SOURCE_RECEIPT_TTL_MS = 7 * 24 * 60 * 60_000;
+const MAX_SOURCE_RECEIPTS = 256;
+
+function sourceReceiptOf(record: ContinuationRecord): AbandonedSourceReceipt | null {
+  if (record.state !== 'aborted' || record.handoffId ||
+      record.handoffReason === 'maximum length recovery' || record.sourceSend?.state !== 'sent' ||
+      !record.sourceSend.messageId || record.destinationSend?.state !== 'not-attempted') return null;
+  const abortedAt = record.touchedAt ?? record.openedAt;
+  if (Date.now() - abortedAt >= SOURCE_RECEIPT_TTL_MS) return null;
+  return { token: record.token, sessionId: record.sessionId,
+    from: record.from, messageId: record.sourceSend.messageId, abortedAt };
+}
+function rememberAbandonedSource(record: ContinuationRecord): void {
+  const receipt = sourceReceiptOf(record);
+  if (receipt) abandonedSourceReceipts.set(receipt.token, receipt);
+}
+function retainedSourceReceipts(): AbandonedSourceReceipt[] {
+  const now = Date.now();
+  const recent = [...abandonedSourceReceipts.values()].filter(row => now - row.abortedAt < SOURCE_RECEIPT_TTL_MS)
+    .sort((a, b) => b.abortedAt - a.abortedAt).slice(0, MAX_SOURCE_RECEIPTS);
+  abandonedSourceReceipts.clear();
+  for (const row of recent) abandonedSourceReceipts.set(row.token, row);
+  return recent;
+}
+export function abandonedSourceReceipt(token: string): AbandonedSourceReceipt | null {
+  sweep();
+  const entry = byToken.get(token);
+  if (entry) rememberAbandonedSource(durableRecord(entry));
+  retainedSourceReceipts();
+  return abandonedSourceReceipts.get(token) ?? null;
+}
+export function latestAbandonedSourceReceipt(sessionId: string, from: string): AbandonedSourceReceipt | null {
+  sweep();
+  for (const entry of byToken.values()) rememberAbandonedSource(durableRecord(entry));
+  return retainedSourceReceipts().find(row => row.sessionId === sessionId && row.from === from) ?? null;
+}
 const openingBySession = new Map<string, Promise<ContinuationView>>();
 const commitLocks = new Map<string, { to: string; promise: Promise<ContinuationCommitResult> }>();
 const checkpointLocks = new Map<string, Promise<unknown>>();
@@ -300,7 +341,7 @@ interface ContinuationRecord {
   state: ContinuationState;
   summary: string;
   handoffId: string | null;
-  handoffReason?: 'compact and resume' | 'maximum length recovery';
+  handoffReason?: Continuation['handoffReason'];
   claimedBy: string | null;
   /** Legacy only: the pre-checkpoint arm flag, read when migrating an older record. */
   armed?: boolean;
@@ -314,6 +355,7 @@ export interface ContinuationSnapshot {
   version: 1;
   savedAt: number;
   entries: ContinuationRecord[];
+  sourceReceipts?: AbandonedSourceReceipt[];
 }
 
 function durableRecord(entry: Continuation): ContinuationRecord {
@@ -351,10 +393,19 @@ function snapshotWith(token?: string, replacement?: ContinuationRecord): Continu
     return durableRecord(entry);
   });
   if (replacement && token && !replaced) entries.push(replacement);
+  // Stage the receipt in the same WAL snapshot as the abort, but do not publish
+  // proposed (possibly rejected) transitions to the live receipt map.
+  const stagedReceipts = new Map(retainedSourceReceipts().map(row => [row.token, row]));
+  for (const row of entries) {
+    const receipt = sourceReceiptOf(row);
+    if (receipt) stagedReceipts.set(receipt.token, receipt);
+  }
+  const sourceReceipts = [...stagedReceipts.values()].sort((a, b) => b.abortedAt - a.abortedAt).slice(0, MAX_SOURCE_RECEIPTS);
   return {
     version: 1,
     savedAt: Date.now(),
-    entries
+    entries,
+    ...(sourceReceipts.length ? { sourceReceipts } : {})
   };
 }
 
@@ -387,7 +438,7 @@ function publishRecord(entry: Continuation, record: ContinuationRecord): void {
   entry.state = record.state;
   entry.summary = record.summary;
   entry.handoffId = record.handoffId;
-  entry.handoffReason = record.handoffReason === 'maximum length recovery' ? record.handoffReason : 'compact and resume';
+  entry.handoffReason = record.handoffReason === 'maximum length recovery' || record.handoffReason === 'selected answer recovery' ? record.handoffReason : 'compact and resume';
   entry.claimedBy = record.claimedBy;
   // A record written before the checkpoints existed has neither; restoreContinuations
   // migrates those from the retired `armed` flag before any of them reach a transition.
@@ -398,6 +449,7 @@ function publishRecord(entry: Continuation, record: ContinuationRecord): void {
     ? { ...record.destinationSend }
     : { state: 'not-attempted', conversationId: null, messageId: null };
   entry.error = record.error;
+  rememberAbandonedSource(record);
   if (entry.askedAt === null && handoffAsked(entry)) {
     entry.askedAt = typeof record.askedAt === 'number' && Number.isFinite(record.askedAt) ? record.askedAt : Date.now();
   }
@@ -535,7 +587,10 @@ function sweep(): void {
     if (entry.state === 'committed' || entry.state === 'aborted') {
       // Kept briefly so a repeated ack can be answered with "already done" rather than with
       // a fresh transaction, then forgotten.
-      if (Date.now() - entry.touchedAt > CONTINUATION_TTL_MS * 2) byToken.delete(entry.token);
+      if (Date.now() - entry.touchedAt > CONTINUATION_TTL_MS * 2) {
+        rememberAbandonedSource(durableRecord(entry));
+        byToken.delete(entry.token);
+      }
       continue;
     }
     if (expired(entry)) {
@@ -822,6 +877,10 @@ export async function openContinuationNow(
     if (again) return view(again);
     const entry = makeContinuation(sessionId, fromConversationId, automatic, normalizeProjectId(project));
     entry.handoffReason = handoffReason;
+    if (handoffReason === 'selected answer recovery') {
+      entry.sourceSend = { state: 'sent', messageId: null };
+      entry.askedAt = Date.now();
+    }
     const source = await getSession(sessionId);
     entry.sourceTurnId = source?.activeTurnId ?? null;
     if (source?.conversationId === fromConversationId && source.selectedModel?.conversationId === fromConversationId) {
@@ -1130,7 +1189,7 @@ export async function attachSummary(
   token: string,
   text: string,
   reason: Continuation['handoffReason'] = 'compact and resume',
-  options: { preserveText?: boolean } = {}
+  options: { preserveText?: boolean; validate?: () => Promise<boolean> } = {}
 ): Promise<Handoff | null> {
   const brief = text.trim();
   if (!brief) return null;
@@ -1141,7 +1200,7 @@ export async function attachSummary(
       sourceConversationId: entry.from,
       sourceTurnId: entry.sourceTurnId,
       preserveText: options.preserveText === true
-    }), reason);
+    }), reason, options.validate);
 }
 
 /**
@@ -1158,8 +1217,10 @@ export async function attachRecordedRecoveryNow(
   project: string | null = null,
   withSourceFence?: (entry: ContinuationView, commit: () => Promise<boolean>) => Promise<boolean>,
   onSourceFenced?: (entry: ContinuationView) => void,
-  automatic = false
+  automatic = false,
+  selection?: { expectedToken: string | null; validate: () => Promise<boolean> }
 ): Promise<ContinuationView | null> {
+  const reason = selection ? 'selected answer recovery' : 'maximum length recovery';
   sweep();
   if (!text.trim()) return null;
   const session = await getSession(sessionId);
@@ -1167,17 +1228,22 @@ export async function attachRecordedRecoveryNow(
 
   const existing = [...byToken.values()].find(entry => entry.sessionId === sessionId && isOpen(entry));
   if (existing && (existing.from !== fromConversationId || existing.state !== 'awaiting-summary')) return null;
-  const opened = existing ? view(existing) : await openContinuationNow(sessionId, fromConversationId, automatic, project, 'maximum length recovery');
+  if (selection && (existing?.token ?? null) !== selection.expectedToken) return null;
+  const opened = existing ? view(existing) : await openContinuationNow(sessionId, fromConversationId, automatic, project, reason);
+  if (selection && !existing && opened.handoffReason !== reason) return null;
   const entry = byToken.get(opened.token);
   if (!entry || entry.sessionId !== sessionId || entry.from !== fromConversationId || entry.state !== 'awaiting-summary') return null;
 
   const sourceFenced = await withCheckpointLock(entry.token, async () => {
     if (!isOpen(entry) || entry.state !== 'awaiting-summary') return false;
+    if (selection && (entry.sourceSend.state !== 'sent' ||
+        (entry.handoffReason !== reason && (entry.handoffReason !== 'compact and resume' || !entry.sourceSend.messageId)))) return false;
+    if (!selection && entry.handoffReason === 'selected answer recovery') return false;
     const latest = await getSession(sessionId);
     if (!latest || latest.conversationId !== fromConversationId) return false;
     // An ordinary capture that already prepared its brief owns that immutable file even
     // if its WAL commit failed. Do not relabel it as a locally assembled recovery packet.
-    if (entry.handoffReason !== 'maximum length recovery') {
+    if (entry.handoffReason !== reason) {
       if (entry.capture) return false;
       const generation = latest.chatIds.indexOf(entry.from) + 1;
       if (await readPreparedHandoff(entry.sessionId, entry.token, entry.from, entry.sourceTurnId, generation || null)) return false;
@@ -1187,14 +1253,15 @@ export async function attachRecordedRecoveryNow(
     // operation wins this lock (page dispatch or local recovery) must exclude the other.
     if (entry.sourceSend.state === 'dispatched-unresolved' ||
         (entry.sourceSend.state === 'sent' && !entry.sourceSend.messageId &&
-          entry.handoffReason !== 'maximum length recovery')) return false;
+          entry.handoffReason !== reason)) return false;
     const commit = async (): Promise<boolean> => {
-      if (entry.sourceSend.state !== 'sent' || entry.handoffReason !== 'maximum length recovery') {
+      if (entry.sourceSend.state !== 'sent' || entry.handoffReason !== reason) {
         await transitionNow(entry, current => ({
           ...current,
           sourceSend: { state: 'sent', messageId: current.sourceSend?.messageId ?? null },
           askedAt: current.askedAt ?? Date.now(),
-          handoffReason: 'maximum length recovery'
+          handoffReason: reason,
+          ...(selection ? { automatic: false } : {})
         }));
       }
       return true;
@@ -1204,14 +1271,14 @@ export async function attachRecordedRecoveryNow(
   if (!sourceFenced) {
     if (entry.sourceSend.state === 'dispatched-unresolved' ||
         (entry.sourceSend.state === 'sent' && !entry.sourceSend.messageId &&
-          entry.handoffReason !== 'maximum length recovery')) throw new Error('source_send_in_progress');
-    if (view(entry).state === 'awaiting-chat' && entry.handoffId && entry.handoffReason === 'maximum length recovery') {
+          entry.handoffReason !== reason)) throw new Error('source_send_in_progress');
+    if (view(entry).state === 'awaiting-chat' && entry.handoffId && entry.handoffReason === reason) {
       onSourceFenced?.(view(entry));
       return view(entry);
     }
     const latest = await getSession(sessionId);
-    if (!latest || latest.conversationId !== fromConversationId) {
-      await abortContinuationNow(entry.token, 'source conversation changed during recorded-history recovery');
+    if (!latest || latest.conversationId !== fromConversationId || (selection && !existing)) {
+      await abortContinuationNow(entry.token, 'source conversation changed during recorded-history recovery', undefined, undefined, view(entry));
     }
     return null;
   }
@@ -1220,10 +1287,17 @@ export async function attachRecordedRecoveryNow(
   // after restart. Retire its in-memory source-page repair before any handoff-file I/O can wait.
   onSourceFenced?.(view(entry));
 
-  const handoff = await attachSummary(entry.token, text, 'maximum length recovery', { preserveText: true });
+  const handoff = await attachSummary(entry.token, text, reason, { preserveText: true, validate: selection?.validate });
   const latest = await getSession(sessionId);
   if (!latest || latest.conversationId !== fromConversationId) {
     await abortContinuationNow(entry.token, 'source conversation changed during recorded-history recovery');
+    return null;
+  }
+  if (selection && !handoff) {
+    // Validation failed, not a storage error (which throws for local recovery).
+    // Release the local fence; no new source prompt or destination was authorized.
+    await abortContinuationNow(entry.token, 'the selected answer changed before capture', undefined, undefined,
+      { state: 'awaiting-summary', handoffReason: reason });
     return null;
   }
   // A failed capture remains retryable in this same ticket. The source-send fence stays closed;
@@ -1320,7 +1394,8 @@ async function capture(
   token: string,
   text: string,
   produce: (entry: Continuation) => Promise<Handoff>,
-  reason: Continuation['handoffReason'] = 'compact and resume'
+  reason: Continuation['handoffReason'] = 'compact and resume',
+  validate?: () => Promise<boolean>
 ): Promise<Handoff | null> {
   sweep();
   const entry = byToken.get(token);
@@ -1355,11 +1430,15 @@ async function capture(
   const flight = await withCheckpointLock(token, async () => {
     if (entry.handoffReason !== reason) return null;
     if (entry.capture) return { capture: entry.capture };
-    if (!isOpen(entry) || entry.state !== 'awaiting-summary') return null;
+    if (!isOpen(entry) || entry.state !== 'awaiting-summary' || (validate && !await validate())) return null;
     entry.capture = (async () => {
       const handoff = await produce(entry);
+      // A prepared file surviving a failed WAL transition is immutable. A new
+      // selection may never commit a prepared packet belonging to another answer.
+      if (validate && !handoff.text.startsWith(text.trim())) return null;
       const accepted = await withCheckpointLock(token, async () => {
-        if (!isOpen(entry) || entry.state !== 'awaiting-summary' || entry.handoffReason !== reason) return false;
+        if (!isOpen(entry) || entry.state !== 'awaiting-summary' || entry.handoffReason !== reason ||
+            (validate && !await validate())) return false;
         await transitionNow(entry, (current) => ({
           ...current,
           summary: handoff.text,
@@ -1402,7 +1481,9 @@ async function capture(
  */
 async function settle(entry: Continuation, capture: Promise<Handoff | null>): Promise<Handoff | null> {
   try {
-    return await capture;
+    const result = await capture;
+    if (!result && entry.capture === capture) entry.capture = null;
+    return result;
   } catch (err) {
     // The handoff file may have been created, but its continuation transition was never
     // published unless the WAL write succeeded. Clearing the single-flight lock therefore
@@ -1411,7 +1492,7 @@ async function settle(entry: Continuation, capture: Promise<Handoff | null>): Pr
     logWarn(`continuation ${entry.token.slice(0, 8)} could not store the brief — ${(err as Error).message}`);
     // A local recovery packet is deliberately lossless: its caller must be able to explain a
     // budget or storage refusal instead of treating it as an ordinary empty model brief.
-    if (entry.handoffReason === 'maximum length recovery') throw err;
+    if (entry.handoffReason !== 'compact and resume') throw err;
     return null;
   }
 }
@@ -1870,8 +1951,25 @@ const SEND_STATES = new Set<ContinuationSendState>([
  */
 export async function restoreContinuations(snapshot: ContinuationSnapshot | null): Promise<void> {
   byToken.clear();
+  abandonedSourceReceipts.clear();
   if (!snapshot || snapshot.version !== 1 || !Array.isArray(snapshot.entries)) return;
   const now = Date.now();
+  for (const row of (Array.isArray(snapshot.sourceReceipts) ? snapshot.sourceReceipts : []).slice(0, MAX_SOURCE_RECEIPTS)) {
+    if (row && /^[A-Za-z0-9_-]{16,64}$/.test(row.token) && /^[0-9a-z-]{8,64}$/i.test(row.sessionId) &&
+        typeof row.from === 'string' && row.from.length > 0 && row.from.length <= 256 &&
+        typeof row.messageId === 'string' && row.messageId.length > 0 && row.messageId.length <= 200 &&
+        Number.isFinite(row.abortedAt) && row.abortedAt <= now && now - row.abortedAt < SOURCE_RECEIPT_TTL_MS)
+      abandonedSourceReceipts.set(row.token, row);
+  }
+  // Migrate still-recorded terminal receipts even when their old transaction is too old to restore.
+  for (const raw of snapshot.entries.slice(0, 512)) {
+    if (raw && typeof raw.token === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(raw.token) &&
+        typeof raw.sessionId === 'string' && /^[0-9a-z-]{8,64}$/i.test(raw.sessionId) &&
+        typeof raw.from === 'string' && raw.from.length > 0 && raw.from.length <= 256 &&
+        typeof raw.sourceSend?.messageId === 'string' && raw.sourceSend.messageId.length <= 200 &&
+        Number.isFinite(raw.touchedAt ?? raw.openedAt) && (raw.touchedAt ?? raw.openedAt) <= now)
+      rememberAbandonedSource(raw);
+  }
   const validStates = new Set<ContinuationState>([
     'awaiting-summary',
     'awaiting-chat',
@@ -1916,7 +2014,7 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
       state: raw.state,
       summary: typeof raw.summary === 'string' ? raw.summary.slice(0, 512 * 1024) : '',
       handoffId: typeof raw.handoffId === 'string' ? raw.handoffId : null,
-      handoffReason: raw.handoffReason === 'maximum length recovery' ? raw.handoffReason : 'compact and resume',
+      handoffReason: raw.handoffReason === 'maximum length recovery' || raw.handoffReason === 'selected answer recovery' ? raw.handoffReason : 'compact and resume',
       capture: null,
       handoff: null,
       claimedBy: typeof raw.claimedBy === 'string' ? raw.claimedBy : null,
@@ -2097,6 +2195,7 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
 /** Test seam. */
 export function resetContinuationsForTests(): void {
   byToken.clear();
+  abandonedSourceReceipts.clear();
   openingBySession.clear();
   commitLocks.clear();
   checkpointLocks.clear();

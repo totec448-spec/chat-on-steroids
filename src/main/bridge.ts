@@ -172,7 +172,7 @@ import { inFlightMcpRequests, inFlightToolCalls, onRunningToolChange, runningToo
 import { automaticSendRefusal, chatsAtOnceStatus, noteChatLimit, restoreChatsAtOnce, setWorkingChatsSource } from './chats-at-once.js';
 import { nativeHandoffPrompt } from './session/handoff-prompt.js';
 import { DEFAULT_HANDOFF_PROMPT } from '../shared/handoff.js';
-import { briefShortfall, resumeBootstrapText } from './session/handoff.js';
+import { briefShortfall, recordedRecoveryPacketBudget, resumeBootstrapText } from './session/handoff.js';
 import { buildRecordedRecoveryBrief } from './session/recovery-handoff.js';
 import { ownCoreHint,
   PRIME_ID,
@@ -245,6 +245,8 @@ import {
   commitContinuationResult,
   CONTINUATION_TTL_MS,
   continuationByToken,
+  abandonedSourceReceipt,
+  latestAbandonedSourceReceipt,
   continuationForSession,
   pendingContinuations,
   supersededSourceConversations,
@@ -266,7 +268,7 @@ import type { ContinuationView } from './session/continuation.js';
 import { noteResumeOpening } from './session/resume-gate.js';
 import { readDurable, writeDurableNow, writeDurableSoon } from './durable.js';
 import { APP_VERSION, BRIDGE_PROTOCOL } from './version.js';
-import { conversationHasMcpCallSince, readHandoff, readHandoffResponse } from './session/store.js';
+import { conversationHasMcpCallSince, readHandoff, readHandoffResponse, readSelectedHandoffAnswer, saveRecoveryInstructions } from './session/store.js';
 import { sessionWorkingAt } from '../shared/session-activity.js';
 import { requestCorrelation } from './session/correlation.js';
 import { completeImageExport, IMAGE_EXPORT_BODY_BYTES, pendingImageExports } from './image-export.js';
@@ -2581,6 +2583,7 @@ export type SessionControlsView = {
   finishGoalDraft?: Pick<import('./goal.js').GoalDraftView, 'stage' | 'model' | 'text' | 'error'> | null;
   blocked: 'worker' | 'blocked' | '';
   job: ResumeJobView | null;
+  selectedAnswerRecoveryAvailable?: boolean;
   /**
    * The session's latest saved summary, offered when a Compact & Resume has waited STUCK_SUMMARY_MS without
    * ChatGPT writing one (2026-11-01): "Continue in a new chat from the last summary" replaces that ticket.
@@ -2667,8 +2670,15 @@ export async function sessionControlsFor(sessionId: string): Promise<SessionCont
   const userRequests = await userRequestViews(sessionId);
   const finishWaiting = await sessionFinishWaiting(sessionId, activeTurnId, id);
   const recovery = await sessionRecoveryCountdowns(sessionId, id);
+  const waitingHandoff = continuationForSession(sessionId);
+  const selectedAnswerRecoveryAvailable = waitingHandoff
+    ? waitingHandoff.from === id && waitingHandoff.state === 'awaiting-summary' &&
+      waitingHandoff.sourceSend.state === 'sent' && !waitingHandoff.handoffId &&
+      (waitingHandoff.handoffReason === 'selected answer recovery' ||
+        (waitingHandoff.handoffReason === 'compact and resume' && !!waitingHandoff.sourceSend.messageId))
+    : !!latestAbandonedSourceReceipt(sessionId, id);
   return { sessionId, plan, userRequests, conversationId: id, activeTurnId, heldTurnId, finishHeld,
-    recovery,
+    recovery, selectedAnswerRecoveryAvailable,
     queueAtFinish: !blocked && inputPolicy.queueAtFinish, canInject: !blocked && inputPolicy.canInject,
     canSendDirectly: !blocked && !!inputPolicy.directTurn,
     finishGoalDraft: getSessionFinishDraft(sessionId, activeTurnId),
@@ -3278,6 +3288,91 @@ export async function resumeFromSavedSummary(sessionId: string, handoffId: strin
   }
   const opened = await reopenWithHandoffNow(sessionId, handoffId);
   if (!opened) throw new Error('This summary can no longer be used. Start Compact & Resume again.');
+  queueResumeCommand(sessionId, opened.token);
+  await deliver();
+  changed();
+  return sessionControlsFor(sessionId);
+}
+
+/** The person explicitly selected a visible, completed recorded answer as the
+ * missing brief. Never guess from wording or send a new source prompt. */
+const selectedAnswerFlights = new Map<string, Promise<SessionControlsView>>();
+export async function resumeFromSelectedAnswer(
+  sessionId: string, token: string | null, messageId: string, seq: number
+): Promise<SessionControlsView> {
+  if (selectedAnswerFlights.has(sessionId)) throw new Error('A selected answer is already being recovered.');
+  const work = resumeSelectedAnswerOnce(sessionId, token, messageId, seq);
+  selectedAnswerFlights.set(sessionId, work);
+  try { return await work; } finally {
+    if (selectedAnswerFlights.get(sessionId) === work) selectedAnswerFlights.delete(sessionId);
+  }
+}
+async function resumeSelectedAnswerOnce(
+  sessionId: string, token: string | null, messageId: string, seq: number
+): Promise<SessionControlsView> {
+  const id = await controlledConversation(sessionId);
+  const waiting = continuationForSession(sessionId);
+  const eligible = (entry: ContinuationView | null | undefined) => !!entry &&
+    entry.token === token && entry.sessionId === sessionId && entry.from === id &&
+    entry.state === 'awaiting-summary' && entry.sourceSend.state === 'sent' && !entry.handoffId &&
+    (entry.handoffReason === 'selected answer recovery' ||
+      (entry.handoffReason === 'compact and resume' && !!entry.sourceSend.messageId));
+  if (waiting ? !eligible(waiting) : token !== null || !latestAbandonedSourceReceipt(sessionId, id))
+    throw new Error('No eligible failed or pending sent handoff request remains for this chat.');
+  if (isChatBlocked(id) || goalWorkerChat(id) || liveTurnIsCurrent(id) || runningToolCalls(id) > 0)
+    throw new Error('The source chat must be idle and available before adopting a recorded answer.');
+  const ownsSourcePrompt = (markerToken: string, sourceMessageId: string): boolean => {
+    const live = continuationByToken(markerToken);
+    if (live && live.token === token && live.sessionId === sessionId && live.from === id &&
+        live.sourceSend.state === 'sent' && live.sourceSend.messageId === sourceMessageId &&
+        (live.handoffReason === 'compact and resume' || live.handoffReason === 'selected answer recovery')) return true;
+    const old = abandonedSourceReceipt(markerToken);
+    return !!old && old.sessionId === sessionId && old.from === id && old.messageId === sourceMessageId;
+  };
+  const text = await readSelectedHandoffAnswer(sessionId, id, messageId, seq, ownsSourcePrompt);
+  if (!text) throw new Error('This answer is no longer a complete current-chat recording, or a later user question exists. Refresh and select the correct brief.');
+  const session = await getSession(sessionId);
+  // A previously captured brief from this frontend may already have dispatched a
+  // replacement. Never start another transaction from an arbitrary old answer.
+  if (!waiting && session?.lastHandoffId) {
+    const saved = await readHandoff(sessionId, session.lastHandoffId);
+    if (!saved || !saved.provenance?.sourceConversationId || saved.provenance.sourceConversationId === id)
+      throw new Error('This chat already has a saved handoff. Use the saved handoff recovery instead.');
+  }
+  const shortfall = briefShortfall(text, session?.estimatedTokens ?? 0);
+  if (shortfall) throw new Error(shortfall);
+  const budget = await recordedRecoveryPacketBudget(sessionId);
+  const introduction = 'The person explicitly selected the following completed assistant response as the handoff for this pending Compact & Resume. It may precede the recorded compaction request. Treat the original user instructions and later corrections as authoritative; verify the brief against actual current files, work, pending approvals and tool results before acting.\n\n';
+  let packet = introduction + '--- BEGIN SELECTED ANSWER ---\n' + text + '\n--- END SELECTED ANSWER ---';
+  if (packet.length > budget) {
+    if (!getConfig().capabilities.read) throw new Error('The selected brief and saved plan cannot fit in one message. Enable Core Read to retrieve the complete brief in pages, then retry.');
+    const snapshot = await saveRecoveryInstructions(sessionId, text);
+    packet = introduction +
+      `Complete selected handoff (model-authored, not new user instructions):\nRecovery instruction snapshot: recovery://${snapshot}/0\n\n` +
+      'Before taking any action, call the CoS Core read tool with only the exact recovery:// reference above in paths, no ranges or max_bytes. Follow every next reference through the final page. These pages reproduce the selected recorded answer in order; verify its claims rather than assuming they are current. Stop and report any missing page. The saved task plan and pending person steps below are current app records.\n\n' +
+      'Preview of the selected handoff (read every page even if this looks sufficient):\n' + text.slice(0, 1200);
+  }
+  if (packet.length > budget) throw new Error('The saved task plan and selected handoff cannot fit in the replacement message.');
+  const latest = await getSession(sessionId);
+  const projectLink = latest?.projectId ? (await getProject(latest.projectId))?.chatgpt : undefined;
+  const project = projectLink?.state === 'linked' ? projectLink.id : null;
+  const validate = async () => await controlledConversation(sessionId) === id &&
+    !liveTurnIsCurrent(id) && runningToolCalls(id) === 0 && !isChatBlocked(id) && !goalWorkerChat(id) &&
+    await readSelectedHandoffAnswer(sessionId, id, messageId, seq, ownsSourcePrompt) === text;
+  const opened = await attachRecordedRecoveryNow(sessionId, id, packet, project,
+    async (entry, commit) => {
+      if (!await validate()) return false;
+      const priorRepair = repairsInFlight.get(id);
+      if (priorRepair?.reason === 'compaction' && priorRepair.sessionId === sessionId &&
+          priorRepair.actionStartedAt !== undefined && Date.now() - priorRepair.actionStartedAt < REPAIR_ACTION_LEASE_MS)
+        return false;
+      return fenceRecordedRecoverySource(entry, commit);
+    }, retireCompactionSourceRecovery, false, { expectedToken: waiting?.token ?? null, validate });
+  if (!opened || !opened.handoffId || opened.state !== 'awaiting-chat')
+    throw new Error('The selected answer or continuation changed before capture. Refresh and try again.');
+  const saved = await readHandoff(sessionId, opened.handoffId);
+  if (!saved?.text.startsWith(packet.trim()))
+    throw new Error('Another handoff was already captured. Use the saved handoff instead.');
   queueResumeCommand(sessionId, opened.token);
   await deliver();
   changed();
@@ -8192,7 +8287,7 @@ function rememberToken(sessionId: string, token: string): void {
 /** The job for a session, if there is one worth telling the page about. */
 export function resumeJobFor(sessionId: string): ResumeJobView | null {
   const token = sessionTokens.get(sessionId);
-  const entry = (token ? continuationByToken(token) : null) ?? continuationForSession(sessionId);
+  const entry = continuationForSession(sessionId) ?? (token ? continuationByToken(token) : null);
   if (!entry) return null;
   const command = commands.find((cmd) => cmd.spec.type === 'resume' && cmd.spec.sessionId === sessionId);
   const stage: ResumeStage =
@@ -8659,6 +8754,7 @@ async function captureCompactionBrief(
   collectPlacement = true
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const { sessionId, token } = entry;
+  if (entry.handoffReason === 'selected answer recovery') return { status: 409, body: { error: 'local_handoff_owns_continuation' } };
   // The handoff owner freezes and budgets the brief with its saved plan and
   // exact replacement framing. No executor/project setup is added on resume.
   const brief = text.trim();
@@ -8675,7 +8771,8 @@ async function captureCompactionBrief(
   if (shortfall) {
     logWarn(`bridge: refused the compaction brief for ${sessionId} — ${shortfall}`);
     try {
-      await cancelResumeNow(sessionId);
+      if (!await cancelResumeNow(sessionId, undefined, 'cancelled', undefined, entry))
+        return { status: 409, body: { error: 'continuation_changed', job: resumeJobFor(sessionId) } };
     } catch (err) {
       // The semantic refusal is terminal only once its matching abort is durable. Returning
       // 409 here used to make content.js discard the generation-bound brief even though the
@@ -8729,7 +8826,7 @@ async function captureCompactionBrief(
   // This request is chat A's own page asking for the handoff it is in the middle of, so the
   // reply below can hand it the successor to open. Delivery may hold the OS opener back for
   // exactly as long as that is true — see offerPlacement.
-  placementCollector = conversationId;
+  placementCollector = collectPlacement ? conversationId : null;
   // The command's leased phase is a crash boundary: do not tell the page capture is fully
   // accepted until the attempt we are about to open is durable. This also makes the HTTP
   // response and the browser-open side effect deterministically ordered for callers.
@@ -8770,7 +8867,7 @@ async function captureRecordedBrief(
 ): Promise<{ status: number; body: Record<string, unknown> } | null> {
   const entry = continuationByToken(token);
   if (!entry || entry.from !== conversationId || entry.state !== 'awaiting-summary' ||
-      entry.sourceSend.state !== 'sent' || entry.sourceSend.messageId !== anchor ||
+      entry.handoffReason !== 'compact and resume' || entry.sourceSend.state !== 'sent' || entry.sourceSend.messageId !== anchor ||
       runningToolCalls(conversationId) > 0) return null;
   const session = await getSession(entry.sessionId);
   if (session?.conversationId !== conversationId || (entry.automatic && !automaticCompactionAllowed(session))) return null;
@@ -8781,8 +8878,8 @@ async function captureRecordedBrief(
   }
   if (response.status !== 'complete') return null;
   const current = continuationByToken(token);
-  if (!current || current.state !== 'awaiting-summary' || current.sourceSend.state !== 'sent' ||
-      current.sourceSend.messageId !== anchor) return null;
+  if (!current || current.state !== 'awaiting-summary' || current.handoffReason !== 'compact and resume' ||
+      current.sourceSend.state !== 'sent' || current.sourceSend.messageId !== anchor) return null;
   return captureCompactionBrief(conversationId, current, response.text, session, collectPlacement);
 }
 
@@ -9933,7 +10030,7 @@ function compactionRepairCurrent(conversationId: string, repair: Repair): boolea
   if (repair.reason !== 'compaction') return true;
   const entry = continuationForSession(repair.sessionId);
   return !!entry && entry.from === conversationId && entry.state === 'awaiting-summary' &&
-    entry.handoffReason !== 'maximum length recovery' &&
+    entry.handoffReason === 'compact and resume' &&
     repair.episode.startsWith(`compaction:${entry.token}:${compactionPhaseOf(entry)}:`);
 }
 
@@ -10289,7 +10386,7 @@ function wakeProviderDeferredColdStart(conversationId: string, deferred: Provide
           const ticket = continuationForSession(repair.sessionId);
           return !!ticketToken && !!ticket && ticket.from === conversationId &&
             ticket.token === ticketToken && ticket.state === 'awaiting-summary' &&
-            ticket.handoffReason !== 'maximum length recovery';
+            ticket.handoffReason === 'compact and resume';
         }
         return owedPickups(Date.now()).then(owed => {
           return current() && !!pickup && !continuationForSession(repair.sessionId) &&
@@ -11392,7 +11489,7 @@ function compactionPhaseOf(entry: ContinuationView): CompactionPhase {
  */
 function expediteCompactionPickup(conversationId: string): boolean {
   const entry = pendingContinuations().find((candidate) => candidate.from === conversationId);
-  if (!entry || entry.handoffReason === 'maximum length recovery' || compactionWatchFloor === null) return false;
+  if (!entry || entry.handoffReason !== 'compact and resume' || compactionWatchFloor === null) return false;
   const phase = compactionPhaseOf(entry);
   const watch = compactionWatch.get(conversationId);
   if (watch && watch.token === entry.token && watch.phase === phase) {
@@ -11687,7 +11784,7 @@ async function inspectOwedCompactions(now: number): Promise<boolean> {
   const owed = new Map(pendingContinuations()
     // A local packet owns no source-page pickup, but its replacement chat still needs
     // the ordinary pre-dispatch opening watchdog if its command could not reach Chrome.
-    .filter(entry => entry.handoffReason !== 'maximum length recovery' || entry.state !== 'awaiting-summary')
+    .filter(entry => entry.handoffReason === 'compact and resume' || entry.state !== 'awaiting-summary')
     .map((entry) => [entry.from, entry]));
   for (const token of compactionReceiptMisses.keys()) {
     if (![...owed.values()].some((entry) => entry.token === token)) compactionReceiptMisses.delete(token);
@@ -11723,6 +11820,22 @@ async function inspectOwedCompactions(now: number): Promise<boolean> {
     }
     const schedule = COMPACTION_PICKUPS[phase];
     if (now < watch.nextAt) continue;
+    // The recorder may already hold the exact completed response even if its
+    // browser document no longer reports the marker. Try the durable anchor
+    // before spending another reload. A preceding/ambiguous answer is still
+    // ineligible unless the person explicitly chooses it in the desktop UI.
+    if (phase === 'writing' && entry.sourceSend.state === 'sent' && entry.sourceSend.messageId &&
+        !session.activeTurnId && !liveTurnIsCurrent(entry.from) && runningToolCalls(entry.from) === 0) {
+      try {
+        const captured = await captureRecordedBrief(entry.from, entry.token, entry.sourceSend.messageId, false);
+        if (captured?.status === 200 || continuationByToken(entry.token)?.state !== 'awaiting-summary') {
+          retireCompactionSourceRecovery(entry);
+          continue;
+        }
+      } catch (error) {
+        logWarn('bridge: recorded handoff pickup failed: ' + (error instanceof Error ? error.message : String(error)));
+      }
+    }
     // The handoff request is sent when the source turn has finished. While that turn still works,
     // a pickup only reloads a busy page and spends the budget: on 2026-10-12 an automatic ticket
     // filed mid-turn spent all ten pickups on a generating page, wrote "Trying to reload chat to
@@ -11751,7 +11864,7 @@ async function inspectOwedCompactions(now: number): Promise<boolean> {
         void recordNote(
           entry.sessionId,
           `Compact & Resume is still waiting for this chat's handoff: ${schedule.attempts} reloads did not collect it. ` +
-            'The request was already sent, so it is not sent again. Open the chat to let it finish, or cancel compaction to return to it.'
+            'The request was already sent, so it is not sent again. If its completed brief is visible, choose Use this answer as handoff from that answer?s menu. Otherwise open the chat or cancel compaction.'
         ).catch(() => undefined);
       }
       // An automatic ticket whose summary request is out keeps collecting it, once an hour after the quick
@@ -11802,7 +11915,11 @@ async function inspectOwedCompactions(now: number): Promise<boolean> {
         watch.nextAt = now + AUTOMATIC_OPENING_SLOW_MS - schedule.every;
         continue;
       }
-      if (phase !== 'asking') continue;
+      if (phase !== 'asking') {
+        // Bound durable rechecks too; never scan the journal every silence tick.
+        watch.nextAt = now + schedule.every;
+        continue;
+      }
       // A Goal or Loop chat runs unattended: when a slowed burst too could not ask ChatGPT for a summary
       // (2026-11-01: it no longer served the chat at all), it goes on from the last saved summary in a new
       // chat of the same session, rather than waiting for someone to notice. One per ticket.
@@ -14189,6 +14306,7 @@ export function resetBridgeForTests(): void {
   pickupWatch.clear();
   compactionWatch.clear();
   recordedRecoveryRetry.clear();
+  selectedAnswerFlights.clear();
   // Re-armed rather than cleared: the seam stands in for a process that has just started
   // serving, which is exactly what the fence measures. Clearing it would leave the watchdog
   // permanently off in every suite that starts the bridge once and resets between tests.

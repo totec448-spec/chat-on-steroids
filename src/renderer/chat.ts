@@ -6211,7 +6211,7 @@ function eventBody(event: SessionEvent, context?: { id: string; current: () => b
  * cut there, so a long answer copies and exports whole; the timeline only decides where the
  * actions appear.
  */
-function answerActions(turnId: string | null, messageId?: string, answer?: { text: string; time: number }): HTMLElement {
+function answerActions(turnId: string | null, messageId?: string, answer?: { text: string; time: number; seq: number }): HTMLElement {
   const bar = el('div', 'answer-actions');
   const sessionId = selectedId;
   // A turn's answer is named by its turn; one recorded outside any turn by its message.
@@ -6253,6 +6253,36 @@ function answerActions(turnId: string | null, messageId?: string, answer?: { tex
       if (result?.done === 'saved') toast(t('Saved {0}', [result.name]));
     });
     choices.append(choice);
+  }
+  if (sessionId && messageId && answer && answer.text.trim().length >= 200) {
+    const adopt = el('button', 'answer-export-choice', () => t('Use this answer as handoff')) as HTMLButtonElement;
+    adopt.type = 'button';
+    adopt.addEventListener('click', async () => {
+      menu.open = false;
+      trigger.focus();
+      const selection = selectionGeneration;
+      if (selectedId !== sessionId || adopt.disabled) return;
+      adopt.disabled = true;
+      try {
+        const controls = await run(api.getSessionControls(sessionId));
+        if (selectedId !== sessionId || selection !== selectionGeneration || !controls) return;
+        if (controls.selectedAnswerRecoveryAvailable !== true) {
+          toast(t('No eligible failed or pending handoff request remains for this chat.'));
+          return;
+        }
+        const job = controls.job;
+        const pending = job?.stage === 'handoff-pending' && job.sourceSend?.state === 'sent' && !!job.token;
+        if (job?.busy && !pending) {
+          toast(t('A different Compact & Resume is already in progress.'));
+          return;
+        }
+        if (!window.confirm(t('Use this completed answer as the handoff for Compact & Resume? Only choose the actual brief, not an ordinary answer. No new handoff request will be sent.'))) return;
+        if (selectedId !== sessionId || selection !== selectionGeneration) return;
+        if (await run(api.resumeFromSelectedAnswer(sessionId, pending ? job!.token : null, messageId, answer.seq)))
+          toast(t('Opening a new chat with the selected handoff'));
+      } finally { adopt.disabled = false; }
+    });
+    choices.append(adopt);
   }
   menu.append(trigger, choices);
   const close = (event: Event) => { if (menu.open && !menu.contains(event.target as Node)) menu.open = false; };
@@ -7325,7 +7355,7 @@ function paintDetail(followBottom = historyBefore === null): void {
       : item.kind === 'earlier' ? earlierVersionsRow(item.fold, key) : eventRow(held ?? item.event);
     if (answerTurn || looseAnswer) built.querySelector('.said')?.append(answerActions(answerTurn,
       item.kind === 'event' && item.event.kind === 'assistant_message' ? item.event.messageId : undefined,
-      item.kind === 'event' && item.event.kind === 'assistant_message' ? { text: item.event.message.text, time: item.event.time } : undefined));
+      item.kind === 'event' && item.event.kind === 'assistant_message' ? { text: item.event.message.text, time: item.event.time, seq: item.event.seq } : undefined));
     if (changedFiles && answerTurn && selectedId) {
       const sessionId = selectedId;
       const from = turnFrom(events, answerTurn);

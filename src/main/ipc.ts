@@ -129,7 +129,7 @@ import {
   companionDiagnostics,
   sessionInputActivity,
   recoveryHeldByCalls, recoveryInputAllowed,
-  sessionControlsFor, userRequestViews, cancelAssistantRecovery, pickupNow, stopSessionTurn, endOwnWorkAfterStop, setSessionAutomation, setSessionObjective, compactSession, resumeFromSavedSummary, resumeFromRecordedHistory, cancelSessionCompaction,
+  sessionControlsFor, userRequestViews, cancelAssistantRecovery, pickupNow, stopSessionTurn, endOwnWorkAfterStop, setSessionAutomation, setSessionObjective, compactSession, resumeFromSavedSummary, resumeFromRecordedHistory, resumeFromSelectedAnswer, cancelSessionCompaction,
   cancelWorkerCommands,
   chatUrl,
   revealChatInBrowser,
@@ -2305,6 +2305,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   handle('sessions:resumeFromRecordedHistory', async (payload) => {
     const input = sessionIdArg.extend({ conversationId: z.string().min(1).max(256) }).strict().parse(payload);
     return resumeFromRecordedHistory(input.id, input.conversationId);
+  });
+  handle('sessions:resumeFromSelectedAnswer', async (payload) => {
+    const input = sessionIdArg.extend({ token: z.string().min(1).max(200).nullable(),
+      messageId: z.string().min(1).max(200), seq: z.number().int().nonnegative() }).strict().parse(payload);
+    return resumeFromSelectedAnswer(input.id, input.token, input.messageId, input.seq);
   });
   handle('sessions:cancelCompaction', async (payload) => cancelSessionCompaction(sessionIdArg.parse(payload).id));
   handle('sessions:plan', async (payload) => {
