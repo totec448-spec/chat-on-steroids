@@ -46,13 +46,14 @@ import {
   onSpawnRequest,
   onSwarmPersistNow,
   resetAgentsForTests,
+  snapshotSwarm,
   spawn
 } from '../src/main/agents.js';
 import { resetWorkspaces, setWorkspaceFor } from '../src/main/workspace.js';
 import { DEFAULT_CAPABILITIES, type Capabilities, type Root } from '../src/shared/types.js';
 import { foldProgress, type ToolOutcome } from '../src/shared/session.js';
 import { emptyEvidence, inFlightMcpRequests, noteExec, noteOutcome, runInCallContext, type CallContext } from '../src/main/mcp/call-context.js';
-import { observeRequestCorrelation, requestCorrelation } from '../src/main/session/correlation.js';
+import { awaitingRequestCorrelation, observeRequestCorrelation, requestCorrelation } from '../src/main/session/correlation.js';
 import { WINDOWS_COMPUTER_METHODS, WINDOWS_COMPUTER_READ_METHODS } from '../src/shared/windows-computer.js';
 import { BROWSER_TOOLS, BROWSER_READ_TOOLS } from '../src/shared/browser-control.js';
 import { resetBlockedChatsForTests, setChatBlocked } from '../src/main/session/blocked-chats.js';
@@ -890,6 +891,173 @@ describe('surface boundaries', () => {
     await send(hidden);
     expect(requestCorrelation(hidden)).toMatchObject({ conversationId: `provider-${surface}`, sessionId: source.id,
       providerSessionAnchor: anchor });
+  });
+
+  it('keeps an agents family across ChatGPT MCP requests using only the provider-session principal', async () => {
+    const { getLog } = await import('../src/main/logger.js');
+    everything();
+    resetAgentsForTests();
+    onSwarmPersistNow(async () => undefined);
+    onSpawnRequest(() => undefined);
+    getConfig().multiAgent.enabled = true;
+    getConfig().multiAgent.maxWorkers = 3;
+    getConfig().multiAgent.allowUnattributedCalls = false;
+    const before = getLog().length;
+    const session = 'opaque-private-desktop-session';
+    const subject = 'opaque-private-desktop-subject';
+    const send = (requestId: string, arguments_: Record<string, unknown>, userAgent: string) => rawPost(endpoint.urls.core,
+      JSON.stringify({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name: 'agents', arguments: arguments_, _meta: {
+        'openai/session': session, 'openai/subject': subject, 'openai/userAgent': userAgent
+      } } }), { 'x-request-id': requestId });
+
+    const spawnedResponse = await send('provider-diagnostic-spawn', { action: 'spawn', workers: [{ task: 'Read the parser' }] },
+      'ChatGPT/26.1120.50957 (Linux; x86_64)');
+    expect(spawnedResponse.status).toBe(200);
+    const spawnedBody = decode(spawnedResponse);
+    expect(failed({ body: spawnedBody })).toBe(false);
+    expect(JSON.stringify(spawnedBody)).not.toContain('AGENTS_NO_CHAT');
+    const runId = spawnedBody.result?.structuredContent?.run_id;
+    expect(runId).toBeTruthy();
+
+    // A new request id and a different best-effort userAgent hint still belong to the same
+    // provider session. The hint is diagnostic only and never part of the owner key.
+    const statusResponse = await send('provider-diagnostic-status', { action: 'status' }, 'Codex/1.0');
+    expect(failed({ body: decode(statusResponse) })).toBe(false);
+    expect(decode(statusResponse).result?.structuredContent).toMatchObject({
+      run_id: runId, self: 'prime', identity_mode: 'provider-session', conversation_id_available: false
+    });
+
+    // A second conversation under the same anonymized user cannot inspect this family.
+    const foreign = await rawPost(endpoint.urls.core, JSON.stringify({ jsonrpc: '2.0', id: nextId++, method: 'tools/call',
+      params: { name: 'agents', arguments: { action: 'status' }, _meta: {
+        'openai/session': 'another-private-session', 'openai/subject': subject, 'openai/userAgent': 'ChatGPT/1.0'
+      } } }), { 'x-request-id': 'provider-diagnostic-foreign' });
+    expect(failed({ body: decode(foreign) })).toBe(false);
+    expect(decode(foreign).result?.structuredContent).toMatchObject({
+      run_id: null, self: null, identity_mode: 'provider-session', conversation_id_available: false
+    });
+    expect(JSON.stringify(decode(foreign).result?.structuredContent)).not.toContain('Read the parser');
+
+    const lines = getLog().slice(before).filter(row => row.message.startsWith('MCP agents identity diagnostic:')).map(row => row.message);
+    expect(lines.length).toBeGreaterThanOrEqual(3);
+    expect(lines[0]).toContain('surface=core request_id=present openai_session=present openai_subject=present');
+    expect(lines[0]).toContain('provider_key=valid user_agent_hint=chatgpt');
+    expect(lines[1]).toContain('provider_key=valid user_agent_hint=codex');
+    expect(lines[0]).toContain('provider session is a scoped principal, not a transcript mapping');
+    for (const raw of [session, subject, 'provider-diagnostic-spawn', 'provider-diagnostic-status']) {
+      expect(lines.join('\n')).not.toContain(raw);
+    }
+    expect(requestCorrelation('provider-diagnostic-spawn')).toBeNull();
+    expect(requestCorrelation('provider-diagnostic-status')).toBeNull();
+    resetAgentsForTests();
+  });
+
+  it('makes an unproven provider-session call wait for page proof while worker chats exist', async () => {
+    everything();
+    resetAgentsForTests();
+    onSwarmPersistNow(async () => undefined);
+    onSpawnRequest(() => undefined);
+    getConfig().multiAgent.enabled = true;
+    getConfig().multiAgent.maxWorkers = 3;
+    getConfig().multiAgent.allowUnattributedCalls = false;
+    const call = (requestId: string, session: string, arguments_: Record<string, unknown>) => rawPost(endpoint.urls.core,
+      JSON.stringify({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name: 'agents', arguments: arguments_, _meta: {
+        'openai/session': session, 'openai/subject': 'race-subject'
+      } } }), { 'x-request-id': requestId });
+
+    // A desktop prime with no page owns a family and one worker, which is a ChatGPT web chat.
+    const spawned = decode(await call('race-desktop-spawn', 'race-desktop-session', { action: 'spawn', workers: [{ task: 'Inspect' }] }));
+    const runId = spawned.result?.structuredContent?.run_id;
+    expect(runId).toBeTruthy();
+    expect(bindConversation('worker-1', 'race-worker-chat', runId)).toBe(true);
+    const workerSession = await createSession({ conversationId: 'race-worker-chat' });
+
+    // The worker's own page proves its request only after the call has arrived. The call must
+    // wait for that proof instead of turning the worker's host session into a second prime.
+    const pending = call('race-worker-spawn', 'race-worker-session', { action: 'spawn', workers: [{ task: 'Nested' }] });
+    // Publish the proof only once the call is waiting for it, so the old code (which never waits)
+    // cannot pass by receiving an already proven request.
+    await vi.waitFor(() => expect(awaitingRequestCorrelation('race-worker-spawn')).toBe(true), { timeout: 10_000, interval: 10 });
+    observeRequestCorrelation({ requestId: 'race-worker-spawn', conversationId: 'race-worker-chat', sessionId: workerSession.id,
+      messageId: 'race-worker-message', tool: 'agents', observedAt: Date.now() });
+    const body = decode(await pending);
+    expect(body.result?.structuredContent?.became_prime).not.toBe(true);
+    expect(JSON.stringify(body)).not.toContain('This OpenAI provider session is now the prime owner');
+    expect(snapshotSwarm()?.activeRuns).toHaveLength(1);
+    expect(snapshotSwarm()?.activeRuns?.[0]?.runId).toBe(runId);
+    resetAgentsForTests();
+  });
+
+  it.each([false, true])('refuses an unproven provider-session spawn while another family has active workers (unattributed calls allowed: %s)', async (allowUnattributed) => {
+    everything();
+    resetAgentsForTests();
+    onSwarmPersistNow(async () => undefined);
+    onSpawnRequest(() => undefined);
+    getConfig().multiAgent.enabled = true;
+    getConfig().multiAgent.maxWorkers = 3;
+    // Allowed, an unproven request could otherwise own a family of its own: the key must not fall back to it.
+    getConfig().multiAgent.allowUnattributedCalls = allowUnattributed;
+    // Each variant needs ids of its own: page proof from the first run would otherwise already be there.
+    const tag = allowUnattributed ? 'open' : 'closed';
+    const call = (requestId: string | null, session: string, arguments_: Record<string, unknown>) => rawPost(endpoint.urls.core,
+      JSON.stringify({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name: 'agents', arguments: arguments_, _meta: {
+        'openai/session': session, 'openai/subject': `timeout-subject-${tag}`
+      } } }), requestId ? { 'x-request-id': requestId } : {});
+    const spawned = decode(await call(`timeout-desktop-spawn-${tag}`, `timeout-desktop-session-${tag}`, { action: 'spawn', workers: [{ task: 'Inspect' }] }));
+    const runId = spawned.result?.structuredContent?.run_id;
+    expect(bindConversation('worker-1', `timeout-worker-chat-${tag}`, runId)).toBe(true);
+    const workerSession = await createSession({ conversationId: `timeout-worker-chat-${tag}` });
+
+    // Even after a page-proven call of the worker tied one host session to its chat, the same chat
+    // can call through another Setup profile with another key, which nothing distinguishes from a
+    // desktop conversation. So any unknown key stays on the page-proof path while workers are active.
+    const statusCall = call(`timeout-worker-status-${tag}`, `timeout-worker-session-${tag}`, { action: 'status' });
+    await vi.waitFor(() => expect(awaitingRequestCorrelation(`timeout-worker-status-${tag}`)).toBe(true), { timeout: 10_000, interval: 10 });
+    observeRequestCorrelation({ requestId: `timeout-worker-status-${tag}`, conversationId: `timeout-worker-chat-${tag}`, sessionId: workerSession.id,
+      messageId: `timeout-worker-status-message-${tag}`, tool: 'agents', observedAt: Date.now() });
+    expect(failed({ body: decode(await statusCall) })).toBe(false);
+
+    // The worker through another profile (a key never seen), whose page never proves this call: it
+    // waits for proof, stops when the evidence window expires, and is refused.
+    const refusedCall = call(`timeout-worker-spawn-${tag}`, `timeout-worker-other-profile-${tag}`, { action: 'spawn', workers: [{ task: 'Nested' }] });
+    await vi.waitFor(() => expect(awaitingRequestCorrelation(`timeout-worker-spawn-${tag}`)).toBe(true), { timeout: 10_000, interval: 10 });
+    const refused = decode(await refusedCall);
+    expect(failed({ body: refused })).toBe(true);
+    expect(JSON.stringify(refused)).toContain('UNIDENTIFIED_CALLER');
+    expect(snapshotSwarm()?.activeRuns).toHaveLength(1);
+
+    // The worker's own, page-proven key on a call with no request id at all: refused too.
+    const bare = decode(await call(null, `timeout-worker-session-${tag}`, { action: 'spawn', workers: [{ task: 'Nested' }] }));
+    expect(failed({ body: bare })).toBe(true);
+    expect(JSON.stringify(bare)).not.toContain('This OpenAI provider session is now the prime owner');
+    expect(snapshotSwarm()?.activeRuns).toHaveLength(1);
+
+    // A second desktop conversation is indistinguishable, so it waits too: it can read but not spawn.
+    const secondCall = call(`timeout-second-desktop-status-${tag}`, `timeout-second-desktop-session-${tag}`, { action: 'status' });
+    await vi.waitFor(() => expect(awaitingRequestCorrelation(`timeout-second-desktop-status-${tag}`)).toBe(true), { timeout: 10_000, interval: 10 });
+    const second = decode(await secondCall);
+    expect(failed({ body: second })).toBe(false);
+    expect(second.result?.structuredContent).toMatchObject({ self: null, identity_mode: 'provider-session' });
+    // The first family's own desktop calls still skip page proof.
+    const own = decode(await call(`timeout-desktop-status-${tag}`, `timeout-desktop-session-${tag}`, { action: 'status' }));
+    expect(own.result?.structuredContent).toMatchObject({ run_id: runId, self: 'prime' });
+    resetAgentsForTests();
+  });
+
+  it('does not let a provider-session principal bypass the strict chat allowlist', async () => {
+    ctx.agentTools = true;
+    ctx.readOnly = false;
+    getConfig().multiAgent.enabled = true;
+    getConfig().multiAgent.allowUnattributedCalls = false;
+    getConfig().multiAgent.strictChatAllowlist = true;
+    const response = await rawPost(endpoint.urls.core, JSON.stringify({ jsonrpc: '2.0', id: nextId++, method: 'tools/call',
+      params: { name: 'agents', arguments: { action: 'status' }, _meta: {
+        'openai/session': 'strict-provider-session', 'openai/subject': 'strict-provider-subject'
+      } } }), { 'x-request-id': 'strict-provider-request' });
+    expect(response.status).toBe(200);
+    const body = decode(response);
+    expect(failed({ body })).toBe(true);
+    expect(JSON.stringify(body)).toContain('CHAT_NOT_TRUSTED');
   });
 
   /** Turns everything on, so each surface advertises the most it ever can. */
@@ -3785,6 +3953,28 @@ describe('agent-maintained plans over MCP', () => {
       expect(requestCorrelation('blocked-provider-hidden')?.conversationId).toBe('blocked-provider-plan');
       expect(refused.result.content.map((part: { text?: string }) => part.text ?? '').join('\n')).toMatch(/blocked/i);
     } finally { await setChatBlocked('blocked-provider-plan', false); }
+  });
+
+  it('holds a provider-only call while a chat is blocked until page proof names its chat, then refuses it', async () => {
+    ctx.sessionTools = true;
+    const source = await createSession({ conversationId: 'blocked-late-provider-plan' });
+    const send = (requestId: string) => rawPost(endpoint.urls.core, JSON.stringify({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: {
+      name: 'update_plan', arguments: { plan: [{ step: 'Must not be recorded', status: 'in_progress' }] },
+      _meta: { 'openai/session': 'blocked-late-provider-token', 'openai/subject': 'blocked-late-provider-user' }
+    } }), { 'x-request-id': requestId });
+    await setChatBlocked('blocked-late-provider-plan', true);
+    try {
+      // A key no page has proved yet: the call must not run its tool as an unknown provider caller.
+      const pending = send('blocked-late-provider-first');
+      await vi.waitFor(() => expect(awaitingRequestCorrelation('blocked-late-provider-first')).toBe(true), { timeout: 10_000, interval: 10 });
+      expect(await readSessionPlan(source.id)).toBeFalsy();
+      observeRequestCorrelation({ requestId: 'blocked-late-provider-first', conversationId: 'blocked-late-provider-plan', sessionId: source.id,
+        messageId: 'blocked-late-provider-message', tool: '', observedAt: Date.now() });
+      const refused = decode(await pending);
+      expect(refused.result.isError).toBe(true);
+      expect(refused.result.content.map((part: { text?: string }) => part.text ?? '').join('\n')).toMatch(/blocked/i);
+      expect(await readSessionPlan(source.id)).toBeFalsy();
+    } finally { await setChatBlocked('blocked-late-provider-plan', false); }
   });
 
   it('completes the visible plan when a later request carries the same proven provider conversation', async () => {

@@ -23,7 +23,7 @@ export interface InboundTiming {
   calls: number;
   phases: Record<InboundPhase, number>;
 }
-const store = new AsyncLocalStorage<{ requestId: string | null; timing?: InboundTiming; publication?: OutputPublication; providerRequest: boolean }>();
+const store = new AsyncLocalStorage<{ requestId: string | null; providerSessionKey: string | null; timing?: InboundTiming; publication?: OutputPublication; providerRequest: boolean }>();
 
 /** Fixed-size, process-local numbers only: no payload, credential, path or chat identity. */
 export function createInboundTiming(): InboundTiming {
@@ -57,8 +57,8 @@ export function formatInboundTiming(timing: InboundTiming): string {
 }
 
 /** Runs `body` with the request id of the HTTP request currently being served. */
-export function withInboundRequestId<T>(requestId: string | null, body: () => T, timing?: InboundTiming, publication?: OutputPublication, providerRequest = false): T {
-  return store.run({ requestId, timing, publication, providerRequest }, body);
+export function withInboundRequestId<T>(requestId: string | null, body: () => T, timing?: InboundTiming, publication?: OutputPublication, providerRequest = false, providerSessionKey: string | null = null): T {
+  return store.run({ requestId, providerSessionKey, timing, publication, providerRequest }, body);
 }
 export function inboundProviderRequest(): boolean { return store.getStore()?.providerRequest === true; }
 
@@ -70,6 +70,11 @@ export function inboundPublication(): OutputPublication | undefined {
 /** The request id of the HTTP request this call is being served on, if it had one. */
 export function inboundRequestId(): string | null {
   return store.getStore()?.requestId ?? null;
+}
+
+/** Hashed, host-provided conversation principal validated at HTTP ingress; never model arguments. */
+export function inboundProviderSessionKey(): string | null {
+  return store.getStore()?.providerSessionKey ?? null;
 }
 
 /**

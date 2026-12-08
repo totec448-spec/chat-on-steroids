@@ -324,7 +324,7 @@
     "message": "Das Eingabefeld von ChatGPT wurde vor dem Senden nicht beschreibbar."
   },
   "content_delivery_existing_draft": {
-    "message": "In ChatGPT steht bereits ein ungesendeter Entwurf. Sende oder leere ihn in Chrome, bevor du es erneut versuchst."
+    "message": "In ChatGPT steht bereits ein ungesendeter Entwurf. Sende oder leere ihn in diesem Browser, bevor du es erneut versuchst."
   },
   "content_delivery_signed_out": {
     "message": "ChatGPT ist in diesem Browser nicht angemeldet. Melde dich dort bei ChatGPT an und sende dann erneut."

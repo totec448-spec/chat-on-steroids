@@ -27,6 +27,10 @@ notices.push('='.repeat(80), 'OpenAI Codex — adapted coding instructions and u
 for (const file of ['LICENSE', 'NOTICE']) {
   notices.push(`--- Codex ${file} ---`, await fs.readFile(path.join(root, 'docs/licenses/codex', file), 'utf8'), '');
 }
+notices.push('='.repeat(80), 'MCP Bundles (MCPB) — manifest schemas and launch-config resolution',
+  'Source: https://github.com/modelcontextprotocol/mcpb/tree/2a788100a60db19a6b1c018fb1cf84ae85de9537 (@anthropic-ai/mcpb 2.1.2)',
+  'CoS ports the v0.1–v0.4 manifest schemas and getMcpConfigForManifest to its own Zod 4 in src/main/plugins/mcpb-manifest.ts; the npm package is not bundled.', '');
+notices.push('--- MCPB LICENSE ---', await fs.readFile(path.join(root, 'docs/licenses/mcpb/LICENSE'), 'utf8'), '');
 notices.push('='.repeat(80), 'Phosphor Icons — interface icons (Regular and Fill weights)',
   'Source: https://www.npmjs.com/package/@phosphor-icons/core/v/2.1.1',
   'CoS embeds the SVG paths of the icons it uses in its renderer sprite, scaled to a 24-unit grid.', '');

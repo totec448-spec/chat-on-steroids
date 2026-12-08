@@ -278,6 +278,8 @@ it.each(['active', 'parked'] as const)('preserves a coherent legacy strict bindi
     broker.releaseQuiescentRun({ allowPendingReports: true }, runId);
   }
   const snapshot = broker.snapshotSwarm()!;
+  expect(snapshot.version).toBe(8);
+  snapshot.version = 7; // Exercise an actual pre-v8 strict-family record.
   const saved = state === 'parked' ? snapshot.dormantRuns![0]! : snapshot.activeRuns![0]!;
   delete saved.externalProjectRequired; // Pre-marker strict snapshot.
   delete snapshot.externalProjectRequired;

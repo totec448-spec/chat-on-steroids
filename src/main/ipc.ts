@@ -52,7 +52,7 @@ import { connectTelegram, disconnectTelegram, onTelegramChange, telegramView, te
 import { DEFAULT_PHONE_PUSH, type PhonePushSettings } from '../shared/phone-push.js';
 import { retryGoalBrowserHelper } from './goal.js';
 import { requestBrowserPreferences } from './browser-preferences.js';
-import { cancelWebChatTitleCheck, readWebChatTitle } from './web-chat-title.js';
+import { cancelWebChatTitleCheck, captureWebChatTitleForRename, readWebChatTitle, renameWebChatTitle } from './web-chat-title.js';
 import { sendDesktopInput, cancelDesktopInput, retryQueuedInputBrowser, retireDesktopOpening } from './session/start-input.js';
 import { isSessionRemoving, withSessionRemoval } from './session/removal.js';
 import { wakeBrowserUrl } from './browser-startup.js';
@@ -96,13 +96,13 @@ import { UI_LANGUAGES } from '../shared/ui-language.js';
 import { CHATGPT_PROJECT_ID, PROJECT_COLORS } from '../shared/projects.js';
 import { chatgptProjectChoices } from './chatgpt-project-catalog.js';
 import { bridgePortSelection } from './bridge-ports.js';
-import { clearAllGoalSwitches, draftTaskPlan, listGoalModels, MODEL_PAGE_SIZE, retireGoalDrafts, goalBackendFor, goalSwitchFor, setGoalSwitchNow, setGoalReplyActiveNow, setGoalObjectiveNow } from './goal.js';
+import { clearAllGoalSwitches, persistMasterGoalStopNow, draftTaskPlan, listGoalModels, MODEL_PAGE_SIZE, retireGoalDrafts, goalBackendFor, goalSwitchFor, setGoalSwitchNow, setGoalReplyActiveNow, setGoalObjectiveNow } from './goal.js';
 import { forgetExposedSurface } from './mcp/server.js';
 import { runningToolActivity } from './mcp/call-context.js';
 import { onBackgroundExecChange, runningExecProcesses, stopExecProcess } from './codex/ownership.js';
 import { keychainNoticeReady } from './keychain-notice.js';
 import { runDiagnostics } from './diagnostics.js';
-import { collectReportFacts, readRecentLog, renderDiagnosticsReport, saveDiagnosticsReport, systemFacts, memoryFacts } from './diagnostics-report.js';
+import { collectReportFacts, readRecentLog, renderDiagnosticsReport, saveDiagnosticsReport, systemFacts, memoryFacts, windowPageFacts } from './diagnostics-report.js';
 import { answerUserRequest, clearProjectNote, getSessionOrNullIfMissing, listSessions, readTurnTraces } from './session/store.js';
 import { deleteSchedule, listScheduleItems, listSchedules, runScheduleNow, safeFailureReason, saveSchedule, scheduleRepeatSchema, setSchedulePaused } from './scheduled-runs.js';
 import { formatLogAsJson, formatLogForClipboard, getLog, logInfo, logWarn, onLog } from './logger.js';
@@ -328,6 +328,7 @@ const settingsPatch = z.object({
     advisoryTokens: z.number().int().min(10_000).max(4_000_000),
     limitTokens: z.number().int().min(10_000).max(4_000_000),
     checkWebChatTitles: z.boolean().optional(),
+    renameWebChatTitles: z.boolean().optional(),
     storageLimitGiB: z.number().refine(size => (RECORDING_STORAGE_LIMITS_GIB as readonly number[]).includes(size))
       .transform(size => size as RecordingStorageLimitGiB).optional()
   }),
@@ -587,6 +588,11 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
         base.sessions.checkWebChatTitles ?? false,
         wanted.sessions.checkWebChatTitles ?? base.sessions.checkWebChatTitles ?? false
       ),
+      renameWebChatTitles: pick(
+        current.sessions.renameWebChatTitles ?? false,
+        base.sessions.renameWebChatTitles ?? false,
+        wanted.sessions.renameWebChatTitles ?? base.sessions.renameWebChatTitles ?? false
+      ),
       storageLimitGiB: pick(current.sessions.storageLimitGiB, base.sessions.storageLimitGiB, wanted.sessions.storageLimitGiB)
     },
     compaction: {
@@ -679,7 +685,16 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
 
 const sessionIdArg = z.object({ id: z.string().min(8).max(64).regex(/^[0-9a-z-]+$/i) });
 /** A chat's own name in the app (#1107): one line, no control characters; null or blank clears it. */
-const sessionNameArg = sessionIdArg.extend({ title: z.string().max(2000).nullable() });
+const webRenameEditArg = sessionIdArg.extend({ editId: z.string().uuid() });
+const sessionNameArg = sessionIdArg.extend({ title: z.string().max(2000).nullable(), editId: z.string().uuid().optional() });
+type WebRenameEdit = {
+  id: string;
+  editId: string;
+  expiresAt: number;
+  baseline: { conversationId: string; title: string; accountKey: string; browser: Config['ui']['chatBrowser'] } | null;
+};
+let webRenameEdit: WebRenameEdit | null = null;
+let webRenameSettingsRevision = 0;
 export function cleanSessionName(title: string | null): string | null {
   const clean = (title ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120).trim();
   return clean || null;
@@ -961,7 +976,14 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
       else if (!config.goal.impulseMinutes && (proposed.goal.impulseMinutes ?? 0) > 0) await cancelFinishInputs(true);
       return proposed;
     }, async (published, previous) => {
-      if (!published.sessions.checkWebChatTitles || published.ui.chatBrowser !== previous.ui.chatBrowser) cancelWebChatTitleCheck();
+      if (published.sessions.checkWebChatTitles !== previous.sessions.checkWebChatTitles ||
+          published.sessions.renameWebChatTitles !== previous.sessions.renameWebChatTitles ||
+          published.ui.chatBrowser !== previous.ui.chatBrowser) cancelWebChatTitleCheck();
+      if (published.sessions.renameWebChatTitles !== previous.sessions.renameWebChatTitles ||
+          published.ui.chatBrowser !== previous.ui.chatBrowser) {
+        webRenameEdit = null;
+        webRenameSettingsRevision++;
+      }
       if (previous.ui.finishTool && !published.ui.finishTool) await cancelFinishInputs(false);
       else if ((previous.goal.impulseMinutes ?? 0) > 0 && !published.goal.impulseMinutes) await cancelFinishInputs(true);
     }, publishBridgePortChange);
@@ -1002,7 +1024,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     // governs everything would govern only the chats that never disagreed with it — and a loop
     // somebody wanted stopped would go on running with nowhere obvious to switch it off.
     // Turning it *on* deliberately does not reach into a chat that has said no.
+    let goalStopError: unknown;
     if (before.goal.enabled && !next.goal.enabled) clearAllGoalSwitches();
+    if (!next.goal.enabled) {
+      try { await persistMasterGoalStopNow(); } catch (error) { goalStopError = error instanceof Error ? error : new Error(String(error)); }
+    }
     // Explicit settings changes replace discovery's monotonic snapshot. Otherwise
     // disabled permissions/finish/session tools remain published and no schema change
     // reaches automatic plugin refresh. Cosmetic saves must not invalidate discovery.
@@ -1084,7 +1110,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
       logInfo('code checkpoints: ' + (next.projects.codeCheckpoints ? 'on' : 'off'));
     }
     // Each of these came after the settings were written; the caller decides how to report it.
-    const lateError = authorityPersistError ?? runtimeError ?? loginStartupError ?? controlApiError ?? null;
+    const lateError = goalStopError ?? authorityPersistError ?? runtimeError ?? loginStartupError ?? controlApiError ?? null;
     if (runtimeError) logWarn(`settings saved, but a later step failed: ${runtimeError instanceof Error ? runtimeError.message : String(runtimeError)}`);
     return { state: await buildState(), lateError };
   };
@@ -1965,6 +1991,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     const now = Date.now();
     const facts = await collectReportFacts({ update: updateStatus(), sessions,
       inputs: await listInputs().catch(() => []), now }).catch(() => undefined);
+    const windowPage = await windowPageFacts(getWindow());
     const text = renderDiagnosticsReport({
       app: systemFacts(app), home: app.getPath('home'),
       bridge: await bridgeStatus(), extension: await companionDiagnostics().catch(() => null),
@@ -1977,6 +2004,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
       workerTexts: workers.flatMap(worker => [worker.task ?? '', worker.label ?? '', worker.result ?? '']),
       log: await readRecentLog(),
       memory: memoryFacts(getWindow()),
+      ...(windowPage ? { windowPage } : {}),
       ...(facts ? { facts } : {}),
       now
     });
@@ -2582,13 +2610,52 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     }
     return title === chat.title ? 'match' : 'different';
   });
+  handle('sessions:prepareWebRename', async (payload) => {
+    const { id, editId } = webRenameEditArg.parse(payload);
+    if (!getConfig().sessions.renameWebChatTitles) {
+      logInfo('web chat title: native rename preparation skipped (setting disabled)');
+      return false;
+    }
+    const browser = getConfig().ui.chatBrowser;
+    const revision = webRenameSettingsRevision;
+    const edit: WebRenameEdit = { id, editId, baseline: null, expiresAt: Date.now() + 120_000 };
+    webRenameEdit = edit;
+    void (async () => {
+      const chat = await getSession(id);
+      if (!chat?.conversationId || webRenameEdit !== edit || revision !== webRenameSettingsRevision) return;
+      const proof = await captureWebChatTitleForRename(chat.conversationId);
+      if (proof && webRenameEdit === edit && revision === webRenameSettingsRevision) {
+        edit.baseline = { conversationId: chat.conversationId, ...proof, browser };
+      }
+    })().catch(() => logInfo('web chat title: native rename baseline unavailable'));
+    return true;
+  });
   handle('sessions:rename', async (payload) => {
-    const { id, title } = sessionNameArg.parse(payload);
-    if (!await getSession(id)) throw new Error('Session not found');
+    const { id, title, editId } = sessionNameArg.parse(payload);
+    const edit = webRenameEdit?.id === id && webRenameEdit.editId === editId ? webRenameEdit : null;
+    if (edit) webRenameEdit = null;
+    const baseline = edit && Date.now() < edit.expiresAt ? edit.baseline : null;
+    const revision = webRenameSettingsRevision;
+    const chat = await getSession(id);
+    if (!chat) throw new Error('Session not found');
     const name = cleanSessionName(title);
     if (name) await renameSession(id, name, 'manual');
     else await clearSessionName(id);
     notifyChanged(id);
+    if (name && name !== chat.title && editId) {
+      if (!getConfig().sessions.renameWebChatTitles) {
+        logInfo('web chat title: native rename skipped (setting disabled)');
+      } else if (!baseline || baseline.conversationId !== chat.conversationId ||
+            revision !== webRenameSettingsRevision || baseline.browser !== getConfig().ui.chatBrowser) {
+        logInfo('web chat title: native rename skipped (no current edit baseline)');
+      } else {
+        void renameWebChatTitle(baseline.conversationId, baseline.title, baseline.accountKey, name, async () => {
+          const current = await getSession(id);
+          return revision === webRenameSettingsRevision && current?.conversationId === baseline.conversationId &&
+            current.titleSource === 'manual' && current.title === name;
+        });
+      }
+    }
     return true;
   });
   handle('sessions:delete', async (payload) => {

@@ -20,7 +20,7 @@ import {
   onBackgroundExecChange,
   resetExecOwnershipForTests
 } from '../src/main/codex/ownership.js';
-import { observeRequestCorrelation, resetCorrelationRegistryForTests } from '../src/main/session/correlation.js';
+import { observeProviderSessionRequest, observeRequestCorrelation, resetCorrelationRegistryForTests } from '../src/main/session/correlation.js';
 import { resetRequestPlansForTests } from '../src/main/session/request-plans.js';
 import { resolveIn } from '../src/main/mcp/kernel.js';
 import { SandboxError, resolvePath } from '../src/main/sandbox.js';
@@ -28,12 +28,15 @@ import {
   activateAgentWorkspace,
   bindAgentWorkspace,
   currentWorkspace,
+  forgetMissingWorkspace,
   inheritWorkspace,
+  learnedEntriesFor,
   moveChatWorkspace,
   parkAgentWorkspace,
   primeWorkspace,
   projectFolderOf,
   resetWorkspaces,
+  setCurrentWorkspace,
   setWorkspaceFor,
   workspaceEntries,
   workspaceForChat,
@@ -88,6 +91,17 @@ const runAsRequest = <T>(
   conversationId: string | null = null,
   sessionId: string | null = null
 ): T => runInCallContext(asRequest(requestId, conversationId, sessionId), fn);
+
+function asProviderSession(providerSessionKey: string, requestId: string): CallContext {
+  return {
+    startedAt: Date.now(), transportKey: null, agent: null, allowUnattributed: false,
+    caller: { transportKey: null, requestId, conversationId: null, providerSessionKey },
+    outcome: null, evidence: emptyEvidence()
+  } as CallContext;
+}
+
+const runAsProviderSession = <T>(providerSessionKey: string, requestId: string, fn: () => T): T =>
+  runInCallContext(asProviderSession(providerSessionKey, requestId), fn);
 
 beforeAll(async () => {
   base = await makeTempDir('clf-workspace-');
@@ -339,6 +353,71 @@ describe("one chat's folder is not another's", () => {
 });
 
 describe('run-scoped worker inheritance', () => {
+  it('keeps a provider-session workspace across MCP request ids and inherits it only into that session\'s worker', () => {
+    const providerSessionKey = 'a'.repeat(64);
+    const otherSessionKey = 'b'.repeat(64);
+    const project = { virtual: '/workspace/project', real: path.join(approved, 'project') };
+    expect(runAsProviderSession(providerSessionKey, 'wfr_provider_workspace_1', () => setCurrentWorkspace(project))).toBe(true);
+    expect(runAsProviderSession(providerSessionKey, 'wfr_provider_workspace_2', () => workspaceKey()))
+      .toBe(`provider:${providerSessionKey}`);
+    expect(runAsProviderSession(providerSessionKey, 'wfr_provider_workspace_2', () => currentWorkspace()?.virtual))
+      .toBe('/workspace/project');
+    expect(runAsProviderSession(otherSessionKey, 'wfr_other_workspace', () => currentWorkspace())).toBeNull();
+    expect(runAsProviderSession(providerSessionKey, 'wfr_provider_workspace_spawn', () =>
+      inheritWorkspace('worker-1', null, 'run-provider', 'wfr_provider_workspace_spawn'))).toBe(true);
+    expect(workspaceEntries().find(row => row.key === 'agent:run-provider:worker-1')?.virtual).toBe('/workspace/project');
+  });
+
+  it('never lets a page-proven chat reach a provider workspace through a shared provider key', () => {
+    // Native chats A and B both sent key K (a conflicting binding). A owns a provider workspace;
+    // B is page-proven and has none, so it must not fall through to A's directory.
+    const sharedKey = 'f'.repeat(64);
+    const project = { virtual: '/workspace/project', real: path.join(approved, 'project') };
+    expect(runAsProviderSession(sharedKey, 'wfr_shared_key_a', () => setCurrentWorkspace(project))).toBe(true);
+    const chatB = asProviderSession(sharedKey, 'wfr_shared_key_b');
+    chatB.caller.conversationId = 'shared-key-chat-b';
+    expect(runInCallContext(chatB, workspaceKey)).toBe('chat:shared-key-chat-b');
+    expect(runInCallContext(chatB, currentWorkspace)).toBeNull();
+    // A conversation-owned prime never hands its worker the provider workspace either.
+    expect(runInCallContext(chatB, () => inheritWorkspace('worker-1', 'shared-key-chat-b', 'run-shared', 'wfr_shared_key_b'))).toBe(false);
+    expect(workspaceEntries().find(row => row.key === 'agent:run-shared:worker-1')).toBeUndefined();
+  });
+
+  it('moves a provider-learned folder to the chat its key is proven for, and only that chat', async () => {
+    const key = 'd4'.repeat(32);
+    const project = { virtual: '/workspace/project', real: path.join(approved, 'project') };
+    expect(runAsProviderSession(key, 'wfr_learn_before_proof', () => setCurrentWorkspace(project))).toBe(true);
+    expect(await observeProviderSessionRequest('wfr_provider_proof', key)).toBe('unbound');
+    observeRequestCorrelation({ requestId: 'wfr_provider_proof', conversationId: 'proven-provider-chat', sessionId: 'proven-provider-session',
+      messageId: 'proven-provider-message', tool: 'read', observedAt: Date.now() });
+    const proven = asProviderSession(key, 'wfr_after_proof');
+    proven.caller.conversationId = 'proven-provider-chat';
+    expect(runInCallContext(proven, currentWorkspace)?.virtual).toBe('/workspace/project');
+    expect(workspaceEntries().find(row => row.key === 'chat:proven-provider-chat')?.virtual).toBe('/workspace/project');
+    // Another chat sending the same key, but not the one the key is proven for, gets nothing.
+    const other = asProviderSession(key, 'wfr_other_chat');
+    other.caller.conversationId = 'another-chat';
+    expect(runInCallContext(other, currentWorkspace)).toBeNull();
+    // Forgetting the folder (deleted on disk) also forgets the provider entry it was recovered from.
+    runInCallContext(proven, () => forgetMissingWorkspace(project.real));
+    expect(runInCallContext(proven, currentWorkspace)).toBeNull();
+    expect(workspaceEntries().find(row => row.key === `provider:${key}`)).toBeUndefined();
+  });
+
+  it('keeps a folder learned again while its missing-folder check was running', () => {
+    const key = 'e5'.repeat(32);
+    const project = { virtual: '/workspace/project', real: path.join(approved, 'project') };
+    expect(runAsProviderSession(key, 'wfr_check_learn', () => setCurrentWorkspace(project))).toBe(true);
+    // The check sees the folder missing, but another call learns it again before the check forgets it.
+    const seen = learnedEntriesFor(project.real);
+    expect(runAsProviderSession(key, 'wfr_check_relearn', () => setCurrentWorkspace(project))).toBe(true);
+    runAsProviderSession(key, 'wfr_check_forget', () => forgetMissingWorkspace(project.real, seen));
+    expect(workspaceEntries().find(row => row.key === `provider:${key}`)?.virtual).toBe('/workspace/project');
+    // Unchanged since the check, the entry goes.
+    runAsProviderSession(key, 'wfr_check_forget_again', () => forgetMissingWorkspace(project.real, learnedEntriesFor(project.real)));
+    expect(workspaceEntries().find(row => row.key === `provider:${key}`)).toBeUndefined();
+  });
+
   it('isolates two simultaneous worker-1 bootstraps and their exact bound chats', () => {
     setWorkspaceFor('chat:prime-a', { virtual: '/workspace/project', real: path.join(approved, 'project') });
     setWorkspaceFor('chat:prime-b', { virtual: '/workspace/other', real: path.join(approved, 'other') });

@@ -24,7 +24,7 @@ vi.mock('electron', () => ({
   shell: { openExternal: async () => undefined }
 }));
 
-const { defaultConfig, initConfigPath, saveConfig } = await import('../src/main/config.js');
+const { defaultConfig, getConfig, initConfigPath, saveConfig } = await import('../src/main/config.js');
 const {
   beginPrimeTransfer,
   bindConversation,
@@ -63,12 +63,14 @@ const {
   bindContinuationDestinationMessageNow,
   claimContinuationNow,
   commitContinuation,
+  commitContinuationResult,
   compactingConversation,
   continuationByToken,
   continuationForSession,
   dispatchContinuationDestinationSendNow,
   dispatchContinuationSourceSendNow,
   openContinuationNow,
+  recoverContinuationFromRecordedBootstrap,
   releaseContinuationDestinationSendNow,
   reopenWithHandoffNow,
   repairPrimeFromResumeShadow,
@@ -698,6 +700,26 @@ describe('committing', () => {
     expect((await getSession(sessionId))?.chatIds).toEqual([CHAT_A, CHAT_B]);
   });
 
+  it('keeps the manual title on Compact & Resume without offering a Web rename', async () => {
+    const { sessionId, token } = await readyContinuation();
+    const prior = getConfig();
+    const webTitle = await import('../src/main/web-chat-title.js');
+    const nativeRename = vi.spyOn(webTitle, 'renameWebChatTitle');
+    try {
+      await saveConfig({ ...prior, sessions: { ...prior.sessions, renameWebChatTitles: true } });
+      await store.renameSession(sessionId, 'My manual title', 'manual');
+      await claimContinuationNow(token, 'tab-1');
+      expect(await commitContinuation(token, CHAT_B)).toBe(true);
+      expect(await getSession(sessionId)).toMatchObject({
+        conversationId: CHAT_B, title: 'My manual title', titleSource: 'manual'
+      });
+      expect(nativeRename).not.toHaveBeenCalled();
+      expect(webTitle.offerWebChatTitleCheck('browser')).toBeUndefined();
+    } finally {
+      await saveConfig(prior);
+    }
+  });
+
   it('records the sent resume message of the committed chat when its first call committed first', async () => {
     // 2026-09-30, live: B's first attributed tool call committed the resume 50 ms before the
     // page reported the message it typed, and the report was refused as a conflict. Without
@@ -788,6 +810,56 @@ describe('committing', () => {
 });
 
 describe('the commit lock', () => {
+  it('keeps the canonical Resume ID when a journal replay joins the first commit', async () => {
+    const { sessionId, token } = await readyContinuation();
+    const claimed = await claimContinuationNow(token, 'concurrent-resume-page');
+    expect(claimed).not.toBeNull();
+    expect((await beginContinuationDestinationSendNow(token))?.allowed).toBe(true);
+    expect(await dispatchContinuationDestinationSendNow(token)).toBe(true);
+    expect(await bindContinuationDestinationMessageNow(token, CHAT_B, 'checkpoint-bootstrap')).toBe(true);
+
+    let markEntered!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { markEntered = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const rebind = store.rebindSession;
+    const spy = vi.spyOn(store, 'rebindSession').mockImplementation(async (...args) => {
+      markEntered();
+      await held;
+      return rebind(...args);
+    });
+
+    const commit = commitContinuationResult(token, CHAT_B);
+    try {
+      await Promise.race([entered, commit.then(() => { throw new Error('Commit completed without reaching the rebind'); })]);
+      expect(continuationByToken(token)?.state).toBe('committing');
+      expect(await attachedChat(sessionId)).toBe(CHAT_A);
+      const bootstrap = resumeBootstrapText(claimed!.summary, token);
+      const concurrent = recoverContinuationFromRecordedBootstrap(CHAT_B, 'journal-bootstrap', bootstrap, true);
+      await expect(recoverContinuationFromRecordedBootstrap(CHAT_C, 'foreign-bootstrap', bootstrap))
+        .resolves.toMatchObject({ status: 'rejected' });
+
+      release();
+      await expect(commit).resolves.toMatchObject({ status: 'committed', conversationId: CHAT_B });
+      await expect(concurrent).resolves.toMatchObject({
+        status: 'committed', conversationId: CHAT_B, canonicalMessageId: 'checkpoint-bootstrap'
+      });
+      await expect(recoverContinuationFromRecordedBootstrap(CHAT_B, 'journal-bootstrap', bootstrap, true))
+        .resolves.toMatchObject({ status: 'already-committed', canonicalMessageId: 'checkpoint-bootstrap' });
+      await expect(recoverContinuationFromRecordedBootstrap(CHAT_C, 'checkpoint-bootstrap', bootstrap))
+        .resolves.toMatchObject({ status: 'rejected' });
+      expect(continuationByToken(token)?.destinationSend).toMatchObject({
+        conversationId: CHAT_B, messageId: 'checkpoint-bootstrap'
+      });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(await attachedChat(sessionId)).toBe(CHAT_B);
+    } finally {
+      release();
+      await commit;
+      spy.mockRestore();
+    }
+  });
+
   it('keeps a commit behind an earlier automatic cancellation until its refusal is durable', async () => {
     const summary = await createSession({ title: 'cancel before commit', conversationId: CHAT_A });
     const ticket = await openContinuationNow(summary.id, CHAT_A, true);

@@ -324,7 +324,7 @@
     "message": "Göndermeden önce ChatGPT düzenleyicisi yazılabilir duruma gelmedi."
   },
   "content_delivery_existing_draft": {
-    "message": "ChatGPT’de zaten gönderilmemiş bir taslak var. Yeniden denemeden önce bu taslağı Chrome’da gönderin veya temizleyin."
+    "message": "ChatGPT’de zaten gönderilmemiş bir taslak var. Yeniden denemeden önce bu taslağı bu tarayıcıda gönderin veya temizleyin."
   },
   "content_delivery_signed_out": {
     "message": "Bu tarayıcıda ChatGPT oturumu açık değil. Orada ChatGPT’ye giriş yapın, sonra yeniden gönderin."

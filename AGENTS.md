@@ -812,6 +812,9 @@ the derived request upgrades or replaces it and disables a contradictory key. Re
 retain `providerSessionAnchor`; these canonical call shards use the existing repair path to
 upgrade or relocate provenance and assets. The derived `providerSessionToolCalls` count bounds
 which sessions need that repair. History migration never promotes these calls to native proof.
+Separately, the `agents` broker accepts the validated scoped key itself as a provider-session
+principal when no page proof exists (ChatGPT Desktop has no page): see the broker section below.
+It never becomes a `conversationId`, transcript proof or Trust/Block subject.
 Known native requests reusing an already learned key skip the provider-admission queue without
 new writes. New bindings and derived owners stay serialized behind their durable commit;
 another chat's slow write cannot delay the known native path. Provider-session admission is
@@ -1011,7 +1014,7 @@ ordinary-tool custody but cannot invent a request plan or worker family.
 A request-owned family answers only to that request. Clients such as Codex send every tool call as a
 new request, so a later call is outside it: every refusal that would say AGENTS_BUSY (or "call spawn to
 start one") to a caller known only by its request id says AGENTS_NO_CHAT instead (`NoChatError`, a
-subclass): no ChatGPT chat identified, the run is out of reach, do not spawn again (#1841). It also
+subclass; a caller with a valid provider-session key is not request-only and owns its own family): no ChatGPT chat identified, the run is out of reach, do not spawn again (#1841). It also
 says that a chat open in another computer's browser is reached through that computer's Core (#2172): the
 Core of a computer whose browser does not hold the chat cannot identify it. The spawn
 reply of a request-owned prime (`primeOwnerSentence`) says the same up front and drops the "results arrive
@@ -4338,6 +4341,14 @@ through command custody; checkpoints also prove the exact document owner and WAL
 Attempted/ambiguous sends retain their fence. A committing transaction or failed durable
 retirement grants no immediate delivery retry. A loading destination can checkpoint only on
 its owned URL; a foreign pending route remains ineligible.
+The exact native Send receipt starts the destination checkpoint over `/compact` before the
+command ACK. After two seconds the browser sends the ACK without waiting for that result.
+The request can still finish through the same transaction. If the document reloads before
+the ACK, the stable marked message can reconcile the checkpoint without another Send.
+After the same destination commits, an independent journal observation of the full
+verified bootstrap uses the checkpoint's message ID even if the page reported another ID.
+It cannot change the checkpoint or select another conversation. The journal must admit the
+rest of that batch, including the resumed turn's final used by Goal.
 
 Before a pickup can Stop the original answer, refresh the ticket's source-send checkpoint.
 An already dispatched or sent summary request can only be observed, never stopped by another
@@ -4445,7 +4456,7 @@ supplies them. The `agents` tool description says so as a fact (`test/mcp.test.t
 a model asked for native subagents does not substitute workers silently. Do not emulate native
 operations or present workers as native ones.
 
-`agents.ts` is the one broker. Its run map and v7 `activeRuns` snapshot hold independent families;
+`agents.ts` is the one broker. Its run map and v8 `activeRuns` snapshot hold independent families;
 `maxWorkers` applies **per family**. `multiAgent.globalMaxWorkers` is a separate optional
 broker-wide worker-admission cap: `0` preserves the historical unlimited-across-families behavior,
 while a positive value limits slot-holding workers across every active family. Admission counts
@@ -4511,11 +4522,44 @@ family prevents a duplicate but remains hidden from status until accepted.
 A trusted local orchestrator can own broker workers through `localOwnerId`, a lowercase UUID
 supplied only by the authenticated local control API. It is a separate Caller/Run/DormantRun
 identity, never a claimed ChatGPT conversation or an unattributed MCP request. The broker's
-existing v7 active/dormant snapshots preserve it; restore refuses mixed local/chat/request
+existing v7/v8 active/dormant snapshots preserve it; restore refuses mixed local/chat/request/provider
 ownership. MCP arguments cannot set this principal. The active Setup profile is frozen at
 admission, and local control cannot adopt an unrelated ChatGPT prime or another local owner's
 run. No ChatGPT prime conversation is opened. Worker topology, capacity, workspace isolation,
 sleep/reuse, inboxes and browser-command fences remain owned by the existing broker.
+
+**Provider-session prime (ChatGPT Desktop).** A call whose ingress validated `openai/session` and
+`openai/subject` carries `providerSessionKey` (the scoped hash above) in `CallCaller`/`Caller`,
+transported by `inbound.ts`, never read from arguments. Without page proof it identifies the caller
+for `agents`: spawn stores `primeProviderSessionKey` with `primeConversationId: null`, and
+`ownsPrime`/`familiesForCaller` require the exact key. Other conversations, subjects, profiles and
+surfaces get distinct keys and cannot reach the family, even with its `run_id`. Broker workers are
+ChatGPT web chats that send the same metadata, and a page-less call cannot be told apart from a
+worker whose page proof is late (the same chat may even call through another Setup profile, with
+another key). So while any active family has workers (`hasActiveWorkers`), a key that owns no family
+waits for page proof like any caller, even when `allowUnattributedCalls` is on, and a `spawn` still
+unproven after that wait is refused as unidentified before its request id could stand in for an
+owner; other actions keep the key, which owns nothing. Consequence: a second desktop
+conversation cannot spawn while another family has active workers; it can once they sleep and that
+family parks. Without active workers, or for the key's own family, a desktop call does not wait. A
+key a page once proved for a worker's chat (`providerSessionOwner`) is that worker: `spawn` refuses it
+a prime, even while its family is parked; a worker key no page ever proved stays unknown. A
+key two native chats both claimed identifies nobody (`exactCaller` rechecks it at every ownership gate).
+Workspace uses `provider:<key>` only for callers no page proves, and only a provider-owned prime
+passes it to its workers; once native proof binds the key to a chat that has no workspace, the chat
+takes that folder, and forgetting a missing folder forgets that provider entry too (only entries
+unchanged since the check began); worker reports arrive in later MCP results of the same session; `status` returns
+`identity_mode: "provider-session"` and `conversation_id_available: false`. `openai/userAgent` is
+never used. The key is host-supplied correlation, not a signature: authentication remains the
+endpoint secret. A key that contradicts native request proof is dropped; missing or invalid metadata
+stays AGENTS_NO_CHAT; strict chat allowlisting refuses provider-only callers. Exact native proof
+bound to the family's own key promotes it to that conversation: proof for its creating request, or
+for any request of the same session (after a restart, or when the spawn had no `x-request-id`).
+Proof for its own request carrying another key never attaches it, and is logged once. Promotion keeps
+`primeRequestId` as the restore discriminator; a family without one is not promoted into a
+conversation that already has an ordinary family. Compact & Resume does not transfer it (a new session is a new key).
+Snapshot v8 adds `primeProviderSessionKey` to active and dormant families; v4–v7 restore unchanged,
+and invalid or duplicate keys are discarded.
 
 `agent-admission.ts` is the shared staged durability/worktree/measurement implementation for
 MCP and local entry points. Browser bootstraps/revivals follow committed admission only.
@@ -4820,6 +4864,12 @@ Failed or superseded saves repair disk from the current accepted projection rath
 rolling memory back over newer changes. `test/goal-control-race.test.ts` covers delayed and
 rejected renames, supersession, movement, rebasing and corrective-write failures. This is the
 per-ledger publication boundary; master/config/secret changes remain separate ledgers (§21).
+
+Named saves stage Off with a `pendingObjective` token; only durable objective and reply acceptance permit On.
+Master Off, restart, resume or malformed markers retain a revoked (`null`) Off fence; only named retry removes it.
+Master Off waits for durable repair; other settings steps continue on error. Stale switch receipts have no side effects.
+At 400 rows evict only safe ordinary preferences after durable acceptance; protect helpers, fences and Off with objectives.
+Rejected admissions retain Off fences above 400; refuse new saves without safe eviction, allow existing retries while Off. No cross-file rollback.
 
 Deliberate On files/rearms an obligation **only when the chat is idle**: a proven eligible final
 or an exhausted model-specific silence/failure window with no current work. Generating chats,
@@ -5529,6 +5579,41 @@ or changed tab, a retired document, conflicting title evidence or a changed loca
 yields an unavailable result. Turning the setting off or changing browser cancels a pending check
 and clears the open menu's notice. The check never opens, focuses or reloads a tab, and makes no
 provider API calls, title writes or title cache.
+
+`sessions.renameWebChatTitles` is a separate opt-in and defaults off. Only a saved, nonempty
+manual rename in CoS can offer a one-shot native rename to the exact already-open conversation.
+It uses the same browser/document custody as the title check. Starting the edit sends
+`sessions:prepareWebRename` with a local edit nonce and captures the exact page's confirmed title.
+The matching `sessions:rename` save consumes the nonce. A baseline confirmed before Save
+can produce one offer carrying that Web title and a 15-second deadline. A newer title visible
+in the page invalidates the offer. The native editor cannot compare and save atomically
+across devices.
+The MAIN-world read requires an exact personal conversation in the account-scoped sidebar history and
+agreement with the active navigation rail's committed account context. If the preloaded list lacks the
+chat, the exact visible row must carry a personal conversation record under a committed sidebar keyed
+to that same account. The row's own ID remains available when the link is replaced by the editor. Only a hashed scope
+crosses into the companion and local bridge. It stays in memory for the edit and is rechecked
+before opening the editor and again before final commit authorization. A different or unproven
+account stops the operation without retrying the chat. A workspace conversation confirmed under the active
+workspace stops with `workspace-chat`. The setting applies to personal chats only. The checks
+make no provider requests.
+A separate commit request on `/browser/web-chat-title`
+checks that the setting, browser, session binding and saved manual title still match. The
+companion rechecks unique tab ownership at that request, and the page bounds the attempt
+to its starting navigation epoch and verifies the same editor again after approval. For
+native menus without an action identifier, the exact row's menu can fall back to a
+unique localized caption, covered by the Spanish menu fixture. The
+companion checks the previous title against the marked, selected sidebar row and its exact
+conversation link. On older sidebar markup it requires the tab title and navigation label
+to agree. The native editor must belong to the same row and still show the previous title.
+The companion acknowledges only a confirmed title and
+logs the outcome without title text. It neither calls a provider endpoint directly nor
+stores or retries the work. A restart loses the edit and offer; the saved local title remains.
+Clearing a name or Compact & Resume never causes a Web rename.
+The diagnostics report passively checks the sidebar row and options control on the most
+recently used awake ChatGPT tab. A menu item and its editor are checked only when an opted-in
+rename opens them. When any stage is unavailable, the local rename is retained and the
+Web attempt logs the specific stage. The comparison notice remains independently opt-in.
 
 Session metadata owns `titleSource` (authored fallback, provider, manual). The preview uses only
 the first authored user message, at one 80-character bound; injected instructions/AGENTS frames
@@ -7061,7 +7146,9 @@ diagnostics, not restart authority; secrets must never be printed to investigate
 Activity › Diagnostics report (`diagnostics:saveReport`, `diagnostics-report.ts`) saves one plain-text
 file for bug reports: versions, bridge/companion state, the connection self-test, settings,
 memory per kind of process (`memoryFacts`: main, app window, each built-in-browser ChatGPT page,
-graphics, helpers; megabytes only), pending commands/workers and the newest 3 MB of `app.log`,
+graphics, helpers; megabytes only, and the app window's CPU time) with the app window page's own numbers
+(`windowPageFacts`: a fixed script asks for JavaScript heap, page-element count and hours open, within 3 s,
+and reads no text, title, address or storage; #2303), pending commands/workers and the newest 3 MB of `app.log`,
 then reveals it so the user reads it first. Everything passes `report-scrub.ts`: credentials, emails, `KEY=value`/`Bearer`, private
 hosts and IPs are masked; the home folder becomes `~`; every other path segment becomes a stable
 `<p:xxxx>` tag that keeps its extension (ids, dated session ids and structural/app folder names stay

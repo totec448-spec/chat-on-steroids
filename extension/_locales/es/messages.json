@@ -324,7 +324,7 @@
     "message": "El editor de ChatGPT no quedó disponible para escribir antes del envío."
   },
   "content_delivery_existing_draft": {
-    "message": "ChatGPT ya contiene un borrador sin enviar. Envía o borra ese borrador en Chrome antes de volver a intentarlo."
+    "message": "ChatGPT ya contiene un borrador sin enviar. Envía o borra ese borrador en este navegador antes de volver a intentarlo."
   },
   "content_delivery_signed_out": {
     "message": "ChatGPT no tiene una sesión iniciada en este navegador. Inicia sesión en ChatGPT allí y vuelve a enviar."

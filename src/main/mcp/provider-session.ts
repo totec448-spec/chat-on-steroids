@@ -20,3 +20,31 @@ export function providerSessionKey(surface: SurfaceId, profile: string | null,
   }
   return createHash('sha256').update(JSON.stringify([profile ?? 'default', surface, subject, session])).digest('hex');
 }
+
+/**
+ * Presence-only diagnostic for the identity-sensitive agents MCP tool. The session key can be
+ * used as an opaque provider principal, but never as a ChatGPT conversation id or transcript proof.
+ * Never log the opaque session, subject, request id, arguments or raw user-agent value.
+ */
+export function providerSessionDiagnostic(surface: SurfaceId, body: unknown, requestId: string | null,
+  providerKey: string | null): string | null {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const params = (body as { params?: { name?: unknown; _meta?: Record<string, unknown> } }).params;
+  if ((body as { method?: unknown }).method !== 'tools/call' || params?.name !== 'agents') return null;
+  const meta = params._meta && typeof params._meta === 'object' && !Array.isArray(params._meta) ? params._meta : {};
+  const state = (value: unknown): 'present' | 'missing' | 'invalid' => {
+    if (value === undefined || value === null) return 'missing';
+    return typeof value === 'string' && value.length > 0 && value.length <= 512 &&
+      !/[\u0000-\u0020\u007f]/.test(value) ? 'present' : 'invalid';
+  };
+  const session = state(meta['openai/session']);
+  const subject = state(meta['openai/subject']);
+  const rawAgent = meta['openai/userAgent'];
+  const userAgentHint = typeof rawAgent !== 'string' || !rawAgent.trim() ? 'absent'
+    : /chatgpt/i.test(rawAgent) ? 'chatgpt'
+      : /codex/i.test(rawAgent) ? 'codex'
+        : /(chrome|chromium|firefox|safari|edge|brave)/i.test(rawAgent) ? 'browser' : 'other';
+  return `MCP agents identity diagnostic: surface=${surface} request_id=${requestId ? 'present' : 'missing'} ` +
+    `openai_session=${session} openai_subject=${subject} provider_key=${providerKey ? 'valid' : 'unavailable'} ` +
+    `user_agent_hint=${userAgentHint}; provider session is a scoped principal, not a transcript mapping`;
+}

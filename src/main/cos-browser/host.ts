@@ -7,7 +7,7 @@
  * into the model. Windows belong to the app, so a window the extension keeps in the background is
  * simply never shown: nothing appears in a taskbar or dock on any platform.
  */
-import { BaseWindow, BrowserWindow, WebContentsView, app, nativeImage, session, shell, type NativeImage, type Session, type WebContents } from 'electron';
+import { BaseWindow, BrowserWindow, Menu, WebContentsView, app, clipboard, nativeImage, session, shell, type NativeImage, type Session, type WebContents } from 'electron';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { defaultAppearance, paletteTokens } from '../../shared/appearance.js';
@@ -22,6 +22,7 @@ import { EXTERNAL_BROWSER_LABELS, installedSignInBrowsers, openBrowserSignIn, ty
 import { opensInCosBrowser } from '../../shared/cos-browser-sites.js';
 import { TabModel, WINDOW_ID_NONE, type ModelEvent, type WindowState } from './tab-model.js';
 import { shownTheme } from '../theme.js';
+import { pageContextMenuTemplate } from './page-context-menu.js';
 
 const PARTITION = 'persist:cos-browser';
 /**
@@ -636,6 +637,17 @@ export class CosBrowser {
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => { if (isMainFrame) this.model.sameDocumentNavigated(id, url); });
     contents.on('did-stop-loading', () => this.model.loadingStopped(id));
     contents.on('page-title-updated', (_event, title) => this.model.titleChanged(id, title));
+    // Electron draws no context menu for a page view, so right-click did nothing (#2423).
+    contents.on('context-menu', (_event, params) => {
+      const windowId = this.model.tab(id)?.windowId;
+      const base = windowId === undefined ? undefined : this.frames.get(windowId)?.base;
+      if (!base || base.isDestroyed() || contents.isDestroyed()) return;
+      const template = pageContextMenuTemplate(params, {
+        copyLink: url => clipboard.writeText(url),
+        copyImage: () => { if (!contents.isDestroyed()) contents.copyImageAt(params.x, params.y); }
+      });
+      if (template.length) Menu.buildFromTemplate(template).popup({ window: base, ...(params.frame ? { frame: params.frame } : {}) });
+    });
     contents.on('page-favicon-updated', (_event, favicons) => {
       const source = favicons.find(url => /^(https:|data:image\/)/.test(url));
       if (!source) return;
