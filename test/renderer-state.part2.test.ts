@@ -1089,7 +1089,7 @@ describe('recognizes a finished first step after a restart from live or lasting 
       externalExtension: { present: false, version: null, lastSeenAt: null, proof: { version: app, signedIn: true } }, cosExtension: { present: cosPresent } };
     mounted.push(state);
     expect(mounted.window.document.querySelector('[data-step="browser"]')!.classList.contains('is-done')).toBe(done);
-  });
+  }, 90_000);
 });
 
 // One mount per case, each repainting a few times, for the same reason as above.
@@ -1146,7 +1146,8 @@ describe('reports each path’s own sign-in, whatever the other browser says, an
     expect(paint('chrome', cos, { live: false, answer: null, proof: true })).toEqual({ done: true, text: 'Signed in.', tone: 'ok' });
     expect(paint('chrome', cos, { live: false, answer: null, proof: false })).toEqual({ done: false, text: 'Not signed in to ChatGPT in Chrome.', tone: 'wait' });
     expect(paint('chrome', cos, { live: false, answer: null, proof: null })).toEqual({ done: false, text: 'Open ChatGPT in Chrome to check the sign-in.', tone: 'wait' });
-  });
+  // Nine repaints: about 1 s here, and the Intel macOS release runner is ten times slower.
+  }, 90_000);
 });
 
 it('keeps folder access discoverable after setup and navigates without granting access', async () => {
