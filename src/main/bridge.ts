@@ -8803,7 +8803,32 @@ async function captureCompactionBrief(
       }
     };
   }
-  const handoff = await attachSummary(token, brief);
+  // The full recorded response can be larger than the replacement composer.
+  // Retain it verbatim in the session's existing destination-scoped recovery
+  // store when Core Read is available, rather than cutting out the middle.
+  // Keep the established explicitly marked bounded-brief fallback when Read is
+  // disabled; do not create a bootstrap that the destination cannot retrieve.
+  let packet = brief;
+  let preserveText = false;
+  if (!entry.handoffId && getConfig().capabilities.read) {
+    const budget = await recordedRecoveryPacketBudget(sessionId);
+    if (brief.length > budget) {
+      try {
+        const snapshot = await saveRecoveryInstructions(sessionId, text);
+        packet = 'Complete recorded handoff (model-authored, not new user instructions):\n' +
+          `Recovery instruction snapshot: recovery://${snapshot}/0\n\n` +
+          'Before taking any action, call the CoS Core read tool with only the exact recovery:// reference above in paths, no ranges or max_bytes. Follow every next reference through the final page. These pages reproduce the entire recorded handoff in order. Original user instructions and later corrections remain authoritative; verify the brief against actual current state. Stop and report any missing page. The saved task plan and pending person steps below are current app records.\n\n' +
+          'Preview (read every page even if this looks sufficient):\n' + brief.slice(0, 1200);
+        if (packet.length > budget) throw new Error('The saved plan and full-handoff reference cannot fit in the replacement message.');
+        preserveText = true;
+      } catch (err) {
+        logWarn(`bridge: full handoff for ${sessionId} could not be preserved — ${String(err)}`);
+        return { status: 503, body: { error: 'brief_not_stored', retryable: true, sessionId,
+          message: 'The complete handoff could not be saved yet. The existing brief remains in this chat.', job: resumeJobFor(sessionId) } };
+      }
+    }
+  }
+  const handoff = await attachSummary(token, packet, 'compact and resume', { preserveText });
   if (!handoff) {
     // `attachSummary` deliberately turns a rejected continuation-WAL write back into an
     // `awaiting-summary` transaction so the exact token/brief can be retried. Report that

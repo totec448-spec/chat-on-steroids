@@ -2771,6 +2771,15 @@ The selection fences the source under the existing continuation checkpoint, incl
 opening a new local ticket after expiry, and never sends another source prompt. Oversized selected
 model-authored briefs use the same immutable paged recovery mechanism rather than truncation.
 Capture remains single-flight and the ordinary destination receipt commits the same session.
+Native steering may reuse the preceding assistant message ID for a handoff. The recorder keeps
+that row's original origin, but its exact continued-turn owner and final content sequence can
+prove the final belongs to the marked successor question. The handoff reader accepts that
+consolidated final only within the attached frontend and the exact completed successor's
+content interval; unrelated late revisions, unchanged old text, competing generations, and
+later user questions remain ineligible. A browser bind or recorder-first watchdog can collect
+it without another source send. Ordinary oversized captured briefs also use the immutable
+destination-scoped snapshot when Core Read is enabled; without Read the established visibly
+marked bounded-brief fallback remains. No history identities are rewritten.
 
 Current pressure uses the main-process `session/context-estimate.ts` offline tokenizer
 (`gpt-tokenizer`, pinned `o200k_base` encoding), not the legacy characters/4 Usage estimator.

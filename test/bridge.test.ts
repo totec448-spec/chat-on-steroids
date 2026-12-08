@@ -5934,6 +5934,49 @@ describe('capturing a sent handoff from the recorder', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  // The previous message keeps its native id and original position, even when
+  // a steer appends the entire handoff in the next generation of that bubble.
+  it.each(['continued', 'unrelated', 'unchanged', 'later-question', 'retry'] as const)(
+    'matches consolidated final content only with exact continued ownership (%s)', async scenario => {
+      await pair();
+      const chat = randomUUID(), provider = randomUUID();
+      const post = (events: unknown[]) => request('POST', '/events', { body: { conversationId: chat, events } });
+      const oldText = 'Previous work completed. ' + SAMPLE_BRIEF;
+      const reply = (turnId: string, text: string) => ({
+        kind: 'assistant_message', time: Date.now(), turnId, messageId: provider,
+        providerMessageId: provider, text, final: true, state: 'final'
+      });
+      await post([
+        { kind: 'user_message', time: Date.now(), text: 'Finish the work', messageId: 'old-question' },
+        { kind: 'turn_start', time: Date.now(), turnId: 'old-turn' },
+        reply('old-turn', oldText)
+      ]);
+      const sessionId = (await findSessionByConversation(chat, { requireUnique: true }))!.id;
+      const ticket = await openContinuationNow(sessionId, chat);
+      expect((await beginContinuationSourceSendNow(ticket.token))?.allowed).toBe(true);
+      expect(await dispatchContinuationSourceSendNow(ticket.token)).toBe(true);
+      await post([
+        { kind: 'user_message', time: Date.now(), text: '[[CLF-HANDOFF:' + ticket.token + ']]\n\nwrite the brief', messageId: 'marker' },
+        { kind: 'turn_end', time: Date.now(), turnId: 'old-turn', outcome: 'completed', continued: scenario !== 'unrelated' },
+        { kind: 'turn_start', time: Date.now(), turnId: 'handoff-turn' },
+        reply('old-turn', scenario === 'unchanged' ? oldText : oldText + '\n\nTASK\n' + SAMPLE_BRIEF),
+        { kind: 'turn_end', time: Date.now(), turnId: 'handoff-turn', outcome: 'completed' }
+      ]);
+      if (scenario === 'later-question') await post([{ kind: 'user_message', time: Date.now(), text: 'Correction', messageId: 'new-question' }]);
+      if (scenario === 'retry') await post(generation('retry-turn', 'retry-final', SAMPLE_BRIEF));
+      const response = await sessionStoreModule.readHandoffResponse(sessionId, chat, 'marker', ticket.token);
+      expect(response.status).toBe(scenario === 'continued' ? 'complete' : scenario === 'retry' ? 'ambiguous' : 'pending');
+      if (response.status === 'complete') {
+        expect(response.text).toBe(oldText + '\n\nTASK\n' + SAMPLE_BRIEF);
+        const bound = await request('POST', '/compact', { body: { conversationId: chat, token: ticket.token, sourceMessageId: 'marker' } });
+        expect(bound.body).toMatchObject({ stored: true });
+        const handoffId = continuationByToken(ticket.token)?.handoffId;
+        expect(handoffId).toBeTruthy();
+        expect((await sessionStoreModule.readHandoff(sessionId, handoffId!))?.text).toContain(response.text);
+      }
+    }
+  );
+
   it('captures a completed handoff whose streaming and final assistant ids differ after remount', async () => {
     await pair();
     const conversationId = 'c0c0c0c0-7870-4000-8000-000000000001';
@@ -5970,8 +6013,9 @@ describe('capturing a sent handoff from the recorder', () => {
     }
   });
 
-  it('keeps over 120 KB of a final handoff through /events, overflow storage and capture', async () => {
+  it.each([true, false])('keeps over 120 KB of a final handoff through /events, overflow storage and capture (Core Read: %s)', async read => {
     await pair();
+    await saveConfig({ ...getConfig(), capabilities: { ...getConfig().capabilities, read } });
     const conversationId = 'c0c0c0c0-7870-4000-8000-000000000005';
     const { token, sessionId, anchor } = await sentHandoff(conversationId);
     const brief = `TASK: Synthetic large handoff\n${'Do not lose any step. '.repeat(7_000)}\nEND_OF_BRIEF`;
@@ -6000,12 +6044,19 @@ describe('capturing a sent handoff from the recorder', () => {
     const handoffId = continuationByToken(token)?.handoffId;
     expect(handoffId).toBeTruthy();
     const saved = await sessionStoreModule.readHandoff(sessionId, handoffId!);
-    // The replacement ChatGPT prompt deliberately has a 96k character ceiling.
-    // Its handoff formatter removes the middle, but preserves the last actions.
     expect(saved?.text).toContain('TASK: Synthetic large handoff');
-    expect(saved?.text).toContain('… the middle of this brief was longer');
     expect(saved?.text.length).toBeLessThanOrEqual(96_000);
-    expect(saved?.text.endsWith('END_OF_BRIEF')).toBe(true);
+    if (read) {
+      const id = saved?.text.match(/recovery:\/\/([a-f0-9]{64})\/0/)?.[1];
+      expect(id).toBeTruthy();
+      const path = await import('node:path');
+      expect(JSON.parse(readFileSync(path.join(dir, 'sessions', sessionId, 'recovery-instructions', id + '.json'), 'utf8'))).toBe(brief);
+      expect(saved?.text).not.toContain('the middle of this brief was longer');
+    } else {
+      // The old, explicitly marked omission fallback remains available without Core Read.
+      expect(saved?.text).toContain('… the middle of this brief was longer');
+      expect(saved?.text.endsWith('END_OF_BRIEF')).toBe(true);
+    }
   });
 
   // 2026-10-12: the source turn was stopped and its end arrived with the handoff request, so the

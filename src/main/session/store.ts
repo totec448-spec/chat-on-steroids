@@ -2729,12 +2729,45 @@ export async function readHandoffResponse(sessionId: string, conversationId: str
   if (entry.summary.conversationId !== conversationId) return pending;
   const anchor = entry.messages.get(`user_message\u0000${anchorMessageId}`);
   const marker = anchor?.kind === 'user_message' ? continuationMarkerOf(anchor.message.text) : null;
-  if (!anchor || marker?.kind !== 'HANDOFF' || marker.token !== token) return pending;
+  if (!anchor || marker?.kind !== 'HANDOFF' || marker.token !== token ||
+      (anchor.kind === 'user_message' && anchor.conversationId && anchor.conversationId !== conversationId)) return pending;
   const events = await readRecentEventsFromDisk(sessionId, MAX_EVENT_TAIL, {
     kinds: ['turn_start', 'turn_end', 'user_message', 'assistant_message'], after: positionOf(anchor), orderByOrigin: true
   });
   if (entry.nextSeq !== revision || events.length >= MAX_EVENT_TAIL) return pending;
   const turns = entry.summary.timelineTurns;
+  // A native steer (including a handoff prompt sent while the preceding turn
+  // finishes) may consolidate its final into the preceding assistant bubble.
+  // Its immutable origin is still before the marker. Only the existing
+  // continued-turn projection, the exact new question, and the authored final
+  // content boundary together establish that this is the marker's response.
+  // A late HTML/metadata revision, or merely a large old answer, proves nothing.
+  const promoted = new Map<string, { turnId: string; at: number }>();
+  const contextStart = recoverContextStart(entry.summary, entry.messages.values());
+  for (const row of entry.messages.values()) {
+    if (row.kind !== 'assistant_message' || !row.messageId || !row.providerMessageId ||
+        row.final !== true || row.retracted === true || !row.turnId ||
+        contextStart === undefined || positionOf(row) < contextStart ||
+        positionOf(anchor) < contextStart || positionOf(row) >= positionOf(anchor) ||
+        !turns?.[row.turnId]?.continued) continue;
+    const owner = effectiveFinalTurnId(turns, row);
+    const at = row.finalContentSeq;
+    const original = turns?.[row.turnId];
+    const resolved = owner ? turns?.[owner] : undefined;
+    if (!owner || owner === row.turnId || !original?.continued ||
+        resolved?.questionId !== anchorMessageId || resolved.origin <= positionOf(anchor) ||
+        resolved.endOrigin === undefined || !Number.isSafeInteger(at) ||
+        at! < resolved.origin || at! > resolved.endOrigin || at! > row.seq ||
+        positionOf(row) >= resolved.origin) continue;
+    promoted.set(row.messageId, { turnId: owner, at: at! });
+    if (!events.some(event => event.kind === 'assistant_message' && event.messageId === row.messageId))
+      events.push(row);
+  }
+  if (events.length >= MAX_EVENT_TAIL) return pending;
+  const promotedOwner = (event: SessionEvent) => event.kind === 'assistant_message' && event.messageId
+    ? promoted.get(event.messageId) : undefined;
+  const responseOwner = (event: SessionEvent) => promotedOwner(event)?.turnId ?? event.turnId;
+  events.sort((a, b) => (promotedOwner(a)?.at ?? positionOf(a)) - (promotedOwner(b)?.at ?? positionOf(b)));
   const next = events.findIndex(event => event.kind === 'user_message' && !injectedUserMessage(event, turns));
   // The source turn can end after the handoff was sent: an interrupted or stopped turn whose end
   // the page reports only on its next load. That end belongs to the turn before the request, so a
@@ -2742,12 +2775,13 @@ export async function readHandoffResponse(sessionId: string, conversationId: str
   // On 2026-10-12 such an end, recorded with the handoff, kept a finished brief from being captured.
   const bounded = next < 0 ? events : events.slice(0, next);
   const answering = new Set(bounded.filter(event => event.kind === 'turn_start' || event.kind === 'assistant_message')
-    .flatMap(event => event.turnId ? [responseTurnId(turns, event.turnId)] : []));
+    .flatMap(event => { const owner = responseOwner(event); return owner ? [responseTurnId(turns, owner)] : []; }));
   const interval = bounded.filter(event => event.kind !== 'turn_end' || !event.turnId || answering.has(responseTurnId(turns, event.turnId)));
   const generations = new Set<string>();
   for (const event of interval) {
     if (event.kind === 'user_message') continue;
-    if (event.turnId) generations.add(responseTurnId(turns, event.turnId));
+    const owner = responseOwner(event);
+    if (owner) generations.add(responseTurnId(turns, owner));
     else if (event.kind !== 'assistant_message' || event.final) return ambiguous;
   }
   if (generations.size > 1) return ambiguous;
@@ -2759,6 +2793,8 @@ export async function readHandoffResponse(sessionId: string, conversationId: str
   if (finals.length > 1) return ambiguous;
   const final = finals[0];
   if (!final) return pending;
+  if (promotedOwner(final) && (events.some(event => event.kind === 'user_message') ||
+      turns?.[generation]?.questionId !== anchorMessageId)) return pending;
   const text = final.message.truncated
     ? final.message.assetId ? await readOverflowText(sessionId, final.message.assetId) : null
     : final.message.text;
