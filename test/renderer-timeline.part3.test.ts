@@ -470,7 +470,7 @@ it('repaints the unattributed row badge and menu action when its allow switch ch
   let previousConfig = JSON.parse(JSON.stringify(initialState.config));
   const row = w.document.querySelector<HTMLElement>('#sessionList [data-id="unattributed-row"]')!;
 
-  expect(row.textContent).toContain('blocked');
+  expect(row.querySelector('.session-status')?.getAttribute('aria-label')).toBe('blocked');
   row.querySelector<HTMLButtonElement>('.sess-menu')!.click();
   expect(w.document.querySelector('.row-menu [data-row-action="block"]')?.textContent).toContain('Allow unattributed calls');
   row.querySelector<HTMLButtonElement>('.sess-menu')!.click();
@@ -479,7 +479,8 @@ it('repaints the unattributed row badge and menu action when its allow switch ch
   chat.chatApply(initialState, previousConfig);
   const allowedRow = w.document.querySelector<HTMLElement>('#sessionList [data-id="unattributed-row"]')!;
   expect(allowedRow).not.toBe(row);
-  expect(allowedRow.textContent).not.toContain('blocked');
+  expect(allowedRow.querySelector('.session-status')).toBeNull();
+  expect(allowedRow.title).not.toContain('blocked');
   allowedRow.querySelector<HTMLButtonElement>('.sess-menu')!.click();
   expect(w.document.querySelector('.row-menu [data-row-action="block"]')?.textContent).toContain('Block unattributed calls');
   allowedRow.querySelector<HTMLButtonElement>('.sess-menu')!.click();
@@ -489,7 +490,7 @@ it('repaints the unattributed row badge and menu action when its allow switch ch
   chat.chatApply(initialState, previousConfig);
   const blockedRow = w.document.querySelector<HTMLElement>('#sessionList [data-id="unattributed-row"]')!;
   expect(blockedRow).not.toBe(allowedRow);
-  expect(blockedRow.textContent).toContain('blocked');
+  expect(blockedRow.querySelector('.session-status')?.getAttribute('aria-label')).toBe('blocked');
   blockedRow.querySelector<HTMLButtonElement>('.sess-menu')!.click();
   expect(w.document.querySelector('.row-menu [data-row-action="block"]')?.textContent).toContain('Allow unattributed calls');
 });

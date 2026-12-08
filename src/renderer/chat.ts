@@ -3820,7 +3820,9 @@ export function refreshSessionControls(): Promise<void> {
 function createControlsRefreshTask(after?: Promise<void>): ControlsRefreshTask {
   const task: ControlsRefreshTask = { promise: Promise.resolve(), successor: null, started: false, settled: false };
   const run = () => { task.started = true; return refreshSessionControlsNow(); };
-  const work = after ? after.then(run, run) : Promise.resolve().then(run);
+  // Start the first read before returning, preserving the old async function's synchronous
+  // prefix: callers can replace an IPC stub or change selection immediately after this call.
+  const work = after ? after.then(run, run) : run();
   task.promise = work.then(
     () => { task.settled = true; },
     error => { task.settled = true; throw error; }

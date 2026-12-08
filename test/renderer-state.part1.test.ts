@@ -801,7 +801,13 @@ it('keeps keyboard focus on the same card, worker arrow or filter across a live 
   const doc = mounted.window.document, w = mounted.window;
   const cardTop = () => doc.querySelector<HTMLElement>('.sess-card[data-id="a1"] > .sess-top')!;
   await waitFor(() => expect(doc.querySelector('.sess-card[data-id="a1"]')).not.toBeNull());
-  const repaint = async () => { mounted.push(structuredClone(mounted.state)); await settle(); };
+  let state = structuredClone(mounted.state);
+  const repaint = async () => {
+    state = structuredClone(state);
+    state.config.multiAgent.strictChatAllowlist = state.config.multiAgent.strictChatAllowlist !== true;
+    mounted.push(state);
+    await settle();
+  };
   const before = cardTop();
   before.focus();
   await repaint();
@@ -1305,13 +1311,19 @@ it('commits a project summary click before an immediate state repaint replaces i
     listSessions: async () => ({ ok: true, data: { sessions: [session], activeId: null, pressure: [], blocked: [] } })
   });
   const group = () => mounted.window.document.querySelector<HTMLDetailsElement>(`[data-project-id="${project.id}"]`)!;
+  let state = structuredClone(mounted.state);
+  const repaint = () => {
+    state = structuredClone(state);
+    state.config.multiAgent.strictChatAllowlist = state.config.multiAgent.strictChatAllowlist !== true;
+    mounted.push(state);
+  };
   await waitFor(() => expect(group()).not.toBeNull());
   (group().querySelector(`[data-id="${session.id}"]`) as HTMLButtonElement).click();
   expect(group().open).toBe(true);
   const clicked = group();
   clicked.querySelector('summary')!.click();
   expect(clicked.open).toBe(false);
-  mounted.push(structuredClone(mounted.state));
+  repaint();
   expect(group()).not.toBe(clicked);
   expect(group().open).toBe(false);
   await settle();
@@ -1322,7 +1334,7 @@ it('commits a project summary click before an immediate state repaint replaces i
     bubbles: true, cancelable: true, detail: 0
   }));
   expect(group().open).toBe(true);
-  mounted.push(structuredClone(mounted.state));
+  repaint();
   expect(group().open).toBe(true);
 });
 
@@ -1377,8 +1389,9 @@ it('keeps strict chat allowlisting separate from Block and exposes explicit Trus
     setSessionBlocked
   });
   const doc = mounted.window.document;
-  mounted.state.config.multiAgent.strictChatAllowlist = true;
-  mounted.push(structuredClone(mounted.state));
+  const next = structuredClone(mounted.state);
+  next.config.multiAgent.strictChatAllowlist = true;
+  mounted.push(next);
   const primeRow = () => doc.querySelector<HTMLElement>(`[data-id="${session.id}"]`)!;
   const workerRow = () => doc.querySelector<HTMLElement>(`[data-id="${workerSession.id}"]`)!;
   await waitFor(() => expect(rowMenuItem(primeRow(), 'trust')).not.toBeNull());
@@ -1417,8 +1430,9 @@ it('shows committed resume inheritance as trusted and revokes it through the cur
     setSessionBlocked
   });
   const doc = mounted.window.document;
-  mounted.state.config.multiAgent.strictChatAllowlist = true;
-  mounted.push(structuredClone(mounted.state));
+  const next = structuredClone(mounted.state);
+  next.config.multiAgent.strictChatAllowlist = true;
+  mounted.push(next);
   const row = () => doc.querySelector<HTMLElement>(`[data-id="${session.id}"]`)!;
   await waitFor(() => expect(rowMenuItem(row(), 'trust')).not.toBeNull());
   const trust = rowMenuItem(row(), 'trust')!;
@@ -1800,8 +1814,9 @@ it('shows an inherited Block ahead of Trust on a committed resumed row', async (
     } })
   });
   const doc = mounted.window.document;
-  mounted.state.config.multiAgent.strictChatAllowlist = true;
-  mounted.push(structuredClone(mounted.state));
+  const next = structuredClone(mounted.state);
+  next.config.multiAgent.strictChatAllowlist = true;
+  mounted.push(next);
   const row = () => doc.querySelector<HTMLElement>(`[data-id="${session.id}"]`)!;
   await waitFor(() => expect(rowMenuItem(row(), 'trust')).not.toBeNull());
   expect(doc.querySelector('.row-menu [data-row-action="block"]')!.textContent).toBe('Release chat');
@@ -1837,6 +1852,12 @@ it('keeps project keyboard focus across activity repaint without taking composer
   });
   const doc = mounted.window.document;
   const heading = () => doc.querySelector<HTMLElement>(`[data-project-id="${project.id}"] > summary`)!;
+  let state = structuredClone(mounted.state);
+  const repaint = () => {
+    state = structuredClone(state);
+    state.config.multiAgent.strictChatAllowlist = state.config.multiAgent.strictChatAllowlist !== true;
+    mounted.push(state);
+  };
   await waitFor(() => expect(heading()).not.toBeNull());
   await settle();
   // Reads of the whole list. Opening a project reads one page of that project itself (#1190),
@@ -1848,11 +1869,11 @@ it('keeps project keyboard focus across activity repaint without taking composer
   expect(wholeListReads()).toBe(reads);
   expect(listSessions.mock.calls.filter(([options]) => options?.projectId === project.id)).toHaveLength(1);
   expect(doc.activeElement).toBe(heading());
-  mounted.push(structuredClone(mounted.state));
+  repaint();
   expect(doc.activeElement).toBe(heading());
   const input = doc.getElementById('chatInput') as HTMLTextAreaElement;
   input.focus(); input.value = 'Keep typing here';
-  mounted.push(structuredClone(mounted.state));
+  repaint();
   expect(doc.activeElement).toBe(input);
   expect(input.value).toBe('Keep typing here');
   const { chatVisible } = await import('../src/renderer/chat.js');
