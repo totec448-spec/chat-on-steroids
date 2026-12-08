@@ -12681,7 +12681,7 @@
     // Freeze the actual, route-stamped native pair after successful selection. A family
     // request can resolve to a different execution id; recovery may round a missing effort.
     // Neither makes the requested pair evidence of what the picker actually confirmed.
-    const confirmedSelection = modelConfirmed ? CLF_DOM.visibleModelSelection?.() : null;
+    const confirmedSelection = modelConfirmed ? CLF_DOM.visibleModelSelection?.(true) : null;
     // ChatGPT's Chat/Work/model transition can replace the entire home composer after
     // the picker has already confirmed the requested selection. Do not treat that
     // transient unmount as a failed bootstrap: reacquire the editing host under the
@@ -12901,6 +12901,7 @@
     rememberUserSend();
     // The bootstrap's own receipt, which allows for the composer's Markdown escaping — see
     // matchesSubmittedBootstrap. Every other caller keeps the exact comparison.
+    let selectionChanged = false;
     const authorizeBootstrapSend = () => {
       if (attempt && boot.type === 'worker') attempt.phase = 'dispatching';
       return true;
@@ -12911,6 +12912,14 @@
     let revivalBecameBusy = false;
     const bootstrapReadyToSend = () => {
       if (attempt?.cancelled || !sendingBootstrap()) return false;
+      if (boot.type === 'worker' && modelConfirmed) {
+        const current = CLF_DOM.visibleModelSelection?.(true);
+        if (!current || current.model !== confirmedSelection?.model || current.reasoningEffort !== confirmedSelection?.reasoningEffort ||
+            current.nativeEffort !== confirmedSelection?.nativeEffort) {
+          selectionChanged = true;
+          return false;
+        }
+      }
       if (boot.type === 'revive' && !revivalReadyButForDraft(target)) {
         revivalBecameBusy = true;
         return false;
@@ -12948,6 +12957,8 @@
       // The draft is a separate matter: left in the box it read as a message the user still had
       // to send (#864). Clear only our own unchanged text; anything the user typed stays.
       await bootstrapDraft.clear();
+      if (selectionChanged) return void (await fail(t('content_bootstrap_model_unavailable',
+        'The requested model or reasoning is unavailable or could not be confirmed in ChatGPT')));
       const notAccepted = t('content_bootstrap_send_not_accepted', 'ChatGPT did not accept the bootstrap send');
       // Refusals decided before the native Send click: nothing reached ChatGPT (#1086).
       if (revivalBecameBusy) sendRefusal = 'page-busy';

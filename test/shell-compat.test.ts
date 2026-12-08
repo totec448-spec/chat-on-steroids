@@ -1901,6 +1901,33 @@ it.each(['gpt-5-6-thinking', null])('refuses a fresh shell worker with an unoffe
   } finally { (f.win as any).__CLF_CONTENT_RECORDER__.stop(); }
 }, 10000);
 
+it('refuses a fresh worker when the native effort changes after draft insertion', async () => {
+  const f = fixture(), edit = editing(f), commandId = 'worker-effort-changed';
+  f.doc.querySelector('[data-thread-find-target]')!.replaceChildren();
+  page.reconfigure({ url: `https://chatgpt.com/?clf=${commandId}` });
+  const text = 'Check the worker selection before sending.';
+  const original = f.doc.execCommand.bind(f.doc);
+  let changed = false;
+  f.doc.execCommand = (...args) => {
+    const inserted = original(...args);
+    if (inserted && edit.serialize() === text) {
+      changed = true;
+      f.trigger.setAttribute('data-selected-reasoning-effort', 'medium');
+    }
+    return inserted;
+  };
+  const click = vi.fn((event: Event) => event.preventDefault());
+  f.doc.querySelector('button[type="submit"]')!.addEventListener('click', click);
+  const r = await recorder(f, { redeem: () => ({ ok: true, command: { id: commandId, type: 'worker',
+    text, agent: 'worker-1', model: 'gpt-5-6-thinking', reasoningEffort: 'high' } }) });
+  try {
+    await vi.waitFor(() => expect(r.sent).toContainEqual(expect.objectContaining({ type: 'ack', id: commandId, status: 'failed' })), { timeout: 5000 });
+    expect(changed).toBe(true);
+    expect(click).not.toHaveBeenCalled();
+    expect(edit.serialize()).toBe('');
+  } finally { (f.win as any).__CLF_CONTENT_RECORDER__.stop(); }
+}, 10000);
+
 it('publishes the actual native execution lane of a fresh shell worker requested by family', async () => {
   const f = fixture(), edit = editing(f), commandId = 'family-selection-worker';
   (f.selections[0] as any[]).splice(0, 2,

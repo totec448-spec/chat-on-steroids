@@ -885,6 +885,13 @@ it.each(['both-pressed', 'both-unpressed', 'disabled', 'unknown-mode', 'missing-
   expect(f.switchChat).not.toHaveBeenCalled();
   expect(f.actions).not.toHaveBeenCalled();
 });
+it.each([true, false])('ignores an unrelated header toggle alongside the account picker (mode=%s)', async hasMode => {
+  const f = hasMode ? workSurfaceFixture(false, true) : fixture();
+  page.window.document.body.insertAdjacentHTML('afterbegin', '<header><div role="group"><button aria-pressed="true">A</button><button aria-pressed="false">B</button></div></header>');
+  expect(await f.api.prepareChatModelSurface()).toBe(true);
+  expect(await f.api.selectModelSettings('future-model', 'low')).toBe(true);
+});
+
 it('invalidates earlier mode proof when the native mode owner becomes unreadable', async () => {
   const f = workSurfaceFixture(false, true), group = f.chat.parentElement!;
   expect(await f.api.prepareChatModelSurface()).toBe(true);
@@ -1457,7 +1464,7 @@ it.each([false, true])('re-acquires the model trigger remounted during the final
     if (!trigger.isConnected) { detachedInput(); event.stopImmediatePropagation(); }
   }, true);
   const renderPanel = attachMockPickerPanel(doc, f, fresh);
-  fresh.addEventListener('keydown', event => { if (event.key === 'Enter') renderPanel(); });
+  fresh.addEventListener('click', renderPanel);
   // Native selection updates both Fiber and the replacement trigger's machine
   // effort. A modern trigger must still prove the final pair after close.
   if (modern) doc.addEventListener('keydown', () => {
@@ -1467,8 +1474,10 @@ it.each([false, true])('re-acquires the model trigger remounted during the final
   let reads = 0, remounted = false;
   win.addEventListener('message', event => {
     if (event.data?.source !== 'clf-picker-ask' || ++reads !== 4) return;
-    // MAIN has read the same High selection, but React replaces its trigger
-    // before that reply reaches the isolated-world caller awaiting its proof.
+    // MAIN already read High. The replacement starts on Medium and opens only on click.
+    f.state.currentSelection = f.selections[0]![0]!;
+    f.state.currentBucket = f.state.currentSelection.bucket;
+    fresh.setAttribute('data-selected-reasoning-effort', 'medium');
     trigger.replaceWith(fresh); remounted = true;
   });
   const result = f.api.selectModelSettings('future-model', 'low');

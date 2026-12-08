@@ -3646,9 +3646,10 @@ var CLF_DOM = (() => {
     // The shell trigger needs MAIN ownership proof. A cold account can hydrate
     // after the first reply, so DOM readiness must refresh that proof as well.
     const readyTrigger = () => wait(async () => {
-      const snapshot = await read(), button = trigger();
-      return button ? { snapshot, button } : null;
-    }, 15000);
+      const button = trigger();
+      const snapshot = await read();
+      return button && button === trigger() ? { snapshot, button } : null;
+    }, 15000, 250);
     // A readable Work picker is not required to switch the native mode. Wait
     // for either the complete mode control or the proved model trigger.
     const readySurface = () => wait(async () => {
@@ -3808,20 +3809,22 @@ var CLF_DOM = (() => {
   }
   // The current native picker or closed trigger carries the MAIN-world snapshot.
   // The route stamp prevents a retained composer from lending another chat proof.
-  function visibleModelSelection() {
+  function visibleModelSelection(includeNativeEffort = false) {
     const node = document.querySelector(PICKER) || modelPickerTrigger();
     if (node?.getAttribute('data-clf-selected-route') !== location.pathname) return null;
     const model = node?.getAttribute('data-clf-selected-model'), reasoningEffort = node?.getAttribute('data-clf-selected-effort');
+    const nativeEffort = modelPickerTrigger()?.getAttribute('data-selected-reasoning-effort');
     return model && /^[a-zA-Z0-9._-]{1,80}$/.test(model) && ['none','minimal','low','medium','high','xhigh','max','ultra','pro'].includes(reasoningEffort)
-      ? { model, reasoningEffort } : null;
+      ? { model, reasoningEffort, ...(includeNativeEffort ? { nativeEffort } : {}) } : null;
   }
   /** Legacy radios identify their mode directly. The new header group requires
    * MAIN's native owner proof; translated names and button order are not ids. */
   function composerModeControls() {
     const visible = node => !node.closest(`${OWN_SURFACES},${TURN},[data-message-author-role],.markdown,[contenteditable],[hidden],[aria-hidden="true"],[inert]`) && node.getClientRects().length > 0;
     const radios = [...document.querySelectorAll('[role="radio"][data-tpp-toggle-value]')].filter(visible);
-    const groups = [...document.querySelectorAll('header [role="group"]')].filter(node => visible(node) && node.querySelector(':scope > button[aria-pressed]'));
-    if (!radios.length && !groups.length) return { present: false };
+    const headerGroups = [...document.querySelectorAll('header [role="group"]')].filter(node => visible(node) && node.querySelector(':scope > button[aria-pressed]'));
+    const groups = headerGroups.filter(node => ['data-clf-composer-mode-route', 'data-clf-composer-mode-candidate'].some(attr => node.getAttribute(attr) === location.pathname));
+    if (!groups.length && !radios.length) return { present: false, modern: headerGroups.length > 0 };
     const modern = groups.length > 0;
     if ((radios.length && modern) || groups.length > 1) return { present: true, modern };
     if (modern && groups[0].getAttribute('data-clf-composer-mode-route') !== location.pathname) return { present: true, modern };
@@ -3830,7 +3833,7 @@ var CLF_DOM = (() => {
     const chat = nodes.filter(node => identity(node) === (modern ? 'chat' : 'chatgpt'));
     const work = nodes.filter(node => identity(node) === 'work');
     if (nodes.length !== 2 || chat.length !== 1 || work.length !== 1) return { present: true, modern };
-    return { present: true, modern, chat: chat[0], work: work[0], attribute: modern ? 'aria-pressed' : 'aria-checked' };
+    return { present: true, modern, refresh: headerGroups.length > 0, chat: chat[0], work: work[0], attribute: modern ? 'aria-pressed' : 'aria-checked' };
   }
   const inChatMode = mode => mode.chat?.getAttribute(mode.attribute) === 'true' && mode.work?.getAttribute(mode.attribute) === 'false';
   function chatModelSurfaceReady() {
@@ -3845,17 +3848,19 @@ var CLF_DOM = (() => {
    */
   async function modelPickerReadable() {
     if (composerModeControls().present) return true;
-    return Boolean(await readPickerState());
+    const picker = await readPickerState();
+    return Boolean(picker || composerModeControls().present);
   }
   /** Account model discovery belongs to Chat; Work mounts a different picker.
    * The caller owns one idle document and verifies draft/epoch before and after this transition. */
   async function prepareChatModelSurface(stillCurrent = () => true) {
     if (!stillCurrent()) return false;
-    if (composerModeControls().modern) await readPickerState();
+    const mode = composerModeControls();
+    const picker = mode.modern || mode.refresh ? await readPickerState() : null;
     if (!stillCurrent()) return false;
     const before = composerModeControls();
     // Existing ordinary conversations do not expose the new-chat surface toggle.
-    if (!before.present) return true;
+    if (!before.present) return !before.modern || Boolean(picker);
     if (!before.chat || !before.work) return false;
     if (inChatMode(before)) return true;
     if (before.chat.getAttribute(before.attribute) !== 'false' || before.work.getAttribute(before.attribute) !== 'true' || before.chat.disabled || before.chat.getAttribute('aria-disabled') === 'true') return false;

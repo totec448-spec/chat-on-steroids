@@ -2871,17 +2871,19 @@
       .filter(group => visible(group) && group.querySelector(':scope > button[aria-pressed]'));
     const proof = new Map();
     if (groups.length <= 8) for (const group of groups) {
-      const buttons = [...group.querySelectorAll(':scope > button[aria-pressed]')].filter(visible);
-      if (buttons.length !== 2) continue;
-      const pressed = buttons.filter(button => button.getAttribute('aria-pressed') === 'true');
-      const unpressed = buttons.filter(button => button.getAttribute('aria-pressed') === 'false');
-      if (pressed.length !== 1 || unpressed.length !== 1) continue;
       const values = new Set();
       let at = fiberOf(group);
       for (let up = 0; at && up < 4; up++, at = at.return) {
         const props = at.memoizedProps;
         if (props && typeof props.onValueChange === 'function' && typeof props.workRequiresUpgrade === 'boolean') values.add(props.value);
       }
+      if (!values.size) continue;
+      proof.set(group, ['data-clf-composer-mode-candidate', location.pathname]);
+      const buttons = [...group.querySelectorAll(':scope > button[aria-pressed]')].filter(visible);
+      if (buttons.length !== 2) continue;
+      const pressed = buttons.filter(button => button.getAttribute('aria-pressed') === 'true');
+      const unpressed = buttons.filter(button => button.getAttribute('aria-pressed') === 'false');
+      if (pressed.length !== 1 || unpressed.length !== 1) continue;
       const value = [...values][0];
       if (values.size !== 1 || !['chat', 'work'].includes(value)) continue;
       proof.set(group, ['data-clf-composer-mode-route', location.pathname]);
@@ -2890,8 +2892,8 @@
     }
     // Invalidate old evidence, including groups that lost their native owner.
     // Do not rewrite unchanged stamps and create an observer feedback loop.
-    const nodes = new Set([...document.querySelectorAll('[data-clf-composer-mode-route],[data-clf-composer-mode]'), ...proof.keys()]);
-    for (const node of nodes) for (const attribute of ['data-clf-composer-mode-route', 'data-clf-composer-mode']) {
+    const nodes = new Set([...document.querySelectorAll('[data-clf-composer-mode-route],[data-clf-composer-mode-candidate],[data-clf-composer-mode]'), ...proof.keys()]);
+    for (const node of nodes) for (const attribute of ['data-clf-composer-mode-route', 'data-clf-composer-mode-candidate', 'data-clf-composer-mode']) {
       const observed = proof.get(node), value = observed?.[0] === attribute ? observed[1] : null;
       if (value === null) node.removeAttribute(attribute);
       else if (node.getAttribute(attribute) !== value) node.setAttribute(attribute, value);
