@@ -123,13 +123,13 @@ $endpoint = Get-Content (Join-Path $dir 'endpoint.json') -Raw | ConvertFrom-Json
 $headers  = @{ Authorization = 'Bearer ' + (Get-Content (Join-Path $dir 'token') -Raw).Trim() }
 $base     = "http://127.0.0.1:$($endpoint.port)"
 
-Invoke-RestMethod "$base/v1/health" -Headers $headers          # is the app up, which routes it serves
+Invoke-RestMethod "$base/v1/health" -Headers $headers -TimeoutSec 5   # is the app up, which routes it serves
 Invoke-RestMethod "$base/v1/status"  -Headers $headers          # connection, bridge, in-flight tool calls
 Invoke-RestMethod "$base/v1/sessions" -Headers $headers         # recorded chats
 ```
 
 With **Allow actions** on, this sends a message and **starts a new chat** (no `sessionId`); add
-`sessionId` to send into an existing chat. The `id` must be a new lowercase UUID each time:
+`sessionId` to send into an existing chat. The `id` is a lowercase UUID, new for each new message. The app treats it as the message's identity: sending the same `id` again returns the existing message instead of sending twice, so keep the `id` and reuse it if a request times out and you retry:
 
 ```powershell
 $body = @{ id = [guid]::NewGuid().ToString(); text = 'Hello from a script' } | ConvertTo-Json
