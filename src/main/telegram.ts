@@ -178,13 +178,13 @@ export function createTelegram(deps: TelegramDeps) {
   }
 
   /** Keep the exact local session as the reply target, not a mutable selected chat. */
-  function rememberNotice(answer: TelegramReply | null, sessionId: string, link: TelegramLink, detailsOnly = false): void {
+  function rememberNotice(answer: TelegramReply | null, sessionId: string, link: TelegramLink, detailsOnly = false): boolean {
     const current = deps.link();
     const messageId = (answer?.result as { message_id?: unknown } | undefined)?.message_id;
-    if (answer?.ok && current === link && Number.isSafeInteger(messageId)) {
-      notices.set(messageId as number, { sessionId, detailsOnly });
-      while (notices.size > MAX_NOTICES) notices.delete(notices.keys().next().value!);
-    }
+    if (!answer?.ok || current !== link || (detailsOnly && !deps.details()) || !Number.isSafeInteger(messageId)) return false;
+    notices.set(messageId as number, { sessionId, detailsOnly });
+    while (notices.size > MAX_NOTICES) notices.delete(notices.keys().next().value!);
+    return true;
   }
 
   async function listChats(link: TelegramLink, argument: string): Promise<void> {
@@ -352,9 +352,9 @@ export function createTelegram(deps: TelegramDeps) {
       const prompt = await reply(link.chatId, chatTitle(chat.title) + '\n' + deps.text('Reply to this message to send a message or a control command to this chat.'), {
         reply_markup: { force_reply: true }
       });
-      if (deps.details()) rememberNotice(prompt, chat.sessionId, link, true);
-      deps.log('telegram: chat selection ' + (prompt?.ok ? 'sent a reply target' : 'could not send a reply target'));
-      await answer(prompt?.ok ? undefined : deps.text('Could not do that. Open the chat in Chat On Steroids.'));
+      const remembered = rememberNotice(prompt, chat.sessionId, link, true);
+      deps.log(remembered ? 'telegram: chat selection sent a reply target' : 'telegram: chat selection reply target not registered because delivery, link or chat details changed');
+      await answer(remembered ? undefined : deps.text('Could not do that. Open the chat in Chat On Steroids.'));
       return;
     }
     const target = query.data?.startsWith('deny:') ? buttons.get(query.data.slice(5)) : undefined;

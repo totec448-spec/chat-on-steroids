@@ -251,6 +251,31 @@ describe('a linked bot', () => {
     expect(telegram.sent('answerCallbackQuery').at(-1)?.text).toContain('too old');
   });
 
+  it('does not claim a reply target was registered if details change during prompt delivery', async () => {
+    const options = { link: linked(), details: true };
+    const telegram = current = fakeTelegram(options);
+    telegram.chats.mockResolvedValue([{ sessionId: 's1', title: 'Test chat' }]);
+    telegram.bot.start();
+    telegram.queue(telegram.message(ME, '/chats'));
+    await telegram.settled();
+    const select = telegram.button(ME, telegram.sent()[0]!.reply_markup.inline_keyboard[0][0].callback_data);
+    select.callback_query.message.message_id = telegram.lastMessageId;
+    const sendMessage = telegram.replies.sendMessage!;
+    telegram.replies.sendMessage = params => {
+      if (params.reply_markup?.force_reply) options.details = false;
+      return sendMessage(params);
+    };
+    telegram.queue(select);
+    await telegram.settled();
+    const prompt = telegram.lastMessageId;
+    expect(telegram.logs).toContain('telegram: chat selection reply target not registered because delivery, link or chat details changed');
+    expect(telegram.sent('answerCallbackQuery').at(-1)?.text).toContain('Could not do that');
+    options.details = true;
+    telegram.queue(telegram.message(ME, 'do not send', { reply_to_message: { message_id: prompt } }));
+    await telegram.settled();
+    expect(telegram.steer).not.toHaveBeenCalled();
+  });
+
   it('handles an empty list and rejects invalid pages', async () => {
     const telegram = current = fakeTelegram({ link: linked(), details: true });
     telegram.bot.start();
