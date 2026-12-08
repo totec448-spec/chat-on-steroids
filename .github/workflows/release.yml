@@ -82,17 +82,25 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Fetch ripgrep and check Electron loads
-        run: |
-          npm run rg
-          node -e "require('electron')"
+      # One command per step: Windows runs a step in PowerShell, which takes the exit code of the last
+      # native command only, so a failed check followed by a passing one would not fail the step.
+      - name: Fetch ripgrep
+        run: npm run rg
 
-      - name: Privacy, notices and types (once per target)
+      - name: Check that Electron loads
+        run: node -e "require('electron')"
+
+      - name: Privacy check
         if: matrix.first
-        run: |
-          npm run verify:privacy
-          npm run verify:notices
-          npm run typecheck
+        run: npm run verify:privacy
+
+      - name: Third-party notices
+        if: matrix.first
+        run: npm run verify:notices
+
+      - name: Typecheck
+        if: matrix.first
+        run: npm run typecheck
 
       - name: Unit tests
         env:

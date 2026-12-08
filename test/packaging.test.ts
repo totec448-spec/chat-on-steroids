@@ -213,6 +213,8 @@ describe('cross-platform packaging targets', () => {
     const runs = parsed.jobs.verify.steps.map((step: { run?: string }) => step.run ?? '').join('\n');
     expect(runs).toContain('npx vitest run --shard=${{ matrix.shard }} --exclude test/mcp-shutdown.test.ts --exclude test/computer.test.ts');
     expect(runs).toContain('npm run typecheck');
+    // Windows takes the exit code of the last native command of a step, so no step may chain two checks.
+    for (const step of parsed.jobs.verify.steps as Array<{ run?: string }>) expect((step.run ?? '').trim().split('\n')).toHaveLength(1);
     expect(runs).toContain('npx vitest run --maxWorkers=1 test/computer.test.ts test/mcp-shutdown.test.ts');
   });
 
