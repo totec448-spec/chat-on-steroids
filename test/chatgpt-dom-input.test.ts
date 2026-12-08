@@ -1642,7 +1642,7 @@ describe('native image readiness', () => {
       expect(box.textContent).toBe('New user draft');
     } finally { draft.dispose(); }
   });
-  it.each(['editor-replaced', 'target-revoked', 'trusted-interaction'])('reports attachment draft refusal (%s) without submitting', async reason => {
+  it.each(['editor-replaced', 'editor-missing', 'target-revoked', 'trusted-interaction'])('reports attachment draft refusal (%s) without submitting', async reason => {
     const input = upload(); input.accept = '';
     const host = input.form!;
     const listen = vi.spyOn(host, 'addEventListener');
@@ -1657,6 +1657,7 @@ describe('native image readiness', () => {
       const delivery = uploadResult.then(ready => ready && draft.current() && api.send({ beforeSend: authorize }));
       await vi.advanceTimersByTimeAsync(0);
       if (reason === 'editor-replaced') box.replaceWith(box.cloneNode(true));
+      if (reason === 'editor-missing') box.remove();
       if (reason === 'target-revoked') current = false;
       if (reason === 'trusted-interaction') {
         // JSDOM cannot synthesize trusted browser events. Exercise the captured listener's predicate.
@@ -1670,7 +1671,8 @@ describe('native image readiness', () => {
       expect(refusal).toHaveBeenCalledExactlyOnceWith(`attachment-draft-changed-${reason}`);
       expect(authorize).not.toHaveBeenCalled();
       expect(click).not.toHaveBeenCalled();
-      expect(api.composerText()).toBe('Exact app prompt');
+      // With the editor gone there is no composer text left to preserve.
+      expect(api.composerText()).toBe(reason === 'editor-missing' ? '' : 'Exact app prompt');
     } finally { draft.dispose(); listen.mockRestore(); }
   });
   it.each([['a different name repeated', 'other.zipother.zip'], ['the name and more', 'notes.zip (copy)'], ['the name three times', 'notes.zipnotes.zipnotes.zip']])(
