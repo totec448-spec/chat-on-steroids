@@ -112,6 +112,36 @@ off whenever the API is off, and left off when you turn the API back on), it als
 a model that reads those messages can act under the permissions you have granted.**
 With the switch off, these routes all answer 403 and nothing changes.
 
+### Calling it from PowerShell
+
+There is no helper that handles the token for you: a client reads the two files itself, on every
+run, because the token changes each time the app starts. On Windows, with the API switched on:
+
+```powershell
+$dir      = Join-Path $env:APPDATA 'chat-on-steroids\control-api'
+$endpoint = Get-Content (Join-Path $dir 'endpoint.json') -Raw | ConvertFrom-Json
+$headers  = @{ Authorization = 'Bearer ' + (Get-Content (Join-Path $dir 'token') -Raw).Trim() }
+$base     = "http://127.0.0.1:$($endpoint.port)"
+
+Invoke-RestMethod "$base/v1/health" -Headers $headers -TimeoutSec 5   # is the app up, which routes it serves
+Invoke-RestMethod "$base/v1/status"  -Headers $headers          # connection, bridge, in-flight tool calls
+Invoke-RestMethod "$base/v1/sessions" -Headers $headers         # recorded chats
+```
+
+With **Allow actions** on, this sends a message and **starts a new chat** (no `sessionId`); add
+`sessionId` to send into an existing chat. The `id` is a lowercase UUID, new for each new message. The app treats it as the message's identity: sending the same `id` again returns the existing message instead of sending twice, so keep the `id` and reuse it if a request times out and you retry:
+
+```powershell
+$body = @{ id = [guid]::NewGuid().ToString(); text = 'Hello from a script' } | ConvertTo-Json
+Invoke-RestMethod "$base/v1/inputs" -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $body
+```
+
+The folder is `~/Library/Application Support/chat-on-steroids/control-api` on macOS and
+`$XDG_CONFIG_HOME/chat-on-steroids/control-api` on Linux (`~/.config` when that is not set). The app removes `endpoint.json` when it stops, but a
+crash can leave both files behind, so a script must still be prepared for the port not answering
+(that is also how to tell a hung or dead app from a running one).
+The same warning as above applies: whoever can read these files can read and write your chats.
+
 Local agents can control broker workers when Allow actions and workers are both on.
 Save a lowercase UUID as `ownerId` and reuse it across calls and app restarts.
 `GET /v1/workers/{ownerId}` lists that caller's workers.
