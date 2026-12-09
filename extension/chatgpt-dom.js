@@ -2818,7 +2818,7 @@ var CLF_DOM = (() => {
     channel.port2.postMessage(null);
   }
 
-  async function send({ acceptanceTimeoutMs = 30000, stillCurrent = () => true, stillCurrentAfterClick = null, matchesUser = null, observeEvidence = null, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null, receiptTimeoutMs = null, mention = null, explain = null, sentRequest = null, whileGenerating = false } = {}) {
+  async function send({ acceptanceTimeoutMs = 30000, stillCurrent = () => true, stillCurrentAfterClick = null, matchesUser = null, observeEvidence = null, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null, receiptTimeoutMs = null, mention = null, explain = null, sentRequest = null, whileGenerating = false, verifyBeforeClick = null } = {}) {
     // Why a Send ended without acceptance, as one short code for the caller's diagnostics (#820).
     // It names the first refusal only and never changes what Send does.
     const refused = (why) => { try { explain?.(why); } catch { /* Diagnostics never change Send. */ } return false; };
@@ -2973,10 +2973,11 @@ var CLF_DOM = (() => {
             const control = resumed ? sendButton() : button;
             // Authorization can await the app. The exact editor, text and native control
             // must still be the ones it authorized; a late answer cannot revive this send.
-            if (!stillCurrent() || conversationId() !== beforeConversation || composer() !== box ||
-                !box.isConnected || draftText() !== (mentionedDraft ?? submitted) || busy() || sendButton() !== control ||
-                !sendButtonEnabled(control) || box.getAttribute('aria-disabled') === 'true' ||
-                box.getAttribute('contenteditable') === 'false') return finish(false, 'send-not-ready');
+            const exactSend = () => !done && stillCurrent() && conversationId() === beforeConversation && composer() === box &&
+              box.isConnected && draftText() === (mentionedDraft ?? submitted) && !busy() && sendButton() === control &&
+              sendButtonEnabled(control) && box.getAttribute('aria-disabled') !== 'true' &&
+              box.getAttribute('contenteditable') !== 'false';
+            if (!exactSend()) return finish(false, 'send-not-ready');
             if (mention && !mentionTried) {
               mentionTried = true;
               priorMentions = new Set(box.querySelectorAll('[app-mention-path]'));
@@ -2994,6 +2995,11 @@ var CLF_DOM = (() => {
                 mentionTimers = [setTimeout(() => { mentionTicked = true; settleMention(true); }, 1500)];
                 return;
               }
+            }
+            // The final synchronous check runs after any authorization and mention settling.
+            // There is no task or microtask between native picker evidence and this click.
+            if (verifyBeforeClick) {
+              if (!safe(verifyBeforeClick, false) || !exactSend()) return finish(false, 'send-not-ready');
             }
             attempted = true;
             // The deadline bounds readiness, not an already-dispatched receipt.
@@ -3825,7 +3831,11 @@ var CLF_DOM = (() => {
     const radios = [...document.querySelectorAll('[role="radio"][data-tpp-toggle-value]')].filter(visible);
     const headerGroups = [...document.querySelectorAll('header [role="group"]')].filter(node => visible(node) && node.querySelector(':scope > button[aria-pressed]'));
     const groups = headerGroups.filter(node => ['data-clf-composer-mode-route', 'data-clf-composer-mode-candidate'].some(attr => node.getAttribute(attr) === location.pathname));
-    if (!groups.length && !radios.length) return { present: false, modern: headerGroups.length > 0 };
+    // An unowned group is ambiguous only inside the same native main surface
+    // as the editor. An unrelated page header is not evidence of a Work picker.
+    const surface = composer()?.closest('[data-app-shell-main-surface], [data-app-shell-focus-area="main"], main');
+    const ambiguous = !!surface && headerGroups.some(group => surface.contains(group) && !groups.includes(group));
+    if (!groups.length && !radios.length) return { present: false, modern: ambiguous, refresh: headerGroups.length > 0 };
     const modern = groups.length > 0;
     if ((radios.length && modern) || groups.length > 1) return { present: true, modern };
     if (modern && groups[0].getAttribute('data-clf-composer-mode-route') !== location.pathname) return { present: true, modern };
@@ -3842,6 +3852,17 @@ var CLF_DOM = (() => {
     // No switch is normal on a legacy chat. An unrecognized modern header is
     // ambiguous, not evidence of Chat, when dispatching a fresh worker.
     return (!mode.present && (!requireChatProof || !mode.modern)) || inChatMode(mode);
+  }
+  /** Re-read native evidence in the same task as Send; cached route stamps can
+   * survive a React selection change that does not write any DOM attributes. */
+  function verifyWorkerChatSelection(expected = null) {
+    const pending = new Event('clf-picker-before-send-v1', { cancelable: true });
+    // MAIN acknowledges only after updating read-only mode/selection evidence.
+    if (window.dispatchEvent(pending) || !chatModelSurfaceReady(true)) return false;
+    if (!expected) return true;
+    const current = visibleModelSelection(true, true);
+    return !!current && current.model === expected.model && current.reasoningEffort === expected.reasoningEffort &&
+      current.nativeEffort === expected.nativeEffort;
   }
   /**
    * Whether a borrowed chat can serve account model discovery. A chat still set to a model the
@@ -4597,6 +4618,7 @@ var CLF_DOM = (() => {
     sidebarListsProject,
     enterProject,
     visibleModelSelection,
+    verifyWorkerChatSelection,
     inspectModelSettings,
     uploadImages,
     captureComposerDraft,

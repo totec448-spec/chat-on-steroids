@@ -2486,3 +2486,98 @@ it('reads a picker of exactly 48 models or lanes and refuses one of 49 (#1905)',
     }
   }
 });
+
+it.each(['chat', 'work', 'unknown', 'changed', 'helper-missing'])('proves Chat before sending a default worker (%s)', async mode => {
+  const work = mode === 'work';
+  const refuses = ['unknown', 'changed', 'helper-missing'].includes(mode);
+  const f = fixture(), edit = editing(f), commandId = 'rabbit-mode-default-fixture';
+  const initialDraft = edit.box.innerHTML;
+  f.doc.querySelector('[data-thread-find-target]')!.replaceChildren();
+  page.reconfigure({ url: `https://chatgpt.com/?clf=${commandId}` });
+  f.doc.querySelector('main')!.insertAdjacentHTML('afterbegin',
+    `<header><div role="group" data-mode-fixture><button type="button" aria-pressed="${!work}">Chat</button><button type="button" aria-pressed="${work}">Work</button></div></header>`);
+  const group = f.doc.querySelector('[data-mode-fixture]')!;
+  const [chatButton, workButton] = Array.from(group.children);
+  const owner = { value: mode === 'unknown' ? 'unknown' : work ? 'work' : 'chat', onValueChange: vi.fn(), workRequiresUpgrade: false };
+  (group as any).__reactFiber$fixture = f.chain(owner, f.top);
+  chatButton!.addEventListener('click', () => {
+    owner.value = 'chat'; chatButton!.setAttribute('aria-pressed', 'true'); workButton!.setAttribute('aria-pressed', 'false');
+  });
+  const text = 'Synthetic worker message.', atClick: string[] = [];
+  const original = f.doc.execCommand.bind(f.doc);
+  f.doc.execCommand = (...args) => {
+    const inserted = original(...args);
+    if (inserted && edit.serialize() === text) {
+      if (mode === 'changed') {
+        owner.value = 'work';
+        chatButton!.setAttribute('aria-pressed', 'false');
+        workButton!.setAttribute('aria-pressed', 'true');
+      }
+      if (mode === 'helper-missing') {
+        f.win.removeEventListener('clf-picker-before-send-v1', (f.win as any).__clfFiberHelper.pickerBeforeSend);
+      }
+    }
+    return inserted;
+  };
+  f.doc.querySelector('button[type="submit"]')!.addEventListener('click', event => {
+    event.preventDefault(); atClick.push(owner.value); addExchange(f, 4, edit.serialize()); edit.box.replaceChildren();
+    f.win.history.pushState({}, '', `/c/${THREAD}`);
+  });
+  const r = await recorder(f, { redeem: () => ({ ok: true, command: { id: commandId, type: 'worker', text,
+    agent: 'worker-1', model: null, reasoningEffort: null } }) });
+  try {
+    await vi.waitFor(() => expect(r.sent).toContainEqual(expect.objectContaining({ type: 'ack', id: commandId, status: refuses ? 'failed' : 'sent' })), { timeout: 5000 });
+    expect(atClick).toEqual(refuses ? [] : ['chat']);
+    if (mode === 'unknown') expect(edit.box.innerHTML).toBe(initialDraft);
+    else expect(edit.serialize()).toBe('');
+  } finally { (f.win as any).__CLF_CONTENT_RECORDER__.stop(); }
+}, 10000);
+
+it.each([
+  { marker: false, drift: false }, { marker: false, drift: true }, { marker: true, drift: true }
+])('checks the current native selection at Send (marker=$marker, drift=$drift)', async ({ marker, drift }) => {
+  const f = fixture(), edit = editing(f), commandId = 'rabbit-stale-evidence-fixture';
+  const [medium, high] = f.selections[0]!;
+  f.props.selectedLabelCandidate = high;
+  const legacyVersion = { id: '5.6', enabled: true, displayTextForIntelligence: 'GPT-5.6 Sol' };
+  const legacy = [medium!, high!].map((choice, i) => ({
+    bucket: i + 1, modelSlug: choice.model, thinkingEffort: choice.reasoningEffort,
+    availability: { status: 'available' }, category: { modelLane: 'thinking', shortLabel: '5.6 Sol' }
+  }));
+  const legacyState = { bucketSelections: legacy, currentBucket: 2, selectedVersionEntry: legacyVersion, currentSelection: legacy[1] };
+  if (marker) f.trigger.setAttribute('data-selected-reasoning-effort', 'high');
+  else {
+    for (const attr of ['data-selected-reasoning-effort','data-composer-navigation-target','data-codex-intelligence-trigger']) f.trigger.removeAttribute(attr);
+    (f.trigger as any).__reactFiber$fixture = f.chain({ modelsData: { versions: [legacyVersion] }, composerIntelligencePickerState: legacyState }, f.top);
+  }
+  f.doc.querySelector('[data-thread-find-target]')!.replaceChildren();
+  page.reconfigure({ url: `https://chatgpt.com/?clf=${commandId}` });
+  const text = 'Synthetic picker drift message.', atClick: any[] = [];
+  const original = f.doc.execCommand.bind(f.doc);
+  let change = false;
+  f.doc.execCommand = (...args) => {
+    const inserted = original(...args);
+    if (drift && inserted && !change && edit.serialize() === text) {
+      change = true;
+      f.props.selectedLabelCandidate = medium;
+      f.props.selectedPowerSelection = medium;
+      if (marker) f.trigger.setAttribute('data-selected-reasoning-effort', 'medium');
+      else { legacyState.currentBucket = 1; legacyState.currentSelection = legacy[0]; }
+    }
+    return inserted;
+  };
+  f.doc.querySelector('button[type="submit"]')!.addEventListener('click', event => {
+    event.preventDefault();
+    atClick.push({ actual: marker ? f.props.selectedPowerSelection?.reasoningEffort : legacyState.currentSelection?.thinkingEffort, stamped: f.trigger.getAttribute('data-clf-selected-effort') });
+    addExchange(f, 4, edit.serialize()); edit.box.replaceChildren();
+    f.win.history.pushState({}, '', `/c/${THREAD}`);
+  });
+  const r = await recorder(f, { redeem: () => ({ ok: true, command: { id: commandId, type: 'worker', text,
+    agent: 'worker-1', model: 'gpt-5-6-thinking', reasoningEffort: 'high' } }) });
+  try {
+    await vi.waitFor(() => expect(r.sent).toContainEqual(expect.objectContaining({ type: 'ack', id: commandId, status: drift ? 'failed' : 'sent' })), { timeout: 5000 });
+    expect(change).toBe(drift);
+    expect(atClick).toEqual(drift ? [] : [{ actual: 'high', stamped: 'high' }]);
+    expect(edit.serialize()).toBe('');
+  } finally { (f.win as any).__CLF_CONTENT_RECORDER__.stop(); }
+}, 10000);

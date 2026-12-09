@@ -3339,16 +3339,28 @@
     }
     } finally { currentPaths = previousPaths; }
   };
+  // Unlike the asynchronous discovery API, this read must finish in the
+  // caller's dispatch stack. It accepts no data and performs no provider action.
+  const pickerBeforeSend = event => {
+    if (event.target !== window || !event.cancelable) return;
+    const previousPaths = currentPaths;
+    currentPaths = new WeakMap();
+    try { pickerSnapshot(); event.preventDefault(); }
+    catch { /* Do not acknowledge stale evidence after a failed read. */ }
+    finally { currentPaths = previousPaths; }
+  };
   // Re-execution is a repair, not a marker check. A stale primitive marker could survive
   // while its listener did not, so keep the actual listener and always replace it.
   const prior = window[ACTIVE_HELPER];
   if (prior && typeof prior.listener === 'function') {
     try {
       window.removeEventListener('message', prior.listener);
+      if (typeof prior.pickerBeforeSend === 'function') window.removeEventListener('clf-picker-before-send-v1', prior.pickerBeforeSend);
     } catch {
       // Installing the replacement below is still the only useful recovery action.
     }
   }
   window.addEventListener('message', listener);
-  window[ACTIVE_HELPER] = { version: VERSION, listener };
+  window.addEventListener('clf-picker-before-send-v1', pickerBeforeSend);
+  window[ACTIVE_HELPER] = { version: VERSION, listener, pickerBeforeSend };
 })();

@@ -784,8 +784,12 @@ function workSurfaceFixture(cold: boolean, modern = false) {
   // Work has a different account picker. The Chat reader must not treat it as
   // an unavailable Chat model, including while the home editor hydrates first.
   f.props.modelsData.versions = [];
-  doc.body.insertAdjacentHTML('afterbegin', modern
-    ? '<main><header><div role="group" aria-label="Composer mode"><button type="button" aria-pressed="false">Chat</button><button type="button" aria-pressed="true"><span>Work</span></button></div></header></main>'
+  if (modern) {
+    const form = doc.querySelector('form')!, main = doc.createElement('main');
+    form.before(main); main.append(form);
+  }
+  (modern ? doc.querySelector('main')! : doc.body).insertAdjacentHTML('afterbegin', modern
+    ? '<header><div role="group" aria-label="Composer mode"><button type="button" aria-pressed="false">Chat</button><button type="button" aria-pressed="true"><span>Work</span></button></div></header>'
     : '<button role="radio" data-tpp-toggle-value="chatgpt" aria-checked="false">Chat</button><button role="radio" data-tpp-toggle-value="work" aria-checked="true">Work</button>');
   const chat = doc.querySelector(modern ? '[aria-label="Composer mode"] > button:first-child' : '[data-tpp-toggle-value="chatgpt"]')!;
   const work = doc.querySelector(modern ? '[aria-label="Composer mode"] > button:last-child' : '[data-tpp-toggle-value="work"]')!;
@@ -918,7 +922,8 @@ it.each([true, false])('ignores an unrelated header toggle alongside the account
   const f = hasMode ? workSurfaceFixture(false, true) : fixture();
   page.window.document.body.insertAdjacentHTML('afterbegin', '<header><div role="group"><button aria-pressed="true">A</button><button aria-pressed="false">B</button></div></header>');
   expect(await f.api.prepareChatModelSurface()).toBe(true);
-  expect(await f.api.selectModelSettings('future-model', 'low')).toBe(true);
+  expect(await f.api.selectModelSettings('future-model', 'low', undefined, undefined, undefined,
+    { exactEffort: true, requireChatProof: true })).toBe(true);
 });
 
 it('invalidates earlier mode proof when the native mode owner becomes unreadable', async () => {
