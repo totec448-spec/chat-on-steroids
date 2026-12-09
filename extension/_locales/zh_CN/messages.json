@@ -63,7 +63,7 @@
     "message": "该命令未授权进入项目；未发送任何内容"
   },
   "content_bootstrap_project_open_failed": {
-    "message": "ChatGPT 无法通过原生链接打开源项目；未发送任何内容"
+    "message": "ChatGPT 无法打开源项目；未发送任何内容"
   },
   "content_bootstrap_project_source_changed": {
     "message": "项目条目已不再与源对话匹配；未发送任何内容"

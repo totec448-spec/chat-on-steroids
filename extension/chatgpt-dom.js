@@ -4381,7 +4381,7 @@ var CLF_DOM = (() => {
   const PROJECT_RECLICKS = 2;
 
   /**
-   * Enter a Project through its source chat's native link. Cold /project loads can error.
+   * Enter a Project through its source chat's native Project control. Cold /project loads can error.
    * The failure callback reports only which existing fail-closed boundary ended the attempt; it
    * does not change navigation, retry, ownership or Send behavior.
    */
@@ -4391,18 +4391,44 @@ var CLF_DOM = (() => {
       reportFailure('invalid-entry');
       return false;
     }
-    // The exact same-origin Project-home target is the native entry. ChatGPT has moved this
-    // control across several shells: its folder icon lost a test id in early October, then the
-    // link itself moved outside both <header> and [role="banner"]. Do not bind navigation to
-    // either wrapper. Instead reject quoted/transcript links and hidden kept pages, then require
-    // one visible provider link to this exact Project. Ambiguity still fails closed.
-    const projectLinks = () => [...document.querySelectorAll('a[href]')].filter(link =>
-      !link.closest(`${OWN_SURFACES}, ${TURN}`) && composerCssVisible(link) &&
-      new URL(link.href, location.href).origin === location.origin &&
-      projectHomeId(new URL(link.href, location.href).pathname) === entry.id);
+    const available = node => !node.closest(`${OWN_SURFACES}, ${TURN}, [hidden], [aria-hidden="true"], [inert], [aria-disabled="true"]`) &&
+      composerCssVisible(node);
+    const unique = controls => ({ control: controls.length === 1 ? controls[0] : null, count: controls.length });
+    const projectControl = () => {
+      // Older shells have an exact same-origin Project-home link, not necessarily in a header.
+      // A duplicate link remains ambiguous even when a sidebar action is available.
+      const links = [...document.querySelectorAll('a[href]')].filter(link =>
+        available(link) && new URL(link.href, location.href).origin === location.origin &&
+        projectHomeId(new URL(link.href, location.href).pathname) === entry.id);
+      if (links.length) return unique(links);
+
+      // 2026-12-09: the chat header is a menu, and the sidebar Project row owns a native
+      // new-chat action instead of a home link. Bind to the provider's exact Project id, not
+      // the localized label (different Projects can have the same name). In that row the
+      // new-chat button is the named, uniform action without a popup; the other action opens
+      // the Project menu. The new-chat action is hover-revealed, so opacity alone is not hidden.
+      const rowSelector = '[data-app-action-sidebar-project-row][data-sidebar-project-mode="chatgpt"][role="button"]';
+      const rows = [...document.querySelectorAll(rowSelector)].filter(row =>
+        available(row) && row.getAttribute('data-app-action-sidebar-project-id') === entry.id);
+      if (rows.length !== 1) return { control: null, count: rows.length };
+      const row = rows[0], label = row.getAttribute('data-app-action-sidebar-project-label')?.trim();
+      const buttons = [...row.querySelectorAll('button[type="button"][data-uniform][aria-label]:not([aria-haspopup]):not([aria-expanded]):not([aria-controls]):not([aria-pressed])')].filter(button => {
+        const name = button.getAttribute('aria-label')?.trim();
+        return button.closest(rowSelector) === row && available(button) && !button.disabled &&
+          label && name && name !== label && name.includes(label);
+      });
+      return unique(buttons);
+    };
+    const collapsedProjectsControl = () => {
+      const sections = [...document.querySelectorAll('[data-app-action-sidebar-section][data-app-action-sidebar-section-heading="Projects"][data-app-action-sidebar-section-collapsed="true"]')].filter(available);
+      if (sections.length !== 1) return null;
+      return unique([...sections[0].querySelectorAll('button[data-app-action-sidebar-section-toggle][aria-expanded="false"]')]
+        .filter(button => available(button) && !button.disabled)).control;
+    };
     return new Promise(resolve => {
       let clicked = false, done = false, lastObservation = 'source-not-ready', residueClears = 0, sourceResidueClears = 0;
-      // Where the source chat was when the link was clicked, and how many times its own route
+      let sidebarOpened = false, projectsOpened = false;
+      // Where the source chat was when the control was clicked, and how many times its own route
       // rewrite has since taken that click away.
       let clickedPath = '', reclicks = 0;
       const interrupt = event => { if (event.isTrusted) finish(false, 'user-interrupted'); };
@@ -4445,21 +4471,21 @@ var CLF_DOM = (() => {
           // between the two is taken by the router and then dropped by its own second rewrite: the
           // tab stays on the source chat and the entry timed out (measured 2026-10-10, 8 of 14
           // Compact & resume attempts in a Project). The source route changing under the click is
-          // that drop, so the same single link is clicked again.
+          // that drop, so the same exact Project's control is clicked again.
           if (location.pathname !== clickedPath && reclicks < PROJECT_RECLICKS) {
-            const links = projectLinks();
-            if (links.length === 1) {
+            const { control } = projectControl();
+            if (control) {
               reclicks++;
               clickedPath = location.pathname;
               lastObservation = 'source-route-rewritten';
-              links[0].click();
+              control.click();
               return check();
             }
           }
           lastObservation = 'source-route';
           return;
         }
-        // The native Project chrome can arrive before the source chat finishes loading. Its link
+        // The native Project chrome can arrive before the source chat finishes loading. Its control
         // alone is not readiness: an early click can be swallowed during hydration.
         // Preserve the source draft/generation and spend our one click only once its
         // actual editor is mounted and ready.
@@ -4471,15 +4497,22 @@ var CLF_DOM = (() => {
           lastObservation = `source-not-ready:draft=${draftEvidence()}:clears=${sourceResidueClears}:chips=${mentionChipCount()}${draftSize()}`;
           return;
         }
-        const links = projectLinks();
-        if (links.length !== 1) {
-          lastObservation = 'candidate-count-' + links.length;
+        const { control, count } = projectControl();
+        if (!control) {
+          lastObservation = 'candidate-count-' + count;
+          // The new shell has no header link when the sidebar is collapsed. Reveal its native
+          // navigation once per attempt, within the existing source-readiness budget.
+          if (count === 0) {
+            if (!sidebarOpened && revealSidebar()) { sidebarOpened = true; return check(); }
+            const toggle = !projectsOpened && collapsedProjectsControl();
+            if (toggle) { projectsOpened = true; toggle.click(); return check(); }
+          }
           return;
         }
         clicked = true;
         clickedPath = location.pathname;
         lastObservation = 'source-route';
-        // Loading the source and following its link are separate page transitions.
+        // Loading the source and entering its Project are separate page transitions.
         // Reuse the same deadline timer; source loading must not consume the budget
         // for observing the replacement editor after the one permitted click.
         clearTimeout(timer);
@@ -4487,7 +4520,7 @@ var CLF_DOM = (() => {
           () => finish(false, 'transition-timeout:last=' + lastObservation),
           PROJECT_TRANSITION_MS
         );
-        links[0].click();
+        control.click();
         check();
       };
       const observer = new MutationObserver(check);

@@ -63,7 +63,7 @@
     "message": "명령이 프로젝트 진입을 허용하지 않았습니다. 아무것도 보내지 않았습니다"
   },
   "content_bootstrap_project_open_failed": {
-    "message": "ChatGPT가 기본 링크로 원본 프로젝트를 열지 못했습니다. 아무것도 보내지 않았습니다"
+    "message": "ChatGPT가 원본 프로젝트를 열지 못했습니다. 아무것도 보내지 않았습니다"
   },
   "content_bootstrap_project_source_changed": {
     "message": "프로젝트 항목이 더 이상 원본 대화와 일치하지 않습니다. 아무것도 보내지 않았습니다"

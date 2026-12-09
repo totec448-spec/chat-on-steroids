@@ -12584,7 +12584,7 @@
       ))) {
         return void (await fail(t(
           'content_bootstrap_project_open_failed',
-          'ChatGPT could not open the source Project through its native link; nothing was sent'
+          'ChatGPT could not open the source Project; nothing was sent'
         ), 'project-entry:' + projectEntryFailure));
       }
       // The provider's own SPA link consumes the opening URL. Carry this claimed command

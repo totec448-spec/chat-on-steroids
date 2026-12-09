@@ -63,7 +63,7 @@
     "message": "der Befehl hat das Öffnen des Projekts nicht erlaubt; es wurde nichts gesendet"
   },
   "content_bootstrap_project_open_failed": {
-    "message": "ChatGPT konnte das Quellprojekt nicht über seinen eigenen Link öffnen; es wurde nichts gesendet"
+    "message": "ChatGPT konnte das Quellprojekt nicht öffnen; es wurde nichts gesendet"
   },
   "content_bootstrap_project_source_changed": {
     "message": "das Projekt passt nicht mehr zur Quellunterhaltung; es wurde nichts gesendet"

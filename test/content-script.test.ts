@@ -18204,8 +18204,9 @@ describe('the fresh chat the app opened', () => {
    */
   // ChatGPT keeps the same editor element into the Project home (2026-10-01), so 'kept-editor'
   // enters too; only the source chat still on screen after the click does not.
-  it.each(['success', 'kept-editor', 'wrong-link', 'retarget', 'source-still-shown'])(
-    'Project resume enters through the source native link and fences the send: %s', async outcome => {
+  it.each(['success', 'kept-editor', 'wrong-link', 'retarget', 'source-still-shown',
+    'sidebar-new-chat', 'sidebar-wrong-project', 'sidebar-retarget'])(
+    'Project resume enters through the exact native Project control and fences the send: %s', async outcome => {
     const project = 'g-p-11111111222233334444555555555555';
     const source = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
     const destination = '77777777-6666-5555-4444-333333333333';
@@ -18216,19 +18217,27 @@ describe('the fresh chat the app opened', () => {
         projectEntry: { id: project, sourceConversationId: source }, agent: null } }),
       ack: () => ({ ok: true })
     }, (document, dom) => {
-      const header = document.createElement('header');
-      header.innerHTML = `<a href="/g/${outcome === 'wrong-link' ? 'g-p-99999999222233334444555555555555' : project}-name/project"><span data-testid="project-folder-icon"></span>Project</a>`;
-      document.body.prepend(header);
-      header.querySelector('a')!.addEventListener('click', event => {
+      const sidebar = outcome.startsWith('sidebar-');
+      const wrongProject = outcome === 'wrong-link' || outcome === 'sidebar-wrong-project';
+      const targetProject = wrongProject ? 'g-p-99999999222233334444555555555555' : project;
+      const surface = document.createElement(sidebar ? 'nav' : 'header');
+      surface.innerHTML = sidebar
+        ? `<div data-sidebar-project-mode="chatgpt" data-app-action-sidebar-project-row data-app-action-sidebar-project-id="${targetProject}" data-app-action-sidebar-project-label="Academy" role="button" aria-expanded="true">
+             <button type="button" data-uniform aria-haspopup="menu" aria-label="Projektaktionen für Academy"></button>
+             <button type="button" data-uniform aria-label="Neuer Chat in Academy"></button>
+           </div>`
+        : `<a href="/g/${targetProject}-name/project"><span data-testid="project-folder-icon"></span>Project</a>`;
+      document.body.prepend(surface);
+      surface.querySelector(sidebar ? 'button:not([aria-haspopup])' : 'a')!.addEventListener('click', event => {
         event.preventDefault(); clicks++;
         expect(composerText(document)).toBe('');
-        dom.reconfigure({ url: outcome === 'retarget' ? 'https://chatgpt.com/c/bbbbbbbb-1111-4222-8333-444444444444' : `https://chatgpt.com/g/${project}-name/project` });
+        dom.reconfigure({ url: outcome === 'retarget' || outcome === 'sidebar-retarget' ? 'https://chatgpt.com/c/bbbbbbbb-1111-4222-8333-444444444444' : `https://chatgpt.com/g/${project}-name/project` });
         if (outcome === 'success') {
           const editor = document.getElementById('prompt-textarea')!;
           editor.replaceWith(editor.cloneNode(true));
         }
         if (outcome === 'source-still-shown') userTurn(document, 'source-turn', 'An earlier turn of the source chat');
-        header.remove();
+        surface.remove();
       });
       document.querySelector('[data-testid="send-button"]')!.addEventListener('click', () => {
         sends++;
@@ -18241,16 +18250,16 @@ describe('the fresh chat the app opened', () => {
     expect(live.sent.filter(message => message.type === 'redeem')).toEqual([
       expect.objectContaining({ conversationId: source, projectEntry: true })
     ]);
-    expect(clicks).toBe(outcome === 'wrong-link' ? 0 : 1);
-    const enters = outcome === 'success' || outcome === 'kept-editor';
+    expect(clicks).toBe(outcome === 'wrong-link' || outcome === 'sidebar-wrong-project' ? 0 : 1);
+    const enters = outcome === 'success' || outcome === 'kept-editor' || outcome === 'sidebar-new-chat';
     expect(sends, JSON.stringify(live.sent.filter(message => ['ack', 'compact'].includes(String(message.type))))).toBe(enters ? 1 : 0);
     const acks = live.sent.filter(message => message.type === 'ack');
     expect(acks).toEqual([
       expect.objectContaining(enters ? { status: 'sent', conversationId: destination } : { status: 'failed' })
     ]);
     if (!enters) {
-      const expectedReason = outcome === 'wrong-link' ? 'source-ready-timeout:last=candidate-count-0'
-        : outcome === 'retarget' ? 'wrong-route-after-click' : null;
+      const expectedReason = outcome === 'wrong-link' || outcome === 'sidebar-wrong-project' ? 'source-ready-timeout:last=candidate-count-0'
+        : outcome === 'retarget' || outcome === 'sidebar-retarget' ? 'wrong-route-after-click' : null;
       const error = String(acks[0]?.error);
       const detail = String(acks[0]?.detail);
       if (expectedReason) expect(detail).toBe(`project-entry:${expectedReason}`);
@@ -18259,7 +18268,7 @@ describe('the fresh chat the app opened', () => {
         expect(detail).toContain('last=source-turns-remain');
       }
       expect(error).not.toContain('[project-entry:');
-      expect(error).toContain('ChatGPT could not open the source Project through its native link; nothing was sent');
+      expect(error).toContain('ChatGPT could not open the source Project; nothing was sent');
     }
   });
 
