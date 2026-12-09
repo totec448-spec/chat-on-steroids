@@ -52,6 +52,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { isProModel } from '../../shared/chat-models.js';
+import { MAX_COMPACT_FOCUS_CHARS } from '../../shared/handoff.js';
 import { continuationMarkerOf, isReasoningEffort, type Handoff, type ReasoningEffort } from '../../shared/session.js';
 import { logInfo, logWarn } from '../logger.js';
 import {
@@ -197,6 +198,12 @@ export function normalizeProjectId(value: unknown): string | null {
   return /^g-p-[0-9a-f]{32}$/.test(candidate) ? candidate : null;
 }
 
+export function normalizeCompactionFocus(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, MAX_COMPACT_FOCUS_CHARS) : null;
+}
+
 type RequestedModel = { model: string; reasoningEffort: ReasoningEffort | null };
 
 function requestedModel(value: unknown): RequestedModel | null {
@@ -264,6 +271,8 @@ interface Continuation {
    * restarted -- and by then the tab that knew the Project may be gone.
    */
   project: string | null;
+  /** Optional one-off focus instruction supplied for this compaction (`/compact <focus>`). */
+  focus: string | null;
   sourceSend: ContinuationSendCheckpoint;
   destinationSend: ContinuationDestinationCheckpoint;
   error: string | null;
@@ -295,6 +304,8 @@ interface ContinuationRecord {
   askedAt?: number | null;
   /** Absent in records written before Project affinity was carried; null means the site root. */
   project?: string | null;
+  /** Absent in records written before per-compaction focus existed. */
+  focus?: string | null;
   state: ContinuationState;
   summary: string;
   handoffId: string | null;
@@ -327,6 +338,7 @@ function durableRecord(entry: Continuation): ContinuationRecord {
     automatic: entry.automatic,
     askedAt: entry.askedAt,
     project: entry.project,
+    focus: entry.focus,
     state: entry.state,
     summary: entry.summary.slice(0, 512 * 1024),
     handoffId: entry.handoffId,
@@ -373,6 +385,7 @@ function publishRecord(entry: Continuation, record: ContinuationRecord): void {
   if (record.state === 'committed' || record.state === 'aborted') endResumeClaim(entry.token);
   entry.to = record.to;
   entry.project = normalizeProjectId(record.project);
+  entry.focus = normalizeCompactionFocus(record.focus);
   entry.requestedModel = requestedModel(record.requestedModel);
   // Never let a durable read move the deadline backwards: a snapshot written before this field
   // existed reports nothing, and reading that as "last touched when it opened" would expire a
@@ -463,6 +476,8 @@ export interface ContinuationView {
   askedAt: number | null;
   /** The Project the replacement chat belongs in, or null for the site root. */
   project: string | null;
+  /** Optional one-off focus instruction for this compaction, or null. */
+  focus: string | null;
   sourceSend: ContinuationSendCheckpoint;
   destinationSend: ContinuationDestinationCheckpoint;
 }
@@ -481,6 +496,7 @@ const view = (entry: Continuation): ContinuationView => ({
   automatic: entry.automatic,
   askedAt: entry.askedAt,
   project: entry.project,
+  focus: entry.focus,
   sourceSend: { ...entry.sourceSend },
   destinationSend: { ...entry.destinationSend }
 });
@@ -769,7 +785,13 @@ export async function repairPrimeFromResumeShadow(conversationId: string): Promi
  * one already running. That is deliberate — the previous design let each press become its
  * own handoff and its own fresh tab.
  */
-function makeContinuation(sessionId: string, fromConversationId: string, automatic: boolean, project: string | null): Continuation {
+function makeContinuation(
+  sessionId: string,
+  fromConversationId: string,
+  automatic: boolean,
+  project: string | null,
+  focus: string | null = null
+): Continuation {
   return {
     requestedModel: null,
     sourceTurnId: null,
@@ -777,6 +799,7 @@ function makeContinuation(sessionId: string, fromConversationId: string, automat
     sessionId,
     from: fromConversationId,
     project,
+    focus,
     openedAt: Date.now(),
     touchedAt: Date.now(),
     sourceProgress: 0,
@@ -800,7 +823,8 @@ export async function openContinuationNow(
   sessionId: string,
   fromConversationId: string,
   automatic = false,
-  project: string | null = null
+  project: string | null = null,
+  focus: string | null = null
 ): Promise<ContinuationView> {
   sweep();
   const existing = [...byToken.values()].find((entry) => entry.sessionId === sessionId && isOpen(entry));
@@ -811,7 +835,7 @@ export async function openContinuationNow(
   const work = (async (): Promise<ContinuationView> => {
     const again = [...byToken.values()].find((entry) => entry.sessionId === sessionId && isOpen(entry));
     if (again) return view(again);
-    const entry = makeContinuation(sessionId, fromConversationId, automatic, normalizeProjectId(project));
+    const entry = makeContinuation(sessionId, fromConversationId, automatic, normalizeProjectId(project), normalizeCompactionFocus(focus));
     const source = await getSession(sessionId);
     entry.sourceTurnId = source?.activeTurnId ?? null;
     if (source?.conversationId === fromConversationId && source.selectedModel?.conversationId === fromConversationId) {
@@ -1808,6 +1832,7 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
       to: typeof raw.to === 'string' && raw.to ? raw.to : null,
       openedAt: raw.openedAt,
       project: normalizeProjectId(raw.project),
+      focus: normalizeCompactionFocus(raw.focus),
       // Older snapshots have no touch stamp; the open time is the honest floor for them.
       sourceProgress: Number.isSafeInteger(raw.sourceProgress) && raw.sourceProgress! >= 0 && raw.sourceProgress! <= 4_000_000 ? raw.sourceProgress! : 0,
       touchedAt: Number.isFinite(raw.touchedAt) && raw.touchedAt! >= raw.openedAt && raw.touchedAt! <= now ? Number(raw.touchedAt) : raw.openedAt,

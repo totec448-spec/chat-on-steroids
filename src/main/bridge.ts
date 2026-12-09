@@ -3248,20 +3248,20 @@ export async function setSessionAutomation(sessionId: string, automation: Sessio
   return sessionControlsFor(sessionId);
 }
 /** One ticket publication boundary shared by browser and app controls. */
-async function fileCompactionTicket(sessionId: string, id: string, automatic = false) {
+async function fileCompactionTicket(sessionId: string, id: string, automatic = false, focus?: string | null) {
   if (await controlledConversation(sessionId) !== id) throw new Error('conversation_changed');
   if (goalWorkerChat(id)) throw new Error('worker_compaction_disabled');
   if (isChatBlocked(id)) throw new Error('chat_blocked');
   if (automatic && !automaticCompactionAllowed(await getSession(sessionId))) throw new Error('automatic_compaction_disabled');
   const existing = continuationForSession(sessionId);
-  const opened = existing ?? await openContinuationNow(sessionId, id, automatic);
+  const opened = existing ?? await openContinuationNow(sessionId, id, automatic, null, focus ?? null);
   rememberToken(sessionId, opened.token);
   notifyBrowserActivity(id);
   changed();
   return { opened, started: !existing };
 }
-export async function compactSession(sessionId: string): Promise<SessionControlsView> {
-  const { opened } = await fileCompactionTicket(sessionId, await controlledConversation(sessionId));
+export async function compactSession(sessionId: string, focus?: string | null): Promise<SessionControlsView> {
+  const { opened } = await fileCompactionTicket(sessionId, await controlledConversation(sessionId), false, focus);
   if (opened.state === 'awaiting-summary') {
     // The companion owns exact-tab discovery/opening even when Chrome is already
     // running. A cold process start alone cannot deliver a manual desktop request.
@@ -5381,6 +5381,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (await conversationWasSuperseded(id)) {
       return json(res, 409, { error: 'conversation_superseded' }, origin);
     }
+    const sourceSession = known ?? await getSession(sessionId);
+    const sourceIndex = sourceSession ? sourceSession.chatIds.indexOf(id) : -1;
+    const sourceGeneration = sourceIndex >= 0 ? sourceIndex + 1 : null;
+    const requestedFocus = typeof body['focus'] === 'string' ? body['focus'] : null;
+
     const already = continuationForSession(sessionId);
     if (already) {
       const prompt =
@@ -5389,7 +5394,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
               already.token,
               getConfig().goal.includeToolCalls === true,
               getConfig().compaction.handoffPrompt ?? DEFAULT_HANDOFF_PROMPT,
-              getConfig().compaction.handoffLength
+              getConfig().compaction.handoffLength,
+              { focus: already.focus, sourceGeneration }
             )
           : null;
       return json(
@@ -5409,7 +5415,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
 
     let opened;
     try {
-      opened = await openContinuationNow(sessionId, id, false);
+      opened = await openContinuationNow(sessionId, id, false, null, requestedFocus);
     } catch (err) {
       logWarn(`bridge: could not durably open Compact & Resume for ${sessionId} — ${err instanceof Error ? err.message : String(err)}`);
       return json(res, 503, { error: 'continuation_not_durable', retryable: true, sessionId }, origin);
@@ -5433,7 +5439,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           opened.token,
           getConfig().goal.includeToolCalls === true,
           getConfig().compaction.handoffPrompt ?? DEFAULT_HANDOFF_PROMPT,
-          getConfig().compaction.handoffLength
+          getConfig().compaction.handoffLength,
+          { focus: opened.focus, sourceGeneration }
         ),
         job: resumeJobFor(sessionId)
       },

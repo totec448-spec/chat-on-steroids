@@ -1498,6 +1498,15 @@ const MODE_COMMANDS = new Set(['plan', 'goal', 'loop']);
 /** The draft a typed /image is being sent from (#1701): that one message asks for a picture. */
 let pictureRequestFor: string | null = null;
 
+async function triggerCompaction(focus?: string): Promise<void> {
+  const id = selectedId; if (!id) return;
+  const button = $<HTMLButtonElement>('compactSession');
+  if (button.disabled) return;
+  button.disabled = true;
+  try { await run(api.compactSession(id, focus)); }
+  finally { button.disabled = false; if (selectedId === id) void refreshSessionControls(); }
+}
+
 /** What a slash command does, picked from the composer menu or typed at the start of a message. */
 function runComposerCommand(name: string): void {
   if (name === 'plan') { $('createPlan').click(); return; }
@@ -1539,6 +1548,17 @@ async function sendTypedCommand(controlAction: boolean, delivery?: 'auto' | 'aft
     if (!rest.trim()) { input.value = '/image '; input.dispatchEvent(new Event('input', { bubbles: true })); return; }
     pictureRequestFor = draftKey();
     void sendComposer(delivery, undefined, undefined, controlAction);
+    return;
+  }
+  if (name === 'compact') {
+    const focus = rest.trim();
+    if (focus) {
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      void triggerCompaction(focus);
+      return;
+    }
+    runComposerCommand(name);
     return;
   }
   if (name !== 'plan' || !taskPlans.has(draftKey())) runComposerCommand(name);
@@ -10548,9 +10568,10 @@ export function initChat(next: Deps): void {
   });
   for (const [buttonId, cancel] of [['compactSession', false], ['cancelCompaction', true]] as const) {
     $(buttonId).addEventListener('click', async () => {
+      if (!cancel) { await triggerCompaction(); return; }
       const id = selectedId; if (!id) return;
       const button = $<HTMLButtonElement>(buttonId); button.disabled = true;
-      try { await run(cancel ? api.cancelSessionCompaction(id) : api.compactSession(id)); }
+      try { await run(api.cancelSessionCompaction(id)); }
       finally { button.disabled = false; if (selectedId === id) void refreshSessionControls(); }
     });
   }

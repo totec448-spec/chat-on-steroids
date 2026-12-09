@@ -12,6 +12,7 @@ import { setStopNoticeTranslations } from './stuck-notice.js';
 import { dialogLabel, mainText, setMainTextTranslations } from './main-texts.js';
 import { MAIN_TEXTS } from '../shared/main-texts.js';
 import { MAX_TASK_REQUEST_CHARS } from '../shared/task-progress.js';
+import { MAX_COMPACT_FOCUS_CHARS } from '../shared/handoff.js';
 import { restoreCheckpoint, restoreTurnCheckpoint, turnCheckpointRef } from './checkpoints/index.js';
 import { applyLoginStartup, supportsLoginStartup } from './window-lifecycle.js';
 import { startControlApi, stopControlApi } from './control-api.js';
@@ -2325,7 +2326,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     const { id, text, mode } = sessionIdArg.extend({ text: z.string().max(MAX_TASK_REQUEST_CHARS), mode: z.enum(['goal', 'loop']) }).parse(payload);
     return setSessionObjective(id, text, mode);
   });
-  handle('sessions:compact', async (payload) => compactSession(sessionIdArg.parse(payload).id));
+  handle('sessions:compact', async (payload) => {
+    const args = sessionIdArg.extend({ focus: z.string().max(MAX_COMPACT_FOCUS_CHARS).optional() }).parse(payload);
+    return compactSession(args.id, args.focus);
+  });
   handle('sessions:resumeFromHandoff', async (payload) => {
     const input = sessionIdArg.extend({ handoffId: z.string().min(8).max(64).regex(/^[0-9a-z-]+$/i) }).strict().parse(payload);
     return resumeFromSavedSummary(input.id, input.handoffId);
