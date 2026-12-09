@@ -12650,7 +12650,7 @@
       return CLF_DOM.selectModelSettings(boot.model, boot.reasoningEffort, stillOnTarget, diagnostic => {
         modelDiagnostic = { ...diagnostic, attempt };
         step('model-diagnostic', modelDiagnostic);
-      }, undefined, { exactEffort: boot.type === 'worker' });
+      }, undefined, { exactEffort: boot.type === 'worker', requireChatProof: boot.type === 'worker' });
     };
     // Confirmed is what the picker proved; only that is ever reported as the chat's model.
     // A choice ChatGPT takes back as the picker closes (`changed` at `close`, #2085) earns the same one
@@ -12913,7 +12913,7 @@
     const bootstrapReadyToSend = () => {
       if (attempt?.cancelled || !sendingBootstrap()) return false;
       if (boot.type === 'worker' && modelConfirmed) {
-        const current = CLF_DOM.visibleModelSelection?.(true);
+        const current = CLF_DOM.visibleModelSelection?.(true, true);
         if (!current || current.model !== confirmedSelection?.model || current.reasoningEffort !== confirmedSelection?.reasoningEffort ||
             current.nativeEffort !== confirmedSelection?.nativeEffort) {
           selectionChanged = true;

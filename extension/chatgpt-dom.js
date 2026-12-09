@@ -3614,7 +3614,7 @@ var CLF_DOM = (() => {
     }
     return false;
   }
-  function modelPickerAccess(stillCurrent, observe = () => {}, progress = () => {}) {
+  function modelPickerAccess(stillCurrent, observe = () => {}, progress = () => {}, requireChatProof = false) {
     const read = async () => { const value = await readPickerState(); observe(value); return value; };
     const shown = node => node && !node.closest('[hidden],[aria-hidden="true"],[inert]') && node.getClientRects().length > 0;
     const picker = () => document.querySelector(PICKER);
@@ -3648,7 +3648,7 @@ var CLF_DOM = (() => {
     const readyTrigger = () => wait(async () => {
       const button = trigger();
       const snapshot = await read();
-      return button && button === trigger() ? { snapshot, button } : null;
+      return button && button === trigger() && (!requireChatProof || chatModelSurfaceReady(true)) ? { snapshot, button } : null;
     }, 15000, 250);
     // A readable Work picker is not required to switch the native mode. Wait
     // for either the complete mode control or the proved model trigger.
@@ -3680,7 +3680,7 @@ var CLF_DOM = (() => {
         progress('trigger');
         if (!await readySurface()) return null;
         progress('chat-surface');
-        if (!await prepareChatModelSurface(stillCurrent)) return null;
+        if (!await prepareChatModelSurface(stillCurrent, requireChatProof)) return null;
         // A retained exit-animation node is not an open native menu.
         if (!openPicker()) {
           progress('open');
@@ -3731,7 +3731,7 @@ var CLF_DOM = (() => {
             }
           }
         }
-        progress('read'); return state(() => chatModelSurfaceReady());
+        progress('read'); return state(() => chatModelSurfaceReady(requireChatProof));
       },
       async close() {
         try {
@@ -3809,7 +3809,8 @@ var CLF_DOM = (() => {
   }
   // The current native picker or closed trigger carries the MAIN-world snapshot.
   // The route stamp prevents a retained composer from lending another chat proof.
-  function visibleModelSelection(includeNativeEffort = false) {
+  function visibleModelSelection(includeNativeEffort = false, requireChatProof = false) {
+    if (requireChatProof && !chatModelSurfaceReady(true)) return null;
     const node = document.querySelector(PICKER) || modelPickerTrigger();
     if (node?.getAttribute('data-clf-selected-route') !== location.pathname) return null;
     const model = node?.getAttribute('data-clf-selected-model'), reasoningEffort = node?.getAttribute('data-clf-selected-effort');
@@ -3836,9 +3837,11 @@ var CLF_DOM = (() => {
     return { present: true, modern, refresh: headerGroups.length > 0, chat: chat[0], work: work[0], attribute: modern ? 'aria-pressed' : 'aria-checked' };
   }
   const inChatMode = mode => mode.chat?.getAttribute(mode.attribute) === 'true' && mode.work?.getAttribute(mode.attribute) === 'false';
-  function chatModelSurfaceReady() {
+  function chatModelSurfaceReady(requireChatProof = false) {
     const mode = composerModeControls();
-    return !mode.present || inChatMode(mode);
+    // No switch is normal on a legacy chat. An unrecognized modern header is
+    // ambiguous, not evidence of Chat, when dispatching a fresh worker.
+    return (!mode.present && (!requireChatProof || !mode.modern)) || inChatMode(mode);
   }
   /**
    * Whether a borrowed chat can serve account model discovery. A chat still set to a model the
@@ -3853,14 +3856,14 @@ var CLF_DOM = (() => {
   }
   /** Account model discovery belongs to Chat; Work mounts a different picker.
    * The caller owns one idle document and verifies draft/epoch before and after this transition. */
-  async function prepareChatModelSurface(stillCurrent = () => true) {
+  async function prepareChatModelSurface(stillCurrent = () => true, requireChatProof = false) {
     if (!stillCurrent()) return false;
     const mode = composerModeControls();
     const picker = mode.modern || mode.refresh ? await readPickerState() : null;
     if (!stillCurrent()) return false;
     const before = composerModeControls();
     // Existing ordinary conversations do not expose the new-chat surface toggle.
-    if (!before.present) return !before.modern || Boolean(picker);
+    if (!before.present) return !before.modern || (!requireChatProof && Boolean(picker));
     if (!before.chat || !before.work) return false;
     if (inChatMode(before)) return true;
     if (before.chat.getAttribute(before.attribute) !== 'false' || before.work.getAttribute(before.attribute) !== 'true' || before.chat.disabled || before.chat.getAttribute('aria-disabled') === 'true') return false;
@@ -4024,6 +4027,7 @@ var CLF_DOM = (() => {
   }, '');
   async function selectModelSettings(model, effort, stillCurrent = () => true, diagnostic, onCatalog, policy = {}) {
     modelSelectionWhy = '';
+    const requireChatProof = policy.requireChatProof === true;
     const started = Date.now(), pair = choice => choice ? { model: choice.id, effort: choice.effort } : null;
     const trace = { attempt: 1, phase: 'passive', outcome: 'pending', failure: null, failedPhase: null, failedVersion: null,
       requested: { model: model || null, effort: effort || null }, resolved: null,
@@ -4058,7 +4062,7 @@ var CLF_DOM = (() => {
       const after = await readPickerState(); observe(after);
       const current = after?.choices.find(choice => choice.bucket === after.currentBucket);
       if (!stillCurrent()) return selectionFailed('the chat changed meanwhile', 'owner-lost');
-      return chatModelSurfaceReady() && after?.version === version && current?.available === true &&
+      return chatModelSurfaceReady(requireChatProof) && after?.version === version && current?.available === true &&
         current.id === expected.id && current.familyId === expected.familyId &&
         current.effort === expected.effort && nativeReasoningMatches(current.effort, nativeOwned || nativeReasoningOwned()) ||
         selectionFailed('the model or reasoning effort changed after closing the picker', 'changed');
@@ -4073,18 +4077,18 @@ var CLF_DOM = (() => {
       // worker failed "after model selection" (#1086). The same account-evaluated proof as below.
       // A Work picker can also contain the requested effort (or a matching
       // execution id). It cannot prove a Chat selection before the mode switch.
-      if (!document.querySelector(PICKER) && chatModelSurfaceReady()) {
+      if (!document.querySelector(PICKER) && chatModelSurfaceReady(requireChatProof)) {
         const passive = await readPickerState(); observe(passive);
         const now = passive?.choices.find(choice => choice.bucket === passive.currentBucket);
         nativeOwned = nativeOwned || nativeReasoningOwned();
         if (!stillCurrent()) return selectionFailed('the chat changed meanwhile', 'owner-lost');
-        if (chatModelSurfaceReady() && now?.available && (!model || now.id === model || now.familyId === model) &&
+        if (chatModelSurfaceReady(requireChatProof) && now?.available && (!model || now.id === model || now.familyId === model) &&
             (!effort || now.effort === effort) && nativeReasoningMatches(now.effort, nativeOwned)) {
           trace.resolved = pair(now); trace.selected = pair(now); return stillCurrent();
         }
       }
       phase('open');
-      const ui = modelPickerAccess(stillCurrent, state => { observe(state); nativeOwned = nativeOwned || nativeReasoningOwned(); }, phase), original = await ui.open();
+      const ui = modelPickerAccess(stillCurrent, state => { observe(state); nativeOwned = nativeOwned || nativeReasoningOwned(); }, phase, requireChatProof), original = await ui.open();
       if (!original) {
         // A native Enter on the trigger can move the effort without mounting the menu, and the
         // guard rightly refuses a second Enter after that. When the move landed exactly on what was

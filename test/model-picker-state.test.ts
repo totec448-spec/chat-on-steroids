@@ -839,6 +839,35 @@ it.each([false, true])('selects exact worker model and effort after the pressed-
   expect(await f.api.selectModelSettings('future-model', 'ultra')).toBe(true);
   expect(f.switchChat).toHaveBeenCalledTimes(1);
 });
+it('does not passively confirm a worker model in an unreadable Work mode', async () => {
+  const f = workSurfaceFixture(false, true);
+  f.props.modelsData.versions = f.versions;
+  delete (f.chat.parentElement as any).__reactFiber$test;
+  const current = f.state.currentSelection;
+  expect(await f.api.selectModelSettings(current.modelSlug, 'high', undefined, undefined, undefined,
+    { exactEffort: true, requireChatProof: true })).toBe(false);
+  expect(f.switchChat).not.toHaveBeenCalled();
+  expect(f.actions).not.toHaveBeenCalled();
+});
+it('keeps an exact passive worker match on the legacy surface without a mode control', async () => {
+  const f = fixture(), current = f.state.currentSelection;
+  expect(await f.api.selectModelSettings(current.modelSlug, 'high', undefined, undefined, undefined,
+    { exactEffort: true, requireChatProof: true })).toBe(true);
+  expect(f.actions).not.toHaveBeenCalled();
+});
+it('drops worker dispatch proof if a modern Chat header loses its mode owner', async () => {
+  const f = workSurfaceFixture(false, true);
+  await f.api.prepareChatModelSurface();
+  const current = f.state.currentSelection;
+  expect(await f.api.selectModelSettings(current.modelSlug, 'high', undefined, undefined, undefined,
+    { exactEffort: true, requireChatProof: true })).toBe(true);
+  expect(f.api.visibleModelSelection(true, true)).not.toBeNull();
+  const group = f.chat.parentElement!;
+  group.replaceWith(group.cloneNode(true));
+  const replacement = page.window.document.querySelector('[aria-label="Composer mode"]')!;
+  replacement.removeAttribute('data-clf-composer-mode-route');
+  expect(f.api.visibleModelSelection(true, true)).toBeNull();
+});
 it('does not accept an effort-only passive match from the Work surface', async () => {
   const f = workSurfaceFixture(false, true);
   // Unlike an unreadable picker, this Work picker can prove High right away.
