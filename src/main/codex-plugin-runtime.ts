@@ -115,11 +115,17 @@ function vendoredWindowsCodexExecutable(directory: string): string | null {
       ? { pkg: 'codex-win32-x64', triple: 'x86_64-pc-windows-msvc' }
       : null;
   if (!target) return null;
-  const candidates = [
-    path.join(directory, 'node_modules', '@openai', 'codex', 'node_modules', '@openai', target.pkg, 'vendor', target.triple, 'bin', 'codex.exe'),
-    path.join(directory, 'node_modules', '@openai', target.pkg, 'vendor', target.triple, 'bin', 'codex.exe'),
-    path.join(directory, 'node_modules', '@openai', 'codex', 'vendor', target.triple, 'bin', 'codex.exe')
+  const vendorRoots = [
+    path.join(directory, 'node_modules', '@openai', 'codex', 'node_modules', '@openai', target.pkg, 'vendor', target.triple),
+    path.join(directory, 'node_modules', '@openai', target.pkg, 'vendor', target.triple),
+    path.join(directory, 'node_modules', '@openai', 'codex', 'vendor', target.triple)
   ];
+  // Support both current @openai/codex (`vendor/<triple>/bin/codex.exe`) and older releases
+  // (`vendor/<triple>/codex/codex.exe`, e.g. rust-v0.120.0).
+  const candidates = vendorRoots.flatMap(root => [
+    path.join(root, 'bin', 'codex.exe'),
+    path.join(root, 'codex', 'codex.exe')
+  ]);
   return candidates.find(executableFile) ?? null;
 }
 
