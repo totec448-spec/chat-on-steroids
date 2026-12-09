@@ -67,6 +67,22 @@ describe.runIf(process.platform === 'win32')('Windows Codex runtime launch bound
     expect(envValue(options.env!, 'ELECTRON_RUN_AS_NODE')).toBeUndefined();
   });
 
+  it('prefers the vendored native codex.exe inside the npm package over codex.js so Windows does not flash a console window', async () => {
+    const archPkg = process.arch === 'arm64' ? 'codex-win32-arm64' : 'codex-win32-x64';
+    const triple = process.arch === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc';
+    const vendored = path.join(directory, 'node_modules', '@openai', 'codex', 'node_modules', '@openai', archPkg, 'vendor', triple, 'bin', 'codex.exe');
+    await mkdir(path.dirname(vendored), { recursive: true });
+    await writeFile(vendored, 'synthetic fixture; never executed');
+
+    expect(await listInstalledCodexPlugins(directory, directory)).toEqual([]);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    const [file, args, options] = vi.mocked(spawn).mock.calls[0] as [string, string[], SpawnOptions];
+    expect(file).toBe(vendored);
+    expect(args).toEqual(['plugin', 'list', '--json']);
+    expect(options).toMatchObject({ cwd: directory, shell: false, windowsHide: true });
+    expect(envValue(options.env!, 'ELECTRON_RUN_AS_NODE')).toBeUndefined();
+  });
+
   it('does not turn a relative PATH entry into runtime authority', async () => {
     vi.stubEnv('PATH', '.');
     await expect(listInstalledCodexPlugins(directory, directory)).rejects.toThrow('inherited PATH');
