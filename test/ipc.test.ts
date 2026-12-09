@@ -399,6 +399,11 @@ it('does not expose a local filesystem path to the Scheduled page when Run now p
     const failure = Object.assign(new Error(`rename '${privatePath}.tmp' -> '${privatePath}'`), { code: 'EIO' });
     // Only the schedule store's own write fails: any other rename in the process must not take the failure.
     const rename = failNextFsCall(fs, 'rename', args => String(args[1]) === privatePath, failure);
+    // An unrelated rename right after the spy is installed: the old `mockRejectedValueOnce` gave it the failure.
+    const from = path.join(dir, 'unrelated-from.tmp'), to = path.join(dir, 'unrelated-to.tmp');
+    await fs.writeFile(from, 'unrelated');
+    await fs.rename(from, to);
+    await fs.rm(to, { force: true });
     const result = await call('schedules:runNow', { sessionId: session.id });
     rename.mockRestore();
 
@@ -417,6 +422,11 @@ it('keeps the translated scheduled-state read error at the IPC boundary without 
   const privatePath = path.join(dir, 'state', 'scheduled-runs.json');
   const failure = Object.assign(new Error(`read '${privatePath}'`), { code: 'EIO' });
   const read = failNextFsCall(fs, 'readFile', args => String(args[0]) === privatePath, failure);
+  // An unrelated read right after the spy is installed: the old `mockRejectedValueOnce` gave it the failure.
+  const unrelated = path.join(dir, 'unrelated-read.tmp');
+  await fs.writeFile(unrelated, 'unrelated');
+  expect(await fs.readFile(unrelated, 'utf8')).toBe('unrelated');
+  await fs.rm(unrelated, { force: true });
   const result = await call('schedules:get', { sessionId: 'scheduled-read-error' });
   read.mockRestore();
 
