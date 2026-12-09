@@ -39,7 +39,7 @@ const { bridgePort, pendingCommands, resetBridgeForTests, resumeJobFor, setBrows
   await import('../src/main/bridge.js');
 const durable = await import('../src/main/durable.js');
 const { flushDurable, initDurableStore, readDurable, writeDurableSoon } = durable;
-const { getSession, initSessionStore, resetSessionStoreForTests, updateSessionPlan } = await import('../src/main/session/store.js');
+const { getSession, initSessionStore, resetSessionStoreForTests, updateSessionPlan, readRecoveryInstructionPage } = await import('../src/main/session/store.js');
 const { resetRecorderForTests, sessionForConversation } = await import('../src/main/session/recorder.js');
 const { resetSwarm } = await import('../src/main/agents.js');
 const {
@@ -507,9 +507,9 @@ describe('a brief longer than the app can type', () => {
    * fresh chat acts on. Cutting the tail off would hand chat B pages of history with the
    * instructions for what to do about them deleted — and nothing in the text saying so.
    */
-  it('keeps both ends of an over-long brief, and says where the middle went', async () => {
+  it('keeps the entire over-long brief in destination-scoped pages', async () => {
     await connect();
-    await record();
+    const sessionId = await record();
     const { token: continuation } = await press();
 
     const head = 'TASK — finish the bridge rewrite.\n';
@@ -524,12 +524,24 @@ describe('a brief longer than the app can type', () => {
     const text = (await redeem(commandId, 'page-1')).body.command.text as string;
 
     expect(text).toContain('TASK — finish the bridge rewrite.');
-    expect(text).toContain('NEXT — run the full suite.');
-    expect(text).toContain('DO NOT — rebuild or reload anything.');
-    // And the cut is in the brief where the model reading it will see it, not silent.
-    expect(text).toMatch(/left out/);
+    expect(text).not.toMatch(/middle of this brief.*left out/);
     expect(text.length).toBeLessThan(huge.length);
     expect(text.length).toBeLessThanOrEqual(MAX_CHATGPT_MESSAGE_CHARS);
+    const id = text.match(/recovery:\/\/([a-f0-9]{64})\/0/)?.[1];
+    expect(id).toBeTruthy();
+    expect(await readRecoveryInstructionPage(sessionId, CHAT_A, id!, 0)).toBeNull();
+    expect(await readRecoveryInstructionPage(sessionId, CHAT_B, id!, 0)).toBeNull();
+    const acked = await request('POST', '/commands/ack', { body: { id: commandId, status: 'sent', conversationId: CHAT_B } });
+    expect(acked.body.committed).toBe(true);
+    let reconstructed = '', offset: number | null = 0;
+    while (offset !== null) {
+      const page = await readRecoveryInstructionPage(sessionId, CHAT_B, id!, offset);
+      expect(page).toBeTruthy();
+      reconstructed += page!.text;
+      offset = page!.next;
+    }
+    expect(reconstructed).toBe(huge);
+    expect(await readRecoveryInstructionPage(sessionId, CHAT_A, id!, 0)).toBeNull();
   });
 
   it('carries a large near-budget handoff without a hidden character-budget truncation', async () => {
@@ -571,7 +583,9 @@ describe('a brief longer than the app can type', () => {
     const text = (await redeem(stored.body.commandId, 'page-plan')).body.command.text as string;
     expect(text).toContain(`[[CLF-RESUME:${continuation}]]`);
     expect(text).toContain('TASK: finish the original work.');
-    expect(text).toContain('NEXT: inspect the retained build result.');
+    const id = text.match(/recovery:\/\/([a-f0-9]{64})\/0/)?.[1];
+    expect(id).toBeTruthy();
+    expect(JSON.parse(await fs.readFile(nodePath.join(dir, 'sessions', sessionId, 'recovery-instructions', id + '.json'), 'utf8'))).toBe(brief);
     expect(text).toContain(plan.explanation);
     for (const step of plan.plan) {
       expect(text).toContain(step.step);

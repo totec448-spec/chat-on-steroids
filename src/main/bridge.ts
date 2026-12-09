@@ -8811,7 +8811,7 @@ async function captureCompactionBrief(
   let packet = brief;
   let preserveText = false;
   if (!entry.handoffId && getConfig().capabilities.read) {
-    const budget = await recordedRecoveryPacketBudget(sessionId);
+    const budget = await recordedRecoveryPacketBudget(sessionId, token, brief);
     if (brief.length > budget) {
       try {
         const snapshot = await saveRecoveryInstructions(sessionId, text);
