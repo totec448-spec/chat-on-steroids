@@ -1850,6 +1850,20 @@ describe('authorisation', () => {
 // ------------------------------------------------------------------ events
 
 describe('observations', () => {
+  it('records a typed hard-length notice without initiating recovery', async () => {
+    await pair();
+    const conversationId = 'f0f00003-1111-4111-8111-111111111120';
+    const notice = "You've reached the maximum length for this conversation, but you can keep talking by starting a new chat.";
+    const reply = await request('POST', '/events', { body: { conversationId, events: [
+      { kind: 'chat_error', time: Date.now(), reason: 'maximum_length', text: notice, recoverable: false }
+    ] } });
+    expect(reply.status).toBe(200);
+    expect(await readEvents(reply.body.sessionId, { kinds: ['chat_error'] })).toEqual([
+      expect.objectContaining({ conversationId, reason: 'maximum_length', recoverable: false })
+    ]);
+    expect(continuationForSession(reply.body.sessionId)).toBeNull();
+  });
+
   it('persists bounded native reactions on the exact canonical user message and preserves sparse replays', async () => {
     await pair();
     const conversationId = 'f0f00003-1111-4111-8111-111111111119';

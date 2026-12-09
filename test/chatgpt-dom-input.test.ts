@@ -2112,7 +2112,8 @@ describe('transport-card scan cost', () => {
 
     expect(api.errors()).toEqual([expect.objectContaining({
       text: 'You\u2019ve reached the maximum length for this conversation, but you can keep talking by starting a new chat.',
-      recoverable: false
+      recoverable: false,
+      reason: 'maximum_length'
     })]);
   });
 

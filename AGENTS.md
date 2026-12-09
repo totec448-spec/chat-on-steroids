@@ -2458,6 +2458,11 @@ revisions cannot replace the newest question's ownership. Other errors retain th
 30-second/turn rules and exact Thinking-failed policy. A new question or different error stays
 visible. Legacy duplicate rows fold in presentation without rewriting forensic history.
 
+The native maximum-length card is recorded as non-recoverable `chat_error` with
+`reason: maximum_length` and the reporting conversation ID. Exact typed notices
+coalesce for the same authored question across reloads. Legacy or malformed
+notices are not promoted. This record alone grants no recovery authority.
+
 Every recorded chat-error card includes a short next-step explanation. Preserve the browser's
 blocking/recoverable classification for presentation; unknown legacy errors give manual guidance
 without promising automatic retry. Show the existing matching repair receipt in the card and

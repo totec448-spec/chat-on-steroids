@@ -3457,7 +3457,7 @@
         kind: 'chat_error',
         text: error.text,
         turnId: recordedTurn || undefined,
-        ...(error.reason === 'thinking_failed' ? { reason: error.reason } : {}),
+        ...(error.reason === 'thinking_failed' || error.reason === 'maximum_length' ? { reason: error.reason } : {}),
         recoverable: error.recoverable === true,
         // The dialog branch above is the only thing that sets this, and it is what tells the
         // app a provider access limit was identified without the app re-reading the prose.

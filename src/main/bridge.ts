@@ -2290,6 +2290,7 @@ function parseObservations(input: unknown): ChatObservation[] {
       observation.reason = 'thinking_failed';
     }
     if (kind === 'chat_error' && item['reason'] === 'stream_gone') observation.reason = 'stream_gone';
+    if (kind === 'chat_error' && item['reason'] === 'maximum_length') observation.reason = 'maximum_length';
     if (
       item['goalEligible'] === true &&
       kind === 'assistant_message' &&
