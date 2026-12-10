@@ -1135,8 +1135,24 @@ const workerStampReady = (async () => {
   }
 })();
 
+/**
+ * The proof the app minted for this worker, when it runs in the app's own browser (#2356). The app hands it over the
+ * worker's own channel, so no other process or page can present it. Empty until the app has answered; polls without it
+ * are simply not verified.
+ */
+let workerInstance = '';
+let workerInstanceFlight = null;
+function loadWorkerInstance() {
+  if (!globalThis.__cosBrowserWorker || workerInstance || workerInstanceFlight) return;
+  workerInstanceFlight = globalThis.__cosBrowserWorker.call('cos.workerInstance', [])
+    .then(value => { if (typeof value === 'string') workerInstance = value; })
+    .catch(() => {})
+    .finally(() => { workerInstanceFlight = null; });
+}
+
 /** Lets the app say plainly when the two halves are out of step. */
 function versionHeaders() {
+  loadWorkerInstance();
   let version = '0';
   try {
     version = chrome.runtime.getManifest().version;
@@ -1150,6 +1166,7 @@ function versionHeaders() {
     ...(browserId ? { 'x-extension-browser': browserId } : {}),
     // The app tells the person's own browser apart from the CoS browser's copy of this extension.
     'x-extension-host': globalThis.__cosBrowserWorker ? 'cos' : 'browser',
+    ...(workerInstance ? { 'x-extension-instance': workerInstance } : {}),
     // Firefox updates its add-on itself; the app neither offers its folder nor asks for a reload.
     ...(typeof chrome.runtime.getBrowserInfo === 'function' ? { 'x-extension-engine': 'gecko' } : {})
   };

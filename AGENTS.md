@@ -3139,9 +3139,12 @@ valid again. It authorizes nothing and exposes no secret. A browser tool call ma
 refuses a call whose generation is not the current one before queueing it, again at the claim (nothing is dispatched), and
 a result from a host replaced after dispatch is refused; the call then stays `BROWSER_RESULT_UNCONFIRMED` and is never
 replayed. A call that names none behaves as before. Landed in slices: the broker contract first (instance proof,
-generation, `expectedGeneration` in `BrowserControlBroker.execute`); the app minting the proof over the worker's own IPC
-channel and the tool schemas offering `expectedGeneration` follow. Until the worker link carries the proof, no browser is
-verified. The MV3 custodian persists leases and
+generation, `expectedGeneration` in `BrowserControlBroker.execute`); then the proof itself: `ExtensionWorkerLink` mints one
+per linked worker (`src/main/cos-browser/worker-instance.ts`), answers it only on that worker's own `cos-browser:api`
+channel under the call name `cos.workerInstance` (never forwarded to `chrome.*`), and releases it when the worker stops or
+the link closes; the worker sends it as the `x-extension-instance` header of its requests, and the bridge passes it to
+`poll` only when it is a proof the app minted and has not released. A restarted worker gets a new proof and so a new
+generation. The tool schemas offering `expectedGeneration` follow. The MV3 custodian persists leases and
 one pending result receipt in session storage. After worker reconstruction it renews debugger
 subscriptions; it does not auto-attach a debugger Chrome has cancelled. Detach/unpair/restart
 revoke custody. In-flight work cannot borrow a replacement lease.

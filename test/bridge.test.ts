@@ -20,6 +20,7 @@ import { userPromptText } from '../src/shared/user-prompt.js';
 import { currentCoreInstructions } from '../src/main/mcp/instructions.js';
 import { browserControl } from '../src/main/browser-control.js';
 import { cosSignInTransfer } from '../src/main/cos-browser/sign-in-transfer.js';
+import { mintWorkerInstance, resetWorkerInstances } from '../src/main/cos-browser/worker-instance.js';
 import { foldProgress, type SessionEvent } from '../src/shared/session.js';
 import type { ContinuationSnapshot } from '../src/main/session/continuation.js';
 import type { SwarmSnapshot } from '../src/main/agents.js';
@@ -292,7 +293,7 @@ interface Reply {
 function request(
   method: string,
   path: string,
-  options: { body?: unknown; origin?: string | null; auth?: string | null; raw?: string; extensionVersion?: string; protocol?: number; extensionBuild?: string; browser?: string; host?: string; engine?: string; userAgent?: string } = {}
+  options: { body?: unknown; origin?: string | null; auth?: string | null; raw?: string; extensionVersion?: string; protocol?: number; extensionBuild?: string; browser?: string; host?: string; instance?: string; engine?: string; userAgent?: string } = {}
 ): Promise<Reply> {
   const url = new URL(path, base);
   const payload = options.raw ?? (options.body === undefined ? null : JSON.stringify(options.body));
@@ -305,6 +306,7 @@ function request(
   if (options.extensionBuild) headers['x-extension-build'] = options.extensionBuild;
   if (options.browser) headers['x-extension-browser'] = options.browser;
   if (options.host) headers['x-extension-host'] = options.host;
+  if (options.instance) headers['x-extension-instance'] = options.instance;
   if (options.engine) headers['x-extension-engine'] = options.engine;
   if (options.userAgent) headers['user-agent'] = options.userAgent;
   if (payload !== null) {
@@ -755,6 +757,25 @@ describe('direct browser control over the paired bridge', () => {
     try {
       expect(Object.fromEntries(browserControl.browsers().map(b => [b.id, b.host]))).toEqual({ [built]: 'cos', [ordinary]: 'browser', [old]: 'unknown' });
     } finally { browserControl.reset(); }
+  });
+  // #2356: only a poll carrying the proof the app minted for its own browser's worker is verified. The host header any
+  // local process can send never is.
+  it('verifies a poll only when it carries a live worker proof from the built-in browser', async () => {
+    browserControl.reset(); await pair();
+    const proof = mintWorkerInstance();
+    const [verified, noProof, forged, wrongHost, released] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const poll = (browserId: string, options: { host: string; instance?: string }) =>
+      request('POST', '/browser-control', { ...options, body: { action: 'poll', browserId, name: 'Fixture', enabled: true } });
+    try {
+      for (const [id, options] of [[verified, { host: 'cos', instance: proof }], [noProof, { host: 'cos' }],
+        [forged, { host: 'cos', instance: randomUUID() }], [wrongHost, { host: 'browser', instance: proof }]] as const)
+        expect((await poll(id, options)).status).toBe(200);
+      const binding = Object.fromEntries(browserControl.browsers().map(b => [b.id, b.binding.verified]));
+      expect(binding).toEqual({ [verified]: true, [noProof]: false, [forged]: false, [wrongHost]: false });
+      resetWorkerInstances();
+      expect((await poll(released, { host: 'cos', instance: proof })).status).toBe(200);
+      expect(browserControl.browsers().find(b => b.id === released)!.binding.verified).toBe(false);
+    } finally { browserControl.reset(); resetWorkerInstances(); }
   });
   it('requires extension authentication and transfers each exact command once', async () => {
     browserControl.reset();
