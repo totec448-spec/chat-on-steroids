@@ -448,8 +448,8 @@ function refreshTray(target?: unknown): void {
       { label, enabled: false },
       { type: 'separator' },
       { label: mainText('Open'), click: windowActivation.request },
-      // The CoS browser lives in the tray: its windows never sit in a taskbar or dock. Only once
-      // it is selected and loaded; the default extension path shows exactly the menu it had.
+      // Offer browser recovery here only when the built-in browser is selected and loaded.
+      // The default extension path keeps the same menu.
       ...(cosBrowser && getConfig().ui.chatBrowser === 'cos' ? [{
         label: mainText(cosBrowser.visible() ? 'Hide browser' : 'Show browser'),
         click: () => {
@@ -474,6 +474,10 @@ function refreshTray(target?: unknown): void {
 }
 
 function syncTray(): void {
+  if (quitting) {
+    logInfo('tray icon: skipping visibility sync during shutdown');
+    return;
+  }
   const visible = shouldShowTrayIcon(process.platform, getConfig().ui.showTrayIcon);
   tray = reconcileTrayState(
     tray,

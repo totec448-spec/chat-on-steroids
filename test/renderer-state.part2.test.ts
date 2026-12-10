@@ -393,6 +393,53 @@ it('uses native menu-bar/Dock wording on macOS instead of Windows tray copy', as
   expect(doc.getElementById('showTrayIconCopy')!.textContent).toBe('Show icon in the menu bar');
 });
 
+it.each([true, false])('restores the focused tray checkbox when saving fails (saved: %s)', async saved => {
+  const saveSettings = vi.fn(async (_patch: any) => ({ ok: false, error: 'Settings could not be saved.' }));
+  const mounted = await mountChat({ platform: { family: 'macos', name: 'macOS', desktopAutomation: true } }, [], { saveSettings });
+  mounted.state.config.ui.showTrayIcon = saved;
+  mounted.push(mounted.state);
+  const box = mounted.window.document.querySelector<HTMLInputElement>('#showTrayIcon')!;
+  box.focus();
+  expect(mounted.window.document.activeElement).toBe(box);
+  expect(box.checked).toBe(saved);
+  box.click();
+  expect(box.checked).toBe(!saved);
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  expect(saveSettings.mock.calls[0]![0].ui.showTrayIcon).toBe(!saved);
+  await waitFor(() => expect(box.checked).toBe(saved));
+  expect(mounted.window.document.activeElement).toBe(box);
+  mounted.window.document.querySelector<HTMLInputElement>('#developerMode')!.click();
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(2));
+  expect(saveSettings.mock.calls[1]![0].ui.showTrayIcon).toBe(saved);
+});
+
+it('keeps the newest tray choice across an earlier push and save reply', async () => {
+  const calls: boolean[] = [];
+  const complete: Array<() => void> = [];
+  const mounted = await mountChat({ platform: { family: 'macos', name: 'macOS', desktopAutomation: true } }, [], {
+    saveSettings: (patch: any) => {
+      calls.push(patch.ui.showTrayIcon);
+      return new Promise(resolve => complete.push(() => {
+        resolve({ ok: true, data: { ...mounted.state, config: { ...mounted.state.config, ...structuredClone(patch) } } });
+      }));
+    }
+  });
+  const box = mounted.window.document.querySelector<HTMLInputElement>('#showTrayIcon')!;
+  expect(box.checked).toBe(true);
+  box.click();
+  await waitFor(() => expect(calls).toEqual([false]));
+  box.click();
+  expect(box.checked).toBe(true);
+  mounted.push({ ...mounted.state, config: { ...mounted.state.config, ui: { ...mounted.state.config.ui, showTrayIcon: false } } });
+  expect(box.checked).toBe(true);
+  complete.shift()!();
+  await waitFor(() => expect(calls).toEqual([false, true]));
+  expect(box.checked).toBe(true);
+  complete.shift()!();
+  await settle();
+  expect(box.checked).toBe(true);
+});
+
 it('hides the menu bar icon setting row on Windows', async () => {
   const winMounted = await mountChat({
     platform: { family: 'windows', name: 'Windows', desktopAutomation: true }

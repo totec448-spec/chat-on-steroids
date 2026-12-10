@@ -8,6 +8,7 @@ import { bridgeStatus, onBridgeChange } from '../bridge.js';
 import { getConfig, updateConfig } from '../config.js';
 import { logWarn } from '../logger.js';
 import { mainText } from '../main-texts.js';
+import { shouldShowTrayIcon } from '../window-lifecycle.js';
 import { liveConversations, onSessionChange } from '../session/recorder.js';
 import { CosBrowser } from './host.js';
 
@@ -20,7 +21,10 @@ export const cosBrowser = new CosBrowser({
   rendererDir: path.join(out, 'renderer'),
   rendererUrl: () => process.env.ELECTRON_RENDERER_URL ?? null,
   onUserHide: showTrayHint,
-  minimizeTo: () => getConfig().ui.cosBrowserMinimize === 'tray' ? 'tray' : 'taskbar'
+  minimizeTo: () => {
+    const { cosBrowserMinimize, showTrayIcon } = getConfig().ui;
+    return cosBrowserMinimize === 'tray' && shouldShowTrayIcon(process.platform, showTrayIcon) ? 'tray' : 'taskbar';
+  }
 });
 
 /**
@@ -28,10 +32,12 @@ export const cosBrowser = new CosBrowser({
  * tray and its chats go on, which a closed window does not suggest. Once per install.
  */
 function showTrayHint(): void {
-  if (getConfig().ui.cosBrowserTrayHint === true) return;
+  const { cosBrowserTrayHint, showTrayIcon } = getConfig().ui;
+  // Closing still hides the browser; View → Show browser can recover it without a tray.
+  if (cosBrowserTrayHint === true || !shouldShowTrayIcon(process.platform, showTrayIcon)) return;
   void updateConfig(config => ({ ...config, ui: { ...config.ui, cosBrowserTrayHint: true } }))
     .then(() => {
-      if (!Notification.isSupported()) return;
+      if (!shouldShowTrayIcon(process.platform, getConfig().ui.showTrayIcon) || !Notification.isSupported()) return;
       new Notification({
         title: mainText('The Chat On Steroids browser is still running'),
         body: mainText(process.platform === 'darwin'

@@ -1051,6 +1051,10 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']):
     if (state && (!requestedSettings || requestedSettings.ui.linuxDesktopEnabled === patch.ui.linuxDesktopEnabled)) {
       $<HTMLInputElement>('linuxDesktopEnabled').checked = state.config.ui.linuxDesktopEnabled === true;
     }
+    // A focused checkbox must roll back too, unless a newer save still owns the choice.
+    if (state && !requestedSettings) {
+      $<HTMLInputElement>('showTrayIcon').checked = state.config.ui.showTrayIcon !== false;
+    }
     // And message times: a switch left on after a failed save would show what the setting hides.
     if (state && (!requestedSettings || requestedSettings.ui.showMessageTimes === patch.ui.showMessageTimes)) {
       $<HTMLInputElement>('showMessageTimes').checked = state.config.ui.showMessageTimes === true;
@@ -2012,11 +2016,11 @@ function apply(next: AppState): void {
     config.ui.minimizeToTray,
     previousState?.config.ui.minimizeToTray
   );
-  applyChecked(
-    $<HTMLInputElement>('showTrayIcon'),
-    config.ui.showTrayIcon !== false,
-    previousState ? previousState.config.ui.showTrayIcon !== false : undefined
-  );
+  // A second click can return to the last saved value; an older reply must not repaint it.
+  if (!requestedSettings) {
+    applyChecked($<HTMLInputElement>('showTrayIcon'), config.ui.showTrayIcon !== false,
+      previousState ? previousState.config.ui.showTrayIcon !== false : undefined);
+  }
   applyChecked(
     $<HTMLInputElement>('privacyScreenshots'),
     config.ui.privacyScreenshots,
