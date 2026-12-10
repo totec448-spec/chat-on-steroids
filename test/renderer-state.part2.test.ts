@@ -1252,14 +1252,97 @@ it('saves the stable connector URL option from For developers, and only with sec
 
 it('saves browser MCP exposure separately from Desktop permissions', async () => {
   const mounted = await mountChat();
-  const box = mounted.window.document.getElementById('browserMcpTools') as HTMLInputElement;
-  expect(mounted.window.document.querySelector('[data-group="desktop"]')!.contains(box)).toBe(true);
+  const doc = mounted.window.document;
+  const box = doc.getElementById('browserMcpTools') as HTMLInputElement;
+  expect(doc.querySelector('[data-group="desktop"]')!.contains(box)).toBe(true);
   expect(box.checked).toBe(true);
   for (const checked of [false, true]) {
     box.checked = checked;
     box.dispatchEvent(new mounted.window.Event('change', { bubbles: true }));
     await waitFor(() => expect(mounted.calls.at(-1)?.mcp.browserToolsEnabled).toBe(checked));
+    await waitFor(() => expect(doc.querySelector('.toast')?.textContent).toContain('Tools changed. Start a new ChatGPT conversation'));
   }
+});
+
+it.each([false, true])('restores browser MCP exposure when local validation refuses a save (saved: %s)', async (saved) => {
+  const mounted = await mountChat();
+  const w = mounted.window;
+  mounted.state.config.mcp = { instructions: '', persistentUrls: false, browserToolsEnabled: saved };
+  mounted.push(structuredClone(mounted.state));
+  const box = w.document.getElementById('browserMcpTools') as HTMLInputElement;
+  const rules = w.document.getElementById('commandAllowlistRules') as HTMLTextAreaElement;
+  rules.value = 'git status && echo hi';
+  rules.dispatchEvent(new w.Event('input', { bubbles: true }));
+  expect(w.document.getElementById('commandAllowlistError')!.hidden).toBe(false);
+  box.focus();
+  box.checked = !saved;
+  box.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await settle();
+  expect(mounted.calls).toHaveLength(0);
+  expect(box.checked).toBe(saved);
+  rules.value = 'git status';
+  rules.dispatchEvent(new w.Event('input', { bubbles: true }));
+  const developer = w.document.getElementById('developerMode') as HTMLInputElement;
+  developer.checked = !developer.checked;
+  developer.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(mounted.calls).toHaveLength(1));
+  expect(mounted.calls[0].mcp.browserToolsEnabled).toBe(saved);
+});
+
+it.each([false, true])('keeps the newer queued browser MCP choice after an older save succeeds (saved: %s)', async (saved) => {
+  const pending: Array<() => void> = [];
+  const calls: any[] = [];
+  const mounted = await mountChat({}, [], { saveSettings: (patch: any) => {
+    calls.push(structuredClone(patch));
+    return new Promise(resolve => pending.push(() => {
+      resolve({ ok: true, data: { ...mounted.state, config: { ...mounted.state.config, ...structuredClone(patch) } } });
+    }));
+  } });
+  const w = mounted.window;
+  mounted.state.config.mcp = { instructions: '', persistentUrls: false, browserToolsEnabled: saved };
+  mounted.push(structuredClone(mounted.state));
+  const box = w.document.getElementById('browserMcpTools') as HTMLInputElement;
+  expect(box.checked).toBe(saved);
+  box.checked = !saved;
+  box.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(calls).toHaveLength(1));
+  box.checked = saved;
+  box.dispatchEvent(new w.Event('change', { bubbles: true }));
+  pending.shift()!();
+  await waitFor(() => expect(calls).toHaveLength(2));
+  expect(calls[1].mcp.browserToolsEnabled).toBe(saved);
+  expect(box.checked).toBe(saved);
+  const developer = w.document.getElementById('developerMode') as HTMLInputElement;
+  developer.checked = !developer.checked;
+  developer.dispatchEvent(new w.Event('change', { bubbles: true }));
+  pending.shift()!();
+  await waitFor(() => expect(calls).toHaveLength(3));
+  expect(calls[2].mcp.browserToolsEnabled).toBe(saved);
+  pending.shift()!();
+  await settle();
+  expect(box.checked).toBe(saved);
+});
+
+it.each([false, true])('restores focused browser MCP exposure after a failed save (saved: %s)', async (saved) => {
+  const saveSettings = vi.fn(async (_patch: any) => ({ ok: false, error: 'Settings could not be saved.' }));
+  const mounted = await mountChat({}, [], { saveSettings });
+  const w = mounted.window;
+  mounted.state.config.mcp = { instructions: '', persistentUrls: false, browserToolsEnabled: saved };
+  mounted.push(structuredClone(mounted.state));
+  const box = w.document.getElementById('browserMcpTools') as HTMLInputElement;
+  expect(box.checked).toBe(saved);
+  box.focus();
+  expect(w.document.activeElement).toBe(box);
+  box.checked = !saved;
+  box.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  expect(saveSettings.mock.calls[0]?.[0].mcp.browserToolsEnabled).toBe(!saved);
+  await waitFor(() => expect(box.checked).toBe(saved));
+  const developer = w.document.getElementById('developerMode') as HTMLInputElement;
+  developer.checked = !developer.checked;
+  developer.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(2));
+  expect(saveSettings.mock.calls[1]?.[0].mcp.browserToolsEnabled).toBe(saved);
 });
 
 it('saves unattributed notice suppression independently of the stable URL setting', async () => {

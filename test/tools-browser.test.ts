@@ -53,6 +53,24 @@ describe('Desktop browser invocation boundary',()=>{
     state.browserToolsEnabled=true;
     expect(registrar().tools.has('browser_tabs')).toBe(true);
   });
+  it('returns an already dispatched browser result without retrying when browser MCP is disabled',async()=>{
+    let dispatched!: () => void;
+    const started = new Promise<void>(resolve => { dispatched = resolve; });
+    let finish!: (value: { value: { completed: boolean } }) => void;
+    const result = new Promise<{ value: { completed: boolean } }>(resolve => { finish = resolve; });
+    state.execute.mockImplementationOnce(async (_tool,_args,_owner,_chat,allowed)=>{
+      expect(await allowed()).toBe(true);
+      dispatched();
+      return result;
+    });
+    const work=registrar().call('browser_tabs',{action:'new'});
+    await started;
+    state.browserToolsEnabled=false;
+    finish({value:{completed:true}});
+    expect((await work).structuredContent.value).toEqual({completed:true});
+    state.browserToolsEnabled=true;
+    expect(state.execute).toHaveBeenCalledTimes(1);
+  });
   it.each([
     [{overflow:true},'retention_limit_exceeded'],
     [{invalidBytes:true},'invalid_stream_bytes'],

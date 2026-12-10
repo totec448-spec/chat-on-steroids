@@ -611,7 +611,11 @@ function browserMcpToolsRow(): HTMLElement {
   const input = document.createElement('input');
   input.type = 'checkbox';
   input.id = 'browserMcpTools';
-  input.addEventListener('change', () => void save());
+  input.addEventListener('change', async () => {
+    const chosen = input.checked;
+    if (await save()) return;
+    if (input.checked === chosen) input.checked = requestedSettings?.mcp?.browserToolsEnabled ?? state?.config.mcp?.browserToolsEnabled ?? true;
+  });
   const body = el('span');
   body.append(el('strong', '', () => t('Enable browser MCP tools')),
     el('em', '', () => t('Turn off to use another browser MCP integration. Native Desktop access and the browser extension are unchanged.')));
@@ -1926,7 +1930,6 @@ function apply(next: AppState): void {
   applyValue($<HTMLSelectElement>('chatBrowser'), config.ui.chatBrowser ?? 'chrome', previousState?.config.ui.chatBrowser ?? 'chrome');
   applyValue($<HTMLSelectElement>('cosBrowserMinimize'), config.ui.cosBrowserMinimize ?? 'taskbar', previousState?.config.ui.cosBrowserMinimize ?? 'taskbar');
   applyValue($<HTMLSelectElement>('desktopAsk'), config.ui.desktopAsk ?? 'off', previousState?.config.ui.desktopAsk ?? 'off');
-  applyChecked($<HTMLInputElement>('browserMcpTools'), config.mcp?.browserToolsEnabled !== false, previousState ? previousState.config.mcp?.browserToolsEnabled !== false : undefined);
   applyChecked($<HTMLInputElement>('desktopUnattributed'), config.ui.desktopUnattributed === true, previousState?.config.ui.desktopUnattributed === true);
   applyChecked($<HTMLInputElement>('linuxDesktopEnabled'), config.ui.linuxDesktopEnabled === true, previousState?.config.ui.linuxDesktopEnabled === true);
   // The optional native approval row is available on Linux too; the gate
@@ -2015,6 +2018,7 @@ function apply(next: AppState): void {
   // saveSnapshot restores the persisted value explicitly if a save is refused.
   if (!requestedSettings) {
     applyChecked($<HTMLInputElement>('mcpSuppressUnattributedNotices'), config.mcp?.suppressUnattributedNotices === true, previousState?.config.mcp?.suppressUnattributedNotices);
+    applyChecked($<HTMLInputElement>('browserMcpTools'), config.mcp?.browserToolsEnabled !== false, previousState ? previousState.config.mcp?.browserToolsEnabled !== false : undefined);
   }
   // Stable URLs live only in the OS-backed secret store; without it they keep rotating.
   $<HTMLInputElement>('mcpPersistentUrls').disabled = next.secureStorage?.available === false && config.mcp?.persistentUrls !== true;

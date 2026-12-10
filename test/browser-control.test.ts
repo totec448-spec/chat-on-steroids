@@ -62,6 +62,26 @@ describe('browser RPC custody', () => {
     broker.result(browser,request!,epoch,{error:'revoked'}); await work;
   });
 
+  it('accepts a dispatched result once after policy revocation and discards queued work on reset', async () => {
+    const {broker,epoch} = setup(); let allowed = true;
+    const dispatched = broker.execute('browser_tabs',{action:'new'},'A',null,async () => allowed);
+    const [claimed] = broker.poll(browser,'Chrome',true).requests;
+    expect(await broker.claim(browser,claimed!,epoch)).not.toBeNull();
+    const queued = broker.execute('browser_tabs',{action:'new'},'A',null,async () => allowed);
+    const [waiting] = broker.poll(browser,'Chrome',true).requests;
+    allowed = false;
+    expect(await broker.check(browser,claimed!,epoch)).toBe(false);
+    expect(broker.result(browser,claimed!,epoch,{value:{completed:true}})).toBe(true);
+    expect(await dispatched).toEqual({value:{completed:true}});
+    expect(broker.result(browser,claimed!,epoch,{value:'duplicate'})).toBe(false);
+    broker.reset();
+    expect(await queued).toMatchObject({error:expect.stringContaining('NOT_DISPATCHED')});
+    const restarted = broker.poll(browser,'Chrome',true);
+    expect(restarted.epoch).not.toBe(epoch);
+    expect(restarted.requests).toEqual([]);
+    expect(await broker.claim(browser,waiting!,restarted.epoch)).toBeNull();
+  });
+
   it('distinguishes timeout before dispatch from an unconfirmed action without replay', async () => {
     vi.useFakeTimers(); const {broker,epoch} = setup();
     const first = broker.execute('browser_tabs',{action:'new'},'A',null,async () => true);
