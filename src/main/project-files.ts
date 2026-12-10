@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import sharp from 'sharp';
-import { imageMime } from './fsops.js';
+import { hasRasterSignature } from './fsops.js';
 import { logInfo, logWarn } from './logger.js';
 import { getConfig } from './config.js';
 import { listDirectoryLevel, LongLineReadError, readTextFile, statInfo } from './codex/read-backend.js';
@@ -148,22 +148,6 @@ const IMAGE_MIME_BY_EXTENSION = new Map<string, string>([
   ['.avif', 'image/avif'],
   ['.ico', 'image/x-icon']
 ]);
-
-/**
- * Only a file that starts with a raster image's own signature reaches libvips. It picks its decoder
- * from the content, never the extension, and finds an SVG tag even behind unrelated bytes, so a
- * project file named x.png could otherwise reach the vector renderer (sharp < 0.35.5 has a
- * librsvg memory-safety advisory). PNG, JPEG, GIF and WebP are recognised by `imageMime`; AVIF by its
- * `ftyp` box, which must also declare a plausible size.
- */
-function hasRasterSignature(data: Buffer): boolean {
-  if (imageMime(data)) return true;
-  if (data.length < 16 || data.toString('latin1', 4, 8) !== 'ftyp' || !/^(avif|avis|mif1|msf1)$/.test(data.toString('latin1', 8, 12))) return false;
-  // The first box must have a real size: the decoder rejects anything above 2048 bytes, and text such as
-  // "<!--ftypavif-->" has the right letters at bytes 4-11 but reads as a size of about a billion.
-  const size = data.readUInt32BE(0);
-  return size >= 16 && size <= 2048 && size <= data.length;
-}
 
 export interface ProjectFileTarget {
   projectId: string;
