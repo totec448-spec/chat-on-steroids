@@ -1973,6 +1973,29 @@ describe('desktop capabilities', () => {
   beforeEach(() => { getConfig().ui.desktopUnattributed = true; });
   afterEach(() => { delete getConfig().ui.desktopUnattributed; });
 
+  it('omits browser MCP tools from discovery without removing native desktop tools', async () => {
+    const config = getConfig();
+    const previous = config.mcp;
+    try {
+      const mcp = { ...previous, browserToolsEnabled: false };
+      config.mcp = mcp;
+      ctx.readOnly = false;
+      ctx.caps = withCaps({ screen: true, control: true, clipboardRead: true, clipboardWrite: true });
+      const names = toolNames(await desktop('tools/list'));
+      for (const name of BROWSER_TOOLS) expect(names).not.toContain(name);
+      if (IS_WINDOWS) {
+        for (const name of WINDOWS_COMPUTER_METHODS) expect(names).toContain(name);
+        expect(names).toContain('read_clipboard');
+        expect(names).toContain('write_clipboard');
+      } else if (process.platform === 'darwin') {
+        expect(names).toContain('observe');
+        expect(names).toContain('computer');
+      }
+    } finally {
+      config.mcp = previous;
+    }
+  });
+
   it.skipIf(!IS_WINDOWS && process.platform !== 'darwin')('refuses desktop control for a call without a known chat unless the person allowed it (2026-10-30)', async () => {
     ctx.readOnly = false;
     ctx.caps = withCaps({ screen: true, control: true });
