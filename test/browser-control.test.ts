@@ -249,6 +249,22 @@ describe('verified built-in browser binding', () => {
     expect(broker.result(browser, request!, epoch, { value: { browserId: browser, tabs: [], total: 0 } })).toBe(true);
     expect(await work).toMatchObject({ value: { browser: { id: browser, binding: replacement } } });
   });
+  it('names the host that began the claim when a replacement lands during the permission wait', async () => {
+    const { broker, epoch } = setup();
+    cosClient(broker, WORKER_A);
+    const first = bindingOf(broker)!;
+    let release!: (value: boolean) => void;
+    const gate = new Promise<boolean>(resolve => { release = resolve; });
+    const work = broker.execute('browser_tabs', { action: 'list', browserId: browser }, 'session:A', 'chat-A', () => gate);
+    const [request] = cosClient(broker, WORKER_A).requests;
+    const claiming = broker.claim(browser, request!, epoch);
+    cosClient(broker, WORKER_B);
+    expect(bindingOf(broker)).not.toEqual(first);
+    release(true);
+    expect(await claiming).not.toBeNull();
+    expect(broker.result(browser, request!, epoch, { value: { browserId: browser, tabs: [], total: 0 } })).toBe(true);
+    expect(await work).toMatchObject({ value: { browser: { id: browser, binding: first } } });
+  });
   it('does not let a rejected poll keep a dead verified worker listed as present', () => {
     vi.useFakeTimers();
     const { broker } = setup();
