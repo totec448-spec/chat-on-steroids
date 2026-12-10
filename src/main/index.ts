@@ -146,6 +146,7 @@ import {
 } from './window-lifecycle.js';
 import { linuxTrayReachable } from './linux-tray.js';
 import { trayGuidArgsForPlatform, trayImageSpec } from './tray-image.js';
+import { trayPresentationChanges, type TrayPresentation } from './tray-state.js';
 import { browserWindowIconPath } from './window-icon.js';
 import { approvedChatGptImageRequest, RENDERER_CONTENT_SECURITY_POLICY } from './renderer-csp.js';
 import { editContextMenuTemplate } from './edit-context-menu.js';
@@ -161,6 +162,7 @@ const MAIN_TEXTS_STATE = 'main-texts';
 let window: BrowserWindow | null = null;
 let savedWindowBounds: unknown = null;
 let tray: Tray | null = null;
+let lastTrayPresentation: TrayPresentation | null = null;
 /** Linux only: whether a StatusNotifier watcher owns its bus name, read once the tray exists; null until then or when unknown. */
 let linuxTrayVisible: boolean | null = null;
 /** Linux only: the window was hidden before the tray check answered, so a later "no tray" has to bring it back. */
@@ -439,46 +441,61 @@ function refreshTray(target?: unknown): void {
   // Offline keeps the running icon: the bridge is up, the internet is not.
   const running = connected || offline;
   const label = mainText(connected ? 'Connected' : offline ? (getStatus().offlineCause === 'service' ? 'OpenAI outage' : 'No internet') : 'Not connected');
-  current.setImage(trayIcon(running));
-  // Not lowercased: that would break translated nouns ("Keine Internetverbindung").
-  current.setToolTip(`${mainText(appBrand.displayName)} — ${label}`);
+  // The tunnel refreshes its health snapshot every 15 seconds and republishes the same
+  // connection state. Avoid sending identical native mutations through GTK/AppIndicator.
   const cosBrowser = loadedCosBrowser();
-  current.setContextMenu(
-    Menu.buildFromTemplate([
-      { label, enabled: false },
-      { type: 'separator' },
-      { label: mainText('Open'), click: windowActivation.request },
-      // Offer browser recovery here only when the built-in browser is selected and loaded.
-      // The default extension path keeps the same menu.
-      ...(cosBrowser && getConfig().ui.chatBrowser === 'cos' ? [{
-        label: mainText(cosBrowser.visible() ? 'Hide browser' : 'Show browser'),
-        click: () => {
-          if (cosBrowser.visible()) cosBrowser.hide();
-          else void cosBrowser.show().catch(error => logWarn(`cos browser: could not show: ${error instanceof Error ? error.message : String(error)}`));
-        }
-      }] : []),
-      {
-        label: mainText(running ? 'Disconnect' : 'Connect'),
-        click: () => void (running ? disconnect() : connect())
-      },
-      { type: 'separator' },
-      {
-        label: mainText('Quit'),
-        click: () => {
-          quitting = true;
-          app.quit();
-        }
-      }
-    ])
-  );
-}
+  const browserMenuLabel = cosBrowser && getConfig().ui.chatBrowser === 'cos'
+    ? mainText(cosBrowser.visible() ? 'Hide browser' : 'Show browser')
+    : null;
+  const tooltip = `${mainText(appBrand.displayName)} — ${label}`;
+  const menuKey = JSON.stringify([
+    label, mainText('Open'), browserMenuLabel,
+    mainText(running ? 'Disconnect' : 'Connect'), mainText('Quit')
+  ]);
+  const nextPresentation = { running, tooltip, menuKey };
+  const changes = trayPresentationChanges(lastTrayPresentation, nextPresentation);
 
+  if (changes.image) current.setImage(trayIcon(running));
+  // Not lowercased: that would break translated nouns ("Keine Internetverbindung").
+  if (changes.tooltip) current.setToolTip(tooltip);
+  if (changes.menu) {
+    current.setContextMenu(
+      Menu.buildFromTemplate([
+        { label, enabled: false },
+        { type: 'separator' },
+        { label: mainText('Open'), click: windowActivation.request },
+        // The CoS browser lives in the tray; its windows never sit in a taskbar or dock.
+        ...(browserMenuLabel && cosBrowser ? [{
+          label: browserMenuLabel,
+          click: () => {
+            if (cosBrowser.visible()) cosBrowser.hide();
+            else void cosBrowser.show().catch(error => logWarn(`cos browser: could not show: ${error instanceof Error ? error.message : String(error)}`));
+          }
+        }] : []),
+        {
+          label: mainText(running ? 'Disconnect' : 'Connect'),
+          click: () => void (running ? disconnect() : connect())
+        },
+        { type: 'separator' },
+        {
+          label: mainText('Quit'),
+          click: () => {
+            quitting = true;
+            app.quit();
+          }
+        }
+      ])
+    );
+  }
+  lastTrayPresentation = nextPresentation;
+}
 function syncTray(): void {
   if (quitting) {
     logInfo('tray icon: skipping visibility sync during shutdown');
     return;
   }
   const visible = shouldShowTrayIcon(process.platform, getConfig().ui.showTrayIcon);
+  const previousTray = tray;
   tray = reconcileTrayState(
     tray,
     visible,
@@ -488,11 +505,14 @@ function syncTray(): void {
       return created;
     },
     target => {
+      // A new native object needs a full presentation, even when its state equals the old tray.
+      if (tray !== target) lastTrayPresentation = null;
       tray = target;
       refreshTray(target);
     },
     logInfo
   );
+  if (!tray && previousTray) lastTrayPresentation = null;
 }
 
 app.on('second-instance', (_event, argv) => {

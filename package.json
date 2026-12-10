@@ -53,6 +53,7 @@
     "@codemirror/language-data": "^6.5.2",
     "@codemirror/merge": "6.13.0",
     "@codemirror/state": "6.7.6",
+    "@janhapke/sharp-electron": "0.35.4-electron.1",
     "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@lezer/highlight": "^1.2.5",
     "@modelcontextprotocol/client": "^2.4.0",

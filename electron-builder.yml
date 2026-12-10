@@ -60,6 +60,8 @@ asarUnpack:
   - '**/node_modules/@koromix/koffi-*/**'
   - '**/node_modules/node-pty/**'
   - '**/node_modules/sharp/**'
+  - '**/node_modules/@janhapke/sharp-electron/LICENSE'
+  - '**/node_modules/@janhapke/sharp-electron/linux-x64/**'
   - '**/node_modules/@img/**'
   - '**/node_modules/tree-sitter/**'
   - '**/node_modules/tree-sitter-bash/**'

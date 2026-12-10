@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { APP_DISPLAY_NAME } from '../src/shared/app-brand-name.js';
 import { reconcileTrayState, shouldShowTrayIcon } from '../src/main/window-lifecycle.js';
 import { MAIN_TEXTS } from '../src/shared/main-texts.js';
+import { trayPresentationChanges } from '../src/main/tray-state.js';
 
 const name = `${APP_DISPLAY_NAME} (dev)` as const;
 const about = `About ${APP_DISPLAY_NAME} (dev)` as const;
@@ -101,7 +102,9 @@ it.each([
   const context = vm.createContext({ appBrand, mainText, Tray, tray, getStatus: () => status,
     trayIcon: vi.fn(), loadedCosBrowser: () => null, Menu: native.Menu, windowActivation,
     getConfig: () => config, process: { platform: 'darwin' }, quitting: false, logInfo,
-    reconcileTrayState, shouldShowTrayIcon, trayGuidArgsForPlatform: () => [] });
+    reconcileTrayState, shouldShowTrayIcon, trayGuidArgsForPlatform: () => [],
+    trayPresentationChanges, lastTrayPresentation: null, connect: vi.fn(), disconnect: vi.fn(),
+    app: { quit: vi.fn() }, logWarn: vi.fn() });
   vm.runInContext(refresh, context);
   config.ui.showTrayIcon = false;
   vm.runInContext('syncTray()', context);
@@ -110,6 +113,8 @@ it.each([
   config.ui.showTrayIcon = true;
   const created = vm.runInContext('syncTray(); tray', context) as Tray;
   expect(created).not.toBe(tray);
+  expect(created.setImage).toHaveBeenCalledOnce();
+  expect(created.setToolTip).toHaveBeenCalledOnce();
   expect(created.setContextMenu).toHaveBeenCalledExactlyOnceWith({ items: expect.arrayContaining([
     expect.objectContaining({ label: 'Open', click: windowActivation.request })
   ]) });
@@ -141,6 +146,31 @@ it.each([
       { label: 'Electron', submenu: { items: [{ role: 'about', label: about }, quit] } }, otherMenu
     ] });
   } else expect(native.Menu.setApplicationMenu).not.toHaveBeenCalled();
+});
+
+it('does not republish unchanged tray state during repeated tunnel health reports', () => {
+  const source = read('src/main/index.ts');
+  const start = source.indexOf('function refreshTray(target?: unknown): void');
+  const end = source.indexOf('\n}\n', start) + 2;
+  const refresh = source.slice(start, end).replace('function refreshTray(target?: unknown): void', 'function refreshTray(target)');
+  const tray = { setImage: vi.fn(), setToolTip: vi.fn(), setContextMenu: vi.fn() };
+  const status = { state: 'connected', offlineCause: '' };
+  const context = vm.createContext({
+    appBrand: { displayName: APP_DISPLAY_NAME }, mainText: (value: string) => value,
+    Tray: class Tray {}, getConfig: () => ({ ui: { chatBrowser: 'chrome' } }),
+    tray, getStatus: () => status, trayIcon: vi.fn(), trayPresentationChanges,
+    lastTrayPresentation: null, loadedCosBrowser: () => null,
+    Menu: { buildFromTemplate: vi.fn(items => items) },
+    windowActivation: { request: vi.fn() },
+    connect: vi.fn(), disconnect: vi.fn(), app: { quit: vi.fn() },
+    logWarn: vi.fn(), quitting: false
+  });
+  vm.runInContext(refresh, context);
+  vm.runInContext('refreshTray()', context);
+  vm.runInContext('refreshTray()', context);
+  expect(tray.setImage).toHaveBeenCalledTimes(1);
+  expect(tray.setToolTip).toHaveBeenCalledTimes(1);
+  expect(tray.setContextMenu).toHaveBeenCalledTimes(1);
 });
 
 it('preserves literal package identity and the display-only state projection', () => {
