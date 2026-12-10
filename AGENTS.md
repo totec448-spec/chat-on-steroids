@@ -3127,7 +3127,21 @@ tab list from one browser carries `browser: { id, name, host }`, also when it is
 the broker writes it from its own poll record, never from the extension's reply. `host` is discovery
 information on the same trust as the header the app already routes by (the extension reports it itself): it says
 which kind of browser an id belongs to, not who controls it, and it is not proof of ownership or a host
-generation (#482). The MV3 custodian persists leases and
+generation (#482).
+Verified built-in browser binding (#2356). Every `browsers` entry, and the `browser` of a tab list, also carries
+`binding: { verified, generation? }`. `verified` is true only when the app itself established that the poller is the
+built-in browser's own worker: the broker's `poll(browserId, name, enabled, host, instance)` takes the instance proof the
+app minted for that worker and handed only to it, and it counts only together with host `cos`. The header, a browser id
+or a name a companion supplies never verifies; a poll for a verified browser's id without the proof gets no work and
+changes nothing. `generation` is an opaque, non-secret label for one continuous worker instance, minted by the broker; a
+replacement worker, a reconnect after presence lapsed and a broker reset each mint a new one, and an old one never becomes
+valid again. It authorizes nothing and exposes no secret. A browser tool call may name `expectedGeneration`: the broker
+refuses a call whose generation is not the current one before queueing it, again at the claim (nothing is dispatched), and
+a result from a host replaced after dispatch is refused; the call then stays `BROWSER_RESULT_UNCONFIRMED` and is never
+replayed. A call that names none behaves as before. Landed in slices: the broker contract first (instance proof,
+generation, `expectedGeneration` in `BrowserControlBroker.execute`); the app minting the proof over the worker's own IPC
+channel and the tool schemas offering `expectedGeneration` follow. Until the worker link carries the proof, no browser is
+verified. The MV3 custodian persists leases and
 one pending result receipt in session storage. After worker reconstruction it renews debugger
 subscriptions; it does not auto-attach a debugger Chrome has cancelled. Detach/unpair/restart
 revoke custody. In-flight work cannot borrow a replacement lease.

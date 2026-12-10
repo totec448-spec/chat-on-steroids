@@ -78,7 +78,7 @@ describe('browser RPC custody', () => {
   it('lists competing browsers instead of guessing one and rejects old tab handles', async () => {
     const {broker} = setup(); broker.poll(other,'Edge',true);
     const list = await broker.execute('browser_tabs',{action:'list'},'A',null,async () => true);
-    expect(list.value).toMatchObject({browsers:expect.arrayContaining([{id:browser,name:'Test Chrome',enabled:true,host:'unknown'},{id:other,name:'Edge',enabled:true,host:'unknown'}])});
+    expect(list.value).toMatchObject({browsers:expect.arrayContaining([{id:browser,name:'Test Chrome',enabled:true,host:'unknown',binding:{verified:false}},{id:other,name:'Edge',enabled:true,host:'unknown',binding:{verified:false}}])});
     expect(await broker.execute('browser_action',{tabId:'123'},'A',null,async () => true)).toMatchObject({error:expect.stringContaining('TAB_INVALID')});
   });
 
@@ -87,7 +87,7 @@ describe('browser RPC custody', () => {
   it('says whether each listed browser is the built-in one or an ordinary browser (#482)', async () => {
     const {broker} = setup(); broker.poll(browser,'Built-in',true,'cos'); broker.poll(other,'Edge',true,'browser');
     const list = await broker.execute('browser_tabs',{action:'list'},'A',null,async () => true);
-    expect(list.value).toMatchObject({browsers:expect.arrayContaining([{id:browser,name:'Built-in',enabled:true,host:'cos'},{id:other,name:'Edge',enabled:true,host:'browser'}])});
+    expect(list.value).toMatchObject({browsers:expect.arrayContaining([{id:browser,name:'Built-in',enabled:true,host:'cos',binding:{verified:false}},{id:other,name:'Edge',enabled:true,host:'browser',binding:{verified:false}}])});
   });
   it('calls a browser that reports no host, or an unknown one, unknown instead of guessing', async () => {
     const {broker} = setup(); broker.poll(browser,'Old build',true); broker.poll(other,'Odd',true,'something-else' as never);
@@ -99,7 +99,7 @@ describe('browser RPC custody', () => {
     const [request] = broker.poll(browser,'Built-in',true,'cos').requests;
     await broker.claim(browser,request!,epoch);
     broker.result(browser,request!,epoch,{value:{browserId:browser,tabs:[],total:0}});
-    expect(await work).toEqual({value:{browserId:browser,tabs:[],total:0,browser:{id:browser,name:'Built-in',host:'cos'}}});
+    expect(await work).toEqual({value:{browserId:browser,tabs:[],total:0,browser:{id:browser,name:'Built-in',host:'cos',binding:{verified:false}}}});
   });
   it('does not add the browser to results that are not a tab list, and keeps the extension\'s own fields', async () => {
     const {broker,epoch} = setup(); broker.poll(browser,'Built-in',true,'browser');
@@ -120,5 +120,129 @@ describe('browser RPC custody', () => {
     await broker.claim(browser,request!,epoch);
     broker.result(browser,request!,epoch,{value:'x'.repeat(1_800_001)});
     expect(await work).toMatchObject({error:expect.stringContaining('TOO_LARGE')});
+  });
+});
+
+// Verified built-in browser binding (#2356, AGENTS.md "Verified browser binding"): the app, not a companion's
+// header, says which poller is the built-in browser's own worker, and a call can name the generation it expects.
+describe('verified built-in browser binding', () => {
+  const WORKER_A = 'worker-instance-a', WORKER_B = 'worker-instance-b';
+  const cosClient = (broker: BrowserControlBroker, instance?: string) => broker.poll(browser, 'Built-in', true, 'cos', instance);
+  const bindingOf = (broker: BrowserControlBroker, id = browser) => broker.browsers().find(entry => entry.id === id)?.binding;
+  const dispatch = (broker: BrowserControlBroker, expectedGeneration?: string) =>
+    broker.execute('browser_snapshot', { tabId: `${browser}:1`, ...(expectedGeneration === undefined ? {} : { expectedGeneration }) }, 'session:A', 'chat-A', async () => true);
+
+  it('shows a generation only for a poll carrying the worker instance the app minted', () => {
+    const { broker } = setup();
+    cosClient(broker, WORKER_A);
+    expect(bindingOf(broker)).toEqual({ verified: true, generation: expect.stringMatching(/^[a-f\d-]{36}$/i) });
+  });
+  it('does not verify a companion that only reports host cos, and does not let one take over the built-in browser id', () => {
+    const { broker, epoch } = setup();
+    cosClient(broker, WORKER_A);
+    const generation = bindingOf(broker)!.generation;
+    broker.poll(other, 'Edge', true, 'cos');
+    expect(bindingOf(broker, other)).toEqual({ verified: false });
+    expect(bindingOf(broker, other)).not.toHaveProperty('generation');
+    // Another companion reporting the verified browser's id, without the app's instance proof: it gets nothing and
+    // changes nothing (name, host, binding), and it does not keep a dead worker looking alive either.
+    expect(broker.poll(browser, 'Impostor', true, 'cos')).toEqual({ epoch, requests: [] });
+    expect(broker.browsers().find(entry => entry.id === browser)).toMatchObject({ name: 'Built-in', host: 'cos', binding: { verified: true, generation } });
+  });
+  it('keeps one generation while the same worker keeps polling, and mints a new one for a replacement', () => {
+    const { broker } = setup();
+    cosClient(broker, WORKER_A);
+    const first = bindingOf(broker)!.generation;
+    cosClient(broker, WORKER_A);
+    expect(bindingOf(broker)!.generation).toBe(first);
+    cosClient(broker, WORKER_B);
+    expect(bindingOf(broker)!.generation).not.toBe(first);
+  });
+  it('mints a new generation after the browser disconnected and after the broker was reset', () => {
+    vi.useFakeTimers();
+    const { broker } = setup();
+    cosClient(broker, WORKER_A);
+    const first = bindingOf(broker)!.generation;
+    vi.advanceTimersByTime(80_000);
+    cosClient(broker, WORKER_A);
+    const second = bindingOf(broker)!.generation;
+    expect(second).not.toBe(first);
+    broker.reset();
+    cosClient(broker, WORKER_A);
+    expect(bindingOf(broker)!.generation).not.toBe(second);
+  });
+  it('refuses a call naming a stale generation without dispatching it', async () => {
+    const { broker, wake } = setup();
+    cosClient(broker, WORKER_A);
+    const stale = bindingOf(broker)!.generation!;
+    cosClient(broker, WORKER_B);
+    expect(await dispatch(broker, stale)).toMatchObject({ error: expect.stringContaining('BROWSER_BINDING_STALE') });
+    expect(wake).not.toHaveBeenCalled();
+    expect(broker.poll(browser, 'Built-in', true, 'cos', WORKER_B).requests).toEqual([]);
+  });
+  it('refuses a call naming a generation for an unverified browser', async () => {
+    const { broker, wake } = setup();
+    expect(await dispatch(broker, 'made-up-generation')).toMatchObject({ error: expect.stringContaining('BROWSER_BINDING_STALE') });
+    expect(wake).not.toHaveBeenCalled();
+  });
+  it('refuses at the claim when the generation went stale after queueing, and runs nothing', async () => {
+    const { broker, epoch } = setup();
+    cosClient(broker, WORKER_A);
+    const generation = bindingOf(broker)!.generation!;
+    const work = dispatch(broker, generation);
+    const [request] = cosClient(broker, WORKER_A).requests;
+    expect(request).toBeDefined();
+    cosClient(broker, WORKER_B);
+    expect(await broker.claim(browser, request!, epoch)).toBeNull();
+    expect(await work).toMatchObject({ error: expect.stringContaining('BROWSER_BINDING_STALE') });
+  });
+  it('keeps an outcome unknown when the host is replaced after dispatch, and never accepts or replays the late result', async () => {
+    const { broker, epoch } = setup();
+    cosClient(broker, WORKER_A);
+    const generation = bindingOf(broker)!.generation!;
+    const work = dispatch(broker, generation);
+    const [request] = cosClient(broker, WORKER_A).requests;
+    expect(await broker.claim(browser, request!, epoch)).not.toBeNull();
+    const replacement = cosClient(broker, WORKER_B);
+    expect(replacement.requests).toEqual([]);
+    expect(broker.result(browser, request!, epoch, { value: 'late success from the old host' })).toBe(false);
+    expect(await work).toMatchObject({ error: expect.stringContaining('BROWSER_RESULT_UNCONFIRMED') });
+    expect(cosClient(broker, WORKER_B).requests).toEqual([]);
+  });
+  it('accepts the result of a call whose generation is still current', async () => {
+    const { broker, epoch } = setup();
+    cosClient(broker, WORKER_A);
+    const generation = bindingOf(broker)!.generation!;
+    const work = dispatch(broker, generation);
+    const [request] = cosClient(broker, WORKER_A).requests;
+    await broker.claim(browser, request!, epoch);
+    expect(broker.result(browser, request!, epoch, { value: { ok: true } })).toBe(true);
+    expect(await work).toEqual({ value: { ok: true } });
+  });
+  it('behaves as before for a call that names no generation, verified or not, even across a replacement', async () => {
+    const { broker, epoch } = setup();
+    cosClient(broker, WORKER_A);
+    cosClient(broker, WORKER_B);
+    const work = dispatch(broker);
+    const [request] = cosClient(broker, WORKER_B).requests;
+    expect(await broker.claim(browser, request!, epoch)).toMatchObject({ args: { tabId: 1 } });
+    expect(broker.result(browser, request!, epoch, { value: 'fine' })).toBe(true);
+    expect(await work).toEqual({ value: 'fine' });
+    const plain = setup();
+    const unverified = dispatch(plain.broker);
+    const [plainRequest] = plain.broker.poll(browser, 'Test Chrome', true).requests;
+    expect(await plain.broker.claim(browser, plainRequest!, plain.epoch)).not.toBeNull();
+    plain.broker.result(browser, plainRequest!, plain.epoch, { value: 'fine' });
+    expect(await unverified).toEqual({ value: 'fine' });
+  });
+  it('never forwards the expected generation to the extension', async () => {
+    const { broker, epoch } = setup();
+    cosClient(broker, WORKER_A);
+    const work = dispatch(broker, bindingOf(broker)!.generation!);
+    const [request] = cosClient(broker, WORKER_A).requests;
+    const command = await broker.claim(browser, request!, epoch);
+    expect(command!.args).not.toHaveProperty('expectedGeneration');
+    broker.result(browser, request!, epoch, { value: 1 });
+    await work;
   });
 });
