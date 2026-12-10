@@ -1976,7 +1976,10 @@ describe('desktop capabilities', () => {
   it('omits browser MCP tools from discovery without removing native desktop tools', async () => {
     const config = getConfig();
     const previous = config.mcp;
+    const previousAllowance = config.multiAgent.allowUnattributedCalls;
     try {
+      // The HTTP fixture has no chat identity; code mode has its own unattributed-call gate.
+      config.multiAgent.allowUnattributedCalls = true;
       const mcp = { ...previous, browserToolsEnabled: false };
       config.mcp = mcp;
       ctx.readOnly = false;
@@ -1990,7 +1993,7 @@ describe('desktop capabilities', () => {
       for (const name of BROWSER_TOOLS) expect(names).not.toContain(name);
       if (names.includes('exec')) {
         const script = await desktop('tools/call', { name: 'exec', arguments: { code: 'text(ALL_TOOLS.map(t => t.name));' } });
-        expect(failed(script)).toBe(false);
+        expect(failed(script), textOf(script)).toBe(false);
         for (const name of BROWSER_TOOLS) expect(textOf(script)).not.toContain(name);
       }
       if (IS_WINDOWS) {
@@ -2014,6 +2017,7 @@ describe('desktop capabilities', () => {
       expect(toolNames(await desktop('tools/list'))).toEqual(expect.arrayContaining([...BROWSER_TOOLS]));
     } finally {
       config.mcp = previous;
+      config.multiAgent.allowUnattributedCalls = previousAllowance;
     }
   });
 
