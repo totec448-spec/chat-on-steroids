@@ -3095,6 +3095,12 @@ Compact & Resume. Unknown requests and anonymous leases cannot be adopted by gue
 policy and caller attachment are checked at handout and before page input, including late proof.
 Active executor/orchestration pages are protected from competing browser actions.
 
+`browser_tabs` list accepts optional `ownedOnly:true`. The extension uses its existing lease
+predicate, including only exact proved request aliases, before title/URL filtering and pagination.
+It rechecks read permission after querying tabs. The broker refuses anonymous principals and
+unconfirmed scoped replies from older extensions or replies containing foreign-owned rows.
+Ordinary lists and inspection permissions are unchanged; this is not browser-profile isolation.
+
 `browser_snapshot` can review any chosen HTTP(S) tab without acquiring a debugger, including
 active ChatGPT pages and tabs attached by another caller. This fixed isolated-world reader returns
 `inspectionOnly`, Chrome's opaque `documentId` and a `document:` frame handle, without actionable

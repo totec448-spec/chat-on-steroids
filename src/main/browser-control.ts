@@ -77,6 +77,10 @@ export class BrowserControlBroker {
   async execute(tool: BrowserTool, input: Record<string, unknown>, owner: string, conversationId: string | null,
     allowed: () => Promise<boolean>): Promise<BrowserResult> {
     const args = { ...input };
+    const ownedOnly = tool === 'browser_tabs' && args.action === 'list' && args.ownedOnly === true;
+    if (ownedOnly && !/^(?:session|request):.+/.test(owner)) {
+      return { error: 'BROWSER_IDENTITY_REQUIRED: an owned-only list requires an exact session or request identity.' };
+    }
     const browsers = this.browsers();
     let browserId = typeof args.browserId === 'string' ? args.browserId : undefined;
     if (typeof args.tabId === 'string') {
@@ -115,6 +119,14 @@ export class BrowserControlBroker {
     // A tab list says which browser answered, whether or not others are connected. The broker states it from
     // its own record of the poll, so the extension's reply cannot name another browser.
     const value = result.value;
+    // Older extensions may ignore the new argument. Never publish their unscoped result.
+    if (ownedOnly && !result.error) {
+      const list = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+      if (list?.ownedOnly !== true || !Array.isArray(list.tabs) ||
+          list.tabs.some(tab => !tab || typeof tab !== 'object' || tab.owned !== true)) {
+        return { error: 'BROWSER_OWNED_LIST_UNCONFIRMED: the extension did not confirm an owned-only list. Refresh the companion extension.' };
+      }
+    }
     if (tool === 'browser_tabs' && args.action === 'list' && value && typeof value === 'object' && !Array.isArray(value)) {
       return { ...result, value: { ...value, browser: answered } };
     }

@@ -721,8 +721,14 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
         return { value: { released: finished.length } };
       }
       if (args.action === 'list') {
+        const ownedOnly = args.ownedOnly === true;
+        if (ownedOnly && !/^(?:session|request):.+/.test(command.owner)) error('BROWSER_IDENTITY_REQUIRED: an owned-only list requires an exact session or request identity.');
         const list = await chrome.tabs.query({});
-        const matched=list.filter(t=>(/^https?:/.test(t.url || t.pendingUrl || '') || t.url === 'about:blank')&&(!args.filter || `${t.title} ${t.url} ${t.pendingUrl || ''}`.toLowerCase().includes(args.filter.toLowerCase())));
+        if (ownedOnly) {
+          await authorize(command,false);
+          if (!policy.read || command.epoch !== epoch || command.expiresAt <= Date.now()) error('BROWSER_PERMISSION_REVOKED');
+        }
+        const matched=list.filter(t=>(!ownedOnly || owns(tabs.get(t.id),command))&&(/^https?:/.test(t.url || t.pendingUrl || '') || t.url === 'about:blank')&&(!args.filter || `${t.title} ${t.url} ${t.pendingUrl || ''}`.toLowerCase().includes(args.filter.toLowerCase())));
         const values=[];let size=0;
         for(const tab of matched.slice(args.offset || 0,(args.offset || 0)+(args.limit || 100))) {
           const attached=owns(tabs.get(tab.id),command),claimed=tabs.has(tab.id),protectedPage=protectedTab(tab.id,tab.url,command.conversationId);
@@ -737,7 +743,8 @@ export function createBrowserControl(chrome, transport, protectedTab = () => fal
         }
         const nextOffset=(args.offset || 0)+values.length;
         return {value:{browserId,tabs:values,total:matched.length,truncated:nextOffset<matched.length,nextOffset:nextOffset<matched.length?nextOffset:null,
-          guidance:'Use browser_snapshot on this Desktop connector to inspect an existing HTTP(S) tab, including protected or foreign-owned tabs. access.input describes interaction separately. External browser plugins use separate tabs and handles.'}};
+          ...(ownedOnly ? {ownedOnly:true} : {}),
+          guidance:ownedOnly ? 'Only this caller\'s currently owned tabs are listed. Use a fresh snapshot before input. This discovery filter does not isolate browser profiles or cookies.' : 'Use browser_snapshot on this Desktop connector to inspect an existing HTTP(S) tab, including protected or foreign-owned tabs. access.input describes interaction separately. External browser plugins use separate tabs and handles.'}};
       }
       if (args.action === 'attach') return {value:await attach(args.tabId,command)};
       if (args.action === 'new') {

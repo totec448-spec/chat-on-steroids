@@ -101,6 +101,28 @@ describe('browser RPC custody', () => {
     broker.result(browser,request!,epoch,{value:{browserId:browser,tabs:[],total:0}});
     expect(await work).toEqual({value:{browserId:browser,tabs:[],total:0,browser:{id:browser,name:'Built-in',host:'cos'}}});
   });
+  it('refuses an owned-only list without an exact request or session principal',async()=>{
+    const {broker,wake}=setup();
+    const work=broker.execute('browser_tabs',{action:'list',ownedOnly:true},'unattributed',null,async()=>true);
+    expect(wake).not.toHaveBeenCalled();
+    expect(await work)
+      .toMatchObject({error:expect.stringContaining('IDENTITY_REQUIRED')});
+  });
+  it('fails closed for an old extension or foreign rows in an owned-only list',async()=>{
+    const {broker,epoch}=setup();
+    for (const value of [{tabs:[],total:0},{ownedOnly:true,tabs:[{owned:false,title:'Other'}],total:1}]) {
+      const work=broker.execute('browser_tabs',{action:'list',ownedOnly:true},'session:A','chat-A',async()=>true);
+      const [request]=broker.poll(browser,'Chrome',true).requests;
+      await broker.claim(browser,request!,epoch);
+      broker.result(browser,request!,epoch,{value});
+      expect(await work).toMatchObject({error:expect.stringContaining('OWNED_LIST_UNCONFIRMED')});
+    }
+    const work=broker.execute('browser_tabs',{action:'list',ownedOnly:true},'session:A','chat-A',async()=>true);
+    const [request]=broker.poll(browser,'Chrome',true).requests;
+    await broker.claim(browser,request!,epoch);
+    broker.result(browser,request!,epoch,{value:{ownedOnly:true,tabs:[{owned:true}],total:1}});
+    expect(await work).toMatchObject({value:{ownedOnly:true,tabs:[{owned:true}],total:1}});
+  });
   it('does not add the browser to results that are not a tab list, and keeps the extension\'s own fields', async () => {
     const {broker,epoch} = setup(); broker.poll(browser,'Built-in',true,'browser');
     const work = broker.execute('browser_tabs',{action:'attach',tabId:`${browser}:3`},'A',null,async () => true);

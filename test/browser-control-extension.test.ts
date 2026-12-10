@@ -6,12 +6,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const source = readFileSync('extension/browser-control.js','utf8')
   .replace(/^import .*\n/, '').replace('export function ', 'function ');
 
-async function fixture(owner = 'A', protectedPage = true) {
-  const saved = {browserId:randomUUID(),epoch:'epoch',receipt:null,tabs:[{tabId:17,owner,lease:'lease'}]};
+async function fixture(owner = 'A', protectedPage = true, extraTabs: Array<{tabId:number;owner:string;lease:string}> = []) {
+  const saved = {browserId:randomUUID(),epoch:'epoch',receipt:null,tabs:[{tabId:17,owner,lease:'lease'}, ...extraTabs]};
   const chrome = {
     storage:{session:{get:vi.fn(async()=>({cosBrowserControl:saved})),set:vi.fn(async(_value:unknown)=>{})}},
     permissions:{contains:vi.fn(async()=>true)},
-    tabs:{get:vi.fn(async()=>({id:17,url:'https://fixture.invalid/'})),remove:vi.fn(async()=>{})},
+    tabs:{get:vi.fn(async()=>({id:17,url:'https://fixture.invalid/'})),remove:vi.fn(async()=>{}),
+      query:vi.fn(async()=>[{id:17,title:'Own',url:'https://fixture.invalid/own',active:false,pinned:false}])},
     scripting:{executeScript:vi.fn(async(_args:unknown)=>[{frameId:0,documentId:String(randomUUID()),result:{text:'Visible update',refs:[],elements:0}}])},
     debugger:{attach:vi.fn(async()=>{}),detach:vi.fn(async()=>{}),sendCommand:vi.fn(async()=>({}))}
   };
@@ -25,6 +26,30 @@ async function fixture(owner = 'A', protectedPage = true) {
 afterEach(()=>vi.useRealTimers());
 
 describe('browser extension release custody',()=>{
+  it('lists only the exact owner and proved request aliases before filtering and pagination',async()=>{
+    const {chrome,control,command}=await fixture('session:A',false,[
+      {tabId:18,owner:'session:B',lease:'other'}, {tabId:20,owner:'request:prior',lease:'prior'}
+    ]);
+    chrome.tabs.query.mockResolvedValue([
+      {id:18,title:'Other',url:'https://fixture.invalid/other',active:true,pinned:false},
+      {id:17,title:'Own',url:'https://fixture.invalid/own',active:false,pinned:false},
+      {id:19,title:'Unattached',url:'https://fixture.invalid/unattached',active:false,pinned:false},
+      {id:20,title:'Prior',url:'https://fixture.invalid/prior',active:false,pinned:false}
+    ]);
+    const list={...command('list','session:A'),ownerAliases:['request:prior'],args:{action:'list',ownedOnly:true,limit:1}};
+    expect(await control.execute(list)).toMatchObject({value:{ownedOnly:true,total:2,nextOffset:1,tabs:[{tabId:expect.stringMatching(/:17$/),owned:true}]}});
+    expect(await control.execute({...list,args:{...list.args,offset:1}})).toMatchObject({value:{total:2,nextOffset:null,tabs:[{tabId:expect.stringMatching(/:20$/),owned:true}]}});
+    expect(await control.execute({...list,args:{...list.args,filter:'Other'}})).toMatchObject({value:{total:0,tabs:[]}});
+    expect(await control.execute({...list,args:{action:'list'}})).toMatchObject({value:{total:4}});
+  });
+  it('does not disclose an owned-only list after read permission is revoked',async()=>{
+    const {chrome,control,command,transport}=await fixture('session:A',false);
+    chrome.tabs.query.mockImplementationOnce(async()=>{
+      transport.mockResolvedValue({ok:true,data:{allowed:false,epoch:'epoch',policy:{read:true,write:true},requests:[]}});
+      return [{id:17,title:'Own',url:'https://fixture.invalid/own',active:false,pinned:false}];
+    });
+    await expect(control.execute({...command('list','session:A'),args:{action:'list',ownedOnly:true}})).rejects.toThrow(/PERMISSION_REVOKED/);
+  });
   it('reads an unclaimed protected tab without attaching, detaching or taking input ownership',async()=>{
     const {chrome,control,command}=await fixture();
     const inspect={...command('list'),tool:'browser_snapshot',args:{tabId:18,selector:'main',maxNodes:30,maxChars:2000}};
