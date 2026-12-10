@@ -139,6 +139,17 @@ async function stageTargetPayload(platform, arch, packages) {
     await cp(path.join(root, 'node_modules', ...relative), path.join(payloadRoot, ...relative), { recursive: true });
   }
 
+  // Electron's Linux x64 binary exports system GLib symbols. Ship the symbol-isolated
+  // Sharp build beside the target-native payload so the main process never loads the
+  // conflicting upstream libvips build on this runtime.
+  if (platform === 'linux' && arch === 'x64') {
+    await cp(
+      path.join(root, 'node_modules', '@janhapke', 'sharp-electron'),
+      path.join(payloadRoot, '@janhapke', 'sharp-electron'),
+      { recursive: true }
+    );
+  }
+
   const prebuildDir = nativePrebuildDir(platform, arch);
   for (const dependency of ['node-pty', 'tree-sitter', 'tree-sitter-bash']) {
     const source = path.join(root, 'node_modules', dependency, 'prebuilds', prebuildDir);

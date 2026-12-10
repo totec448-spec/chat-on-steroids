@@ -7,7 +7,7 @@ import { checkLinuxDesktopVersion, runLinuxDesktop, type LinuxDesktopEnvelope } 
 import { LINUX_DESKTOP_REF_PATTERN, MAX_LINUX_DESKTOP_REF_LENGTH, validLinuxDesktopRef } from '../computer/linux-desktop-ref.js';
 import { parseLinuxScreenshot, LinuxScreenshotError } from '../computer/linux-screenshot.js';
 import { MAX_VIEW_IMAGE_BYTES, validateImageBytes } from '../codex/view-image.js';
-import sharp from 'sharp';
+import sharp from '../sharp.js';
 import { askBeforeDesktopStep, desktopStepEnded } from '../desktop-ask-window.js';
 import { currentCaller } from './call-context.js';
 import { requestCorrelation } from '../session/correlation.js';

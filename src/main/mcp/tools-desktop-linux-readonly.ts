@@ -1,6 +1,6 @@
 /** The first native Linux Desktop surface is deliberately screenshots ONLY. */
 import { z } from 'zod';
-import sharp from 'sharp';
+import sharp from '../sharp.js';
 import { getConfig, effectiveCapabilities } from '../config.js';
 import { runLinuxScreenshot, checkLinuxScreenshotVersion } from '../computer/linux-screenshot-backend.js';
 import { LinuxScreenshotError, parseLinuxScreenshot } from '../computer/linux-screenshot.js';
