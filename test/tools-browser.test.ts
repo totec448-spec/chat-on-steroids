@@ -95,6 +95,15 @@ describe('Desktop browser invocation boundary',()=>{
     expect(state.execute).toHaveBeenCalledTimes(1);
     expect(reg.tools.get('browser_tabs')!.annotations.idempotentHint).toBe(false);
   });
+  it('accepts ownedOnly for read-only lists and rejects it for tab mutations',async()=>{
+    const reg=registrar();state.caps.control=false;state.caller={sessionId:'session-a',conversationId:'chat-a'};
+    const schema=reg.tools.get('browser_tabs')!.schema;
+    expect(schema.safeParse({action:'list',ownedOnly:true}).success).toBe(true);
+    expect(schema.safeParse({action:'new',ownedOnly:true}).success).toBe(false);
+    expect(schema.safeParse({action:'attach',tabId,ownedOnly:true}).success).toBe(false);
+    await reg.call('browser_tabs',{action:'list',ownedOnly:true});
+    expect(state.execute.mock.calls[0]![1]).toMatchObject({action:'list',ownedOnly:true});
+  });
   it('keeps unattributed permission explicit and checks it again at dispatch',async()=>{
     const reg=registrar();state.unattributed=false;
     expect((await reg.call('browser_tabs',{action:'list'})).content[0].text).toContain('IDENTITY_REQUIRED');
