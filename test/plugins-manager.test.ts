@@ -697,6 +697,30 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     expect(JSON.stringify(result.content[1])).not.toContain('"echo":"i"');
     expect(manager.redactResult(result).content[1]).toMatchObject({ type: 'image', mimeType: 'image/png', data });
   });
+  // sharp < 0.35.5 bundles a librsvg with a memory-safety advisory (GHSA-wq5f-xc86-pv6w). A plugin's image result is
+  // the one place a vector image could still reach libvips, so only raster images are decoded.
+  it.each([
+    ['declared as image/svg+xml', 'image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'],
+    ['declared as image/png', 'image/png', '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'],
+    ['behind an XML prolog and a comment', 'image/png', '<?xml version="1.0"?><!-- x --><svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'],
+    ['behind a byte order mark', 'image/jpeg', '\ufeff  <svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>']
+  ])('refuses an SVG image result without decoding it: %s', async (_name, mimeType, svg) => {
+    const data = Buffer.from(svg).toString('base64');
+    await fs.writeFile(entry, fixture.replace("content:[{type:'text',text:process.env.TEST_SECRET||m.params.arguments.value}]", `content:[{type:'image',mimeType:'${mimeType}',data:'${data}'}]`));
+    await manager.install({ source: { kind: 'command', command: process.execPath, args: [entry] } });
+    const result = await manager.call(manager.tools()[0]!.name, { value: 'safe' });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain('PLUGIN_IMAGE_UNSUPPORTED');
+    expect(JSON.stringify(result.content)).not.toContain(data);
+  });
+  it('still returns a raster image result unchanged', async () => {
+    const data = (await sharp({ create: { width: 1, height: 1, channels: 4, background: '#ff0000' } }).png().toBuffer()).toString('base64');
+    await fs.writeFile(entry, fixture.replace("content:[{type:'text',text:process.env.TEST_SECRET||m.params.arguments.value}]", `content:[{type:'image',mimeType:'image/png',data:'${data}'}]`));
+    await manager.install({ source: { kind: 'command', command: process.execPath, args: [entry] } });
+    const result = await manager.call(manager.tools()[0]!.name, { value: 'safe' });
+    expect(result.isError).not.toBe(true);
+    expect(result.content[0]).toMatchObject({ type: 'image', mimeType: 'image/png', data });
+  });
   it('rejects plaintext configuration declared sensitive by a replacement bundle', async () => {
     const row = (await manager.install({ source: { kind: 'command', command: process.execPath, args: [entry] } })).plugins[0]!;
     const bundle = path.join(dir, 'sensitive.mcpb');

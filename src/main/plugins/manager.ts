@@ -15,6 +15,7 @@ import { installSource, pluginEnvironment, resolveGithub, stopInstallers, type I
 import { terminateProcessTree } from '../exec.js';
 import { pluginCatalog, reviewedPluginLicense } from './catalog.js';
 import sharp from 'sharp';
+import { hasRasterSignature } from '../fsops.js';
 import { pluginExposure } from './exposure.js';
 import { logInfo, logWarn } from '../logger.js';
 import { SURFACES, surfaceDefinition } from '../mcp/surfaces.js';
@@ -1055,6 +1056,11 @@ export class PluginManager {
       for (const block of result.content)
         if (block.type === 'image') {
           const data = Buffer.from(block.data, 'base64');
+          // Only a file that starts with a raster image's own signature reaches libvips: it picks its decoder
+          // from the content and finds an SVG tag even behind unrelated bytes, whatever mimeType says (the
+          // bundled librsvg has a memory-safety advisory until sharp 0.35.5+ is bundled).
+          if (!hasRasterSignature(data))
+            return errorResult('PLUGIN_IMAGE_UNSUPPORTED: Only PNG, JPEG, GIF, WebP and AVIF images are accepted.');
           const info = await sharp(data, { limitInputPixels: 36000000 }).metadata();
           if (!info.width || !info.height || info.width * info.height > 36000000)
             return errorResult('PLUGIN_IMAGE_TOO_LARGE: Image exceeds the decoded-pixel limit.');
