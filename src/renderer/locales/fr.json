@@ -1,4 +1,8 @@
 {
+  "Native desktop apps.": "Applications natives du bureau.",
+  "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "Activez les outils MCP du navigateur ou un accès natif au bureau compatible pour utiliser ce plugin.",
+  "Enable browser MCP tools": "Activer les outils MCP du navigateur",
+  "Turn off to use another browser MCP integration. Native Desktop access and the browser extension are unchanged.": "Désactivez cette option pour utiliser une autre intégration MCP du navigateur. L’accès natif au bureau et l’extension compagnon restent inchangés.",
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "À propos de Chat On Steroids (dev)",
   "DEV": "DEV",

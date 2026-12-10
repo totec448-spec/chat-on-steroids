@@ -31,7 +31,7 @@ import { lastToolCallAt, type ToolContext } from '../src/main/mcp/tools.js';
 import { publishPluginSurface, pluginRefreshStatuses, resetPluginRefreshForTests } from '../src/main/plugin-refresh.js';
 import { friendlyError } from '../src/main/mcp/kernel.js';
 import { serverInstructions } from '../src/main/mcp/instructions.js';
-import { SURFACE_LIST, surfaceDefinition, type SurfaceId } from '../src/main/mcp/surfaces.js';
+import { SURFACE_LIST, surfaceDefinition, desktopToolNames, surfaceIsUseful, type SurfaceId } from '../src/main/mcp/surfaces.js';
 import {
   createSession,
   initSessionStore,
@@ -1982,7 +1982,17 @@ describe('desktop capabilities', () => {
       ctx.readOnly = false;
       ctx.caps = withCaps({ screen: true, control: true, clipboardRead: true, clipboardWrite: true });
       const names = toolNames(await desktop('tools/list'));
+      expect(serverInstructions(ctx, 'core')).not.toContain('browser_snapshot');
+      expect(serverInstructions(ctx, 'core')).not.toContain('background browser tabs');
+      expect(surfaceDefinition('desktop').description).not.toContain('browser tabs');
+      expect(serverInstructions(ctx, 'desktop')).not.toContain('browser_snapshot');
+      expect(failed(await desktop('tools/call', { name: 'browser_tabs', arguments: { action: 'list' } }))).toBe(true);
       for (const name of BROWSER_TOOLS) expect(names).not.toContain(name);
+      if (names.includes('exec')) {
+        const script = await desktop('tools/call', { name: 'exec', arguments: { code: 'text(ALL_TOOLS.map(t => t.name));' } });
+        expect(failed(script)).toBe(false);
+        for (const name of BROWSER_TOOLS) expect(textOf(script)).not.toContain(name);
+      }
       if (IS_WINDOWS) {
         for (const name of WINDOWS_COMPUTER_METHODS) expect(names).toContain(name);
         expect(names).toContain('read_clipboard');
@@ -1991,6 +2001,17 @@ describe('desktop capabilities', () => {
         expect(names).toContain('observe');
         expect(names).toContain('computer');
       }
+      const linux = config.ui.linuxDesktopEnabled;
+      try {
+        config.ui.linuxDesktopEnabled = false;
+        expect(desktopToolNames(ctx.caps, 'linux')).toEqual([]);
+        expect(surfaceIsUseful('desktop', ctx.caps, 'linux')).toBe(false);
+        config.ui.linuxDesktopEnabled = true;
+        expect(desktopToolNames(ctx.caps, 'linux')).toEqual(['linux_observe', 'linux_act']);
+        expect(surfaceIsUseful('desktop', ctx.caps, 'linux')).toBe(true);
+      } finally { config.ui.linuxDesktopEnabled = linux; }
+      config.mcp = { ...previous, browserToolsEnabled: true };
+      expect(toolNames(await desktop('tools/list'))).toEqual(expect.arrayContaining([...BROWSER_TOOLS]));
     } finally {
       config.mcp = previous;
     }

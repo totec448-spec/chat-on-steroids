@@ -606,6 +606,19 @@ function desktopUnattributedRow(): HTMLElement {
   return row;
 }
 
+function browserMcpToolsRow(): HTMLElement {
+  const row = el('label', 'tool');
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.id = 'browserMcpTools';
+  input.addEventListener('change', () => void save());
+  const body = el('span');
+  body.append(el('strong', '', () => t('Enable browser MCP tools')),
+    el('em', '', () => t('Turn off to use another browser MCP integration. Native Desktop access and the browser extension are unchanged.')));
+  row.append(input, body);
+  return row;
+}
+
 function linuxDesktopRow(): HTMLElement {
   const row = el('label', 'tool linux-desktop-row');
   const input = document.createElement('input');
@@ -713,7 +726,7 @@ function buildGroups(): void {
       body.append(el('strong', '', () => t(CAPABILITY_LABELS[cap])), el('em', '', () => t(CAPABILITY_DETAILS[cap])));
       label.append(input, body);
       tools.append(label);
-      if (cap === 'control') tools.append(desktopAskRow(), desktopUnattributedRow());
+      if (cap === 'control') tools.append(desktopAskRow(), desktopUnattributedRow(), browserMcpToolsRow());
       if (cap === 'screen') tools.append(linuxDesktopRow(), linuxScreenshotConsentRow());
     }
     tools.append(toolNames([]));
@@ -767,7 +780,9 @@ function paintGroups(): void {
     root.hidden = false;
     root.classList.toggle('is-open', openGroup === group.id);
 
-    const names = [...new Set(group.caps.flatMap((cap) => capabilityTools(cap, state!.platform?.family)))];
+    const names = [...new Set(group.caps.flatMap((cap) => capabilityTools(cap, state!.platform?.family)))].filter(name =>
+      group.id !== 'desktop' || state!.config.mcp?.browserToolsEnabled !== false || !name.startsWith('browser_'));
+    if (group.id === 'desktop' && state.platform?.family === 'linux' && state.config.ui.linuxDesktopEnabled === true) names.push('linux_observe', 'linux_act');
     if (group.id === 'desktop' && names.length > 0) names.push('exec');
     const namesRow = root.querySelector<HTMLElement>('.tool-names')!;
     if (Array.from(namesRow.children, child => child.textContent).join('\n') !== names.join('\n')) {
@@ -969,7 +984,8 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
     mcp: {
       instructions: previous.mcp?.instructions ?? '',
       persistentUrls: $<HTMLInputElement>('mcpPersistentUrls').checked,
-      suppressUnattributedNotices: $<HTMLInputElement>('mcpSuppressUnattributedNotices').checked
+      suppressUnattributedNotices: $<HTMLInputElement>('mcpSuppressUnattributedNotices').checked,
+      browserToolsEnabled: $<HTMLInputElement>('browserMcpTools').checked
     }
   };
   requestedSettings = patch;
@@ -988,6 +1004,7 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
 async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']): Promise<boolean> {
   const toolSurfaceChanged =
     previous.multiAgent.enabled !== patch.multiAgent.enabled ||
+    (previous.mcp?.browserToolsEnabled !== false) !== (patch.mcp?.browserToolsEnabled !== false) ||
     (Object.keys(patch.capabilities) as Capability[]).some((cap) => {
       const before = previous.capabilities[cap] && !(previous.readOnly && WRITE_CAPABILITIES.includes(cap));
       const after = patch.capabilities[cap] && !(patch.readOnly && WRITE_CAPABILITIES.includes(cap));
@@ -1059,6 +1076,9 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']):
     }
     if (state && (!requestedSettings || requestedSettings.mcp?.suppressUnattributedNotices === patch.mcp?.suppressUnattributedNotices)) {
       $<HTMLInputElement>('mcpSuppressUnattributedNotices').checked = state.config.mcp?.suppressUnattributedNotices === true;
+    }
+    if (state && (!requestedSettings || requestedSettings.mcp?.browserToolsEnabled === patch.mcp?.browserToolsEnabled)) {
+      $<HTMLInputElement>('browserMcpTools').checked = state.config.mcp?.browserToolsEnabled !== false;
     }
     // And the secrets shield: an unticked switch left by a refused save must not turn it off later.
     if (state && (!requestedSettings || requestedSettings.ui.secretsShield === patch.ui.secretsShield)) {
@@ -1906,6 +1926,7 @@ function apply(next: AppState): void {
   applyValue($<HTMLSelectElement>('chatBrowser'), config.ui.chatBrowser ?? 'chrome', previousState?.config.ui.chatBrowser ?? 'chrome');
   applyValue($<HTMLSelectElement>('cosBrowserMinimize'), config.ui.cosBrowserMinimize ?? 'taskbar', previousState?.config.ui.cosBrowserMinimize ?? 'taskbar');
   applyValue($<HTMLSelectElement>('desktopAsk'), config.ui.desktopAsk ?? 'off', previousState?.config.ui.desktopAsk ?? 'off');
+  applyChecked($<HTMLInputElement>('browserMcpTools'), config.mcp?.browserToolsEnabled !== false, previousState ? previousState.config.mcp?.browserToolsEnabled !== false : undefined);
   applyChecked($<HTMLInputElement>('desktopUnattributed'), config.ui.desktopUnattributed === true, previousState?.config.ui.desktopUnattributed === true);
   applyChecked($<HTMLInputElement>('linuxDesktopEnabled'), config.ui.linuxDesktopEnabled === true, previousState?.config.ui.linuxDesktopEnabled === true);
   // The optional native approval row is available on Linux too; the gate

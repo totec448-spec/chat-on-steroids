@@ -80,6 +80,7 @@ const declarations: Record<BrowserTool, { description: string; inputSchema: z.Zo
 };
 
 export function registerBrowserTools(reg: SurfaceRegistrar): void {
+  if (getConfig().mcp.browserToolsEnabled === false) return;
   for (const [name, declaration] of Object.entries(declarations)) {
     const tool = name as BrowserTool;
     const normallyWrites = browserToolWrites(tool, {});
@@ -90,6 +91,10 @@ export function registerBrowserTools(reg: SurfaceRegistrar): void {
       const args = input as Record<string, unknown>;
       const capability = browserToolWrites(tool, args) ? 'control' : 'screen';
       return reg.guarded(capability, tool, async () => {
+        if (getConfig().mcp.browserToolsEnabled === false) {
+          logInfo('browser MCP tool refused: disabled in settings');
+          return fail('TOOL_DISABLED: CoS browser MCP tools are disabled in Settings.');
+        }
         const caller = currentCall()?.caller;
         const exact = caller?.sessionId ? caller : requestCorrelation(caller?.requestId);
         const owner = exact?.sessionId ? `session:${exact.sessionId}` : getConfig().multiAgent.allowUnattributedCalls
@@ -97,6 +102,10 @@ export function registerBrowserTools(reg: SurfaceRegistrar): void {
         if (!owner) return failIdentity('BROWSER_IDENTITY_REQUIRED: exact local session or Allow unattributed calls is required. No browser operation ran.');
         const allowed = async () => {
           const config = getConfig();
+          if (config.mcp.browserToolsEnabled === false) {
+            logInfo('browser MCP dispatch refused: disabled in settings');
+            return false;
+          }
           if (!effectiveCapabilities(config)[capability]) return false;
           // Late proof also applies lifecycle restrictions before a queued browser action.
           const identity = exact?.sessionId ? exact : requestCorrelation(caller?.requestId);
@@ -104,8 +113,13 @@ export function registerBrowserTools(reg: SurfaceRegistrar): void {
           const chat = identity.conversationId;
           if (!chat) return false;
           const attached = await conversationAttachment(chat, identity.sessionId);
+          const live = getConfig();
+          if (live.mcp.browserToolsEnabled === false) {
+            logInfo('browser MCP dispatch refused: disabled in settings');
+            return false;
+          }
           return attached === 'current' && !isChatBlocked(chat) && !compactingConversation(chat) &&
-            !retiredWorkerForConversation(chat) && !dormantWorkerNotice(chat) && !endedWorkerNotice(chat) && effectiveCapabilities(getConfig())[capability];
+            !retiredWorkerForConversation(chat) && !dormantWorkerNotice(chat) && !endedWorkerNotice(chat) && effectiveCapabilities(live)[capability];
         };
         const result = await browserControl.execute(tool, args, owner, exact?.conversationId ?? caller?.conversationId ?? null, allowed);
         if (result.error) return fail(result.error);

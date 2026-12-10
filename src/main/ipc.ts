@@ -358,7 +358,8 @@ const settingsPatch = z.object({
   mcp: z.object({
     instructions: z.string().trim().max(MAX_MCP_INSTRUCTIONS_CHARS),
     persistentUrls: z.boolean().optional(),
-    suppressUnattributedNotices: z.boolean().optional()
+    suppressUnattributedNotices: z.boolean().optional(),
+    browserToolsEnabled: z.boolean().optional()
   }).strict().optional(),
   controlApi: z.object({ enabled: z.boolean(), allowActions: z.boolean().optional() }).strict().optional(),
   projects: z.object({ codeCheckpoints: z.boolean() }).strict().optional(),
@@ -472,7 +473,10 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
       persistentUrls: pick(current.mcp.persistentUrls === true, base.mcp?.persistentUrls === true, wanted.mcp.persistentUrls ?? current.mcp.persistentUrls === true),
       suppressUnattributedNotices: wanted.mcp.suppressUnattributedNotices === undefined
         ? current.mcp.suppressUnattributedNotices === true
-        : pick(current.mcp.suppressUnattributedNotices === true, base.mcp?.suppressUnattributedNotices === true, wanted.mcp.suppressUnattributedNotices)
+        : pick(current.mcp.suppressUnattributedNotices === true, base.mcp?.suppressUnattributedNotices === true, wanted.mcp.suppressUnattributedNotices),
+      browserToolsEnabled: wanted.mcp.browserToolsEnabled === undefined
+        ? current.mcp.browserToolsEnabled !== false
+        : pick(current.mcp.browserToolsEnabled !== false, base.mcp?.browserToolsEnabled !== false, wanted.mcp.browserToolsEnabled)
     } : current.mcp,
     controlApi,
     projects,
@@ -1034,6 +1038,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     // reaches automatic plugin refresh. Cosmetic saves must not invalidate discovery.
     if (before.multiAgent.enabled !== next.multiAgent.enabled || before.sessions.record !== next.sessions.record ||
         before.ui.finishTool !== next.ui.finishTool ||
+        (before.mcp.browserToolsEnabled !== false) !== (next.mcp.browserToolsEnabled !== false) ||
         (before.ui.linuxDesktopEnabled === true) !== (next.ui.linuxDesktopEnabled === true) ||
         JSON.stringify(effectiveCapabilities(before)) !== JSON.stringify(effectiveCapabilities(next))) forgetExposedSurface();
     // Order matters, and it used to be wrong. Pausing the run and withdrawing worker browser
@@ -1063,7 +1068,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     // Startup and settings saves use one eligibility rule.
     await step(() => browserExtensionRequired(next) ? startBridge() : stopBridge());
     if (before.ui.chatBrowser !== next.ui.chatBrowser) await step(syncCosBrowser);
-    if (before.capabilities.screen !== next.capabilities.screen || before.capabilities.control !== next.capabilities.control || before.readOnly !== next.readOnly) wakeBrowserWork('browser-control');
+    if (before.capabilities.screen !== next.capabilities.screen || before.capabilities.control !== next.capabilities.control || before.readOnly !== next.readOnly ||
+        (before.mcp.browserToolsEnabled !== false) !== (next.mcp.browserToolsEnabled !== false)) wakeBrowserWork('browser-control');
     // Permissions and the second tunnel id both decide whether the optional Desktop
     // connector should be published. Without this, enabling desktop access or pasting its
     // tunnel id left the connector unpublished until the user happened to reconnect, with

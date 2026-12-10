@@ -1,4 +1,8 @@
 {
+  "Native desktop apps.": "기본 데스크톱 앱.",
+  "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "이 플러그인를 사용하려면 브라우저 MCP 도구 또는 지원되는 기본 데스크톱 접근을 활성화하세요.",
+  "Enable browser MCP tools": "브라우저 MCP 도구 활성화",
+  "Turn off to use another browser MCP integration. Native Desktop access and the browser extension are unchanged.": "다른 브라우저 MCP 연동을 사용하려면 끄세요. 기본 데스크톱 접근 및 동반 확장 프로그램은 변경되지 않습니다.",
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "Chat On Steroids (dev) 정보",
   "DEV": "DEV",

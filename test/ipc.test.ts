@@ -1563,6 +1563,18 @@ describe('settings writes from more than one UI', () => {
       expect(JSON.stringify(response)).not.toContain('synthetic-active-key');
     } finally { retired.mockRestore(); }
   });
+  it('persists browser tool exposure and preserves it through older settings forms', async () => {
+    const base = defaultConfig(); await saveConfig(base);
+    expect((await save({ ...base, mcp: { ...base.mcp, browserToolsEnabled: false } }, base)).ok).toBe(true);
+    expect(getConfig().mcp.browserToolsEnabled).toBe(false);
+    const { browserToolsEnabled: _, ...legacyMcp } = base.mcp;
+    const legacy = { ...base, mcp: legacyMcp };
+    expect((await save({ ...legacy, ui: { ...legacy.ui, minimizeToTray: !legacy.ui.minimizeToTray } }, legacy)).ok).toBe(true);
+    expect(getConfig().mcp.browserToolsEnabled).toBe(false);
+    const current = getConfig();
+    expect((await save({ ...current, mcp: { ...current.mcp, browserToolsEnabled: true } }, current)).ok).toBe(true);
+    expect(getConfig().mcp.browserToolsEnabled).toBe(true);
+  });
   it('persists unattributed notice suppression and preserves it through older settings forms', async () => {
     const base = defaultConfig(); await saveConfig(base);
     expect((await save({ ...base, mcp: { ...base.mcp, suppressUnattributedNotices: true } }, base)).ok).toBe(true);
@@ -1580,14 +1592,14 @@ describe('settings writes from more than one UI', () => {
     const base = defaultConfig(); await saveConfig(base);
     const wanted = { ...base, mcp: { instructions: 'Use the approved project only.' }, ui: { ...base.ui, browserOnly: true } };
     expect((await save(wanted, base)).ok).toBe(true);
-    expect(JSON.parse(await fs.readFile(path.join(dir, 'config.json'), 'utf8')).mcp).toEqual({ ...wanted.mcp, persistentUrls: false, suppressUnattributedNotices: false });
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'config.json'), 'utf8')).mcp).toEqual({ ...wanted.mcp, persistentUrls: false, suppressUnattributedNotices: false, browserToolsEnabled: true });
     expect(getConfig().ui.browserOnly).toBe(true);
     expect((await save({ ...base, ui: { ...base.ui, minimizeToTray: !base.ui.minimizeToTray } }, base)).ok).toBe(true);
-    expect(getConfig().mcp).toEqual({ ...wanted.mcp, persistentUrls: false, suppressUnattributedNotices: false });
+    expect(getConfig().mcp).toEqual({ ...wanted.mcp, persistentUrls: false, suppressUnattributedNotices: false, browserToolsEnabled: true });
     expect(getConfig().ui.browserOnly).toBe(true);
     const legacy = { ...base } as any; delete legacy.mcp;
     expect((await save(legacy, legacy)).ok).toBe(true);
-    expect(getConfig().mcp).toEqual({ ...wanted.mcp, persistentUrls: false, suppressUnattributedNotices: false });
+    expect(getConfig().mcp).toEqual({ ...wanted.mcp, persistentUrls: false, suppressUnattributedNotices: false, browserToolsEnabled: true });
     const current = getConfig();
     expect((await save({ ...current, mcp: { instructions: '' } }, current)).ok).toBe(true);
     expect(getConfig().mcp.instructions).toBe('');

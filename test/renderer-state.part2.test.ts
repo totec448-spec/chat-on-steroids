@@ -1238,7 +1238,7 @@ it('saves the stable connector URL option from For developers, and only with sec
   const instructions = mounted.state.config.mcp?.instructions ?? '';
   box.checked = true;
   box.dispatchEvent(new mounted.window.Event('change', { bubbles: true }));
-  await waitFor(() => expect(mounted.calls.at(-1)?.mcp).toEqual({ instructions, persistentUrls: true, suppressUnattributedNotices: false }));
+  await waitFor(() => expect(mounted.calls.at(-1)?.mcp).toEqual({ instructions, persistentUrls: true, suppressUnattributedNotices: false, browserToolsEnabled: true }));
   const unavailable = structuredClone(mounted.state) as any;
   unavailable.secureStorage = { available: false };
   unavailable.config.mcp = { instructions, persistentUrls: false };
@@ -1248,6 +1248,18 @@ it('saves the stable connector URL option from For developers, and only with sec
   unavailable.config.mcp = { instructions, persistentUrls: true };
   mounted.push(structuredClone(unavailable));
   expect(box.disabled).toBe(false);
+});
+
+it('saves browser MCP exposure separately from Desktop permissions', async () => {
+  const mounted = await mountChat();
+  const box = mounted.window.document.getElementById('browserMcpTools') as HTMLInputElement;
+  expect(mounted.window.document.querySelector('[data-group="desktop"]')!.contains(box)).toBe(true);
+  expect(box.checked).toBe(true);
+  for (const checked of [false, true]) {
+    box.checked = checked;
+    box.dispatchEvent(new mounted.window.Event('change', { bubbles: true }));
+    await waitFor(() => expect(mounted.calls.at(-1)?.mcp.browserToolsEnabled).toBe(checked));
+  }
 });
 
 it('saves unattributed notice suppression independently of the stable URL setting', async () => {
@@ -1262,7 +1274,8 @@ it('saves unattributed notice suppression independently of the stable URL settin
     await waitFor(() => expect(mounted.calls.at(-1)?.mcp).toEqual({
       instructions: mounted.state.config.mcp?.instructions ?? '',
       persistentUrls: mounted.state.config.mcp?.persistentUrls === true,
-      suppressUnattributedNotices: checked
+      suppressUnattributedNotices: checked,
+      browserToolsEnabled: true
     }));
   }
 });

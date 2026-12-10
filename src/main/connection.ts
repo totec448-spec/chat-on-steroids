@@ -15,7 +15,7 @@ import { effectiveCapabilities, getConfig } from './config.js';
 import { logError, logInfo, logWarn } from './logger.js';
 import { lastRequestAt, startMcpServer, tunnelProbeHeaders, type McpEndpoint } from './mcp/server.js';
 import { lastToolCallAt } from './mcp/tools.js';
-import { SURFACE_LIST, configuredConnectorName, liveConnectorName, surfaceIsUseful, desktopToolNames, type SurfaceId } from './mcp/surfaces.js';
+import { SURFACE_LIST, surfaceDefinition, configuredConnectorName, liveConnectorName, surfaceIsUseful, desktopToolNames, type SurfaceId } from './mcp/surfaces.js';
 import { getSecret } from './secrets.js';
 import { setupApiKeySlot } from '../shared/setup-profile.js';
 import { startTunnel, TunnelError, type TunnelHandle } from './tunnel/index.js';
@@ -247,13 +247,14 @@ function describeSurfaces(): SurfaceStatus[] {
   const running = endpoint !== null;
   return SURFACE_LIST.map((surface) => {
     const available = surfaceIsUseful(surface.id, caps);
+    const definition = surfaceDefinition(surface.id);
     const previous = status.surfaces.find((entry) => entry.id === surface.id);
     return {
       id: surface.id,
       connectorName: configuredConnectorName(surface.id),
       chatgptName: liveConnectorName(surface.id) !== configuredConnectorName(surface.id) ? liveConnectorName(surface.id) : null,
-      description: surface.description,
-      cardSummary: surface.cardSummary,
+      description: definition.description,
+      cardSummary: definition.cardSummary,
       optional: !surface.required,
       available,
       localUrl: endpoint?.urls[surface.id] ?? null,
@@ -275,7 +276,9 @@ function describeSurfaces(): SurfaceStatus[] {
 
 function desktopUnavailableDetail(id: SurfaceId): string {
   if (id === 'desktop' && !desktopAutomationSupported()) {
-    return 'Enable screen or input access for browser control through the companion extension. Native desktop input requires Windows or supported macOS.';
+    return getConfig().mcp.browserToolsEnabled === false
+      ? 'Turn on browser MCP tools or supported native Desktop access to use this plugin.'
+      : 'Enable screen or input access for browser control through the companion extension. Native desktop input requires Windows or supported macOS.';
   }
   return id === 'desktop'
     ? 'Turn on "See the screen", "Control mouse and keyboard" or a clipboard permission to use this connector.'
