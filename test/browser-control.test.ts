@@ -235,6 +235,29 @@ describe('verified built-in browser binding', () => {
     plain.broker.result(browser, plainRequest!, plain.epoch, { value: 'fine' });
     expect(await unverified).toEqual({ value: 'fine' });
   });
+  it('names the binding of the host that claimed a tab list, not the one that was connected when it queued', async () => {
+    const { broker, epoch } = setup();
+    cosClient(broker, WORKER_A);
+    const work = broker.execute('browser_tabs', { action: 'list', browserId: browser }, 'session:A', 'chat-A', async () => true);
+    const [request] = cosClient(broker, WORKER_A).requests;
+    cosClient(broker, WORKER_B);
+    const replacement = bindingOf(broker)!;
+    const command = await broker.claim(browser, request!, epoch);
+    expect(command).not.toBeNull();
+    // Another replacement after the claim must not rewrite who answered.
+    cosClient(broker, 'worker-instance-c');
+    expect(broker.result(browser, request!, epoch, { value: { browserId: browser, tabs: [], total: 0 } })).toBe(true);
+    expect(await work).toMatchObject({ value: { browser: { id: browser, binding: replacement } } });
+  });
+  it('does not let a rejected poll keep a dead verified worker listed as present', () => {
+    vi.useFakeTimers();
+    const { broker } = setup();
+    cosClient(broker, WORKER_A);
+    vi.advanceTimersByTime(74_000);
+    broker.poll(browser, 'Impostor', true, 'cos');
+    vi.advanceTimersByTime(2_000);
+    expect(broker.browsers().find(entry => entry.id === browser)).toBeUndefined();
+  });
   it('never forwards the expected generation to the extension', async () => {
     const { broker, epoch } = setup();
     cosClient(broker, WORKER_A);

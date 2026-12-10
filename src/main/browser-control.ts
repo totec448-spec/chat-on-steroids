@@ -11,6 +11,8 @@ interface Pending {
   allowed: () => Promise<boolean>;
   /** The binding generation the caller named, or undefined when it named none (no check, as before). */
   expectedGeneration?: string;
+  /** The binding of the host that claimed the request, taken at the claim: a later replacement cannot rewrite who answered. */
+  answeredBinding?: BrowserBinding;
   finish: (result: BrowserResult) => void;
 }
 /**
@@ -79,6 +81,7 @@ export class BrowserControlBroker {
       .map(proof => proof.owner))];
     if (aliases.length) p.command.ownerAliases = aliases;
     p.claimed = true;
+    p.answeredBinding = this.bindingOf(p.browserId);
     return p.command;
   }
 
@@ -132,7 +135,7 @@ export class BrowserControlBroker {
       return { error: STALE_BINDING + ' Nothing was dispatched.' };
     const id = randomUUID();
     const command: BrowserCommand = { id, epoch: this.epoch, owner, conversationId, tool, args, expiresAt: Date.now() + BROWSER_LIMITS.timeoutMs };
-    const answered = { id: client.id, name: client.name, host: client.host, binding: client.binding };
+    let entry: Pending | undefined;
     const result = await new Promise<BrowserResult>(resolve => {
       const timer = setTimeout(() => p.finish({ error: p.claimed
         ? 'BROWSER_RESULT_UNCONFIRMED: the operation was dispatched but its result was not received. Inspect the tab before repeating any action.'
@@ -143,18 +146,24 @@ export class BrowserControlBroker {
         this.pending.delete(id); clearTimeout(timer);
         resolve(result);
       } };
+      entry = p;
       this.pending.set(id, p);
       this.wake();
     });
     // A tab list says which browser answered, whether or not others are connected. The broker states it from
     // its own record of the poll, so the extension's reply cannot name another browser.
     const value = result.value;
+    const answered = { id: client.id, name: client.name, host: client.host, binding: entry?.answeredBinding ?? client.binding };
     if (tool === 'browser_tabs' && args.action === 'list' && value && typeof value === 'object' && !Array.isArray(value)) {
       return { ...result, value: { ...value, browser: answered } };
     }
     return result;
   }
 
+  private bindingOf(browserId: string): BrowserBinding {
+    const generation = this.generationOf(browserId);
+    return generation ? { verified: true, generation } : { verified: false };
+  }
   private generationOf(browserId: string): string | null {
     const client = this.clients.get(browserId);
     return client && Date.now() - client.seen < BROWSER_LIMITS.presenceMs ? client.generation : null;
