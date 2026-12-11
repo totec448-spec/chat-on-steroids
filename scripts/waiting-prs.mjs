@@ -67,7 +67,7 @@ async function github(path, token, init = {}) {
   return response.status === 204 ? null : response.json();
 }
 
-async function eventsFor(repository, pr, token) {
+export async function eventsFor(repository, pr, token) {
   const [commits, comments, reviews, checks] = await Promise.all([
     github(`/repos/${repository}/pulls/${pr.number}/commits?per_page=100`, token),
     github(`/repos/${repository}/issues/${pr.number}/comments?per_page=100`, token),
@@ -77,9 +77,10 @@ async function eventsFor(repository, pr, token) {
   const events = [{ at: pr.created_at, by: 'author' }];
   for (const commit of commits) events.push({ at: commit.commit.committer.date, by: 'author' });
   for (const comment of comments) {
-    if (comment.body?.includes(DRAFT_MARK)) events.push({ at: comment.created_at, by: 'draftReminder' });
+    // The author's own words always count as activity, whatever they quote; a reminder marker counts only from the workflow's bot.
+    if (comment.user.login === pr.user.login) events.push({ at: comment.created_at, by: 'author' });
+    else if (comment.body?.includes(DRAFT_MARK) && comment.user.type === 'Bot') events.push({ at: comment.created_at, by: 'draftReminder' });
     else if (comment.body?.includes(MARK)) events.push({ at: comment.created_at, by: 'reminder' });
-    else if (comment.user.login === pr.user.login) events.push({ at: comment.created_at, by: 'author' });
     else if (MAINTAINER.has(comment.author_association)) events.push({ at: comment.created_at, by: 'maintainer' });
   }
   for (const review of reviews) {
@@ -101,6 +102,8 @@ async function main() {
     const events = await eventsFor(repository, pr, token);
     const action = (draft ? decideQuiet : decide)(events, Date.now());
     if (!action) continue;
+    // Anything the author did while this run was reading is checked once more before a PR is closed.
+    if (action === 'close' && (draft ? decideQuiet : decide)(await eventsFor(repository, pr, token), Date.now()) !== 'close') continue;
     const body = action === 'remind' ? (draft ? DRAFT_REMINDER : REMINDER) : (draft ? DRAFT_CLOSING : CLOSING);
     await github(`/repos/${repository}/issues/${pr.number}/comments`, token, { method: 'POST', body: JSON.stringify({ body }) });
     if (action === 'close') await github(`/repos/${repository}/pulls/${pr.number}`, token, { method: 'PATCH', body: JSON.stringify({ state: 'closed' }) });

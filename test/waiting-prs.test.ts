@@ -82,3 +82,23 @@ it('follows only plain contributor drafts: not ready ones, maintainers, bots and
   expect(quietDraft({ ...pr, author_association: 'OWNER' })).toBe(false);
   expect(quietDraft({ ...pr, user: { type: 'Bot' } })).toBe(false);
 });
+
+// @ts-expect-error The script is plain Node without type declarations.
+import { eventsFor as eventsForPr, DRAFT_MARK } from '../scripts/waiting-prs.mjs';
+import { vi } from 'vitest';
+it('trusts a draft reminder marker only from a bot, and counts the author quoting it as activity', async () => {
+  const comments = [
+    { body: `${DRAFT_MARK} nudge`, created_at: day(14), user: { login: 'github-actions[bot]', type: 'Bot' }, author_association: 'NONE' },
+    { body: `${DRAFT_MARK} fake`, created_at: day(5), user: { login: 'someone', type: 'User' }, author_association: 'NONE' },
+    { body: `> ${DRAFT_MARK}\nI am back`, created_at: day(16), user: { login: 'author', type: 'User' }, author_association: 'CONTRIBUTOR' }
+  ];
+  const answers: Record<string, unknown> = { commits: [], comments, reviews: [], 'check-runs': { check_runs: [] } };
+  vi.stubGlobal('fetch', async (url: string) => ({ ok: true, status: 200, json: async () => answers[/commits\/[^/]+\/check-runs/.test(url) ? 'check-runs' : /\/commits\?/.test(url) ? 'commits' : /\/comments\?/.test(url) ? 'comments' : 'reviews'] }));
+  try {
+    const events = await (eventsForPr as (repository: string, pr: unknown, token: string) => Promise<Event[]>)('o/r',
+      { number: 1, created_at: day(0), user: { login: 'author' }, head: { sha: 'abc' } }, 't');
+    expect(events.filter(event => event.by === 'draftReminder').map(event => event.at)).toEqual([day(14)]);
+    expect(events.filter(event => event.by === 'author').map(event => event.at)).toContain(day(16));
+    expect(decideQuiet(events, at(23))).toBeNull();
+  } finally { vi.unstubAllGlobals(); }
+});
