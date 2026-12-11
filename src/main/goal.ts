@@ -93,6 +93,7 @@ import {
 } from '../shared/goal.js';
 import type { GoalMode, GoalProviderKind, GoalReasoning } from '../shared/types.js';
 import { parseGoalModelReasoning, type GoalModel } from '../shared/goal-reasoning.js';
+import { APP_NOTES } from '../shared/app-notes.js';
 export type { GoalModel } from '../shared/goal-reasoning.js';
 
 /** Where OpenRouter lives. One host, both routes. */
@@ -2360,8 +2361,8 @@ async function run(draft: GoalDraft): Promise<void> {
       if (drafts.get(draft.conversationId) === draft) noteGoalMet(draft);
       // Findings with no next step to carry them are shown in the chat instead (#1832).
       if (stepReview && 'text' in stepReview && reviewLine.startsWith('Reviewer: ')) {
-        const { recordNote } = await import('./session/recorder.js');
-        await recordNote(draft.sessionId, `Goal reached. The reviewer's findings on the last step were not sent to ChatGPT: ${reviewLine.slice('Reviewer: '.length)}`)
+        const { recordAppNote } = await import('./session/recorder.js');
+        await recordAppNote(draft.sessionId, APP_NOTES.goalReachedReviewerHeld, [reviewLine.slice('Reviewer: '.length)])
           .catch(() => undefined);
         if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
       }
@@ -2903,9 +2904,8 @@ async function pauseForReview(draft: GoalDraft, finding: string): Promise<void> 
   await setGoalSwitchNow(draft.conversationId, 'goal', false, undefined, 'the step reviewer').catch(() => undefined);
   const plain = finding.replace(/^BLOCKING:\s*/i, '');
   const shown = plain.length > 300 ? `${plain.slice(0, 297)}...` : plain;
-  const { recordNote } = await import('./session/recorder.js');
-  await recordNote(draft.sessionId, `Goal paused: the reviewer found a problem Goal cannot safely go past ("${shown}"). ` +
-    'Check it, then send a message or switch Goal back on.').catch(() => undefined);
+  const { recordAppNote } = await import('./session/recorder.js');
+  await recordAppNote(draft.sessionId, APP_NOTES.goalPausedReview, [shown]).catch(() => undefined);
   const { noticeChatStopped } = await import('./stuck-notice.js');
   noticeChatStopped('Goal paused', 'The reviewer found a problem Goal cannot safely go past. Open the chat to check it.', draft.sessionId);
   draft.reply = '';
@@ -2916,9 +2916,8 @@ async function pauseRepeatingGoal(draft: GoalDraft, answer: string): Promise<voi
   logInfo(`goal: ${draft.conversationId} gave the same answer ${REPEAT_ROUNDS} times in a row; pausing Goal instead of asking again`);
   await setGoalSwitchNow(draft.conversationId, 'goal', false, undefined, 'Goal itself (the same answer repeated)').catch(() => undefined);
   const shown = answer.length > 80 ? `${answer.slice(0, 77)}...` : answer;
-  const { recordNote } = await import('./session/recorder.js');
-  await recordNote(draft.sessionId, `Goal paused: ChatGPT gave the same answer three times in a row ("${shown}"). ` +
-    'Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.').catch(() => undefined);
+  const { recordAppNote } = await import('./session/recorder.js');
+  await recordAppNote(draft.sessionId, APP_NOTES.goalPausedRepeat, [shown]).catch(() => undefined);
   const { noticeChatStopped } = await import('./stuck-notice.js');
   noticeChatStopped('Goal paused', 'ChatGPT gave the same answer three times in a row, so Goal stopped asking. Open the chat to continue.', draft.sessionId);
   draft.reply = '';

@@ -3328,6 +3328,14 @@ async function recordChatObservationsNow(
 }
 
 /** Records something the app itself decided, e.g. a saved handoff. */
+/**
+ * The timeline shows `t(key, args)` instead of the recorded sentence, so the arguments must hold everything the recorded
+ * sentence does (it keeps 4000 characters). A note whose argument is longer than that is recorded without its key and shows
+ * as recorded, in English, rather than shown cut short.
+ */
+const NOTE_ARG_LIMIT = 4000;
+const fitsTranslation = (args: readonly string[] | undefined): boolean => (args ?? []).every(arg => typeof arg === 'string' && arg.length <= NOTE_ARG_LIMIT);
+
 export async function recordNote(sessionId: string, text: string, continuation?: string, translation?: { key: string; args?: string[] }): Promise<void> {
   if (!recordingEnabled()) return;
   await appendEvent(sessionId, {
@@ -3336,7 +3344,7 @@ export async function recordNote(sessionId: string, text: string, continuation?:
     kind: 'note',
     message: await storeText(sessionId, text, 4000),
     ...(continuation ? { continuation } : {}),
-    ...(translation ? { key: translation.key, ...(translation.args?.length ? { args: translation.args.map(arg => String(arg).slice(0, 1000)) } : {}) } : {})
+    ...(translation && fitsTranslation(translation.args) ? { key: translation.key, ...(translation.args?.length ? { args: translation.args } : {}) } : {})
   }).catch(() => undefined);
   notifyChanged(sessionId);
 }

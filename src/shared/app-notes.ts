@@ -10,6 +10,9 @@ export const APP_NOTES = {
   chatStoppedStalled: 'This chat stopped: its last turn ran for ten minutes without producing anything and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.',
   chatStoppedTransport: 'This chat stopped: its last turn ended in a transport failure and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.',
   compactionWaiting: "Compact & Resume is still waiting for this chat's handoff: {0} reloads did not collect it. The request was already sent, so it is not sent again. Open the chat to let it finish, or cancel compaction to return to it.",
+  goalReachedReviewerHeld: "Goal reached. The reviewer's findings on the last step were not sent to ChatGPT: {0}",
+  goalPausedReview: 'Goal paused: the reviewer found a problem Goal cannot safely go past ("{0}"). Check it, then send a message or switch Goal back on.',
+  goalPausedRepeat: 'Goal paused: ChatGPT gave the same answer three times in a row ("{0}"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.',
   recoveryGivenUp: 'Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.'
 } as const;
 
