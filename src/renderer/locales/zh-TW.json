@@ -1,4 +1,8 @@
 {
+  "Native desktop apps.": "原生桌面應用程式。",
+  "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "啟用瀏覽器 MCP 工具或受支援的原生桌面存取以使用此外掛程式。",
+  "Enable browser MCP tools": "啟用瀏覽器 MCP 工具",
+  "Turn off to use another browser MCP integration. Native Desktop access and the browser extension are unchanged.": "關閉後可使用其他瀏覽器 MCP 整合。原生桌面存取和配套擴充功能不受影響。",
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "關於 Chat On Steroids (dev)",
   "DEV": "DEV",

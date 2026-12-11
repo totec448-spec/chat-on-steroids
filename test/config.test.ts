@@ -44,6 +44,19 @@ describe('browser bridge port config', () => {
 });
 
 describe('settings migration', () => {
+  it('defaults browser MCP tools to on for missing and damaged settings and persists explicit choices', async () => {
+    const fresh = defaultConfig();
+    expect(fresh.mcp.browserToolsEnabled).toBe(true);
+    const { browserToolsEnabled: _, ...legacyMcp } = fresh.mcp;
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...fresh, mcp: legacyMcp }), 'utf8');
+    expect((await loadConfig()).mcp.browserToolsEnabled).toBe(true);
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...fresh, mcp: { ...fresh.mcp, browserToolsEnabled: 'no' } }), 'utf8');
+    expect((await loadConfig()).mcp.browserToolsEnabled).toBe(true);
+    for (const browserToolsEnabled of [false, true]) {
+      await saveConfig({ ...fresh, mcp: { ...fresh.mcp, browserToolsEnabled } });
+      expect((await loadConfig()).mcp.browserToolsEnabled).toBe(browserToolsEnabled);
+    }
+  });
   it('defaults unattributed notice suppression to off and preserves an explicit choice', async () => {
     const fresh = defaultConfig();
     expect(fresh.mcp.suppressUnattributedNotices).toBe(false);

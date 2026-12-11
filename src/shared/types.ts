@@ -472,6 +472,8 @@ export interface McpSettings {
   persistentUrls?: boolean;
   /** Omit informational identity notices when unattributed calls are allowed. Off by default. */
   suppressUnattributedNotices?: boolean;
+  /** Expose CoS browser MCP tools independently of native Desktop permissions. On by default. */
+  browserToolsEnabled?: boolean;
 }
 
 /** The opt-in local control API for an agent watching this app (`src/main/control-api.ts`). */

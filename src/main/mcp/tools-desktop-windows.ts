@@ -111,7 +111,7 @@ async function refuseBrowserChord(key: string, window: { id: number }): Promise<
   // Popup HWNDs may be absent from the ordinary top-level window list.
   const target = (await getWindowState({ window: window.id, includeScreenshot: false, includeUi: false })).window;
   if (!isBrowserProcess(target.process)) return null;
-  return `BROWSER_TAB_CHORD: ${chord} manages browser tabs/windows or history in ${JSON.stringify(target.title)} (${target.process}). No keys were sent. Use browser_tabs list to choose an exact tab; browser_snapshot reads it directly. Use browser_tabs new for a requested test page, or attach then browser_navigate for an existing eligible tab. These operations run in the background without changing the user's selected tab.`;
+  return `BROWSER_TAB_CHORD: ${chord} manages browser tabs/windows or history in ${JSON.stringify(target.title)} (${target.process}). No keys were sent.${getConfig().mcp.browserToolsEnabled === false ? ' CoS browser MCP tools are disabled; use a separately authorized browser integration if available.' : ' Use browser_tabs list to choose an exact tab; browser_snapshot reads it directly. Use browser_tabs new for a requested test page, or attach then browser_navigate for an existing eligible tab. These operations run in the background without changing the user\'s selected tab.'}`;
 }
 
 /** Describe a usable next observation without dispatching another action. */

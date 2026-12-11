@@ -453,6 +453,8 @@ screen access, nine input/launch methods under control, and clipboard methods un
 permissions. Multiline `type_text` additionally requires clipboard write. macOS `computer`
 registration can exist for control or clipboard access; each action rechecks its own permission.
 
+`mcp.browserToolsEnabled` (Settings → Desktop permissions, default on) controls only CoS's model-facing browser MCP tools. Explicit changes invalidate discovery and refresh publication; live browser dispatch and queued browser work recheck the switch. Native permissions, companion transport and external MCP plugins are unchanged.
+
 ChatGPT may cache one surface's complete tool list. Core/Desktop exposure is monotonic for an
 endpoint lifetime: a previously exposed schema can remain while a revoked handler returns
 `TOOL_DISABLED`. The `find` vs terminal choice freezes at discovery. Reconnect establishes a

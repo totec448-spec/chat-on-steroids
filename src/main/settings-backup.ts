@@ -174,6 +174,7 @@ export function widerAccess(before: Settings, after: Settings): string[] {
   if (turnedOff('multiAgent.strictChatAllowlist', false)) wider.push('multiAgent.strictChatAllowlist');
   // Missing means on, as in the saved settings.
   if (turnedOff('ui.secretsShield', true)) wider.push('ui.secretsShield');
+  if (at(before, 'mcp.browserToolsEnabled') === false && at(after, 'mcp.browserToolsEnabled') !== false) wider.push('mcp.browserToolsEnabled');
   return wider.sort();
 }
 

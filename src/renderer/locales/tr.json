@@ -1,4 +1,8 @@
 {
+  "Native desktop apps.": "Yerel masaüstü uygulamaları.",
+  "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "Bu eklentiyi kullanmak için tarayıcı MCP araçlarını veya desteklenen yerel masaüstü erişimini açın.",
+  "Enable browser MCP tools": "Tarayıcı MCP araçlarını etkinleştir",
+  "Turn off to use another browser MCP integration. Native Desktop access and the browser extension are unchanged.": "Başka bir tarayıcı MCP entegrasyonu kullanmak için kapatın. Yerel masaüstü erişimi ve yardımcı uzantı değişmez.",
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "Chat On Steroids (dev) Hakkında",
   "DEV": "DEV",

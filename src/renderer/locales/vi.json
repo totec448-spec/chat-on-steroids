@@ -1,4 +1,8 @@
 {
+  "Native desktop apps.": "Ứng dụng máy tính gốc.",
+  "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "Bật công cụ MCP trình duyệt hoặc quyền truy cập máy tính gốc được hỗ trợ để sử dụng plugin này.",
+  "Enable browser MCP tools": "Bật công cụ MCP của trình duyệt",
+  "Turn off to use another browser MCP integration. Native Desktop access and the browser extension are unchanged.": "Tắt để sử dụng tích hợp MCP trình duyệt khác. Quyền truy cập màn hình nền gốc và tiện ích đồng hành không thay đổi.",
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "Giới thiệu về Chat On Steroids (dev)",
   "DEV": "DEV",
