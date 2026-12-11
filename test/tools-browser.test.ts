@@ -87,6 +87,21 @@ describe('Desktop browser invocation boundary',()=>{
     expect(schema.safeParse({tabId,format:'dom',maxChars:24001}).success).toBe(false);
   });
 
+  // #2356: a caller that listed the built-in browser can pin its calls to the binding it saw.
+  it.each([
+    ['browser_tabs',{action:'attach',tabId}],['browser_snapshot',{tabId}],['browser_screenshot',{tabId}],['browser_navigate',{tabId,pageId,url:'https://example.com'}],
+    ['browser_action',{tabId,pageId,action:'key',key:'Enter'}],['browser_evaluate',{tabId,pageId,expression:'1'}],['browser_console',{tabId}],['browser_network',{tabId}]
+  ])('%s accepts the generation the caller expects and hands it to the broker',async(tool,args)=>{
+    const reg=registrar();const generation='33333333-3333-4333-8333-333333333333';
+    expect((await reg.call(tool,{...args,expectedGeneration:generation})).isError).not.toBe(true);
+    expect(state.execute.mock.calls[0]![1]).toMatchObject({expectedGeneration:generation});
+    const schema=reg.tools.get(tool)!.schema;
+    expect(schema.safeParse({...args,expectedGeneration:'x'.repeat(65)}).success).toBe(false);
+    expect(schema.safeParse({...args,expectedGeneration:42}).success).toBe(false);
+    state.execute.mockClear();
+    await reg.call(tool,args);
+    expect(state.execute.mock.calls[0]![1]).not.toHaveProperty('expectedGeneration');
+  });
   it('applies live input policy to new/close even though tabs also has read operations',async()=>{
     const reg=registrar();state.caps.control=false;
     expect((await reg.call('browser_tabs',{action:'list'})).isError).not.toBe(true);
