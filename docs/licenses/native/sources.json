@@ -1,17 +1,17 @@
 {
   "format": 1,
   "packages": {
-    "@img/sharp-darwin-arm64": "0.35.4",
-    "@img/sharp-darwin-x64": "0.35.4",
-    "@img/sharp-libvips-darwin-arm64": "1.3.3",
-    "@img/sharp-libvips-darwin-x64": "1.3.3",
-    "@img/sharp-libvips-linux-arm64": "1.3.3",
-    "@img/sharp-libvips-linux-x64": "1.3.3",
-    "@img/sharp-linux-arm64": "0.35.4",
-    "@img/sharp-linux-x64": "0.35.4",
-    "@img/sharp-win32-arm64": "0.35.4",
-    "@img/sharp-win32-x64": "0.35.4",
-    "sharp": "0.35.4"
+    "@img/sharp-darwin-arm64": "0.35.6",
+    "@img/sharp-darwin-x64": "0.35.6",
+    "@img/sharp-libvips-darwin-arm64": "1.3.5",
+    "@img/sharp-libvips-darwin-x64": "1.3.5",
+    "@img/sharp-libvips-linux-arm64": "1.3.5",
+    "@img/sharp-libvips-linux-x64": "1.3.5",
+    "@img/sharp-linux-arm64": "0.35.6",
+    "@img/sharp-linux-x64": "0.35.6",
+    "@img/sharp-win32-arm64": "0.35.6",
+    "@img/sharp-win32-x64": "0.35.6",
+    "sharp": "0.35.6"
   },
   "sources": [
     {
@@ -532,7 +532,8 @@
       "sha256": "e5a7d05ea6aea7e9e64d25b9156ba2fee3fdd659e34e41063cd2fc7cd020d7f4",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-alloca-0.4.0-25a577bb.crate",
       "bytes": 4257
@@ -573,7 +574,8 @@
       "sha256": "824a212faf96e9acacdbd09febd34438f8f711fb84e09a8916013cd7815ca28d",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-anstream-1.0.0-c68aed38.crate",
       "bytes": 28916
@@ -586,7 +588,8 @@
       "sha256": "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-anstyle-1.0.14-a584a96c.crate",
       "bytes": 17787
@@ -599,7 +602,8 @@
       "sha256": "52ce7f38b242319f7cabaa6813055467063ecdc9d355bbb4ce0c68908cd8130e",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-anstyle-parse-1.0.0-dbd265d4.crate",
       "bytes": 22042
@@ -667,7 +671,8 @@
       "sha256": "2aa3a22042e45de04255c7bf3626e239f450200fd0493c1e382263544b20aea6",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-assert_cmd-2.2.2-cfbd6614.crate",
       "bytes": 27683
@@ -680,7 +685,8 @@
       "sha256": "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-autocfg-1.5.1-c0380da0.crate",
       "bytes": 18911
@@ -735,7 +741,8 @@
       "sha256": "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-bitflags-1.3.2-58a68bcf.crate",
       "bytes": 23021
@@ -830,7 +837,8 @@
       "sha256": "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-bumpalo-3.20.3-b0f69f8d.crate",
       "bytes": 98671
@@ -1020,7 +1028,8 @@
       "sha256": "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-chrono-0.4.45-e2b1e5f7.crate",
       "bytes": 240866
@@ -1168,7 +1177,8 @@
       "sha256": "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-colorchoice-1.0.5-ea565a84.crate",
       "bytes": 8187
@@ -1236,7 +1246,8 @@
       "sha256": "950046b2aa2492f9a536f5f4f9a3de7b9e2476e575e05bd6c333371add4d98f3",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-criterion-0.8.2-270984d5.crate",
       "bytes": 122924
@@ -1249,7 +1260,8 @@
       "sha256": "d8d80a2f4f5b554395e47b5d8305bc3d27813bacb73493eb1001e8f76dae29ea",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-criterion-plot-0.8.2-8990433f.crate",
       "bytes": 24800
@@ -1332,7 +1344,8 @@
       "sha256": "8c9cdaae01d5ed7882b04d795e7f752f46ff52d2fa3b50a20d28c464510bba98",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-cssparser-0.37.0-623f2782.crate",
       "bytes": 56860
@@ -1345,7 +1358,8 @@
       "sha256": "bbaa233e1dcd9c13a5d3e3a8a2c0f5a727bac380398345dbcb31db4597edc86b",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-cssparser-color-0.5.0-9a88ae55.crate",
       "bytes": 17846
@@ -1548,7 +1562,8 @@
       "sha256": "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-dlib-0.5.3-b591c2d3.crate",
       "bytes": 7120
@@ -1918,7 +1933,8 @@
       "sha256": "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-getrandom-0.4.3-775640c5.crate",
       "bytes": 52437
@@ -1931,7 +1947,8 @@
       "sha256": "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-gif-0.14.2-ddbbccc4.crate",
       "bytes": 38710
@@ -2039,7 +2056,8 @@
       "sha256": "556f6b2ea90b8d15a74e0e7bb41671c9bdf38cd9f78c284d750b9ce58a2b5be7",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-glam-0.31.1-c912895c.crate",
       "bytes": 829131
@@ -2052,7 +2070,8 @@
       "sha256": "f70749695b063ecbf6b62949ccccde2e733ec3ecbbd71d467dca4e5c6c97cca0",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-glam-0.32.1-2d40ac97.crate",
       "bytes": 830817
@@ -2319,7 +2338,8 @@
       "sha256": "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-idna_adapter-1.2.2-036f2806.crate",
       "bytes": 10444
@@ -2415,7 +2435,8 @@
       "sha256": "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-itertools-0.15.0-2104ae35.crate",
       "bytes": 164131
@@ -2428,7 +2449,8 @@
       "sha256": "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-itoa-1.0.18-4a7ae99e.crate",
       "bytes": 15935
@@ -2561,7 +2583,8 @@
       "sha256": "a9fd2f41a1cba099f79a0b6b6c35656cf7c03351a7bae8ff0f28f25270f929d2",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-libfuzzer-sys-0.4.13-64a19756.crate",
       "bytes": 129891
@@ -2588,7 +2611,8 @@
       "sha256": "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-linux-raw-sys-0.12.1-6c635a64.crate",
       "bytes": 3006116
@@ -2682,7 +2706,8 @@
       "sha256": "7122d987ec5f704ee56f6e5b41a7d93722e9aae27ae07cafa4036c4d3f9757de",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-markup5ever-0.39.0-f4e45ad5.crate",
       "bytes": 19264
@@ -2792,7 +2817,8 @@
       "sha256": "add0ac067452ff1aca8c5002111bd6b1c895baee6e45fcbc44e0193aea17be56",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-mutants-0.0.4-62ab3592.crate",
       "bytes": 1641
@@ -2805,7 +2831,8 @@
       "sha256": "adc43a60c217b0c6ff46e47f26911015ad8d2e5a8be1af668c67e370d99a4346",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-nalgebra-0.35.0-44e17f57.crate",
       "bytes": 396463
@@ -2902,7 +2929,8 @@
       "sha256": "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-num-conv-0.2.2-57ca2962.crate",
       "bytes": 7441
@@ -3013,7 +3041,8 @@
       "sha256": "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-once_cell-1.21.4-a0cc441b.crate",
       "bytes": 35010
@@ -3054,7 +3083,8 @@
       "sha256": "30d5b2194ed13191c1999ae0704b7839fb18384fa22e49b57eeaa97d79ce40da",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-page_size-0.6.0-bf37fda5.crate",
       "bytes": 8479
@@ -3164,7 +3194,8 @@
       "sha256": "c1562dc717473dbaa4c1f85a36410e03c047b2e7df7f45ee938fbef64ae7fadf",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-phf-0.13.1-f5d8380c.crate",
       "bytes": 24786
@@ -3177,7 +3208,8 @@
       "sha256": "49aa7f9d80421bca176ca8dbfebe668cc7a2684708594ec9f3c0db0805d5d6e1",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-phf_codegen-0.13.1-e5c5f912.crate",
       "bytes": 14774
@@ -3190,7 +3222,8 @@
       "sha256": "135ace3a761e564ec88c03a77317a7c6b80bb7f7135ef2544dbe054243b89737",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-phf_generator-0.13.1-fd9a515a.crate",
       "bytes": 15952
@@ -3203,7 +3236,8 @@
       "sha256": "812f032b54b1e759ccd5f8b6677695d5268c588701effba24601f6932f8269ef",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-phf_macros-0.13.1-88dcb0a3.crate",
       "bytes": 21732
@@ -3230,7 +3264,8 @@
       "sha256": "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-pin-project-lite-0.2.17-986f2bd5.crate",
       "bytes": 31034
@@ -3393,7 +3428,8 @@
       "sha256": "ada8f2932f28a27ee7b70dd6c1c39ea0675c55a36879ab92f3a715eaa1e63cfe",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-predicates-3.1.4-ffb71094.crate",
       "bytes": 24327
@@ -3406,7 +3442,8 @@
       "sha256": "cad38746f3166b4031b1a0d39ad9f954dd291e7854fcc0eed52ee41a0b50d144",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-predicates-core-1.0.10-a5ae991c.crate",
       "bytes": 8649
@@ -3419,7 +3456,8 @@
       "sha256": "d0de1b847b39c8131db0467e9df1ff60e6d0562ab8e9a16e568ad0fdb372e2f2",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-predicates-tree-1.0.13-ded32e83.crate",
       "bytes": 8422
@@ -3567,7 +3605,8 @@
       "sha256": "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-r-efi-6.0.0-4bf5bfb1.crate",
       "bytes": 65303
@@ -3635,7 +3674,8 @@
       "sha256": "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-rand_core-0.10.1-8b1c5179.crate",
       "bytes": 22833
@@ -3690,7 +3730,8 @@
       "sha256": "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-rayon-1.12.0-1541f9f7.crate",
       "bytes": 183391
@@ -3771,7 +3812,8 @@
       "sha256": "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-regex-syntax-0.8.11-a582656b.crate",
       "bytes": 359055
@@ -3784,7 +3826,8 @@
       "sha256": "47b34b781b31e5d73e9fbc8689c70551fd1ade9a19e3e28cfec8580a79290cc4",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-rgb-0.8.53-6f0b1a4d.crate",
       "bytes": 18607
@@ -3919,7 +3962,8 @@
       "sha256": "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-semver-1.0.28-c893f947.crate",
       "bytes": 33064
@@ -4042,7 +4086,8 @@
       "sha256": "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-shlex-2.0.1-98b19145.crate",
       "bytes": 19332
@@ -4094,7 +4139,8 @@
       "sha256": "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-slab-0.4.12-ffaf006b.crate",
       "bytes": 19080
@@ -4162,7 +4208,8 @@
       "sha256": "585635e46db231059f76c5849798146164652513eb9e8ab2685939dd90f29b69",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-string_cache_codegen-0.6.1-dcd0a582.crate",
       "bytes": 8968
@@ -4230,7 +4277,8 @@
       "sha256": "396a35feb67335377e0251fcbc1092fc85c484bd4e3a7a54319399da127796e7",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-system-deps-7.0.8-a5d583f7.crate",
       "bytes": 30092
@@ -4243,7 +4291,8 @@
       "sha256": "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-target-lexicon-0.13.5-c67786c2.crate",
       "bytes": 26928
@@ -4256,7 +4305,8 @@
       "sha256": "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-tempfile-3.27.0-0ef59773.crate",
       "bytes": 44780
@@ -4337,7 +4387,8 @@
       "sha256": "9e1c906769ad99c88eaa54e728060edef082f8e358ff32030cb7c7d315e81109",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-time-core-0.1.9-b7de001a.crate",
       "bytes": 10320
@@ -4483,7 +4534,8 @@
       "sha256": "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-typenum-1.20.1-e4d2522e.crate",
       "bytes": 105479
@@ -4989,7 +5041,8 @@
       "sha256": "5ab627f34ff61b80d756180d556f9c68801d836d271b3b8c094504ceca69d221",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-xml5ever-0.39.0-68a9377d.crate",
       "bytes": 42319
@@ -5016,7 +5069,8 @@
       "sha256": "1d8b8abf912b9a29ff112e1671c97c33636903d13a69712037190e6805af4f76",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-yeslogic-fontconfig-sys-6.0.1-db23bd0d.crate",
       "bytes": 7821
@@ -5081,7 +5135,8 @@
       "sha256": "0ec05a11813ea801ff6d75110ad09cd0824ddba17dfe17128ea0d5f68e6c5272",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-zerofrom-0.1.8-b6530cd4.crate",
       "bytes": 6156
@@ -5173,7 +5228,8 @@
       "sha256": "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296",
       "targets": [
         "darwin",
-        "linux"
+        "linux",
+        "win32"
       ],
       "file": "crate-zune-jpeg-0.5.15-bfee1392.crate",
       "bytes": 88879
@@ -7545,7 +7601,9 @@
       "sha256": "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb",
       "type": "rust-crate",
       "targets": [
-        "win32"
+        "win32",
+        "linux",
+        "darwin"
       ],
       "bytes": 23329,
       "file": "crate-foldhash-0.2.0-cd204c33.crate"
@@ -7557,7 +7615,9 @@
       "sha256": "5efc85edd5b83e8394f4371dd0da6859dff63dd387dab8568fece6af4cde6f84",
       "type": "rust-crate",
       "targets": [
-        "win32"
+        "win32",
+        "linux",
+        "darwin"
       ],
       "bytes": 13691,
       "file": "crate-fortanix-sgx-abi-0.6.1-13455187.crate"
@@ -7569,7 +7629,9 @@
       "sha256": "cfe4fbac503b8d1f88e6676011885f34b7174f46e59956bba534ba83abded4df",
       "type": "rust-crate",
       "targets": [
-        "win32"
+        "win32",
+        "linux",
+        "darwin"
       ],
       "bytes": 21467,
       "file": "crate-getopts-0.2.24-d22bc79f.crate"
@@ -7653,7 +7715,9 @@
       "sha256": "dc2f58ef3ca9bb0f9c44d9aa8537601bcd3df94cc9314a40178cadf7d4466354",
       "type": "rust-crate",
       "targets": [
-        "win32"
+        "win32",
+        "linux",
+        "darwin"
       ],
       "bytes": 14475,
       "file": "crate-r-efi-alloc-2.1.0-a3dcfb45.crate"
@@ -7725,7 +7789,9 @@
       "sha256": "79e5fe15afde1305478b35e2cb717fff59f485428534cf49cfdbfa4723379bf6",
       "type": "rust-crate",
       "targets": [
-        "win32"
+        "win32",
+        "linux",
+        "darwin"
       ],
       "bytes": 11762,
       "file": "crate-vex-sdk-0.27.1-3dcb7af8.crate"
@@ -7737,7 +7803,9 @@
       "sha256": "b5e26842486624357dbeb8f0381cf1fb42f022291fd787d4a816768fec8cc760",
       "type": "rust-crate",
       "targets": [
-        "win32"
+        "win32",
+        "linux",
+        "darwin"
       ],
       "bytes": 26437,
       "file": "crate-wasip1-1.0.0-5fcf57ce.crate"
@@ -9636,6 +9704,2109 @@
       "sha256": "9e84202dc927f0c0dfda583301f245b6d92bdd8c5af7bd4dae436c608f01785f",
       "bytes": 41797945,
       "file": "sharp-source-903128da.tar.gz"
+    },
+    {
+      "id": "sharp-libvips-build",
+      "url": "https://github.com/lovell/sharp-libvips/archive/2f980c03e4bdb18da89c4761bfd9828d6b4dd158.tar.gz",
+      "version": "v1.3.5@2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+      "type": "build-repo",
+      "sha256": "7671249371a1fb1519a53d3661ef4ebc114fa4d0fa8b16e5a3cb74bd16f1aab9",
+      "targets": [
+        "darwin",
+        "linux"
+      ],
+      "file": "sharp-libvips-build-936c66ab.tar.gz",
+      "bytes": 25219
+    },
+    {
+      "id": "libvips-windows-build",
+      "url": "https://github.com/libvips/build-win64-mxe/archive/0b873b8e526fafc41840a4007c123213febf04ea.tar.gz",
+      "version": "v8.18.8@0b873b8e526fafc41840a4007c123213febf04ea",
+      "type": "build-repo",
+      "sha256": "8cfb3aecc6e4d8c601e35cfb193a79fce9c4a34b467f03ebecc3832571c578fe",
+      "targets": [
+        "win32"
+      ],
+      "file": "libvips-windows-build-8bf7e154.tar.gz",
+      "bytes": 66075
+    },
+    {
+      "id": "windows-mxe",
+      "url": "https://github.com/kleisauke/mxe/archive/ed10e008aa5926ab4aa9fb1226aee9e889f1aa1f.tar.gz",
+      "version": "ed10e008aa5926ab4aa9fb1226aee9e889f1aa1f",
+      "type": "build-repo",
+      "sha256": "15c4e040a0250175f6dce9cd4213dcea789789eb60956e75a2ab5a88820182a8",
+      "targets": [
+        "win32"
+      ],
+      "file": "windows-mxe-efea50d9.tar.gz",
+      "bytes": 2671528
+    },
+    {
+      "id": "sharp-source",
+      "url": "https://github.com/lovell/sharp/archive/7fc8ce09e7ec0f57555ab6dec4f47a0a85a4dea7.tar.gz",
+      "version": "0.35.6@7fc8ce09e7ec0f57555ab6dec4f47a0a85a4dea7",
+      "type": "build-repo",
+      "sha256": "d00a8fbd163afc581a9e573068337f5687556d31261ece45e2b5a5c42261d0b8",
+      "targets": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "file": "sharp-source-3f389d10.tar.gz",
+      "bytes": 41807771
+    },
+    {
+      "id": "llvm-runtime-source",
+      "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/llvm-project-23.1.5.src.tar.xz",
+      "version": "23.1.5",
+      "type": "runtime-source",
+      "sha256": "fb50b1eac93ddeb3aa8dab4cfe324dff74f4a9c2bdee6160c9e36188f8d06a6e",
+      "targets": [
+        "win32"
+      ],
+      "file": "llvm-runtime-source-3725f453.tar.xz",
+      "bytes": 179220264
+    },
+    {
+      "id": "mingw-runtime-source",
+      "url": "https://github.com/mingw-w64/mingw-w64/tarball/ee9bd87/mingw-w64-mingw-w64-ee9bd87.tar.gz",
+      "version": "ee9bd87644156c41072a11ad957d1e11831a72df",
+      "type": "runtime-source",
+      "sha256": "9ce5f6b13b1b6b35a8b576aeac7f58ca2625ba89e2312e09cc906049b166d9e5",
+      "targets": [
+        "win32"
+      ],
+      "file": "mingw-runtime-source-dc507ac3.tar.gz",
+      "bytes": 15848523
+    },
+    {
+      "id": "ffi",
+      "url": "https://github.com/libffi/libffi/releases/download/v3.8.2/libffi-3.8.2.tar.gz",
+      "version": "3.8.2",
+      "type": "archive",
+      "sha256": "a699fda2b090c4b46cb79cf60c4dacfce480eb05742c0de66acf3af174a47f92",
+      "targets": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "file": "ffi-de8355e4.tar.gz",
+      "bytes": 1676680
+    },
+    {
+      "id": "glib",
+      "url": "https://download.gnome.org/sources/glib/2.91/glib-2.91.0.tar.xz",
+      "version": "2.91.0",
+      "type": "archive",
+      "sha256": "f1bd54b70a58aabd408adf9bb48c5e9e2dfa7894c4c5be26ba508f088a704dcf",
+      "targets": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "file": "glib-dec7135d.tar.xz",
+      "bytes": 5935904
+    },
+    {
+      "id": "xml2",
+      "url": "https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz",
+      "version": "2.15.4",
+      "type": "archive",
+      "sha256": "98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821",
+      "targets": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "file": "xml2-f395c8ee.tar.xz",
+      "bytes": 3177444
+    },
+    {
+      "id": "lcms",
+      "url": "https://github.com/mm2/Little-CMS/releases/download/lcms2.20/lcms2-2.20.tar.gz",
+      "version": "2.20",
+      "type": "archive",
+      "sha256": "18ff5504fa9cc8a2b1f3591180d90ead16c8a2ea78e530523b46eab70e1ca6b9",
+      "targets": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "file": "lcms-cdf4fd48.tar.gz",
+      "bytes": 5477898
+    },
+    {
+      "id": "aom",
+      "url": "https://storage.googleapis.com/aom-releases/libaom-3.15.3.tar.gz",
+      "version": "3.15.3",
+      "type": "archive",
+      "sha256": "12c01dc731ed7b5a999e28120b45bf58a002ba3435a4ba2cfbc1e084a27c9c04",
+      "targets": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "file": "aom-70abbfd0.tar.gz",
+      "bytes": 6632070
+    },
+    {
+      "id": "heif",
+      "url": "https://github.com/strukturag/libheif/releases/download/v1.23.7/libheif-1.23.7.tar.gz",
+      "version": "1.23.7",
+      "type": "archive",
+      "sha256": "f7483e818503ea6224c8863e4a56ac02c7089021a98472c811c12aa19faf2475",
+      "targets": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "file": "heif-ce17c9a3.tar.gz",
+      "bytes": 2439383
+    },
+    {
+      "id": "png",
+      "url": "https://github.com/pnggroup/libpng/archive/v1.6.59.tar.gz",
+      "version": "1.6.59",
+      "type": "archive",
+      "sha256": "2540302a1844ad2b2b501977abecfa850f265f97b78f065a712ab4074a89f5b5",
+      "targets": [
+        "linux",
+        "darwin"
+      ],
+      "file": "png-614bf395.tar.gz",
+      "bytes": 1600400
+    },
+    {
+      "id": "png",
+      "url": "https://downloads.sourceforge.net/project/libpng/libpng16/1.6.59/libpng-1.6.59.tar.xz",
+      "version": "1.6.59",
+      "type": "archive",
+      "sha256": "d80dd2a38a37f803cb9b6ac7b14bd6e74ddc3b654780a8380bdf93523fdb4389",
+      "targets": [
+        "win32"
+      ],
+      "file": "png-25a2830f.tar.xz",
+      "bytes": 1074540
+    },
+    {
+      "id": "freetype",
+      "url": "https://github.com/freetype/freetype/archive/VER-2-15-0.tar.gz",
+      "version": "2.15.0",
+      "type": "archive",
+      "sha256": "87c7f1f8699b91e89f773f7dcfa505b044e1dae67f62a55d4e29c3afdcac4fb8",
+      "targets": [
+        "linux",
+        "darwin"
+      ],
+      "file": "freetype-5f8a2a68.tar.gz",
+      "bytes": 2591768
+    },
+    {
+      "id": "freetype",
+      "url": "https://downloads.sourceforge.net/project/freetype/freetype2/2.15.0/freetype-2.15.0.tar.xz",
+      "version": "2.15.0",
+      "type": "archive",
+      "sha256": "93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5",
+      "targets": [
+        "win32"
+      ],
+      "file": "freetype-ca8b5d6b.tar.xz",
+      "bytes": 2716928
+    },
+    {
+      "id": "expat",
+      "url": "https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.xz",
+      "version": "2.11.0",
+      "type": "archive",
+      "sha256": "61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa",
+      "targets": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "file": "expat-0796b703.tar.xz",
+      "bytes": 559812
+    },
+    {
+      "id": "archive",
+      "url": "https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz",
+      "version": "3.8.11",
+      "type": "archive",
+      "sha256": "a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2",
+      "targets": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "file": "archive-b24a41fe.tar.xz",
+      "bytes": 6754236
+    },
+    {
+      "id": "fontconfig",
+      "url": "https://github.com/fontconfig/fontconfig/archive/refs/tags/2.18.4.tar.gz",
+      "version": "2.18.4",
+      "type": "archive",
+      "sha256": "cecf4125622ed674d5630b6deaeff43e3695afe197bdcc560363a1820d858112",
+      "targets": [
+        "linux",
+        "darwin"
+      ],
+      "file": "fontconfig-ad162e7f.tar.gz",
+      "bytes": 676378
+    },
+    {
+      "id": "fontconfig",
+      "url": "https://gitlab.freedesktop.org/api/v4/projects/890/packages/generic/fontconfig/2.18.4/fontconfig-2.18.4.tar.xz",
+      "version": "2.18.4",
+      "type": "archive",
+      "sha256": "95013637eff5f81d4871dd16cd098c273264c16d0f9f0b27cc43b81b2794bee3",
+      "targets": [
+        "win32"
+      ],
+      "file": "fontconfig-fcf1f218.tar.xz",
+      "bytes": 1178564
+    },
+    {
+      "id": "harfbuzz",
+      "url": "https://github.com/harfbuzz/harfbuzz/archive/15.2.0.tar.gz",
+      "version": "15.2.0",
+      "type": "archive",
+      "sha256": "4e0a74d85b38a5ade5e4556e00d07fbfb9fa6b0ef24816949d46518fea89e2df",
+      "targets": [
+        "linux",
+        "darwin"
+      ],
+      "file": "harfbuzz-7f785bc7.tar.gz",
+      "bytes": 39627971
+    },
+    {
+      "id": "harfbuzz",
+      "url": "https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz",
+      "version": "15.2.0",
+      "type": "archive",
+      "sha256": "e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb",
+      "targets": [
+        "win32"
+      ],
+      "file": "harfbuzz-8fc70d60.tar.xz",
+      "bytes": 20761992
+    },
+    {
+      "id": "cairo",
+      "url": "https://cairographics.org/releases/cairo-1.18.6.tar.xz",
+      "version": "1.18.6",
+      "type": "archive",
+      "sha256": "1c767308174337a74694da0f3ec069c271452163a1ef4540964c50c301f157d4",
+      "targets": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "file": "cairo-d0646ec9.tar.xz",
+      "bytes": 32725456
+    },
+    {
+      "id": "fribidi",
+      "url": "https://github.com/fribidi/fribidi/releases/download/v1.0.18/fribidi-1.0.18.tar.xz",
+      "version": "1.0.18",
+      "type": "archive",
+      "sha256": "1de5e8073d035388b71d0b2d452b1da1f8caeea8a7702997b401fe1b6250727f",
+      "targets": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "file": "fribidi-142470e9.tar.xz",
+      "bytes": 1222656
+    },
+    {
+      "id": "rsvg",
+      "url": "https://download.gnome.org/sources/librsvg/2.63/librsvg-2.63.4.tar.xz",
+      "version": "2.63.4",
+      "type": "archive",
+      "sha256": "31f07d9350dad3f8964fd613c31309ac160fdef13dfac59df6fd082de78d6e8f",
+      "targets": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "file": "rsvg-b9323c35.tar.xz",
+      "bytes": 6823168
+    },
+    {
+      "id": "cgif",
+      "url": "https://github.com/dloebl/cgif/archive/v0.5.4.tar.gz",
+      "version": "0.5.4",
+      "type": "archive",
+      "sha256": "83a70a15bc2da41f081a44ebc58ee48e2e1d524a6d3fdb4a24064afa08d5ad4d",
+      "targets": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "file": "cgif-b37f66ae.tar.gz",
+      "bytes": 40028
+    },
+    {
+      "id": "vips",
+      "url": "https://github.com/libvips/libvips/releases/download/v8.18.8/vips-8.18.8.tar.xz",
+      "version": "8.18.8",
+      "type": "archive",
+      "sha256": "7871fc98498d90879d866b7de46cb52209dc859de7662dd6f596e7b0ff95014b",
+      "targets": [
+        "win32",
+        "linux",
+        "darwin"
+      ],
+      "file": "vips-94deb779.tar.xz",
+      "bytes": 25432484
+    },
+    {
+      "id": "rust-unix-standard-library",
+      "url": "https://static.rust-lang.org/dist/2026-11-28/rust-src-nightly.tar.xz",
+      "version": "1.102.0-nightly-c82ce1563",
+      "type": "runtime-source",
+      "sha256": "d496cbd3caa1bbab32f31fc28b464f16ca4cb66c0d1b53a9825a3ea6aa90d260",
+      "targets": [
+        "linux",
+        "darwin"
+      ],
+      "file": "rust-unix-standard-library-e66a663c.tar.xz",
+      "bytes": 6062852
+    },
+    {
+      "id": "rust-windows-standard-library",
+      "url": "https://static.rust-lang.org/dist/2026-11-05/rust-src-nightly.tar.xz",
+      "version": "1.101.0-nightly-2d20b42b8",
+      "type": "runtime-source",
+      "sha256": "fbe959c5d63dad1b65394eb80210ece763d5ea5a5b324948c1b53f3e98d32911",
+      "targets": [
+        "win32"
+      ],
+      "file": "rust-windows-standard-library-99a4fdfc.tar.xz",
+      "bytes": 6030784
+    },
+    {
+      "id": "crate-bit-set-0.11.1",
+      "url": "https://static.crates.io/crates/bit-set/bit-set-0.11.1.crate",
+      "version": "0.11.1",
+      "type": "rust-crate",
+      "sha256": "56d87354e4229f54a44f7bf2435906a4656dba36026ab6eaca629a2c436a691c",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-bit-set-0.11.1-f9f426f2.crate",
+      "bytes": 19997
+    },
+    {
+      "id": "crate-arbitrary-1.5.0",
+      "url": "https://static.crates.io/crates/arbitrary/arbitrary-1.5.0.crate",
+      "version": "1.5.0",
+      "type": "rust-crate",
+      "sha256": "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-arbitrary-1.5.0-012866ae.crate",
+      "bytes": 38686
+    },
+    {
+      "id": "crate-aes-0.9.3",
+      "url": "https://static.crates.io/crates/aes/aes-0.9.3.crate",
+      "version": "0.9.3",
+      "type": "rust-crate",
+      "sha256": "35f0f96ce78e38c3dc6d8948aa8163d06385be74000f3c7a95bf1eef35d3ea32",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-aes-0.9.3-bd61c1d8.crate",
+      "bytes": 112408
+    },
+    {
+      "id": "crate-bitflags-2.13.2",
+      "url": "https://static.crates.io/crates/bitflags/bitflags-2.13.2.crate",
+      "version": "2.13.2",
+      "type": "rust-crate",
+      "sha256": "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-bitflags-2.13.2-d09ef181.crate",
+      "bytes": 51678
+    },
+    {
+      "id": "crate-borsh-derive-1.8.1",
+      "url": "https://static.crates.io/crates/borsh-derive/borsh-derive-1.8.1.crate",
+      "version": "1.8.1",
+      "type": "rust-crate",
+      "sha256": "12cdfe656708a01f89b451a7d36466e6fe6c414de0aa18fc54f864f6f9ca9f56",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-borsh-derive-1.8.1-4d592c7c.crate",
+      "bytes": 33529
+    },
+    {
+      "id": "crate-borsh-1.8.1",
+      "url": "https://static.crates.io/crates/borsh/borsh-1.8.1.crate",
+      "version": "1.8.1",
+      "type": "rust-crate",
+      "sha256": "553c5d846a6ba5150c65e3b1b8ec073bcf1abc20f9b7220de384a4443ea4e20a",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-borsh-1.8.1-3745bb82.crate",
+      "bytes": 85266
+    },
+    {
+      "id": "crate-bit-vec-0.10.1",
+      "url": "https://static.crates.io/crates/bit-vec/bit-vec-0.10.1.crate",
+      "version": "0.10.1",
+      "type": "rust-crate",
+      "sha256": "5727b15fa97d4f4fee0a3b7c3d550ed0269f54329207b86388de918604e31269",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-bit-vec-0.10.1-eef108c1.crate",
+      "bytes": 30095
+    },
+    {
+      "id": "crate-cairo-rs-0.22.9",
+      "url": "https://static.crates.io/crates/cairo-rs/cairo-rs-0.22.9.crate",
+      "version": "0.22.9",
+      "type": "rust-crate",
+      "sha256": "df683f1d30b457964673a5541a4603208ef95ab6873d2a55871895cf310f3b56",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-cairo-rs-0.22.9-f89ffdfa.crate",
+      "bytes": 57302
+    },
+    {
+      "id": "crate-cairo-sys-rs-0.22.9",
+      "url": "https://static.crates.io/crates/cairo-sys-rs/cairo-sys-rs-0.22.9.crate",
+      "version": "0.22.9",
+      "type": "rust-crate",
+      "sha256": "ee548131103ad8f698c6725669647b9c757b3b66992dd6a026037596417bee21",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-cairo-sys-rs-0.22.9-4306410a.crate",
+      "bytes": 14533
+    },
+    {
+      "id": "crate-cfg-expr-0.20.10",
+      "url": "https://static.crates.io/crates/cfg-expr/cfg-expr-0.20.10.crate",
+      "version": "0.20.10",
+      "type": "rust-crate",
+      "sha256": "9ba9e9ec16c447027685b1f897b720e18e9a8afd00bd7332c483537e38086c9f",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-cfg-expr-0.20.10-a8436b66.crate",
+      "bytes": 45790
+    },
+    {
+      "id": "crate-cc-1.10.0",
+      "url": "https://static.crates.io/crates/cc/cc-1.10.0.crate",
+      "version": "1.10.0",
+      "type": "rust-crate",
+      "sha256": "86e055fa6e3e40ad6187ba25b6855eeb635d5271f8e0f0e1e9a5826b8d75bea0",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-cc-1.10.0-81d6acbf.crate",
+      "bytes": 148443
+    },
+    {
+      "id": "crate-cfg-if-1.0.5",
+      "url": "https://static.crates.io/crates/cfg-if/cfg-if-1.0.5.crate",
+      "version": "1.0.5",
+      "type": "rust-crate",
+      "sha256": "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-cfg-if-1.0.5-5756025b.crate",
+      "bytes": 9578
+    },
+    {
+      "id": "crate-cfg_aliases-0.2.2",
+      "url": "https://static.crates.io/crates/cfg_aliases/cfg_aliases-0.2.2.crate",
+      "version": "0.2.2",
+      "type": "rust-crate",
+      "sha256": "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-cfg_aliases-0.2.2-89a118b8.crate",
+      "bytes": 6527
+    },
+    {
+      "id": "crate-chacha20-0.10.2",
+      "url": "https://static.crates.io/crates/chacha20/chacha20-0.10.2.crate",
+      "version": "0.10.2",
+      "type": "rust-crate",
+      "sha256": "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-chacha20-0.10.2-d34b6de2.crate",
+      "bytes": 38197
+    },
+    {
+      "id": "crate-clap-4.6.7",
+      "url": "https://static.crates.io/crates/clap/clap-4.6.7.crate",
+      "version": "4.6.7",
+      "type": "rust-crate",
+      "sha256": "aa8876b300ab35ba921adea3dfd70157a46249b33f95c9084ae5709785478946",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-clap-4.6.7-a7438b35.crate",
+      "bytes": 65831
+    },
+    {
+      "id": "crate-clap_builder-4.6.7",
+      "url": "https://static.crates.io/crates/clap_builder/clap_builder-4.6.7.crate",
+      "version": "4.6.7",
+      "type": "rust-crate",
+      "sha256": "ec0797fb7aeb1406c84efac526901f7ec3ead2124f946b494e72879d4b54704d",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-clap_builder-4.6.7-144c6816.crate",
+      "bytes": 171709
+    },
+    {
+      "id": "crate-clap_complete-4.6.11",
+      "url": "https://static.crates.io/crates/clap_complete/clap_complete-4.6.11.crate",
+      "version": "4.6.11",
+      "type": "rust-crate",
+      "sha256": "037e2a1a92236d0aff7e845093f64661d6df4c02c9fcc61a60e9e1d736fa392f",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-clap_complete-4.6.11-d5d361f4.crate",
+      "bytes": 52569
+    },
+    {
+      "id": "crate-clap_derive-4.6.7",
+      "url": "https://static.crates.io/crates/clap_derive/clap_derive-4.6.7.crate",
+      "version": "4.6.7",
+      "type": "rust-crate",
+      "sha256": "f9c751b79415d4e559e3d1fcf128e09e720eb673a06d26cf6f392d37d75b66e0",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-clap_derive-4.6.7-cfefe505.crate",
+      "bytes": 33942
+    },
+    {
+      "id": "crate-core_detect-1.0.0",
+      "url": "https://static.crates.io/crates/core_detect/core_detect-1.0.0.crate",
+      "version": "1.0.0",
+      "type": "rust-crate",
+      "sha256": "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-core_detect-1.0.0-da44a64b.crate",
+      "bytes": 17758
+    },
+    {
+      "id": "crate-crc32fast-1.5.3",
+      "url": "https://static.crates.io/crates/crc32fast/crc32fast-1.5.3.crate",
+      "version": "1.5.3",
+      "type": "rust-crate",
+      "sha256": "0ba106e844045ddc02c20768ac4b0b7cb45f2cc2ecbd833ac9f5dacb183c2055",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-crc32fast-1.5.3-632cbab5.crate",
+      "bytes": 52272
+    },
+    {
+      "id": "crate-clap_lex-1.1.1",
+      "url": "https://static.crates.io/crates/clap_lex/clap_lex-1.1.1.crate",
+      "version": "1.1.1",
+      "type": "rust-crate",
+      "sha256": "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-clap_lex-1.1.1-e22e59d0.crate",
+      "bytes": 13572
+    },
+    {
+      "id": "crate-cpufeatures-0.3.1",
+      "url": "https://static.crates.io/crates/cpufeatures/cpufeatures-0.3.1.crate",
+      "version": "0.3.1",
+      "type": "rust-crate",
+      "sha256": "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-cpufeatures-0.3.1-56f7668a.crate",
+      "bytes": 14272
+    },
+    {
+      "id": "crate-crossbeam-deque-0.8.8",
+      "url": "https://static.crates.io/crates/crossbeam-deque/crossbeam-deque-0.8.8.crate",
+      "version": "0.8.8",
+      "type": "rust-crate",
+      "sha256": "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-crossbeam-deque-0.8.8-9a17f00c.crate",
+      "bytes": 24634
+    },
+    {
+      "id": "crate-crossbeam-epoch-0.9.21",
+      "url": "https://static.crates.io/crates/crossbeam-epoch/crossbeam-epoch-0.9.21.crate",
+      "version": "0.9.21",
+      "type": "rust-crate",
+      "sha256": "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-crossbeam-epoch-0.9.21-41a32c06.crate",
+      "bytes": 47936
+    },
+    {
+      "id": "crate-crossbeam-utils-0.8.23",
+      "url": "https://static.crates.io/crates/crossbeam-utils/crossbeam-utils-0.8.23.crate",
+      "version": "0.8.23",
+      "type": "rust-crate",
+      "sha256": "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-crossbeam-utils-0.8.23-558f7d3d.crate",
+      "bytes": 47174
+    },
+    {
+      "id": "crate-cssparser-macros-0.7.1",
+      "url": "https://static.crates.io/crates/cssparser-macros/cssparser-macros-0.7.1.crate",
+      "version": "0.7.1",
+      "type": "rust-crate",
+      "sha256": "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-cssparser-macros-0.7.1-564b18fb.crate",
+      "bytes": 8197
+    },
+    {
+      "id": "crate-defmt-1.2.0",
+      "url": "https://static.crates.io/crates/defmt/defmt-1.2.0.crate",
+      "version": "1.2.0",
+      "type": "rust-crate",
+      "sha256": "e4a0795ac740cb54d7b3775c9c17345f6aaecf884c01733b39d6017738e0e3e1",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-defmt-1.2.0-3c2b93c2.crate",
+      "bytes": 34942
+    },
+    {
+      "id": "crate-defmt-macros-1.2.0",
+      "url": "https://static.crates.io/crates/defmt-macros/defmt-macros-1.2.0.crate",
+      "version": "1.2.0",
+      "type": "rust-crate",
+      "sha256": "840bb056bd99c495c9188198a258ab787c79f306d864db3e6e8451442d6d8366",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-defmt-macros-1.2.0-a0c78136.crate",
+      "bytes": 28589
+    },
+    {
+      "id": "crate-defmt-parser-1.1.0",
+      "url": "https://static.crates.io/crates/defmt-parser/defmt-parser-1.1.0.crate",
+      "version": "1.1.0",
+      "type": "rust-crate",
+      "sha256": "71958f69fb2de856c5dd51ac9377e986ca1aa5919f931bf5395a807277f889a0",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-defmt-parser-1.1.0-c27ed7d4.crate",
+      "bytes": 16337
+    },
+    {
+      "id": "crate-deranged-0.5.9",
+      "url": "https://static.crates.io/crates/deranged/deranged-0.5.9.crate",
+      "version": "0.5.9",
+      "type": "rust-crate",
+      "sha256": "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-deranged-0.5.9-00dfb92c.crate",
+      "bytes": 27842
+    },
+    {
+      "id": "crate-ecb-0.2.1",
+      "url": "https://static.crates.io/crates/ecb/ecb-0.2.1.crate",
+      "version": "0.2.1",
+      "type": "rust-crate",
+      "sha256": "26f2a8b3e564eba0877223dc343703ad0385794e882e6d13f3a4dd5c6b1f41ac",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-ecb-0.2.1-4775647f.crate",
+      "bytes": 24661
+    },
+    {
+      "id": "crate-either-1.19.0",
+      "url": "https://static.crates.io/crates/either/either-1.19.0.crate",
+      "version": "1.19.0",
+      "type": "rust-crate",
+      "sha256": "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-either-1.19.0-4b0b6c67.crate",
+      "bytes": 22501
+    },
+    {
+      "id": "crate-equivalent-1.0.3",
+      "url": "https://static.crates.io/crates/equivalent/equivalent-1.0.3.crate",
+      "version": "1.0.3",
+      "type": "rust-crate",
+      "sha256": "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-equivalent-1.0.3-00f5ac4d.crate",
+      "bytes": 7495
+    },
+    {
+      "id": "crate-find-msvc-tools-0.1.15",
+      "url": "https://static.crates.io/crates/find-msvc-tools/find-msvc-tools-0.1.15.crate",
+      "version": "0.1.15",
+      "type": "rust-crate",
+      "sha256": "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-find-msvc-tools-0.1.15-f82f6171.crate",
+      "bytes": 31634
+    },
+    {
+      "id": "crate-gdk-pixbuf-sys-0.22.9",
+      "url": "https://static.crates.io/crates/gdk-pixbuf-sys/gdk-pixbuf-sys-0.22.9.crate",
+      "version": "0.22.9",
+      "type": "rust-crate",
+      "sha256": "9d5209294ba3775f9b650bf78bfadeba4332089f2329b3e2f6ce0a4957a45bff",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-gdk-pixbuf-sys-0.22.9-e84c8bde.crate",
+      "bytes": 13298
+    },
+    {
+      "id": "crate-flate2-1.1.10",
+      "url": "https://static.crates.io/crates/flate2/flate2-1.1.10.crate",
+      "version": "1.1.10",
+      "type": "rust-crate",
+      "sha256": "6e634e2e0ebac1ee034020da1ca582e17ffe4e0f5e985823721e168928136dcb",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-flate2-1.1.10-f1dd3056.crate",
+      "bytes": 80244
+    },
+    {
+      "id": "crate-gio-unix-sys-0.22.9",
+      "url": "https://static.crates.io/crates/gio-unix-sys/gio-unix-sys-0.22.9.crate",
+      "version": "0.22.9",
+      "type": "rust-crate",
+      "sha256": "7c01dbb58f92f67548d85e2209e073acc7ee04e107c7e04ee69b49e38b4933b4",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-gio-unix-sys-0.22.9-1c502b93.crate",
+      "bytes": 11865
+    },
+    {
+      "id": "crate-gio-0.22.10",
+      "url": "https://static.crates.io/crates/gio/gio-0.22.10.crate",
+      "version": "0.22.10",
+      "type": "rust-crate",
+      "sha256": "4620fbafdf19dba814473e19f18e75290cb3338662f6ae35f0402affd3b2b699",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-gio-0.22.10-ffe3bf04.crate",
+      "bytes": 251905
+    },
+    {
+      "id": "crate-gio-sys-0.22.9",
+      "url": "https://static.crates.io/crates/gio-sys/gio-sys-0.22.9.crate",
+      "version": "0.22.9",
+      "type": "rust-crate",
+      "sha256": "6c28739f914c15b87a9856000bed9cbd5b3a8afbca5e982d9a299e1601422cb5",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-gio-sys-0.22.9-a74312b2.crate",
+      "bytes": 83608
+    },
+    {
+      "id": "crate-gio-win32-sys-0.22.9",
+      "url": "https://static.crates.io/crates/gio-win32-sys/gio-win32-sys-0.22.9.crate",
+      "version": "0.22.9",
+      "type": "rust-crate",
+      "sha256": "81b96f21f242e3ee9076561f3ff04e8ac1fed20a56da23acfa69890c9d922170",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-gio-win32-sys-0.22.9-0ef74802.crate",
+      "bytes": 9711
+    },
+    {
+      "id": "crate-encoding_rs-0.8.42",
+      "url": "https://static.crates.io/crates/encoding_rs/encoding_rs-0.8.42.crate",
+      "version": "0.8.42",
+      "type": "rust-crate",
+      "sha256": "8e985e0451871ad22fb8d2b6b076e2028a502a0d3950998c2c5c0a4f9b5d9679",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-encoding_rs-0.8.42-e44077d1.crate",
+      "bytes": 552153
+    },
+    {
+      "id": "crate-glib-0.22.10",
+      "url": "https://static.crates.io/crates/glib/glib-0.22.10.crate",
+      "version": "0.22.10",
+      "type": "rust-crate",
+      "sha256": "e4cf9e5bd8713f1990a92c422998826e0fb34824277b46bc59757373483c6694",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-glib-0.22.10-a4852117.crate",
+      "bytes": 304373
+    },
+    {
+      "id": "crate-glib-sys-0.22.9",
+      "url": "https://static.crates.io/crates/glib-sys/glib-sys-0.22.9.crate",
+      "version": "0.22.9",
+      "type": "rust-crate",
+      "sha256": "99b38907e67e40dec9b60f858bcada952598719cb512a13eb13d6cdcd16f8295",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-glib-sys-0.22.9-67a7ae80.crate",
+      "bytes": 66967
+    },
+    {
+      "id": "crate-glam-0.33.12",
+      "url": "https://static.crates.io/crates/glam/glam-0.33.12.crate",
+      "version": "0.33.12",
+      "type": "rust-crate",
+      "sha256": "37bfe73dc8ec21f54d181e5a60554327ec3f1c600c455a75ccbfc65d2106a6c4",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-glam-0.33.12-55ce54ab.crate",
+      "bytes": 833998
+    },
+    {
+      "id": "crate-gobject-sys-0.22.9",
+      "url": "https://static.crates.io/crates/gobject-sys/gobject-sys-0.22.9.crate",
+      "version": "0.22.9",
+      "type": "rust-crate",
+      "sha256": "07595c9ba696bd9819cb6a8df39f08078f3dd679508fe052dd558492c2053834",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-gobject-sys-0.22.9-d94965cc.crate",
+      "bytes": 22055
+    },
+    {
+      "id": "crate-glib-macros-0.22.9",
+      "url": "https://static.crates.io/crates/glib-macros/glib-macros-0.22.9.crate",
+      "version": "0.22.9",
+      "type": "rust-crate",
+      "sha256": "c9597c68fa7bdf4154a3079642cd21c4dccac0b0bdd2897d82861523bf91e7b9",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-glib-macros-0.22.9-356e3449.crate",
+      "bytes": 71824
+    },
+    {
+      "id": "crate-hermit-abi-0.5.3",
+      "url": "https://static.crates.io/crates/hermit-abi/hermit-abi-0.5.3.crate",
+      "version": "0.5.3",
+      "type": "rust-crate",
+      "sha256": "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284",
+      "targets": [
+        "linux",
+        "darwin",
+        "win32"
+      ],
+      "file": "crate-hermit-abi-0.5.3-ef685e5f.crate",
+      "bytes": 17458
+    },
+    {
+      "id": "crate-icu_collections-2.4.0",
+      "url": "https://static.crates.io/crates/icu_collections/icu_collections-2.4.0.crate",
+      "version": "2.4.0",
+      "type": "rust-crate",
+      "sha256": "fe090a42a0d3140fed8c63263ed1fecc02422cb2f4bfe55cd8de2de1b8e105dd",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-icu_collections-2.4.0-85d5c88d.crate",
+      "bytes": 102334
+    },
+    {
+      "id": "crate-hybrid-array-0.4.15",
+      "url": "https://static.crates.io/crates/hybrid-array/hybrid-array-0.4.15.crate",
+      "version": "0.4.15",
+      "type": "rust-crate",
+      "sha256": "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-hybrid-array-0.4.15-59e85943.crate",
+      "bytes": 36801
+    },
+    {
+      "id": "crate-icu_locale_core-2.4.0",
+      "url": "https://static.crates.io/crates/icu_locale_core/icu_locale_core-2.4.0.crate",
+      "version": "2.4.0",
+      "type": "rust-crate",
+      "sha256": "25d29b57c17c6528d0dc4c2141cfa2d08200465acb537a3909c8b9b8a4a984c0",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-icu_locale_core-2.4.0-d1594747.crate",
+      "bytes": 80269
+    },
+    {
+      "id": "crate-icu_normalizer_data-2.4.0",
+      "url": "https://static.crates.io/crates/icu_normalizer_data/icu_normalizer_data-2.4.0.crate",
+      "version": "2.4.0",
+      "type": "rust-crate",
+      "sha256": "20f0088bfb7441f7a37fa0c9e20cb1e9cba1cac6b9ce8cd2a6dc44294f8e8cbc",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-icu_normalizer_data-2.4.0-173c93db.crate",
+      "bytes": 68011
+    },
+    {
+      "id": "crate-icu_properties-2.4.0",
+      "url": "https://static.crates.io/crates/icu_properties/icu_properties-2.4.0.crate",
+      "version": "2.4.0",
+      "type": "rust-crate",
+      "sha256": "2ea83d991c56158f7cf898bf86436c1dfe7c07ee82fe88951f2695c9f37a379f",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-icu_properties-2.4.0-878d5d8a.crate",
+      "bytes": 146217
+    },
+    {
+      "id": "crate-icu_properties_data-2.4.0",
+      "url": "https://static.crates.io/crates/icu_properties_data/icu_properties_data-2.4.0.crate",
+      "version": "2.4.0",
+      "type": "rust-crate",
+      "sha256": "b98f29af82d02b163fe50161388350e743bb3107cc8e8c2f7314cb505faddfcf",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-icu_properties_data-2.4.0-485780f1.crate",
+      "bytes": 186846
+    },
+    {
+      "id": "crate-icu_provider-2.4.0",
+      "url": "https://static.crates.io/crates/icu_provider/icu_provider-2.4.0.crate",
+      "version": "2.4.0",
+      "type": "rust-crate",
+      "sha256": "413099315636c588ee8f011190b329b971a09a8fae9d157e01dcae8379468514",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-icu_provider-2.4.0-673b0c34.crate",
+      "bytes": 52461
+    },
+    {
+      "id": "crate-inout-0.2.5",
+      "url": "https://static.crates.io/crates/inout/inout-0.2.5.crate",
+      "version": "0.2.5",
+      "type": "rust-crate",
+      "sha256": "3b5cf4372d022092674a83b8febf5865f7a573cc0c5baec5e49c879b6a20978f",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-inout-0.2.5-8793515d.crate",
+      "bytes": 13849
+    },
+    {
+      "id": "crate-icu_normalizer-2.4.0",
+      "url": "https://static.crates.io/crates/icu_normalizer/icu_normalizer-2.4.0.crate",
+      "version": "2.4.0",
+      "type": "rust-crate",
+      "sha256": "404a3b8c486f205c87fe7f23ab6894d84a4ad76d6e4671ae1981ba7def87c599",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-icu_normalizer-2.4.0-89cc16f8.crate",
+      "bytes": 536741
+    },
+    {
+      "id": "crate-indexmap-2.14.2",
+      "url": "https://static.crates.io/crates/indexmap/indexmap-2.14.2.crate",
+      "version": "2.14.2",
+      "type": "rust-crate",
+      "sha256": "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-indexmap-2.14.2-6096b08c.crate",
+      "bytes": 103014
+    },
+    {
+      "id": "crate-jiff-core-0.1.1",
+      "url": "https://static.crates.io/crates/jiff-core/jiff-core-0.1.1.crate",
+      "version": "0.1.1",
+      "type": "rust-crate",
+      "sha256": "5e52fe76043ccecc9005d2305ebaadf7d7fc0cc89ca6baa10a94d6bc68c7128c",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-jiff-core-0.1.1-0d47bc23.crate",
+      "bytes": 129192
+    },
+    {
+      "id": "crate-jiff-static-0.2.38",
+      "url": "https://static.crates.io/crates/jiff-static/jiff-static-0.2.38.crate",
+      "version": "0.2.38",
+      "type": "rust-crate",
+      "sha256": "2cc9817253cf7c7ee4684451bd327e88d6f3658014e54a29198625590650695c",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-jiff-static-0.2.38-f00ab251.crate",
+      "bytes": 8064
+    },
+    {
+      "id": "crate-jiff-0.2.38",
+      "url": "https://static.crates.io/crates/jiff/jiff-0.2.38.crate",
+      "version": "0.2.38",
+      "type": "rust-crate",
+      "sha256": "b2b005715dcbeb0089a3c0dab99f2ff1cc3b2525323552703d648585d342a383",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-jiff-0.2.38-3c8fdf78.crate",
+      "bytes": 678074
+    },
+    {
+      "id": "crate-js-sys-0.3.106",
+      "url": "https://static.crates.io/crates/js-sys/js-sys-0.3.106.crate",
+      "version": "0.3.106",
+      "type": "rust-crate",
+      "sha256": "7883d941dae510fb2d978fc3fe018c71c9e2892fd38854de3e8b92c2e5ad9cc5",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-js-sys-0.3.106-f7f2795e.crate",
+      "bytes": 113772
+    },
+    {
+      "id": "crate-jiff-tzdb-0.1.9",
+      "url": "https://static.crates.io/crates/jiff-tzdb/jiff-tzdb-0.1.9.crate",
+      "version": "0.1.9",
+      "type": "rust-crate",
+      "sha256": "fa8377070c6bae868759445e5a77f66d84f0b72f3a054bfb00e6d038b8282da7",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-jiff-tzdb-0.1.9-c10a5547.crate",
+      "bytes": 62876
+    },
+    {
+      "id": "crate-lazy_static-1.5.1",
+      "url": "https://static.crates.io/crates/lazy_static/lazy_static-1.5.1.crate",
+      "version": "1.5.1",
+      "type": "rust-crate",
+      "sha256": "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-lazy_static-1.5.1-8198335f.crate",
+      "bytes": 13937
+    },
+    {
+      "id": "crate-litemap-0.8.3",
+      "url": "https://static.crates.io/crates/litemap/litemap-0.8.3.crate",
+      "version": "0.8.3",
+      "type": "rust-crate",
+      "sha256": "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-litemap-0.8.3-f6341f04.crate",
+      "bytes": 35045
+    },
+    {
+      "id": "crate-log-0.4.34",
+      "url": "https://static.crates.io/crates/log/log-0.4.34.crate",
+      "version": "0.4.34",
+      "type": "rust-crate",
+      "sha256": "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-log-0.4.34-f455703c.crate",
+      "bytes": 53395
+    },
+    {
+      "id": "crate-multiversion_no_op-1.0.0",
+      "url": "https://static.crates.io/crates/multiversion_no_op/multiversion_no_op-1.0.0.crate",
+      "version": "1.0.0",
+      "type": "rust-crate",
+      "sha256": "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-multiversion_no_op-1.0.0-690b6985.crate",
+      "bytes": 6077
+    },
+    {
+      "id": "crate-libc-0.2.191",
+      "url": "https://static.crates.io/crates/libc/libc-0.2.191.crate",
+      "version": "0.2.191",
+      "type": "rust-crate",
+      "sha256": "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a",
+      "targets": [
+        "linux",
+        "darwin",
+        "win32"
+      ],
+      "file": "crate-libc-0.2.191-e9dbb649.crate",
+      "bytes": 855401
+    },
+    {
+      "id": "crate-pango-0.22.9",
+      "url": "https://static.crates.io/crates/pango/pango-0.22.9.crate",
+      "version": "0.22.9",
+      "type": "rust-crate",
+      "sha256": "0b2022dbbd82e1c42bd950a6f1df9b98c796e725dce5ec275e03cbf9772e4efa",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-pango-0.22.9-efbaee42.crate",
+      "bytes": 50989
+    },
+    {
+      "id": "crate-num-integer-0.1.47",
+      "url": "https://static.crates.io/crates/num-integer/num-integer-0.1.47.crate",
+      "version": "0.1.47",
+      "type": "rust-crate",
+      "sha256": "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-num-integer-0.1.47-1fc284f0.crate",
+      "bytes": 23502
+    },
+    {
+      "id": "crate-pangocairo-0.22.9",
+      "url": "https://static.crates.io/crates/pangocairo/pangocairo-0.22.9.crate",
+      "version": "0.22.9",
+      "type": "rust-crate",
+      "sha256": "bd199a0fef965b3ebda91a929a1ab5e7729538882c68e8de38e1904d2e094757",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-pangocairo-0.22.9-959fb561.crate",
+      "bytes": 9427
+    },
+    {
+      "id": "crate-pango-sys-0.22.9",
+      "url": "https://static.crates.io/crates/pango-sys/pango-sys-0.22.9.crate",
+      "version": "0.22.9",
+      "type": "rust-crate",
+      "sha256": "ca02d64761b74d56cdd4b437db6d73dc95e6c0d40f27e1c707952c0f09052948",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-pango-sys-0.22.9-42919e56.crate",
+      "bytes": 28857
+    },
+    {
+      "id": "crate-pangocairo-sys-0.22.9",
+      "url": "https://static.crates.io/crates/pangocairo-sys/pangocairo-sys-0.22.9.crate",
+      "version": "0.22.9",
+      "type": "rust-crate",
+      "sha256": "a649a616d67ae68539bc85f00fb45d36fba742ed20fc20e6712a15d8ee52bd3f",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-pangocairo-sys-0.22.9-a5b72f44.crate",
+      "bytes": 6153
+    },
+    {
+      "id": "crate-pkg-config-0.3.34",
+      "url": "https://static.crates.io/crates/pkg-config/pkg-config-0.3.34.crate",
+      "version": "0.3.34",
+      "type": "rust-crate",
+      "sha256": "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-pkg-config-0.3.34-c4cc6a32.crate",
+      "bytes": 21370
+    },
+    {
+      "id": "crate-potential_utf-0.1.6",
+      "url": "https://static.crates.io/crates/potential_utf/potential_utf-0.1.6.crate",
+      "version": "0.1.6",
+      "type": "rust-crate",
+      "sha256": "d83eb9bc6d8e5cf568e7a1101d60ee05e81ed50ea106026f3d18deeb046d7661",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-potential_utf-0.1.6-bc7fe424.crate",
+      "bytes": 10420
+    },
+    {
+      "id": "crate-proc-macro-crate-3.5.0",
+      "url": "https://static.crates.io/crates/proc-macro-crate/proc-macro-crate-3.5.0.crate",
+      "version": "3.5.0",
+      "type": "rust-crate",
+      "sha256": "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-proc-macro-crate-3.5.0-5dcf50da.crate",
+      "bytes": 12709
+    },
+    {
+      "id": "crate-portable-atomic-util-0.2.8",
+      "url": "https://static.crates.io/crates/portable-atomic-util/portable-atomic-util-0.2.8.crate",
+      "version": "0.2.8",
+      "type": "rust-crate",
+      "sha256": "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-portable-atomic-util-0.2.8-9accc8f3.crate",
+      "bytes": 53874
+    },
+    {
+      "id": "crate-powerfmt-0.2.1",
+      "url": "https://static.crates.io/crates/powerfmt/powerfmt-0.2.1.crate",
+      "version": "0.2.1",
+      "type": "rust-crate",
+      "sha256": "4a6394b9e965e73d0a289ee54f589087e2c676aedf60885baf52c76b771e4958",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-powerfmt-0.2.1-2341560f.crate",
+      "bytes": 16184
+    },
+    {
+      "id": "crate-proptest-1.12.0",
+      "url": "https://static.crates.io/crates/proptest/proptest-1.12.0.crate",
+      "version": "1.12.0",
+      "type": "rust-crate",
+      "sha256": "b8530004ccb15eae51c7e40009fbe317f341f804db54dc033eec1c50be28cfa0",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-proptest-1.12.0-7b1c5052.crate",
+      "bytes": 213842
+    },
+    {
+      "id": "crate-rand_xorshift-0.5.0",
+      "url": "https://static.crates.io/crates/rand_xorshift/rand_xorshift-0.5.0.crate",
+      "version": "0.5.0",
+      "type": "rust-crate",
+      "sha256": "60aa6af80be32871323012e02e6e65f8a7cc7890931ae421d217ad8fe0df2ccf",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-rand_xorshift-0.5.0-36e6ce5f.crate",
+      "bytes": 10371
+    },
+    {
+      "id": "crate-rand-0.10.3",
+      "url": "https://static.crates.io/crates/rand/rand-0.10.3.crate",
+      "version": "0.10.3",
+      "type": "rust-crate",
+      "sha256": "65c9fb96cbc91e3478eaae79a69fcd3f1ae4ad052e471fe6732fff548984b4af",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-rand-0.10.3-65f5e29b.crate",
+      "bytes": 105994
+    },
+    {
+      "id": "crate-rangemap-1.8.0",
+      "url": "https://static.crates.io/crates/rangemap/rangemap-1.8.0.crate",
+      "version": "1.8.0",
+      "type": "rust-crate",
+      "sha256": "a611d15b50743feb4c76b7d03edcb0e64f399c26961e4efe6975bc398be6aa3d",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-rangemap-1.8.0-334cab9b.crate",
+      "bytes": 62327
+    },
+    {
+      "id": "crate-safe_arch-1.2.0",
+      "url": "https://static.crates.io/crates/safe_arch/safe_arch-1.2.0.crate",
+      "version": "1.2.0",
+      "type": "rust-crate",
+      "sha256": "42c6efa15875e6ecb39ca61fb0b0c1a40b84fac5a5ffe71eef7d1000c8eb3f5f",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-safe_arch-1.2.0-30dcf9c1.crate",
+      "bytes": 92112
+    },
+    {
+      "id": "crate-serde_spanned-1.1.2",
+      "url": "https://static.crates.io/crates/serde_spanned/serde_spanned-1.1.2.crate",
+      "version": "1.1.2",
+      "type": "rust-crate",
+      "sha256": "4e7523beb55eece201a2356bee0bbca0d1ab466c14c07703b2e0ee6d42cb0c2c",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-serde_spanned-1.1.2-3fdbd673.crate",
+      "bytes": 11124
+    },
+    {
+      "id": "crate-rustix-1.1.5",
+      "url": "https://static.crates.io/crates/rustix/rustix-1.1.5.crate",
+      "version": "1.1.5",
+      "type": "rust-crate",
+      "sha256": "891efababe418670775f199f0d233d84843c227a0949a883ce15b37c78d6629d",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-rustix-1.1.5-6c1c4d89.crate",
+      "bytes": 425681
+    },
+    {
+      "id": "crate-serde_json-1.0.154",
+      "url": "https://static.crates.io/crates/serde_json/serde_json-1.0.154.crate",
+      "version": "1.0.154",
+      "type": "rust-crate",
+      "sha256": "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-serde_json-1.0.154-1f390657.crate",
+      "bytes": 158079
+    },
+    {
+      "id": "crate-siphasher-1.0.4",
+      "url": "https://static.crates.io/crates/siphasher/siphasher-1.0.4.crate",
+      "version": "1.0.4",
+      "type": "rust-crate",
+      "sha256": "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-siphasher-1.0.4-1ec3f50a.crate",
+      "bytes": 16131
+    },
+    {
+      "id": "crate-sha2-0.11.1",
+      "url": "https://static.crates.io/crates/sha2/sha2-0.11.1.crate",
+      "version": "0.11.1",
+      "type": "rust-crate",
+      "sha256": "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-sha2-0.11.1-4b397fb1.crate",
+      "bytes": 32748
+    },
+    {
+      "id": "crate-smallvec-1.16.4",
+      "url": "https://static.crates.io/crates/smallvec/smallvec-1.16.4.crate",
+      "version": "1.16.4",
+      "type": "rust-crate",
+      "sha256": "d0d5d4b1981b8bbbb7aed204cae5726d683d5d6ac7e74ec54122ea28f315e7c8",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-smallvec-1.16.4-11339bfe.crate",
+      "bytes": 34822
+    },
+    {
+      "id": "crate-simdutf8-0.1.5",
+      "url": "https://static.crates.io/crates/simdutf8/simdutf8-0.1.5.crate",
+      "version": "0.1.5",
+      "type": "rust-crate",
+      "sha256": "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-simdutf8-0.1.5-2a8aa896.crate",
+      "bytes": 28488
+    },
+    {
+      "id": "crate-synstructure-0.14.0",
+      "url": "https://static.crates.io/crates/synstructure/synstructure-0.14.0.crate",
+      "version": "0.14.0",
+      "type": "rust-crate",
+      "sha256": "901704edd0dfe137f1987838ee4f259e4e063c31371bdb423f7ae38ec6f77f02",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-synstructure-0.14.0-1cd82e4d.crate",
+      "bytes": 19010
+    },
+    {
+      "id": "crate-syn-3.0.9",
+      "url": "https://static.crates.io/crates/syn/syn-3.0.9.crate",
+      "version": "3.0.9",
+      "type": "rust-crate",
+      "sha256": "d78c8dee4c7bf0e14673097256fed6142ce9d3b85a408189d07482442145823b",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-syn-3.0.9-8177f573.crate",
+      "bytes": 313970
+    },
+    {
+      "id": "crate-thiserror-2.0.21",
+      "url": "https://static.crates.io/crates/thiserror/thiserror-2.0.21.crate",
+      "version": "2.0.21",
+      "type": "rust-crate",
+      "sha256": "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-thiserror-2.0.21-5daa019a.crate",
+      "bytes": 29021
+    },
+    {
+      "id": "crate-thiserror-impl-2.0.21",
+      "url": "https://static.crates.io/crates/thiserror-impl/thiserror-impl-2.0.21.crate",
+      "version": "2.0.21",
+      "type": "rust-crate",
+      "sha256": "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-thiserror-impl-2.0.21-502fbaf5.crate",
+      "bytes": 21637
+    },
+    {
+      "id": "crate-system-deps-9.0.1",
+      "url": "https://static.crates.io/crates/system-deps/system-deps-9.0.1.crate",
+      "version": "9.0.1",
+      "type": "rust-crate",
+      "sha256": "db551ad38aac61d5e0343e0eeeb0163be3115c4e23b6a025959570ee0c03c67d",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-system-deps-9.0.1-0d6d40e4.crate",
+      "bytes": 67081
+    },
+    {
+      "id": "crate-tinystr-0.8.5",
+      "url": "https://static.crates.io/crates/tinystr/tinystr-0.8.5.crate",
+      "version": "0.8.5",
+      "type": "rust-crate",
+      "sha256": "abc840c238154d58f9e86b2792261edfde565a17696e1cda1a449de27979801a",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-tinystr-0.8.5-020f8807.crate",
+      "bytes": 25049
+    },
+    {
+      "id": "crate-tinyvec-1.13.3",
+      "url": "https://static.crates.io/crates/tinyvec/tinyvec-1.13.3.crate",
+      "version": "1.13.3",
+      "type": "rust-crate",
+      "sha256": "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-tinyvec-1.13.3-d71e0091.crate",
+      "bytes": 60306
+    },
+    {
+      "id": "crate-toml-1.1.8+spec-1.1.0",
+      "url": "https://static.crates.io/crates/toml/toml-1.1.8+spec-1.1.0.crate",
+      "version": "1.1.8+spec-1.1.0",
+      "type": "rust-crate",
+      "sha256": "20489e00e4d8741d6be680764cc12e270655e375a20d1011e844a9c3379e678d",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-toml-1.1.8+spec-1.1.0-a4aed0d1.crate",
+      "bytes": 56518
+    },
+    {
+      "id": "crate-toml_datetime-1.1.2+spec-1.1.0",
+      "url": "https://static.crates.io/crates/toml_datetime/toml_datetime-1.1.2+spec-1.1.0.crate",
+      "version": "1.1.2+spec-1.1.0",
+      "type": "rust-crate",
+      "sha256": "2b86d767906c6c42421dcba507eb9d203e779497710a47782a224bb871653053",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-toml_datetime-1.1.2+spec-1.1.0-7f9caf01.crate",
+      "bytes": 18204
+    },
+    {
+      "id": "crate-toml_writer-1.1.3+spec-1.1.0",
+      "url": "https://static.crates.io/crates/toml_writer/toml_writer-1.1.3+spec-1.1.0.crate",
+      "version": "1.1.3+spec-1.1.0",
+      "type": "rust-crate",
+      "sha256": "06bdbd8cfc056b8d2e2e85f29b56a3bdbecb527cef81eb39e3e7b98af4652770",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-toml_writer-1.1.3+spec-1.1.0-da7d818f.crate",
+      "bytes": 19114
+    },
+    {
+      "id": "crate-toml_edit-0.25.17+spec-1.1.0",
+      "url": "https://static.crates.io/crates/toml_edit/toml_edit-0.25.17+spec-1.1.0.crate",
+      "version": "0.25.17+spec-1.1.0",
+      "type": "rust-crate",
+      "sha256": "e3641d5bbb5349a79e1020a242d251efbc546ad8048d133958323ce9c40a9c9c",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-toml_edit-0.25.17+spec-1.1.0-ad519dea.crate",
+      "bytes": 68812
+    },
+    {
+      "id": "crate-unicode-ident-1.0.27",
+      "url": "https://static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate",
+      "version": "1.0.27",
+      "type": "rust-crate",
+      "sha256": "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-unicode-ident-1.0.27-cf5fafa1.crate",
+      "bytes": 48807
+    },
+    {
+      "id": "crate-toml_parser-1.1.5+spec-1.1.0",
+      "url": "https://static.crates.io/crates/toml_parser/toml_parser-1.1.5+spec-1.1.0.crate",
+      "version": "1.1.5+spec-1.1.0",
+      "type": "rust-crate",
+      "sha256": "baa693a8032d7e1cada7d0041e96126df243179ff061456783ac7f12bda4744c",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-toml_parser-1.1.5+spec-1.1.0-953fdb58.crate",
+      "bytes": 36159
+    },
+    {
+      "id": "crate-unicode-normalization-0.1.26",
+      "url": "https://static.crates.io/crates/unicode-normalization/unicode-normalization-0.1.26.crate",
+      "version": "0.1.26",
+      "type": "rust-crate",
+      "sha256": "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-unicode-normalization-0.1.26-e0e33b84.crate",
+      "bytes": 130122
+    },
+    {
+      "id": "crate-wasip2-2.0.1+wasi-0.2.12",
+      "url": "https://static.crates.io/crates/wasip2/wasip2-2.0.1+wasi-0.2.12.crate",
+      "version": "2.0.1+wasi-0.2.12",
+      "type": "rust-crate",
+      "sha256": "89aafd4b69fb41a64cfd5d7f214cde92ab422ec4d9bcd55fcc816d3f5f49bbf3",
+      "targets": [
+        "linux",
+        "darwin",
+        "win32"
+      ],
+      "file": "crate-wasip2-2.0.1+wasi-0.2.12-8b015a18.crate",
+      "bytes": 135630
+    },
+    {
+      "id": "crate-wasm-bindgen-0.2.129",
+      "url": "https://static.crates.io/crates/wasm-bindgen/wasm-bindgen-0.2.129.crate",
+      "version": "0.2.129",
+      "type": "rust-crate",
+      "sha256": "9bb54f33acc68fd454578d9820b0bde1a1a3d17aa17bb7b6595806d02886d409",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-wasm-bindgen-0.2.129-8126b414.crate",
+      "bytes": 70859
+    },
+    {
+      "id": "crate-wasm-bindgen-macro-0.2.129",
+      "url": "https://static.crates.io/crates/wasm-bindgen-macro/wasm-bindgen-macro-0.2.129.crate",
+      "version": "0.2.129",
+      "type": "rust-crate",
+      "sha256": "2e29d0c35b16e224a7eeb5cd2d25e3e1968fbd65604117b44d3b789d00ee8535",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-wasm-bindgen-macro-0.2.129-b7454b5b.crate",
+      "bytes": 9612
+    },
+    {
+      "id": "crate-wasip3-0.9.0+wasi-0.3.0",
+      "url": "https://static.crates.io/crates/wasip3/wasip3-0.9.0+wasi-0.3.0.crate",
+      "version": "0.9.0+wasi-0.3.0",
+      "type": "rust-crate",
+      "sha256": "f1d5749fdf69bb9400562eba50f8f25f5cd800ef4b74300038b6f99ae7409674",
+      "targets": [
+        "linux",
+        "darwin",
+        "win32"
+      ],
+      "file": "crate-wasip3-0.9.0+wasi-0.3.0-b417c9e0.crate",
+      "bytes": 141805
+    },
+    {
+      "id": "crate-wasm-bindgen-macro-support-0.2.129",
+      "url": "https://static.crates.io/crates/wasm-bindgen-macro-support/wasm-bindgen-macro-support-0.2.129.crate",
+      "version": "0.2.129",
+      "type": "rust-crate",
+      "sha256": "6f501a8bc3719dba86ef8ae4728879c08001bea749eb1333ac5b91e040e2a6b7",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-wasm-bindgen-macro-support-0.2.129-1fa2ea05.crate",
+      "bytes": 120366
+    },
+    {
+      "id": "crate-wasm-bindgen-shared-0.2.129",
+      "url": "https://static.crates.io/crates/wasm-bindgen-shared/wasm-bindgen-shared-0.2.129.crate",
+      "version": "0.2.129",
+      "type": "rust-crate",
+      "sha256": "23f0c9c52aa7cd7d77769a4cfe2a9adb1b331f489a41d912ce14513d5ab995c6",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-wasm-bindgen-shared-0.2.129-7a2c4653.crate",
+      "bytes": 13023
+    },
+    {
+      "id": "crate-wide-1.7.1",
+      "url": "https://static.crates.io/crates/wide/wide-1.7.1.crate",
+      "version": "1.7.1",
+      "type": "rust-crate",
+      "sha256": "d920ac99c3c8edce110cb8d07dbb324d6d026011dce85b1e9355b70f0adacc4f",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-wide-1.7.1-2b376612.crate",
+      "bytes": 209737
+    },
+    {
+      "id": "crate-writeable-0.6.4",
+      "url": "https://static.crates.io/crates/writeable/writeable-0.6.4.crate",
+      "version": "0.6.4",
+      "type": "rust-crate",
+      "sha256": "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-writeable-0.6.4-6310795c.crate",
+      "bytes": 31222
+    },
+    {
+      "id": "crate-wit-bindgen-0.62.0",
+      "url": "https://static.crates.io/crates/wit-bindgen/wit-bindgen-0.62.0.crate",
+      "version": "0.62.0",
+      "type": "rust-crate",
+      "sha256": "53cb4b5556c3a791e86838ea287782bdafa704d55b0e68b5b81a3a16b9ea5f4b",
+      "targets": [
+        "linux",
+        "darwin",
+        "win32"
+      ],
+      "file": "crate-wit-bindgen-0.62.0-92f11089.crate",
+      "bytes": 75474
+    },
+    {
+      "id": "crate-yoke-derive-0.8.4",
+      "url": "https://static.crates.io/crates/yoke-derive/yoke-derive-0.8.4.crate",
+      "version": "0.8.4",
+      "type": "rust-crate",
+      "sha256": "ec8ebde2db3681e8c9980cc27822030e68752690ddfa9473e739aeb4dbde6d71",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-yoke-derive-0.8.4-de7423d8.crate",
+      "bytes": 15054
+    },
+    {
+      "id": "crate-yoke-0.8.4",
+      "url": "https://static.crates.io/crates/yoke/yoke-0.8.4.crate",
+      "version": "0.8.4",
+      "type": "rust-crate",
+      "sha256": "417ef3fcf6c300b7dbd25c85531a746931c02ad536f3cf4786ed1e88223340b3",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-yoke-0.8.4-5df54e7a.crate",
+      "bytes": 33270
+    },
+    {
+      "id": "crate-web-sys-0.3.106",
+      "url": "https://static.crates.io/crates/web-sys/web-sys-0.3.106.crate",
+      "version": "0.3.106",
+      "type": "rust-crate",
+      "sha256": "88261b9deccee56594c11a3460c462c41f58d148598fe70ad77070126a68aba4",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-web-sys-0.3.106-9c591c33.crate",
+      "bytes": 682645
+    },
+    {
+      "id": "crate-zerocopy-0.8.63",
+      "url": "https://static.crates.io/crates/zerocopy/zerocopy-0.8.63.crate",
+      "version": "0.8.63",
+      "type": "rust-crate",
+      "sha256": "e5fe1f8f1b06191a00962174c61aa5005e0bb391a6d80d07e24d115c01a92ed8",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-zerocopy-0.8.63-2b75cb96.crate",
+      "bytes": 333272
+    },
+    {
+      "id": "crate-zerocopy-derive-0.8.63",
+      "url": "https://static.crates.io/crates/zerocopy-derive/zerocopy-derive-0.8.63.crate",
+      "version": "0.8.63",
+      "type": "rust-crate",
+      "sha256": "863ad3ac83293fb4d740aedbfdc9240dd8d1a50c1099acd76ce80ce7c7230c7f",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-zerocopy-derive-0.8.63-67f5870b.crate",
+      "bytes": 137261
+    },
+    {
+      "id": "crate-zerofrom-derive-0.1.8",
+      "url": "https://static.crates.io/crates/zerofrom-derive/zerofrom-derive-0.1.8.crate",
+      "version": "0.1.8",
+      "type": "rust-crate",
+      "sha256": "f75b4683f6c7f45248d4d64056a24298c6281e0993356d7d1b4a1a962ef10d4a",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-zerofrom-derive-0.1.8-d228096d.crate",
+      "bytes": 8834
+    },
+    {
+      "id": "crate-zerovec-derive-0.11.7",
+      "url": "https://static.crates.io/crates/zerovec-derive/zerovec-derive-0.11.7.crate",
+      "version": "0.11.7",
+      "type": "rust-crate",
+      "sha256": "c3743ddbf47738d929cd1ae2e199d40d0162979dfe31aef8ae646d2bf00bf97a",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-zerovec-derive-0.11.7-f23fe5cf.crate",
+      "bytes": 23232
+    },
+    {
+      "id": "crate-zerotrie-0.2.5",
+      "url": "https://static.crates.io/crates/zerotrie/zerotrie-0.2.5.crate",
+      "version": "0.2.5",
+      "type": "rust-crate",
+      "sha256": "4ea269c3bd32f0a32c321907a2ae912ba6f4649bb0fc764a15627e99a7095a3f",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-zerotrie-0.2.5-3b2a2658.crate",
+      "bytes": 84204
+    },
+    {
+      "id": "crate-zerovec-0.11.9",
+      "url": "https://static.crates.io/crates/zerovec/zerovec-0.11.9.crate",
+      "version": "0.11.9",
+      "type": "rust-crate",
+      "sha256": "f58a2799cfe9a1670c7ea8edbd52ef8edb93cb37a7f83bf31ba9e35d9dae6a40",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-zerovec-0.11.9-78e7d819.crate",
+      "bytes": 132005
+    },
+    {
+      "id": "crate-zlib-rs-0.6.8",
+      "url": "https://static.crates.io/crates/zlib-rs/zlib-rs-0.6.8.crate",
+      "version": "0.6.8",
+      "type": "rust-crate",
+      "sha256": "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112",
+      "targets": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "file": "crate-zlib-rs-0.6.8-129025d4.crate",
+      "bytes": 215857
+    },
+    {
+      "id": "uhdr-platform-detection",
+      "url": "https://github.com/google/libultrahdr/commit/7ffee24f286b40109f73fb32c17d9d8775d6c90b.patch",
+      "version": "7ffee24f286b40109f73fb32c17d9d8775d6c90b",
+      "type": "patch",
+      "sha256": "03b30a16e5fc48152ef14110e04c01f34ae9cc87c66de0f60e0c5bd7b3a21cf2",
+      "targets": [
+        "darwin",
+        "linux"
+      ],
+      "file": "uhdr-platform-detection-c8afce75.patch",
+      "bytes": 6305
     }
   ],
   "noticeSupplements": [
@@ -9958,7 +12129,12 @@
       "id": "GCC Runtime Library Exception 3.1",
       "url": "https://gcc.gnu.org/git/?p=gcc.git;a=blob_plain;f=COPYING.RUNTIME",
       "sha256": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74"
+    },
+    {
+      "id": "crate-selectors-0.40.0/SOURCE-HEADER-EVIDENCE.rs",
+      "url": "https://static.crates.io/crates/selectors/selectors-0.40.0.crate",
+      "sha256": "eeee001a77567bb05e71652718d3ff76d8697c151ac523e68e9513194eb2b75a"
     }
   ],
-  "componentNoticesSha256": "d5ea9806f9313ee957a3e1780bc790ab12a22abbb3b1c9692d982b83e4d383a0"
+  "componentNoticesSha256": "243d88f4e8e336b7d477e1bc127b106db122bb343dabd4a1564c14c6fdf3636b"
 }

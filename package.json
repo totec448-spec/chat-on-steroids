@@ -69,7 +69,7 @@
     "node-pty": "1.2.0-beta.18",
     "pdfjs-dist": "^6.5.438",
     "quickjs-emscripten-core": "0.32.0",
-    "sharp": "0.35.4",
+    "sharp": "0.35.6",
     "smol-toml": "1.9.1",
     "tree-sitter": "0.25.1",
     "tree-sitter-bash": "0.25.1",
