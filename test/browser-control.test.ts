@@ -146,7 +146,7 @@ describe('verified built-in browser binding', () => {
     expect(bindingOf(broker, other)).not.toHaveProperty('generation');
     // Another companion reporting the verified browser's id, without the app's instance proof: it gets nothing and
     // changes nothing (name, host, binding), and it does not keep a dead worker looking alive either.
-    expect(broker.poll(browser, 'Impostor', true, 'cos')).toEqual({ epoch, requests: [] });
+    expect(broker.poll(browser, 'Impostor', true, 'cos')).toEqual({ epoch, requests: [], unproven: true });
     expect(broker.browsers().find(entry => entry.id === browser)).toMatchObject({ name: 'Built-in', host: 'cos', binding: { verified: true, generation } });
   });
   it('keeps one generation while the same worker keeps polling, and mints a new one for a replacement', () => {

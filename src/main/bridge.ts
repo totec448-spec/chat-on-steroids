@@ -793,6 +793,16 @@ function chosenBuiltInBrowser(req: http.IncomingMessage): boolean {
   return getConfig().ui.chatBrowser === 'cos' && req.headers['x-extension-host'] === 'cos';
 }
 
+const unprovenLoggedAt = new Map<string, number>();
+/** A verified built-in browser's id was polled without its proof: no work is handed out. One line a minute per browser, never the proof. */
+function logUnprovenPoll(browserId: string): void {
+  const now = Date.now();
+  if (now - (unprovenLoggedAt.get(browserId) ?? 0) < WITHHELD_LOG_MS) return;
+  if (unprovenLoggedAt.size >= 64) unprovenLoggedAt.clear();
+  unprovenLoggedAt.set(browserId, now);
+  logWarn(`bridge: a poll for the verified built-in browser ${browserId} carried no valid worker proof; it was given no work and changed nothing`);
+}
+
 /** The proof the app minted for its built-in browser's worker, when a poll carries a live one (#2356); otherwise null. */
 function workerProof(value: string | string[] | undefined): string | null {
   return typeof value === 'string' && isWorkerInstance(value) ? value : null;
@@ -3591,7 +3601,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       return json(res, 400, { error: 'invalid_browser_request' }, origin);
     if (body.action === 'poll' && typeof body.enabled === 'boolean' && typeof body.name === 'string') {
       const caps = effectiveCapabilities(getConfig());
-      return json(res, 200, { ...browserControl.poll(body.browserId, body.name, body.enabled, req.headers['x-extension-host'], workerProof(req.headers['x-extension-instance'])), policy: { read: caps.screen, write: caps.control } }, origin);
+      const { unproven, ...polled } = browserControl.poll(body.browserId, body.name, body.enabled, req.headers['x-extension-host'], workerProof(req.headers['x-extension-instance']));
+      if (unproven) logUnprovenPoll(body.browserId);
+      return json(res, 200, { ...polled, policy: { read: caps.screen, write: caps.control } }, origin);
     }
     if (typeof body.id !== 'string' || typeof body.epoch !== 'string' || body.id.length > 100 || body.epoch.length > 100)
       return json(res, 400, { error: 'invalid_browser_request' }, origin);

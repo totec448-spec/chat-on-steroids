@@ -772,6 +772,17 @@ describe('direct browser control over the paired bridge', () => {
         expect((await poll(id, options)).status).toBe(200);
       const binding = Object.fromEntries(browserControl.browsers().map(b => [b.id, b.binding.verified]));
       expect(binding).toEqual({ [verified]: true, [noProof]: false, [forged]: false, [wrongHost]: false });
+      // A verified browser's id polled without its proof: no work, no change, and one log line a minute that never holds the proof.
+      const refusal = () => getLog().filter(entry => entry.message.includes(`verified built-in browser ${verified} carried no valid worker proof`));
+      for (const options of [{ host: 'cos' }, { host: 'cos', instance: randomUUID() }]) {
+        const refused = await poll(verified, options);
+        expect(refused.status).toBe(200);
+        expect(refused.body).not.toHaveProperty('unproven');
+        expect(refused.body.requests).toEqual([]);
+      }
+      expect(refusal()).toHaveLength(1);
+      expect(refusal()[0]!.message).not.toContain(proof);
+      expect(browserControl.browsers().find(b => b.id === verified)!.binding.verified).toBe(true);
       resetWorkerInstances();
       expect((await poll(released, { host: 'cos', instance: proof })).status).toBe(200);
       expect(browserControl.browsers().find(b => b.id === released)!.binding.verified).toBe(false);

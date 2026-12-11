@@ -15,41 +15,49 @@ function headers(worker: unknown) {
     chrome: { runtime: { getManifest: () => ({ version: '9.9.9' }) } },
     BRIDGE_PROTOCOL: 7, workerStampValue: '', browserId: 'b', ...(worker ? { __cosBrowserWorker: worker } : {})
   });
-  return vm.runInContext(`${code}\n({ versionHeaders })`, context) as { versionHeaders: () => Record<string, string> };
+  return vm.runInContext(`${code}\n({ versionHeaders, workerInstanceHeaders })`, context) as
+    { versionHeaders: () => Record<string, string>; workerInstanceHeaders: (path: string) => Record<string, string> };
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
-it('sends the proof the app handed this worker, once it has it', async () => {
+it('sends the proof the app handed this worker on browser-control requests, once it has it', async () => {
   const call = vi.fn(async () => 'proof-1');
-  const { versionHeaders } = headers({ call });
-  expect(versionHeaders()['x-extension-instance']).toBeUndefined();
+  const { workerInstanceHeaders, versionHeaders } = headers({ call });
+  expect(workerInstanceHeaders('/browser-control')).toEqual({});
   expect(versionHeaders()['x-extension-host']).toBe('cos');
   await settle();
-  expect(versionHeaders()['x-extension-instance']).toBe('proof-1');
+  expect(workerInstanceHeaders('/browser-control')).toEqual({ 'x-extension-instance': 'proof-1' });
   expect(call).toHaveBeenCalledTimes(1);
   expect(call).toHaveBeenCalledWith('cos.workerInstance', []);
 });
 
+it('never sends the proof to discovery, pairing or any other route, so a listener that only answers /hello never sees it', async () => {
+  const { workerInstanceHeaders, versionHeaders } = headers({ call: async () => 'proof-1' });
+  workerInstanceHeaders('/browser-control'); await settle();
+  for (const path of ['/hello', '/pair', '/provision', '/presence', '/browser/web-chat-title']) expect(workerInstanceHeaders(path), path).toEqual({});
+  expect(versionHeaders()).not.toHaveProperty('x-extension-instance');
+});
+
 it('asks again after the app has not answered, and asks once at a time', async () => {
   const call = vi.fn().mockRejectedValueOnce(new Error('No handler registered')).mockResolvedValue('proof-2');
-  const { versionHeaders } = headers({ call });
-  versionHeaders(); versionHeaders();
+  const { workerInstanceHeaders } = headers({ call });
+  workerInstanceHeaders('/browser-control'); workerInstanceHeaders('/browser-control');
   expect(call).toHaveBeenCalledTimes(1);
   await settle();
-  expect(versionHeaders()['x-extension-instance']).toBeUndefined();
+  expect(workerInstanceHeaders('/browser-control')).toEqual({});
   await settle();
-  expect(versionHeaders()['x-extension-instance']).toBe('proof-2');
+  expect(workerInstanceHeaders('/browser-control')).toEqual({ 'x-extension-instance': 'proof-2' });
 });
 
 it('ignores a reply that is not a string', async () => {
-  const { versionHeaders } = headers({ call: async () => ({ ok: true }) });
-  versionHeaders(); await settle();
-  expect(versionHeaders()['x-extension-instance']).toBeUndefined();
+  const { workerInstanceHeaders } = headers({ call: async () => ({ ok: true }) });
+  workerInstanceHeaders('/browser-control'); await settle();
+  expect(workerInstanceHeaders('/browser-control')).toEqual({});
 });
 
 it('sends nothing in an ordinary browser', async () => {
-  const { versionHeaders } = headers(undefined);
-  versionHeaders(); await settle();
+  const { workerInstanceHeaders, versionHeaders } = headers(undefined);
+  workerInstanceHeaders('/browser-control'); await settle();
   expect(versionHeaders()).toMatchObject({ 'x-extension-host': 'browser' });
-  expect(versionHeaders()).not.toHaveProperty('x-extension-instance');
+  expect(workerInstanceHeaders('/browser-control')).toEqual({});
 });
