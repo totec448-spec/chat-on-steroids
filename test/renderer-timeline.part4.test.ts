@@ -1440,6 +1440,27 @@ it('shows the latest app note in the person\'s language when it names a translat
   expect(host.textContent).toContain(key);
 });
 
+it('lists a note with an argument in the person\'s language in the recovery episode, with its count (#2343)', async () => {
+  const key = 'Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.';
+  const english = key.replace('{0}', '10');
+  const { setLanguage, t } = await import('../src/renderer/i18n.js');
+  const app = await boot([
+    { seq: 1, time: T0 + 1000, source: 'extension', kind: 'turn_start', turnId: 'long' },
+    { seq: 2, time: T0 + 2000, source: 'extension', kind: 'chat_error', turnId: 'long', message: text('The response stream is unavailable (resume HTTP 404).') },
+    { seq: 3, time: T0 + 3000, source: 'app', kind: 'note', message: text(english), key, args: ['10'] }
+  ] as SessionEvent[]);
+  const host = app.w.document.getElementById('recoveryStatus')!;
+  setLanguage('de');
+  const german = t(key, ['10']);
+  expect(german).not.toBe(english);
+  (host.querySelector('.recovery-episode-meta') as HTMLElement).click();
+  const lines = [...host.querySelectorAll('.recovery-episode-item')].map(line => line.textContent ?? '');
+  // The list names the stop in German with its count; the English sentence is not in it.
+  expect(lines.some(line => line.includes(german))).toBe(true);
+  expect(lines.some(line => line.includes(english))).toBe(false);
+  setLanguage('en');
+});
+
 it('keeps a note as recorded when it names a key the app does not list, in every language (#2343)', async () => {
   const { setLanguage } = await import('../src/renderer/i18n.js');
   const other = await boot([{ seq: 1, time: T0 + 1000, source: 'app', kind: 'note', message: text('Stopped by an older build'), key: 'Settings' }] as SessionEvent[]);

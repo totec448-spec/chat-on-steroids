@@ -7405,6 +7405,7 @@ const expandedRecoveryEpisodes = new Set<string>();
 function episodeItemText(item: EpisodeItem): string {
   if (item.kind === 'continue') return item.text === 'fresh-turn' ? t('Fresh turn started') : t('Automatic Continue sent');
   if (item.kind === 'turn') return t('The turn failed');
+  if (item.kind === 'note' && isAppNoteKey(item.noteKey)) return t(item.noteKey, item.noteArgs ?? []);
   return item.kind === 'reload' ? repairRowText(t(item.text)) : t(item.text);
 }
 
