@@ -7292,7 +7292,7 @@ inspection to pass, preserving the user's exact requested title/changelog.
 
 Bumping sharp (#2453): `docs/licenses/native/sources.json` is a cumulative inventory, and its `packages` must equal the
 locked native packages, so `verify:notices` fails until it is updated. Do not just edit `packages`: run
-`scripts/update-native-sources.mjs` (arguments in its header: the sharp-libvips tag and the one before it, the
+`scripts/update-native-sources.mjs` (first without `--apply`, which downloads and checks everything and prints the plan and the manual TODOs, then again with `--apply`, which writes the files; arguments in its header: the sharp-libvips tag and the one before it, the
 build-win64-mxe tag, the MXE base branch and the two dated Rust nightlies the release logs record). It appends the
 component archives from the recipe (`build/posix.sh`), the build repositories, the rust-src archives, the crates of
 librsvg's Cargo.lock and of the vendored standard library, and the matching `COMPONENT-NOTICES.txt` sections, then

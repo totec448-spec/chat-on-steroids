@@ -18,6 +18,7 @@
  *  - Notices: for archives and crates, the license-like files of the archive, in the format of the existing sections.
  */
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
@@ -97,13 +98,20 @@ export const COMPONENTS = [
   ['fribidi', 'fribidi', 'FRIBIDI'], ['pango', 'pango', 'PANGO'], ['rsvg', 'rsvg', 'RSVG'], ['cgif', 'cgif', 'CGIF'], ['uhdr', 'uhdr', 'UHDR'], ['vips', 'vips', 'VIPS']
 ];
 
+async function writeAtomic(file, data) {
+  const temporary = `${file}.${process.pid}.tmp`;
+  await fs.writeFile(temporary, data);
+  await fs.rename(temporary, file);
+}
+
 async function download(url, cache, name = createHash('sha256').update(url).digest('hex')) {
   const file = path.join(cache, name);
   try { return await fs.readFile(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   const response = await fetchWithRetry(url, { timeoutMs: 600_000, headers: { 'User-Agent': 'chat-on-steroids-native-sources' } });
   if (!response.ok) throw new Error(`Download failed: ${url}: HTTP ${response.status}`);
   const bytes = Buffer.from(await response.arrayBuffer());
-  await fs.writeFile(file, bytes);
+  // Published only once complete: an interrupted run must not leave a partial file that the next run takes for a cache hit.
+  await writeAtomic(file, bytes);
   return bytes;
 }
 
@@ -174,6 +182,10 @@ const extensionOf = url => (/\.(tar\.(?:gz|xz|bz2)|tgz|crate|patch)(?:$|\?)/.exe
 
 async function main() {
   const work = await fs.mkdtemp(path.join(os.tmpdir(), 'native-sources-'));
+  // A signal ends the process without running `finally`, so the extraction directory is removed here as well.
+  const interrupted = signal => () => { fsSync.rmSync(work, { recursive: true, force: true }); process.exit(128 + (signal === 'SIGINT' ? 2 : 15)); };
+  process.once('SIGINT', interrupted('SIGINT'));
+  process.once('SIGTERM', interrupted('SIGTERM'));
   try { await run(work); } finally { await fs.rm(work, { recursive: true, force: true }); }
 }
 
@@ -225,7 +237,9 @@ async function run(work) {
   const slvDirectory = await unpack(await download(archiveOf('lovell/sharp-libvips', slvCommit), cache), work);
   const slvRoot = path.join(slvDirectory.path, (await fs.readdir(slvDirectory.path))[0]);
   const versions = parseVersions(await fs.readFile(path.join(slvRoot, 'versions.properties'), 'utf8'));
-  const previousVersions = parseVersions(await (await fetchWithRetry(`https://raw.githubusercontent.com/lovell/sharp-libvips/${args['previous-libvips']}/versions.properties`)).text());
+  const previousResponse = await fetchWithRetry(`https://raw.githubusercontent.com/lovell/sharp-libvips/${args['previous-libvips']}/versions.properties`);
+  if (!previousResponse.ok) throw new Error(`versions.properties of ${args['previous-libvips']}: HTTP ${previousResponse.status}`);
+  const previousVersions = parseVersions(await previousResponse.text());
   const downloads = posixDownloads(await fs.readFile(path.join(slvRoot, 'build', 'posix.sh'), 'utf8'));
   const winChecksums = new Set();
   let mxeRoot = '';
@@ -314,12 +328,14 @@ async function run(work) {
 
   // 5. Notice sections for every archive and crate that has none yet.
   const text = await fs.readFile(path.join(nativeDirectory, 'COMPONENT-NOTICES.txt'), 'utf8');
-  const have = new Set([...text.matchAll(/^={80}\n(.+)$/gm)].map(match => match[1]));
-  const supplements = new Set(inventory.noticeSupplements.map(item => item.id.split('/')[0]));
+  // Sections and supplements belong to an archive by its checksum, not by a heading: two archives can share an id and version.
+  const have = new Set([...text.matchAll(/^(?:Source )?SHA-256: ([0-9a-f]{64})$/gm)].map(match => match[1]));
+  // A supplement covers one crate release: crate ids carry their version, so the prefix of its id names exactly one archive.
+  const supplemented = new Set(inventory.noticeSupplements.map(item => item.id.split('/')[0]).filter(id => id.startsWith('crate-')));
   const sections = [];
   const without = [];
   for (const source of inventory.sources) {
-    if (!['archive', 'rust-crate'].includes(source.type) || have.has(`${source.id} ${source.version}`) || supplements.has(source.id)) continue;
+    if (!['archive', 'rust-crate'].includes(source.type) || have.has(source.sha256) || (source.type === 'rust-crate' && supplemented.has(source.id))) continue;
     const body = added.find(item => item.entry.url === source.url)?.body ?? await download(source.url, cache);
     const directory = await unpack(body, work);
     const files = await noticeFiles(directory);
@@ -334,9 +350,11 @@ async function run(work) {
   for (const line of todo) console.log(`TODO: ${line}`);
   if (!apply) return;
   const notices = text.replace(/\n*$/, '\n') + (sections.length ? '\n' + sections.join('\n') : '');
-  await fs.writeFile(path.join(nativeDirectory, 'COMPONENT-NOTICES.txt'), notices);
+  // The notices go first and the inventory, which carries their hash, last. A run that stops between the two is repaired by
+  // running it again: sections are matched by checksum, so none is added twice, and the hash is always recomputed.
+  await writeAtomic(path.join(nativeDirectory, 'COMPONENT-NOTICES.txt'), notices);
   inventory.componentNoticesSha256 = sha256(Buffer.from(notices));
-  await fs.writeFile(inventoryPath, JSON.stringify(inventory, null, 2) + '\n');
+  await writeAtomic(inventoryPath, JSON.stringify(inventory, null, 2) + '\n');
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await main();
