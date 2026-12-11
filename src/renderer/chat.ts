@@ -7405,7 +7405,8 @@ const expandedRecoveryEpisodes = new Set<string>();
 function episodeItemText(item: EpisodeItem): string {
   if (item.kind === 'continue') return item.text === 'fresh-turn' ? t('Fresh turn started') : t('Automatic Continue sent');
   if (item.kind === 'turn') return t('The turn failed');
-  if (item.kind === 'note' && isAppNoteKey(item.noteKey)) return t(item.noteKey, item.noteArgs ?? []);
+  // A note is translated by its key; one recorded without a key (an older build) stays as recorded, as in the banner.
+  if (item.kind === 'note') return isAppNoteKey(item.noteKey) ? t(item.noteKey, item.noteArgs ?? []) : item.text;
   return item.kind === 'reload' ? repairRowText(t(item.text)) : t(item.text);
 }
 

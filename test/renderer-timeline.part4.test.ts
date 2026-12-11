@@ -1461,6 +1461,23 @@ it('lists a note with an argument in the person\'s language in the recovery epis
   setLanguage('en');
 });
 
+it('lists a note recorded without a key as recorded in the recovery episode, in every language (#2343)', async () => {
+  // The sentence of a note an older build recorded without a key; it has a catalog entry now, and must not be translated by its words.
+  const old = 'This chat stopped: its last turn ran for ten minutes without producing anything and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.';
+  const { setLanguage } = await import('../src/renderer/i18n.js');
+  const app = await boot([
+    { seq: 1, time: T0 + 1000, source: 'extension', kind: 'turn_start', turnId: 'long' },
+    { seq: 2, time: T0 + 2000, source: 'extension', kind: 'chat_error', turnId: 'long', message: text('The response stream is unavailable (resume HTTP 404).') },
+    { seq: 3, time: T0 + 3000, source: 'app', kind: 'note', message: text(old) }
+  ] as SessionEvent[]);
+  const host = app.w.document.getElementById('recoveryStatus')!;
+  setLanguage('de');
+  (host.querySelector('.recovery-episode-meta') as HTMLElement).click();
+  const lines = [...host.querySelectorAll('.recovery-episode-item')].map(line => line.textContent ?? '');
+  expect(lines.some(line => line.includes(old))).toBe(true);
+  setLanguage('en');
+});
+
 it('keeps a note as recorded when it names a key the app does not list, in every language (#2343)', async () => {
   const { setLanguage } = await import('../src/renderer/i18n.js');
   const other = await boot([{ seq: 1, time: T0 + 1000, source: 'app', kind: 'note', message: text('Stopped by an older build'), key: 'Settings' }] as SessionEvent[]);
