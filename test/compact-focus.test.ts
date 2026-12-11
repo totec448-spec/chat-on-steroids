@@ -32,6 +32,7 @@ const { BRIDGE_PROTOCOL } = await import('../src/main/version.js');
 const EXTENSION_ORIGIN = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
 const CHAT_A = 'f0f00091-1111-4111-8111-111111111111';
 const CHAT_B = 'f0f00092-1111-4111-8111-111111111111';
+const CHAT_C = 'f0f00093-1111-4111-8111-111111111111';
 
 let dir: string;
 let base: string;
@@ -100,8 +101,8 @@ beforeEach(async () => {
   token = pair.body.token as string;
 });
 
-describe('per-compaction focus and chained-handoff anti-drift', () => {
-  it('injects per-compaction focus instructions and chained-handoff anti-drift into the compaction prompt', async () => {
+describe('per-compaction /compact focus', () => {
+  it('injects per-compaction focus instructions into the compaction prompt without altering ordinary prompts', async () => {
     const rec = await request('POST', '/events', {
       body: {
         conversationId: CHAT_A,
@@ -109,11 +110,8 @@ describe('per-compaction focus and chained-handoff anti-drift', () => {
       }
     });
     const sessionId = rec.body.sessionId as string;
-
-    // Simulate a session already on its 2nd chat (chained handoff generation 2).
     expect(await rebindSession(sessionId, CHAT_A, CHAT_B)).toBe(true);
 
-    // Trigger compaction with a one-off focus instruction (as /compact <focus> does).
     await (compactSession as (id: string, focus?: string) => Promise<unknown>)(
       sessionId,
       'Preserve the OAuth refresh race stacktrace and SQL migration order'
@@ -124,14 +122,31 @@ describe('per-compaction focus and chained-handoff anti-drift', () => {
     const prompt = compactRes.body.prompt as string;
 
     expect(prompt).toContain('Preserve the OAuth refresh race stacktrace and SQL migration order');
-    expect(prompt).toMatch(/generation 2/i);
-    expect(prompt).toMatch(/USER SPECIFICATION/);
+    expect(prompt).not.toMatch(/Chained handoff/i);
   });
 
-  it('omits chained-handoff guidance on generation 1 and omits focus when none was supplied', () => {
+  it('refuses focus instructions longer than 2,000 characters instead of silently truncating them', async () => {
+    const rec = await request('POST', '/events', {
+      body: {
+        conversationId: CHAT_C,
+        events: [{ kind: 'user_message', time: Date.now(), text: 'work on oversized focus', messageId: 'm-over' }]
+      }
+    });
+    const sessionId = rec.body.sessionId as string;
+    const tooLong = 'f'.repeat(2_001);
+
+    await expect(
+      (compactSession as (id: string, focus?: string) => Promise<unknown>)(sessionId, tooLong)
+    ).rejects.toThrow(/2000/);
+
+    const bridgeRes = await request('POST', '/compact', { body: { conversationId: CHAT_C, focus: tooLong } });
+    expect(bridgeRes.status).toBe(400);
+    expect(bridgeRes.body.error).toBe('focus_too_long');
+  });
+
+  it('omits focus when none was supplied', () => {
     const plain = nativeHandoffPrompt('tok-1234567890123456', true, DEFAULT_HANDOFF_PROMPT, 'thorough');
     expect(plain).not.toMatch(/Compaction focus/i);
-    expect(plain).not.toMatch(/Chained handoff/i);
   });
 
   it('loads legacy continuation snapshots without focus and ignores damaged focus values', async () => {

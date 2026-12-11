@@ -4223,5 +4223,6 @@
   "Right-click in the built-in browser": "Clic droit dans le navigateur intégré",
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "Les pages du navigateur intégré ont maintenant un menu pour couper, copier, coller et sélectionner, et pour copier les liens et les images.",
   "Renames reach ChatGPT": "Le renommage atteint ChatGPT",
-  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Un réglage facultatif renomme le chat ChatGPT ouvert quand il est renommé ici."
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Un réglage facultatif renomme le chat ChatGPT ouvert quand il est renommé ici.",
+  "Compaction focus can be at most {0} characters.": "L’objectif de compactage peut contenir au maximum {0} caractères."
 }

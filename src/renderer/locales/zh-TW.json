@@ -4053,5 +4053,6 @@
   "Right-click in the built-in browser": "內建瀏覽器中的右鍵選單",
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "內建瀏覽器的頁面現在有選單，可剪下、複製、貼上、全選，也可複製連結和圖片。",
   "Renames reach ChatGPT": "重新命名同步到 ChatGPT",
-  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "開啟選用設定後，在這裡重新命名聊天時，已開啟的 ChatGPT 聊天也會一併重新命名。"
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "開啟選用設定後，在這裡重新命名聊天時，已開啟的 ChatGPT 聊天也會一併重新命名。",
+  "Compaction focus can be at most {0} characters.": "壓縮重點最多只能包含 {0} 個字元。"
 }

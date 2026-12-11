@@ -38,8 +38,6 @@ export const destinationContinuationMarker = (token: string): string => marker('
 export interface HandoffPromptOptions {
   /** Optional one-off focus instruction supplied via `/compact <focus>`. */
   focus?: string | null;
-  /** 1-based chat generation in this session; > 1 enables chained-handoff anti-drift guidance. */
-  sourceGeneration?: number | null;
 }
 
 export function nativeHandoffPrompt(
@@ -52,9 +50,6 @@ export function nativeHandoffPrompt(
   const identity = sourceContinuationMarker(token);
   const briefInstructions = handoffPromptForLength(handoffPrompt.trim() || DEFAULT_HANDOFF_PROMPT, length);
   const focus = typeof options.focus === 'string' ? options.focus.trim().slice(0, MAX_COMPACT_FOCUS_CHARS) : '';
-  const generation = typeof options.sourceGeneration === 'number' && Number.isInteger(options.sourceGeneration) && options.sourceGeneration > 1
-    ? options.sourceGeneration
-    : null;
   return (
     (identity ? `${identity}\n\n` : '') +
     'Chat On Steroids is compacting this conversation so a fresh chat can continue the work. ' +
@@ -66,7 +61,6 @@ export function nativeHandoffPrompt(
     'material. Write it so an agent who reads only your brief can carry on correctly.\n\n' +
     `${briefInstructions}\n\n` +
     (focus ? `Compaction focus (one-off user instruction for this handoff only): prioritize and preserve everything relevant to: ${focus}\n\n` : '') +
-    (generation ? `Chained handoff (generation ${generation}): this chat already continued from an earlier brief. Carry forward the authoritative USER SPECIFICATION requirements, user corrections, and DO NOT constraints without letting earlier requirements erode through repeated re-summarization.\n\n` : '') +
     (includeToolCalls ? '' : 'Tool-detail setting: preserve verified outcomes and distinguish them from claims, but omit raw tool-call arguments and result bodies from the brief. Do not copy tool transcripts. This setting controls the brief, not the history you already saw.\n\n') +
     'Your reply to this message must be the brief itself and nothing else: no preamble, no closing remark, no ' +
     'question back, and no tool calls. The app reads this reply, stores it, and opens the fresh chat with it.'

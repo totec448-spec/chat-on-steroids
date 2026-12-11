@@ -172,7 +172,7 @@ import {
 import { inFlightMcpRequests, inFlightToolCalls, onRunningToolChange, runningToolCalls, runningToolConversations, runningToolProgress, sentResults, settlingToolCalls } from './mcp/call-context.js';
 import { automaticSendRefusal, chatsAtOnceStatus, noteChatLimit, restoreChatsAtOnce, setWorkingChatsSource } from './chats-at-once.js';
 import { nativeHandoffPrompt } from './session/handoff-prompt.js';
-import { DEFAULT_HANDOFF_PROMPT } from '../shared/handoff.js';
+import { DEFAULT_HANDOFF_PROMPT, MAX_COMPACT_FOCUS_CHARS } from '../shared/handoff.js';
 import { briefShortfall, resumeBootstrapText } from './session/handoff.js';
 import { ownCoreHint,
   PRIME_ID,
@@ -3261,6 +3261,10 @@ async function fileCompactionTicket(sessionId: string, id: string, automatic = f
   return { opened, started: !existing };
 }
 export async function compactSession(sessionId: string, focus?: string | null): Promise<SessionControlsView> {
+  if (typeof focus === 'string' && focus.trim().length > MAX_COMPACT_FOCUS_CHARS) {
+    logInfo(`bridge: refused compaction focus for ${sessionId} (${focus.trim().length} > ${MAX_COMPACT_FOCUS_CHARS} chars)`);
+    throw new Error(`Compaction focus can be at most ${MAX_COMPACT_FOCUS_CHARS} characters.`);
+  }
   const { opened } = await fileCompactionTicket(sessionId, await controlledConversation(sessionId), false, focus);
   if (opened.state === 'awaiting-summary') {
     // The companion owns exact-tab discovery/opening even when Chrome is already
@@ -5381,10 +5385,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (await conversationWasSuperseded(id)) {
       return json(res, 409, { error: 'conversation_superseded' }, origin);
     }
-    const sourceSession = known ?? await getSession(sessionId);
-    const sourceIndex = sourceSession ? sourceSession.chatIds.indexOf(id) : -1;
-    const sourceGeneration = sourceIndex >= 0 ? sourceIndex + 1 : null;
-    const requestedFocus = typeof body['focus'] === 'string' ? body['focus'] : null;
+    const requestedFocus = typeof body['focus'] === 'string' ? body['focus'].trim() : null;
+    if (requestedFocus && requestedFocus.length > MAX_COMPACT_FOCUS_CHARS) {
+      logInfo(`bridge: refused /compact focus for ${sessionId} (${requestedFocus.length} > ${MAX_COMPACT_FOCUS_CHARS} chars)`);
+      return json(res, 400, { error: 'focus_too_long', maxChars: MAX_COMPACT_FOCUS_CHARS, sessionId }, origin);
+    }
 
     const already = continuationForSession(sessionId);
     if (already) {
@@ -5395,7 +5400,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
               getConfig().goal.includeToolCalls === true,
               getConfig().compaction.handoffPrompt ?? DEFAULT_HANDOFF_PROMPT,
               getConfig().compaction.handoffLength,
-              { focus: already.focus, sourceGeneration }
+              { focus: already.focus }
             )
           : null;
       return json(
@@ -5440,7 +5445,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           getConfig().goal.includeToolCalls === true,
           getConfig().compaction.handoffPrompt ?? DEFAULT_HANDOFF_PROMPT,
           getConfig().compaction.handoffLength,
-          { focus: opened.focus, sourceGeneration }
+          { focus: opened.focus }
         ),
         job: resumeJobFor(sessionId)
       },

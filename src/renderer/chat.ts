@@ -114,7 +114,7 @@ import {
   DEFAULT_GOAL_SYSTEM_PROMPT,
   MAX_GOAL_SYSTEM_PROMPT_CHARS
 } from '../shared/goal.js';
-import { DEFAULT_HANDOFF_LENGTH, DEFAULT_HANDOFF_PROMPT, HANDOFF_LENGTHS, MAX_HANDOFF_PROMPT_CHARS, type HandoffLength } from '../shared/handoff.js';
+import { DEFAULT_HANDOFF_LENGTH, DEFAULT_HANDOFF_PROMPT, HANDOFF_LENGTHS, MAX_COMPACT_FOCUS_CHARS, MAX_HANDOFF_PROMPT_CHARS, type HandoffLength } from '../shared/handoff.js';
 import { browserExtensionRequired, type AppState, type Config } from '../shared/types.js';
 import { $, ago, clockTime, compactAgeText, compactNumber, disclosureChevron, el, elapsedDurationText, icon, rowTime, run, setIcon, toast } from './dom.js';
 import { APPROVAL_ANSWERED_TEXT, APPROVAL_PROGRESS_PREFIX, APPROVAL_REPAIR_DEFERRED_TEXT, APPROVAL_WAITING_TEXT, type ApprovalCardView } from '../shared/approval-wait.js';
@@ -1552,6 +1552,12 @@ async function sendTypedCommand(controlAction: boolean, delivery?: 'auto' | 'aft
   }
   if (name === 'compact') {
     const focus = rest.trim();
+    if (focus.length > MAX_COMPACT_FOCUS_CHARS) {
+      input.value = draft;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      toast(t('Compaction focus can be at most {0} characters.', [String(MAX_COMPACT_FOCUS_CHARS)]));
+      return;
+    }
     if (focus) {
       input.value = '';
       input.dispatchEvent(new Event('input', { bubbles: true }));

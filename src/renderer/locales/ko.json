@@ -4053,5 +4053,6 @@
   "Right-click in the built-in browser": "내장 브라우저에서 오른쪽 클릭",
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "내장 브라우저의 페이지에서 잘라내기, 복사, 붙여넣기, 선택, 링크와 이미지 복사 메뉴를 쓸 수 있습니다.",
   "Renames reach ChatGPT": "이름 변경이 ChatGPT에도 반영됨",
-  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "선택 설정을 켜면 여기서 이름을 바꿀 때 열려 있는 ChatGPT 채팅의 이름도 바뀝니다."
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "선택 설정을 켜면 여기서 이름을 바꿀 때 열려 있는 ChatGPT 채팅의 이름도 바뀝니다.",
+  "Compaction focus can be at most {0} characters.": "압축 포커스는 최대 {0}자까지 입력할 수 있습니다."
 }
