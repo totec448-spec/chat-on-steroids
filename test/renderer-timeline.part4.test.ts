@@ -1427,6 +1427,27 @@ it('keeps the latest recovery verdict in view until the chat works again', async
   expect(host.hidden).toBe(true);
 });
 
+it('shows the latest app note in the person\'s language when it names a translatable one (#2343)', async () => {
+  const key = "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.";
+  const { setLanguage, t } = await import('../src/renderer/i18n.js');
+  const translated = await boot([{ seq: 1, time: T0 + 1000, source: 'app', kind: 'note', message: text(key), key }] as SessionEvent[]);
+  const host = translated.w.document.getElementById('recoveryStatus')!;
+  expect(host.textContent).toContain(key);
+  setLanguage('de');
+  expect(host.textContent).toContain(t(key));
+  expect(host.textContent).not.toContain(key);
+  setLanguage('en');
+  expect(host.textContent).toContain(key);
+});
+
+it('keeps a note as recorded when it names a key the app does not list, in every language (#2343)', async () => {
+  const { setLanguage } = await import('../src/renderer/i18n.js');
+  const other = await boot([{ seq: 1, time: T0 + 1000, source: 'app', kind: 'note', message: text('Stopped by an older build'), key: 'Settings' }] as SessionEvent[]);
+  setLanguage('de');
+  expect(other.w.document.getElementById('recoveryStatus')!.textContent).toContain('Stopped by an older build');
+  setLanguage('en');
+});
+
 it('clears a stop note once an answer begun before it grows, but not on a revision that adds no text (CodeRabbit on #2062)', async () => {
   const verdict = 'Stopped trying to recover this chat: 10 attempts were offered to the browser and none was picked up.';
   const answer = (seq: number, value: string) => ({ seq, origin: 2, time: T0 + 2000, source: 'extension', kind: 'assistant_message', turnId: 'long',

@@ -4228,5 +4228,6 @@
   "Right-click in the built-in browser": "Clique direito no navegador integrado",
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "As páginas do navegador integrado passam a ter um menu para cortar, copiar, colar e selecionar, e para copiar ligações e imagens.",
   "Renames reach ChatGPT": "A mudança de nome chega ao ChatGPT",
-  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Uma definição opcional muda o nome da conversa aberta no ChatGPT quando é mudado aqui."
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Uma definição opcional muda o nome da conversa aberta no ChatGPT quando é mudado aqui.",
+  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "O navegador não assumiu a recuperação deste chat, por isso a app está a mostrar o separador para continuar."
 }

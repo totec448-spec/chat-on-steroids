@@ -4058,5 +4058,6 @@
   "Right-click in the built-in browser": "内蔵ブラウザーで右クリック",
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "内蔵ブラウザーのページで、切り取り・コピー・貼り付け・選択、リンクや画像のコピーができるメニューが使えます。",
   "Renames reach ChatGPT": "名前変更が ChatGPT にも届く",
-  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "オプションの設定で、ここで名前を変更すると開いている ChatGPT のチャットも変更されます。"
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "オプションの設定で、ここで名前を変更すると開いている ChatGPT のチャットも変更されます。",
+  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "ブラウザがこのチャットの復旧を引き受けなかったため、続行できるようにアプリがそのタブを表示しています。"
 }

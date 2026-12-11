@@ -4143,5 +4143,6 @@
   "Right-click in the built-in browser": "Yerleşik tarayıcıda sağ tık",
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "Yerleşik tarayıcının sayfalarında artık kes, kopyala, yapıştır, seç ile bağlantı ve görsel kopyalama menüsü var.",
   "Renames reach ChatGPT": "Yeniden adlandırma ChatGPT'ye ulaşır",
-  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "İsteğe bağlı bir ayar, burada yeniden adlandırıldığında açık ChatGPT sohbetini de yeniden adlandırır."
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "İsteğe bağlı bir ayar, burada yeniden adlandırıldığında açık ChatGPT sohbetini de yeniden adlandırır.",
+  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "Tarayıcı bu sohbetin kurtarma işlemini almadı, bu yüzden uygulama devam edebilmek için sekmesini gösteriyor."
 }

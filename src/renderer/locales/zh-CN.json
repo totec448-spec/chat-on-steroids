@@ -4058,5 +4058,6 @@
   "Right-click in the built-in browser": "内置浏览器中的右键菜单",
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "内置浏览器的页面现在有菜单，可剪切、复制、粘贴、全选，也可复制链接和图片。",
   "Renames reach ChatGPT": "重命名同步到 ChatGPT",
-  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "开启可选设置后，在这里重命名聊天时，已打开的 ChatGPT 聊天也会一并重命名。"
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "开启可选设置后，在这里重命名聊天时，已打开的 ChatGPT 聊天也会一并重命名。",
+  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "浏览器没有接手此聊天的恢复，因此应用正在显示它的标签页以便继续。"
 }
