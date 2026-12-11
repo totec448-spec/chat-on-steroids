@@ -1909,6 +1909,24 @@ describe('observations', () => {
     }
   });
 
+  // #2461: ChatGPT can end a turn with only its annotation marker. The turn is kept as ChatGPT ended it; the log says so once.
+  it('keeps a final answer that is only the annotation marker as it came, and logs it once without its text', async () => {
+    await pair();
+    const conversationId = 'f0f00004-1111-4111-8111-111111111111';
+    const post = (text: string, messageId: string, state: 'final' | 'streaming' = 'final') => request('POST', '/events', { body: { conversationId, events: [
+      { kind: 'assistant_message', time: Date.now(), turnId: 'turn-1', text, renderedHtml: `<p>${text}</p>`, messageId, state, final: state === 'final' }
+    ] } });
+    const lines = () => getLog().filter(entry => entry.message.includes(`${conversationId} is only ChatGPT's annotation marker`));
+    const first = await post(':codex-annotation', 'marker-1');
+    expect(first.status).toBe(200);
+    await post(':codex-annotation', 'marker-1');
+    await post('A real answer', 'answer-1');
+    await post(':codex-annotation', 'marker-2', 'streaming');
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]!.message).not.toContain(':codex-annotation');
+    const events = await readEvents(first.body.sessionId);
+    expect(events.some(event => event.kind === 'assistant_message' && event.message.text === ':codex-annotation')).toBe(true);
+  });
   it('stores what the page reported and skips what it does not recognise', async () => {
     await pair();
     const conversationId = 'f0f00003-1111-4111-8111-111111111111';

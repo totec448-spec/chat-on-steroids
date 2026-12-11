@@ -6,6 +6,7 @@ import { clearOwedContinue, noteOwedActivity, noteOwedContinue, type OwedDeps } 
 import { conversationProgress } from './session/progress.js';
 import { cosSignInTransfer, SignInTransferError } from './cos-browser/sign-in-transfer.js';
 import { isWorkerInstance } from './cos-browser/worker-instance.js';
+import { isAnnotationOnly, noteAnnotationOnly } from './session/annotation-marker.js';
 import { externalBrowserProof, noteExternalInstalled, noteExternalSignedIn, resetBrowserProofForTests } from './browser-proof.js';
 import { notePluginInstalled, notePluginMissing } from './connector-proof.js';
 import { connectorNames } from '../shared/connector-names.js';
@@ -4305,6 +4306,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const traces = parsed.flatMap(item => item.kind === 'request_trace' ? item.traces ?? [] : []);
     if (traces.length) noteRequestTraces(id, traces);
     const observations = parsed.filter(item => item.kind !== 'app_sightings' && item.kind !== 'request_trace');
+    for (const item of observations) {
+      if (item.kind === 'assistant_message' && item.final === true && typeof item.text === 'string' && isAnnotationOnly(item.text)) noteAnnotationOnly(id, item.messageId, logInfo);
+    }
     if (!observations.length && parsed.length) return json(res, 200, { ok: true, stored: 0 }, origin);
     observationWritesInFlight += 1;
     let committed: { sessionId: string | null; stored: number; wake: boolean } | undefined;
