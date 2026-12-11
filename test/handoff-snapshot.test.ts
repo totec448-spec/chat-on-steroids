@@ -224,8 +224,10 @@ describe('verified session snapshot in handoffs', () => {
     expect(bootstrap.length).toBeLessThanOrEqual(MAX_CHATGPT_MESSAGE_CHARS);
     expect(handoff.text).toContain('Verified tool evidence from this chat');
     expect(handoff.text).toContain('10 more');
-    expect(handoff.text).toContain('Ran check-18');
-    expect(handoff.text).not.toContain('Ran check-1\n');
+    expect(handoff.text).toContain('- Ran check-7 (✓ 0.3s)');
+    expect(handoff.text).toContain('- Ran check-18 (✓ 0.3s)');
+    expect(handoff.text).not.toContain('- Ran check-1 (');
+    expect(handoff.text).not.toContain('- Ran check-6 (');
   });
 
   it('adds nothing to sessions without recorded file changes or command runs', async () => {
@@ -260,6 +262,7 @@ describe('verified session snapshot in handoffs', () => {
         changes: [
           { path: '/workspace/my-project/src/auth.ts', added: 4, removed: 0, approximate: false },
           { path: 'C:\\Users\\alice\\work\\my-project\\src\\auth.ts', added: 2, removed: 1, approximate: false },
+          { path: '/other-root/src/auth.ts', added: 7, removed: 0, approximate: false },
           { path: 'C:\\Users\\alice\\Documents\\notes.md', added: 1, removed: 0, approximate: false },
           { path: '/Users/bob/other/index.ts', added: 3, removed: 0, approximate: false }
         ]
@@ -269,6 +272,7 @@ describe('verified session snapshot in handoffs', () => {
     try {
       const handoff = await prepareHandoff({ sessionId: session.id, text: BASE_BRIEF });
       expect(handoff.text).toContain('- src/auth.ts (+6 −1)');
+      expect(handoff.text).toContain('- /other-root/src/auth.ts (+7)');
       expect(handoff.text).toContain('- ~/Documents/notes.md (+1)');
       expect(handoff.text).toContain('- ~/other/index.ts (+3)');
       expect(handoff.text).not.toContain('alice');

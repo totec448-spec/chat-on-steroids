@@ -13,7 +13,7 @@ import type { Handoff, SessionEvent, ToolCallRecord } from '../../shared/session
 import { continuationMarkerOf, unescapeMarkdown } from '../../shared/session.js';
 import { shortPath } from '../../shared/virtual-path.js';
 import { formatDelta } from '../diffstat.js';
-import { logInfo } from '../logger.js';
+import { logInfo, logWarn } from '../logger.js';
 import { getSessionProject } from '../projects.js';
 import { workspaceForChat } from '../workspace.js';
 import { getSession, readRecentEvents, readSessionPlan, readSessionUserRequests, saveHandoff } from './store.js';
@@ -110,32 +110,56 @@ function relativeToRoot(rawPath: string, root: string | null | undefined, caseIn
 }
 
 /**
- * Formats a recorded file change path for the handoff snapshot: prefers a project-relative path
- * when the session's project or workspace root is known, strips the virtual root otherwise, and
- * never leaves a user home directory prefix (`C:\Users\<name>\…`, `/Users/<name>/…`, `/home/<name>/…`).
+ * Formats a recorded file change path for the handoff snapshot and returns a canonical key
+ * for deduplication:
+ * - Paths inside the session's project/workspace root become project-relative (`src/auth.ts`)
+ *   and share one identity across virtual and native spellings.
+ * - Virtual paths outside the known project keep their virtual root qualifier (`/other/src/index.ts`)
+ *   so edits in a second approved root never collide with project-relative paths.
+ * - Native OS home paths outside any known project collapse `C:\Users\<name>\…`, `/Users/<name>/…`,
+ *   and `/home/<name>/…` to `~/…` for display while keeping distinct canonical keys.
  */
-export function formatSnapshotPath(rawPath: string, projectRoot?: SnapshotProjectRoot | null): string {
+function resolveSnapshotPath(
+  rawPath: string,
+  projectRoot?: SnapshotProjectRoot | null
+): { key: string; display: string } {
   const trimmed = rawPath.trim();
-  if (!trimmed) return trimmed;
+  if (!trimmed) return { key: '', display: '' };
   const normalized = normalizeSlashes(trimmed);
   const isWindowsAbs = /^[a-z]:\//i.test(normalized);
+  const isWindowsRoot = /^[a-z]:\//i.test(normalizeSlashes(projectRoot?.real ?? ''));
 
   const fromVirtual = relativeToRoot(normalized, projectRoot?.virtual, false);
-  if (fromVirtual !== null) return fromVirtual;
+  if (fromVirtual !== null) {
+    return { key: `project:${isWindowsRoot ? fromVirtual.toLowerCase() : fromVirtual}`, display: fromVirtual };
+  }
 
-  const fromReal = relativeToRoot(normalized, projectRoot?.real, isWindowsAbs || /^[a-z]:\//i.test(normalizeSlashes(projectRoot?.real ?? '')));
-  if (fromReal !== null) return fromReal;
+  const fromReal = relativeToRoot(normalized, projectRoot?.real, isWindowsAbs || isWindowsRoot);
+  if (fromReal !== null) {
+    return { key: `project:${isWindowsAbs || isWindowsRoot ? fromReal.toLowerCase() : fromReal}`, display: fromReal };
+  }
 
   if (isWindowsAbs) {
     const winHome = /^[a-z]:\/users\/[^/]+(?:\/(.*))?$/i.exec(normalized);
-    if (winHome) return winHome[1] ? `~/${winHome[1]}` : '~';
-    return normalized;
+    const display = winHome ? (winHome[1] ? `~/${winHome[1]}` : '~') : normalized;
+    return { key: `real:${normalized.toLowerCase()}`, display };
   }
   const posixHome = /^\/(?:Users|home)\/[^/]+(?:\/(.*))?$/.exec(normalized);
-  if (posixHome) return posixHome[1] ? `~/${posixHome[1]}` : '~';
+  if (posixHome) {
+    return { key: `real:${normalized}`, display: posixHome[1] ? `~/${posixHome[1]}` : '~' };
+  }
 
-  if (normalized.startsWith('/')) return shortPath(normalized);
-  return normalized;
+  if (normalized.startsWith('/')) {
+    // Keep the virtual root qualifier when a project root is known so files in another
+    // approved root stay distinct from project-relative paths.
+    const display = projectRoot?.virtual || projectRoot?.real ? normalized : shortPath(normalized);
+    return { key: `virtual:${normalized}`, display };
+  }
+  return { key: `rel:${normalized}`, display: normalized };
+}
+
+export function formatSnapshotPath(rawPath: string, projectRoot?: SnapshotProjectRoot | null): string {
+  return resolveSnapshotPath(rawPath, projectRoot).display;
 }
 
 /**
@@ -169,7 +193,7 @@ export function handoffVerifiedSnapshotNotice(
     callsById.set(call.callId, call);
   }
 
-  const fileMap = new Map<string, { added: number; removed: number; approximate: boolean; deleted: boolean; order: number }>();
+  const fileMap = new Map<string, { display: string; added: number; removed: number; approximate: boolean; deleted: boolean; order: number }>();
   const commands: string[] = [];
   let order = 0;
 
@@ -178,9 +202,10 @@ export function handoffVerifiedSnapshotNotice(
     if (call.outcome === 'ok' && call.changes?.length) {
       const isDelete = call.summary.kind === 'delete';
       for (const change of call.changes) {
-        const displayPath = formatSnapshotPath(change.path, projectRoot);
-        const prev = fileMap.get(displayPath);
-        fileMap.set(displayPath, {
+        const resolved = resolveSnapshotPath(change.path, projectRoot);
+        const prev = fileMap.get(resolved.key);
+        fileMap.set(resolved.key, {
+          display: resolved.display,
           added: (prev?.added ?? 0) + change.added,
           removed: (prev?.removed ?? 0) + change.removed,
           approximate: (prev?.approximate ?? false) || change.approximate,
@@ -201,12 +226,12 @@ export function handoffVerifiedSnapshotNotice(
   const blocks: string[] = ['\n\nVerified tool evidence from this chat (recorded by the app, not model claims):'];
 
   if (fileMap.size > 0) {
-    const sorted = [...fileMap.entries()].sort((a, b) => b[1].order - a[1].order);
-    const shown = sorted.slice(0, MAX_SNAPSHOT_FILES).map(([filePath, stat]) => {
-      if (stat.deleted) return `- ${filePath} (deleted)`;
+    const sorted = [...fileMap.values()].sort((a, b) => b.order - a.order);
+    const shown = sorted.slice(0, MAX_SNAPSHOT_FILES).map((stat) => {
+      if (stat.deleted) return `- ${stat.display} (deleted)`;
       const delta = formatDelta({ added: stat.added, removed: stat.removed });
       const tag = delta ? ` (${stat.approximate ? '~' : ''}${delta})` : '';
-      return `- ${filePath}${tag}`;
+      return `- ${stat.display}${tag}`;
     });
     if (sorted.length > MAX_SNAPSHOT_FILES) {
       shown.push(`- and ${sorted.length - MAX_SNAPSHOT_FILES} more`);
@@ -571,7 +596,10 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
     kinds: ['tool_call', 'handoff'],
     maxBytes: MAX_SNAPSHOT_READ_BYTES,
     orderByOrigin: true
-  }).catch(() => []);
+  }).catch((err) => {
+    logWarn(`handoff snapshot: skipped for ${input.sessionId} because reading recent events failed (${err instanceof Error ? err.message : String(err)})`);
+    return [];
+  });
   const projectRoot = (await getSessionProject(input.sessionId).catch(() => null))
     ?? workspaceForChat(sourceConversationId);
   const snapshot = handoffVerifiedSnapshotNotice(recentToolEvents, sourceConversationId, projectRoot);
