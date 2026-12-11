@@ -20,6 +20,7 @@ import { userPromptText } from '../src/shared/user-prompt.js';
 import { currentCoreInstructions } from '../src/main/mcp/instructions.js';
 import { browserControl } from '../src/main/browser-control.js';
 import { cosSignInTransfer } from '../src/main/cos-browser/sign-in-transfer.js';
+import { APP_NOTES } from '../src/shared/app-notes.js';
 import { mintWorkerInstance, resetWorkerInstances } from '../src/main/cos-browser/worker-instance.js';
 import { foldProgress, type SessionEvent } from '../src/shared/session.js';
 import type { ContinuationSnapshot } from '../src/main/session/continuation.js';
@@ -4381,7 +4382,7 @@ describe('automatic compaction', () => {
     try {
       await pair();
       const conversationId = `a1a1a1a1-0000-4000-8000-00000000${outcome === 'stalled' ? 'de01' : 'de02'}`;
-      await request('POST', '/events', { body: { conversationId, events: [
+      const opened = await request('POST', '/events', { body: { conversationId, events: [
         { kind: 'user_message', time: Date.now(), text: 'audit the homelab', messageId: `m-${outcome}` },
         { kind: 'turn_start', time: Date.now(), turnId: `turn-${outcome}` }
       ] } });
@@ -4403,6 +4404,10 @@ describe('automatic compaction', () => {
       // of a turn that simply never spoke.
       expect(told.find(item => item.title === 'A chat stopped')!.body)
         .toContain(outcome === 'stalled' ? 'produced nothing' : 'failed');
+      // #2343: the timeline note carries the key of its wording, so it shows in the person's language.
+      const notes = (await readEvents(opened.body.sessionId)).filter(event => event.kind === 'note');
+      expect(notes.map(note => note.kind === 'note' ? note.key : undefined))
+        .toEqual([outcome === 'stalled' ? APP_NOTES.chatStoppedStalled : APP_NOTES.chatStoppedTransport]);
     } finally {
       setStuckNotifier(null);
       vi.useRealTimers();

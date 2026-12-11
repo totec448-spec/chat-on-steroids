@@ -6,7 +6,11 @@
  * `t(key, args)`. A note that carries no key, such as one recorded by an older build, is shown as recorded.
  */
 export const APP_NOTES = {
-  recoveryTabShown: "The browser did not pick up this chat's recovery, so the app is showing its tab to go on."
+  recoveryTabShown: "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.",
+  chatStoppedStalled: 'This chat stopped: its last turn ran for ten minutes without producing anything and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.',
+  chatStoppedTransport: 'This chat stopped: its last turn ended in a transport failure and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.',
+  compactionWaiting: "Compact & Resume is still waiting for this chat's handoff: {0} reloads did not collect it. The request was already sent, so it is not sent again. Open the chat to let it finish, or cancel compaction to return to it.",
+  recoveryGivenUp: 'Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.'
 } as const;
 
 const KEYS: ReadonlySet<string> = new Set(Object.values(APP_NOTES));

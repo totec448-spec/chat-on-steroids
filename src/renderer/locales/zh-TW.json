@@ -4059,5 +4059,9 @@
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "內建瀏覽器的頁面現在有選單，可剪下、複製、貼上、全選，也可複製連結和圖片。",
   "Renames reach ChatGPT": "重新命名同步到 ChatGPT",
   "An opt-in setting renames the open ChatGPT chat when you rename it here.": "開啟選用設定後，在這裡重新命名聊天時，已開啟的 ChatGPT 聊天也會一併重新命名。",
-  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "瀏覽器沒有接手此聊天的復原，因此應用程式正在顯示它的分頁以便繼續。"
+  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "瀏覽器沒有接手此聊天的復原，因此應用程式正在顯示它的分頁以便繼續。",
+  "This chat stopped: its last turn ran for ten minutes without producing anything and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "此聊天已停止：它的上一輪執行了十分鐘卻沒有產生任何內容，之後也沒有後續。請在此傳送訊息以開始新的一輪，或在新聊天中繼續。",
+  "This chat stopped: its last turn ended in a transport failure and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "此聊天已停止：它的上一輪因傳輸故障而結束，之後也沒有後續。請在此傳送訊息以開始新的一輪，或在新聊天中繼續。",
+  "Compact & Resume is still waiting for this chat's handoff: {0} reloads did not collect it. The request was already sent, so it is not sent again. Open the chat to let it finish, or cancel compaction to return to it.": "壓縮並繼續 仍在等待此聊天的交接內容：重新載入 {0} 次都沒有取到。請求已經送出，因此不會再次送出。請開啟聊天讓它完成，或取消壓縮以返回聊天。",
+  "Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.": "已停止嘗試復原此聊天：已向瀏覽器提出 {0} 次嘗試，但都沒有被接手，因此此聊天沒有可重新載入的頁面。重新開啟它的分頁後，復原會繼續。"
 }
