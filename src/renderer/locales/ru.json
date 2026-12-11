@@ -4313,5 +4313,6 @@
   "Right-click in the built-in browser": "Правый клик во встроенном браузере",
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "Страницы встроенного браузера теперь имеют меню: вырезать, копировать, вставить, выделить, а также копировать ссылки и изображения.",
   "Renames reach ChatGPT": "Переименование доходит до ChatGPT",
-  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Необязательная настройка переименовывает открытый чат в ChatGPT, когда его переименовывают здесь."
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Необязательная настройка переименовывает открытый чат в ChatGPT, когда его переименовывают здесь.",
+  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "Браузер не принял восстановление этого чата, поэтому приложение показывает его вкладку, чтобы продолжить."
 }

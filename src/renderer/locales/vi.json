@@ -4058,5 +4058,6 @@
   "Right-click in the built-in browser": "Nhấp chuột phải trong trình duyệt tích hợp",
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "Các trang trong trình duyệt tích hợp giờ có menu để cắt, sao chép, dán, chọn và sao chép liên kết, hình ảnh.",
   "Renames reach ChatGPT": "Đổi tên đến được ChatGPT",
-  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Một tùy chọn đổi tên cuộc trò chuyện đang mở trong ChatGPT khi tên được đổi ở đây."
+  "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Một tùy chọn đổi tên cuộc trò chuyện đang mở trong ChatGPT khi tên được đổi ở đây.",
+  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "Trình duyệt không nhận phần khôi phục của cuộc trò chuyện này, nên ứng dụng đang hiển thị tab của nó để tiếp tục."
 }

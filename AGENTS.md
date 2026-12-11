@@ -7295,6 +7295,14 @@ without its `{index id}` part), after a person annotated an earlier answer. Chat
 as recorded: no new outcome and no edited text. `/events` writes one app-log line per message (`session/annotation-marker.ts`),
 naming the chat and never the text, so a Diagnostics report shows it.
 
+Translatable app notes (#2343). A `note` event may carry `key` and `args` beside its English `message`. The English sentence
+stays the forensic record and what exports and the Control API read; `key` is the English template (`{0}`, `{1}` for arguments),
+which is also its entry in every language catalog, and `args` the strings that fill it. The timeline note and the recovery
+banner show `t(key, args)` when `key` is one of the notes listed in `src/shared/app-notes.ts`, and the recorded sentence
+otherwise (older recordings, unknown keys). A site migrates by adding its template to `APP_NOTES`, its 12 catalog entries, and
+calling `recordAppNote(sessionId, key, args)` instead of `recordNote`; nothing existing changes until its site is migrated.
+The first site is the "the browser did not pick up this chat's recovery" note.
+
 Bumping sharp (#2453): `docs/licenses/native/sources.json` is a cumulative inventory, and its `packages` must equal the
 locked native packages, so `verify:notices` fails until it is updated. Do not just edit `packages`: run
 `scripts/update-native-sources.mjs` (first without `--apply`, which downloads and checks everything and prints the plan and the manual TODOs, then again with `--apply`, which writes the files; arguments in its header: the sharp-libvips tag and the one before it, the

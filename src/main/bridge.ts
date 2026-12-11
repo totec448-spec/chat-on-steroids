@@ -7,6 +7,7 @@ import { conversationProgress } from './session/progress.js';
 import { cosSignInTransfer, SignInTransferError } from './cos-browser/sign-in-transfer.js';
 import { isWorkerInstance } from './cos-browser/worker-instance.js';
 import { isAnnotationOnly, noteAnnotationOnly } from './session/annotation-marker.js';
+import { APP_NOTES } from '../shared/app-notes.js';
 import { externalBrowserProof, noteExternalInstalled, noteExternalSignedIn, resetBrowserProofForTests } from './browser-proof.js';
 import { notePluginInstalled, notePluginMissing } from './connector-proof.js';
 import { connectorNames } from '../shared/connector-names.js';
@@ -137,6 +138,7 @@ import {
   recordRequestEvidence,
   notifyChanged,
   recordNote,
+  recordAppNote,
   recordProgress,
   ResumeDestinationPendingError,
   endUnreachableTurn,
@@ -9907,7 +9909,7 @@ function showUnclaimedChatOnce(conversationId: string, repair: Repair): boolean 
   if (unclaimedChatShownFor.size > 500) unclaimedChatShownFor.delete(unclaimedChatShownFor.keys().next().value!);
   repair.offers = 1;
   logWarn(`bridge: ${conversationId} never claimed ${UNCLAIMED_REPAIR_OFFERS} ${repair.reason} repair offer(s) — showing its tab once before giving up`);
-  void recordNote(repair.sessionId, 'The browser did not pick up this chat\'s recovery, so the app is showing its tab to go on.')
+  void recordAppNote(repair.sessionId, APP_NOTES.recoveryTabShown)
     .catch(() => undefined);
   void revealChatInBrowser(conversationId).then(shown => {
     if (shown) return;
