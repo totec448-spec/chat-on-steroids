@@ -64,3 +64,20 @@ it('records the English sentence as the forensic text and the key and arguments 
   expect(note.kind === 'note' && note.key).toBe(APP_NOTES.recoveryTabShown);
   expect(note.kind === 'note' && note.args).toBeUndefined();
 });
+
+it('keeps a long argument whole in the record, and drops the key when it is longer than the recorded sentence can hold', async () => {
+  const opened = await recordChatObservations('conv-app-notes-long', [{ kind: 'user_message', time: 10, messageId: 'u1', text: 'hello' }]);
+  const sessionId = opened.sessionId!;
+  const long = 'finding '.repeat(300).trim();
+  await recordAppNote(sessionId, APP_NOTES.goalReachedReviewerHeld, [long]);
+  await recordAppNote(sessionId, APP_NOTES.goalReachedReviewerHeld, ['x'.repeat(5000)]);
+  const notes = (await readEvents(sessionId, { kinds: ['note'] })).filter(event => event.kind === 'note');
+  expect(notes).toHaveLength(2);
+  const [whole, tooLong] = notes as Array<{ key?: string; args?: string[] }>;
+  // 2399 characters: the whole finding is in the arguments, as it is in the sentence.
+  expect(whole!.key).toBe(APP_NOTES.goalReachedReviewerHeld);
+  expect(whole!.args).toEqual([long]);
+  // Beyond what the record holds, the note keeps only the recorded sentence.
+  expect(tooLong!.key).toBeUndefined();
+  expect(tooLong!.args).toBeUndefined();
+});
