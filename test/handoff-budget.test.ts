@@ -188,4 +188,28 @@ describe('section-aware handoff budgeting and brief hygiene', () => {
     expect(bootstrap.length).toBeLessThanOrEqual(MAX_CHATGPT_MESSAGE_CHARS);
     expect(hasBalancedCodeFences(handoff.text)).toBe(true);
   });
+
+  it('keeps fences balanced even when a section contains 300-backtick fences wider than the initial pad', async () => {
+    const session = await createSession({ conversationId: 'budget-300-fence' });
+    const fence = '`'.repeat(300);
+    const section = [
+      'HEAD', 'a'.repeat(350), fence, 'b'.repeat(350), fence,
+      'c'.repeat(50), fence, 'd'.repeat(410), fence, 'e'.repeat(50)
+    ].join('\n');
+    const pad = (heading: string, length: number, char: string) =>
+      `${heading}\n${char.repeat(length - heading.length - 1)}`;
+    const text = [
+      pad('# TASK', 44_000, 't'),
+      section,
+      pad('# NEXT', 25_000, 'n'),
+      pad('# DO NOT', 24_828, 'z')
+    ].join('\n\n');
+
+    const handoff = await prepareHandoff({ sessionId: session.id, text });
+    const bootstrap = resumeBootstrapText(handoff.text);
+
+    expect(bootstrap.length).toBeLessThanOrEqual(MAX_CHATGPT_MESSAGE_CHARS);
+    expect(hasBalancedCodeFences(handoff.text)).toBe(true);
+    expect(handoff.text).toContain('# NEXT');
+  });
 });

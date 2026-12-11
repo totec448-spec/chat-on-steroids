@@ -186,15 +186,32 @@ function sliceFenceSafe(text: string, maxChars: number, marker: string): string 
     };
   };
 
-  // Reserve room for typical closing/reopening fences; if a long fence exceeds that pad,
-  // re-slice once with the exact fence overhead so retained fence delimiters are never clipped.
-  let attempt = buildCut(32);
-  if (attempt.assembled.length <= maxChars) return attempt.assembled;
-  if (attempt.fenceOverhead > 32 && attempt.fenceOverhead < maxChars - marker.length - 8) {
-    attempt = buildCut(attempt.fenceOverhead);
-    if (attempt.assembled.length <= maxChars) return attempt.assembled;
+  // Reserve room for closing/reopening fences; if a cut lands inside a wider fence than
+  // budgeted, re-slice with the updated overhead until it fits so retained delimiters are never clipped.
+  let pad = 32;
+  let attempt = buildCut(pad);
+  for (let i = 0; i < 4 && attempt.assembled.length > maxChars; i++) {
+    const nextPad = Math.max(pad + 1, attempt.fenceOverhead);
+    if (nextPad >= maxChars - marker.length - 8) break;
+    pad = nextPad;
+    attempt = buildCut(pad);
   }
-  return attempt.assembled.slice(0, maxChars);
+  if (attempt.assembled.length <= maxChars) return attempt.assembled;
+
+  // Pathological case (e.g. a fence wider than the remaining budget): keep only the longest
+  // fence-balanced prefix before the omission marker rather than clipping a fence delimiter.
+  const safePrefixRoom = Math.max(0, maxChars - marker.length);
+  let safeEnd = 0;
+  let pos = 0;
+  let state: FenceState | null = null;
+  for (const line of text.split('\n')) {
+    const lineEnd = pos + line.length;
+    if (lineEnd > safePrefixRoom) break;
+    state = advanceFence(state, line);
+    if (state === null) safeEnd = lineEnd;
+    pos = lineEnd + 1;
+  }
+  return `${text.slice(0, safeEnd)}${marker}`.slice(0, maxChars);
 }
 
 interface BriefSection {
