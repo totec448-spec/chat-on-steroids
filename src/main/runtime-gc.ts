@@ -13,6 +13,7 @@ import { logInfo, logWarn } from './logger.js';
 import { runningToolCalls } from './mcp/call-context.js';
 import { recordNote } from './session/recorder.js';
 import { getSession } from './session/store.js';
+import { APP_NOTES, fillNote } from '../shared/app-notes.js';
 
 /** Resource retention policy; this is never a worker-liveness deadline. */
 export const AGENT_RUNTIME_RETENTION_MS = 30 * 60_000;
@@ -43,7 +44,7 @@ export interface AgentRuntimeGcDependencies {
   forgetExecOwner(processId: number): void;
   noteExecOwner(processId: number | null, sessionId: string | null): void;
   terminateProcess(processId: number): Promise<boolean>;
-  recordNote(sessionId: string, text: string): Promise<void>;
+  recordNote(sessionId: string, text: string, continuation?: string, translation?: { key: string; args?: string[] }): Promise<void>;
   logInfo(message: string): void;
 }
 
@@ -226,11 +227,9 @@ export async function sweepAgentRuntimeGc(
       continue;
     }
     summary.terminated += 1;
-    const audit =
-      `Worker ${proof.agentId}: ended background process ${runtime.processId} after more than 30 minutes asleep. ` +
-      'The worker chat and history remain available.';
+    const audit = fillNote(APP_NOTES.workerProcessEnded, [proof.agentId, String(runtime.processId)]);
     dependencies.logInfo(`agent runtime GC: ${audit}`);
-    await dependencies.recordNote(sessionId, audit).catch(() => undefined);
+    await dependencies.recordNote(sessionId, audit, undefined, { key: APP_NOTES.workerProcessEnded, args: [proof.agentId, String(runtime.processId)] }).catch(() => undefined);
   }
 
   return summary;

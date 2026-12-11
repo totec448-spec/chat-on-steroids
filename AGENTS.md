@@ -7301,7 +7301,7 @@ which is also its entry in every language catalog, and `args` the strings that f
 banner show `t(key, args)` when `key` is one of the notes listed in `src/shared/app-notes.ts`, and the recorded sentence
 otherwise (older recordings, unknown keys). A site migrates by adding its template to `APP_NOTES`, its 12 catalog entries, and
 calling `recordAppNote(sessionId, key, args)` instead of `recordNote`; nothing existing changes until its site is migrated.
-Migrated so far: the "the browser did not pick up this chat's recovery" note, the two "This chat stopped" notes, the Compact & Resume "still waiting for this chat's handoff" note the "Stopped trying to recover this chat" note, and the three Goal notes (reached with held reviewer findings, paused on a reviewer finding, paused on a repeated answer; their quoted text is an argument).
+Migrated so far: the "the browser did not pick up this chat's recovery" note, the two "This chat stopped" notes, the Compact & Resume "still waiting for this chat's handoff" note the "Stopped trying to recover this chat" note, and the sleeping-worker process audit note, the three Goal notes (reached with held reviewer findings, paused on a reviewer finding, paused on a repeated answer; their quoted text is an argument).
 
 Bumping sharp (#2453): `docs/licenses/native/sources.json` is a cumulative inventory, and its `packages` must equal the
 locked native packages, so `verify:notices` fails until it is updated. Do not just edit `packages`: run
