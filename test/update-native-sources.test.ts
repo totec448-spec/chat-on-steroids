@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import * as script from '../scripts/update-native-sources.mjs';
 
 const { expandUrl, parseVersions, parseCargoLock, posixDownloads, posixPatches, isNoticeFile, renderSection, mirrored,
-  writeAtomic, loadVersions, noticeState, needsSection, publish, removeOnSignal } = script as {
+  writeAtomic, loadVersions, noticeState, needsSection, publish, removeOnSignal, pendingTemporaries } = script as {
   expandUrl: (template: string, versions: Record<string, string>) => string;
   parseVersions: (text: string) => Record<string, string>;
   parseCargoLock: (text: string) => Array<{ name: string; version: string; sha256: string }>;
@@ -22,6 +22,7 @@ const { expandUrl, parseVersions, parseCargoLock, posixDownloads, posixPatches, 
   noticeState: (text: string) => { checksums: Set<string>; evidence: Set<string> };
   needsSection: (source: Record<string, string>, state: { checksums: Set<string>; evidence: Set<string> }, supplements: Array<{ id: string }>) => boolean;
   publish: (directory: string, notices: string, inventory: Record<string, unknown>, write?: (file: string, data: string) => Promise<void>) => Promise<void>;
+  pendingTemporaries: Set<string>;
   removeOnSignal: (work: string, processLike: EventEmitter, remove: (work: string, options: unknown) => void, exit: (code: number) => void) => void;
 };
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -147,9 +148,12 @@ describe('native source inventory update (#2453)', () => {
       const emitter = new EventEmitter();
       const removed: string[] = [];
       const exits: number[] = [];
+      pendingTemporaries.add('/cache/archive.123.tmp');
       removeOnSignal('/tmp/work', emitter, work => removed.push(work), code => exits.push(code));
       emitter.emit('SIGINT');
-      expect(removed).toEqual(['/tmp/work']);
+      // A cache write in flight is removed with it; completed cache entries are not touched.
+      expect(removed).toEqual(['/cache/archive.123.tmp', '/tmp/work']);
+      pendingTemporaries.clear();
       expect(exits).toEqual([130]);
       emitter.emit('SIGTERM');
       expect(exits).toEqual([130, 143]);

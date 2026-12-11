@@ -98,13 +98,18 @@ export const COMPONENTS = [
   ['fribidi', 'fribidi', 'FRIBIDI'], ['pango', 'pango', 'PANGO'], ['rsvg', 'rsvg', 'RSVG'], ['cgif', 'cgif', 'CGIF'], ['uhdr', 'uhdr', 'UHDR'], ['vips', 'vips', 'VIPS']
 ];
 
+/** Temporary files being written now, so a signal can remove them too. */
+export const pendingTemporaries = new Set();
+
 export async function writeAtomic(file, data) {
   const temporary = `${file}.${process.pid}.tmp`;
+  pendingTemporaries.add(temporary);
   try {
     await fs.writeFile(temporary, data);
     await fs.rename(temporary, file);
   } finally {
     // After a rename the temporary name is gone; after a failure it is ours to remove, and the original error stays.
+    pendingTemporaries.delete(temporary);
     await fs.rm(temporary, { force: true, recursive: true }).catch(() => undefined);
   }
 }
@@ -140,10 +145,14 @@ export async function publish(directory, notices, inventory, write = writeAtomic
   await write(path.join(directory, 'sources.json'), JSON.stringify(inventory, null, 2) + '\n');
 }
 
-/** A signal ends the process without running `finally`, so the extraction directory is removed on SIGINT and SIGTERM as well. */
+/** A signal ends the process without running `finally`, so the extraction directory and any write in flight are removed on SIGINT and SIGTERM as well. */
 export function removeOnSignal(work, processLike = process, remove = fsSync.rmSync, exit = code => process.exit(code)) {
   for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
-    processLike.once(signal, () => { remove(work, { recursive: true, force: true }); exit(code); });
+    processLike.once(signal, () => {
+      for (const temporary of pendingTemporaries) remove(temporary, { force: true });
+      remove(work, { recursive: true, force: true });
+      exit(code);
+    });
   }
 }
 
