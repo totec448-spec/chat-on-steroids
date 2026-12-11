@@ -45,13 +45,13 @@ export class BrowserControlBroker {
    * `instance` is the proof the app minted for the built-in browser's own worker and handed only to it; the bridge
    * passes it when the poll carried that proof. A header or a browser id supplied by a companion never verifies.
    */
-  poll(browserId: string, name: string, enabled: boolean, host?: unknown, instance?: string | null): { epoch: string; requests: string[] } {
+  poll(browserId: string, name: string, enabled: boolean, host?: unknown, instance?: string | null): { epoch: string; requests: string[]; unproven?: true } {
     if (!uuid.test(browserId)) throw new Error('Invalid browser identity');
     for (const [id, client] of this.clients) if (Date.now() - client.seen >= BROWSER_LIMITS.presenceMs) this.clients.delete(id);
     const known = this.clients.get(browserId);
     const proof = typeof instance === 'string' && instance !== '' && browserHost(host) === 'cos' ? instance : null;
     // A verified browser's id cannot be taken over by a poll without the app's proof: it gets no work and changes nothing.
-    if (known?.instance && !proof) return { epoch: this.epoch, requests: [] };
+    if (known?.instance && !proof) return { epoch: this.epoch, requests: [], unproven: true };
     if (!known && this.clients.size >= BROWSER_LIMITS.clients) throw new Error('Too many browser connections');
     // One generation per continuous worker instance: a replacement, a reconnect after the presence lapsed (the record
     // was dropped above) and a reset (which clears the records) each mint a new one.
