@@ -173,6 +173,11 @@ const fileName = (id, url, extension) => `${id}-${sha256(url).slice(0, 8)}${exte
 const extensionOf = url => (/\.(tar\.(?:gz|xz|bz2)|tgz|crate|patch)(?:$|\?)/.exec(url)?.[0].replace(/\?.*/, '') ?? '.tar.gz');
 
 async function main() {
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), 'native-sources-'));
+  try { await run(work); } finally { await fs.rm(work, { recursive: true, force: true }); }
+}
+
+async function run(work) {
   const args = {};
   for (let index = 2; index < process.argv.length; index++) {
     if (!process.argv[index].startsWith('--')) continue;
@@ -184,7 +189,6 @@ async function main() {
   const apply = args.apply === true;
   const cache = args.cache || path.join(os.tmpdir(), 'native-sources-cache');
   await fs.mkdir(cache, { recursive: true });
-  const work = await fs.mkdtemp(path.join(os.tmpdir(), 'native-sources-'));
   const inventoryPath = path.join(nativeDirectory, 'sources.json');
   const inventory = JSON.parse(await fs.readFile(inventoryPath, 'utf8'));
   const known = new Set(inventory.sources.map(source => source.url));
