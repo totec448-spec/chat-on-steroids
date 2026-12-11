@@ -4059,5 +4059,9 @@
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "내장 브라우저의 페이지에서 잘라내기, 복사, 붙여넣기, 선택, 링크와 이미지 복사 메뉴를 쓸 수 있습니다.",
   "Renames reach ChatGPT": "이름 변경이 ChatGPT에도 반영됨",
   "An opt-in setting renames the open ChatGPT chat when you rename it here.": "선택 설정을 켜면 여기서 이름을 바꿀 때 열려 있는 ChatGPT 채팅의 이름도 바뀝니다.",
-  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "브라우저가 이 채팅의 복구를 가져가지 않아, 계속할 수 있도록 앱이 해당 탭을 표시하고 있습니다."
+  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "브라우저가 이 채팅의 복구를 가져가지 않아, 계속할 수 있도록 앱이 해당 탭을 표시하고 있습니다.",
+  "This chat stopped: its last turn ran for ten minutes without producing anything and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "이 채팅이 멈췄습니다. 마지막 턴이 10분 동안 아무것도 만들어 내지 못했고 그 뒤로 아무 일도 없었습니다. 여기에 메시지를 보내 새 턴을 시작하거나 새 채팅에서 이어 가세요.",
+  "This chat stopped: its last turn ended in a transport failure and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "이 채팅이 멈췄습니다. 마지막 턴이 전송 오류로 끝났고 그 뒤로 아무 일도 없었습니다. 여기에 메시지를 보내 새 턴을 시작하거나 새 채팅에서 이어 가세요.",
+  "Compact & Resume is still waiting for this chat's handoff: {0} reloads did not collect it. The request was already sent, so it is not sent again. Open the chat to let it finish, or cancel compaction to return to it.": "압축 후 계속이 이 채팅의 인수인계를 아직 기다리고 있습니다. 새로고침 {0}번으로도 가져오지 못했습니다. 요청은 이미 보냈으므로 다시 보내지 않습니다. 채팅을 열어 마무리하게 하거나 압축을 취소하고 채팅으로 돌아가세요.",
+  "Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.": "이 채팅의 복구를 중단했습니다. 브라우저에 {0}번 시도를 요청했지만 아무도 가져가지 않았고, 이 채팅에는 새로고침할 페이지가 없습니다. 탭을 다시 열면 복구가 재개됩니다."
 }

@@ -137,7 +137,6 @@ import {
   recordChatObservations,
   recordRequestEvidence,
   notifyChanged,
-  recordNote,
   recordAppNote,
   recordProgress,
   ResumeDestinationPendingError,
@@ -10910,14 +10909,8 @@ function finishSilentChats(conversationIds: readonly string[], inspected?: Spent
     if (quiet) {
       const { sessionId, outcome } = quiet;
       failedTurnQuiet.delete(conversationId);
-      void recordNote(
-        sessionId,
-        outcome === 'stalled'
-          ? 'This chat stopped: its last turn ran for ten minutes without producing anything and nothing ' +
-            'followed it. Send a message here to start a fresh turn, or continue in a new chat.'
-          : 'This chat stopped: its last turn ended in a transport failure and nothing followed it. ' +
-            'Send a message here to start a fresh turn, or continue in a new chat.'
-      ).catch(() => undefined);
+      void recordAppNote(sessionId, outcome === 'stalled' ? APP_NOTES.chatStoppedStalled : APP_NOTES.chatStoppedTransport)
+        .catch(() => undefined);
       noticeChatStopped(
         'A chat stopped',
         outcome === 'stalled'
@@ -11421,11 +11414,7 @@ async function inspectOwedCompactions(now: number): Promise<boolean> {
         // the app is told once that the handoff is stuck rather than left with a silent card.
         watch.told = true;
         logWarn(`bridge: compaction ticket ${entry.token.slice(0, 8)} for ${entry.from} is still without its brief after ${schedule.attempts} pickups`);
-        void recordNote(
-          entry.sessionId,
-          `Compact & Resume is still waiting for this chat's handoff: ${schedule.attempts} reloads did not collect it. ` +
-            'The request was already sent, so it is not sent again. Open the chat to let it finish, or cancel compaction to return to it.'
-        ).catch(() => undefined);
+        void recordAppNote(entry.sessionId, APP_NOTES.compactionWaiting, [String(schedule.attempts)]).catch(() => undefined);
       }
       // An automatic ticket whose summary request is out keeps collecting it, once an hour after the quick
       // tries: while it is open it owns the chat's recovery, so stopping here left a Goal chat idle until the
@@ -12219,11 +12208,7 @@ async function takePendingRepairs(
           if (unclaimedRepairTold.size > 500) {
             for (const old of [...unclaimedRepairTold].slice(0, 100)) unclaimedRepairTold.delete(old);
           }
-          void recordNote(
-            repair.sessionId,
-            `Stopped trying to recover this chat: ${repair.offers - 1} attempts were offered to the browser and ` +
-              'none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.'
-          ).catch(() => undefined);
+          void recordAppNote(repair.sessionId, APP_NOTES.recoveryGivenUp, [String(repair.offers - 1)]).catch(() => undefined);
           noticeChatStopped(
             'Recovery stopped',
             'The browser did not pick up this chat\'s repair, so the app stopped retrying. Open its tab again and recovery resumes.',

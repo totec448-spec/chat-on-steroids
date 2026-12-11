@@ -25,6 +25,14 @@ it('fills a note template with its arguments, and leaves a missing one visible',
   expect(fillNote('No arguments', undefined)).toBe('No arguments');
 });
 
+it('keeps the English sentences that the recovery banner and the stopped-chat detection read', () => {
+  // renderer/recovery-episode.ts and the banner recognise these by their recorded words; migrating a site must not change them.
+  expect(fillNote(APP_NOTES.recoveryGivenUp, ['10'])).toBe('Stopped trying to recover this chat: 10 attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.');
+  expect(fillNote(APP_NOTES.compactionWaiting, ['3'])).toBe("Compact & Resume is still waiting for this chat's handoff: 3 reloads did not collect it. The request was already sent, so it is not sent again. Open the chat to let it finish, or cancel compaction to return to it.");
+  expect(APP_NOTES.chatStoppedStalled.startsWith('This chat stopped: its last turn ran for ten minutes without producing anything')).toBe(true);
+  expect(APP_NOTES.chatStoppedTransport.startsWith('This chat stopped: its last turn ended in a transport failure')).toBe(true);
+});
+
 it('knows only the notes it lists, so a stored key cannot name any catalog entry', () => {
   for (const key of Object.values(APP_NOTES)) expect(isAppNoteKey(key), key).toBe(true);
   expect(isAppNoteKey('Settings')).toBe(false);

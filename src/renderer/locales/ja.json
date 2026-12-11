@@ -4059,5 +4059,9 @@
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "内蔵ブラウザーのページで、切り取り・コピー・貼り付け・選択、リンクや画像のコピーができるメニューが使えます。",
   "Renames reach ChatGPT": "名前変更が ChatGPT にも届く",
   "An opt-in setting renames the open ChatGPT chat when you rename it here.": "オプションの設定で、ここで名前を変更すると開いている ChatGPT のチャットも変更されます。",
-  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "ブラウザがこのチャットの復旧を引き受けなかったため、続行できるようにアプリがそのタブを表示しています。"
+  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "ブラウザがこのチャットの復旧を引き受けなかったため、続行できるようにアプリがそのタブを表示しています。",
+  "This chat stopped: its last turn ran for ten minutes without producing anything and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "このチャットは停止しました。直前のターンは10分間何も出力せず、その後も何も続きませんでした。ここにメッセージを送って新しいターンを始めるか、新しいチャットで続けてください。",
+  "This chat stopped: its last turn ended in a transport failure and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "このチャットは停止しました。直前のターンは通信エラーで終了し、その後は何も続きませんでした。ここにメッセージを送って新しいターンを始めるか、新しいチャットで続けてください。",
+  "Compact & Resume is still waiting for this chat's handoff: {0} reloads did not collect it. The request was already sent, so it is not sent again. Open the chat to let it finish, or cancel compaction to return to it.": "圧縮して再開 はこのチャットの引き継ぎをまだ待っています。{0} 回の再読み込みでも取得できませんでした。リクエストは送信済みのため、再送はしません。チャットを開いて完了させるか、圧縮をキャンセルしてチャットに戻ってください。",
+  "Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.": "このチャットの復旧を中止しました。ブラウザに {0} 回の試行を依頼しましたが、どれも引き受けられず、このチャットには再読み込みするページがありません。タブを開き直すと復旧が再開します。"
 }
