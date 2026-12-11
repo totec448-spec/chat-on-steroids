@@ -67,6 +67,8 @@ export class BrowserControlBroker {
     const p = this.pending.get(id);
     if (!p || p.browserId !== browserId || epoch !== this.epoch || p.claimed || p.claiming) return null;
     p.claiming = true;
+    // Taken before any await: a replacement during the permission wait must not rewrite who is answering.
+    const answeringBinding = this.bindingOf(p.browserId);
     const allowed = await p.allowed().catch(() => false);
     // Async policy reads cannot revive an expired/retired request.
     if (this.pending.get(id) !== p || p.command.expiresAt <= Date.now()) return null;
@@ -81,7 +83,7 @@ export class BrowserControlBroker {
       .map(proof => proof.owner))];
     if (aliases.length) p.command.ownerAliases = aliases;
     p.claimed = true;
-    p.answeredBinding = this.bindingOf(p.browserId);
+    p.answeredBinding = answeringBinding;
     return p.command;
   }
 
