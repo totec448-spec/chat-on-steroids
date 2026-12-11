@@ -4063,5 +4063,8 @@
   "This chat stopped: its last turn ran for ten minutes without producing anything and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "此聊天已停止：它的上一轮运行了十分钟却没有产生任何内容，之后也没有后续。请在此发送消息以开始新的一轮，或在新聊天中继续。",
   "This chat stopped: its last turn ended in a transport failure and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "此聊天已停止：它的上一轮因传输故障而结束，之后也没有后续。请在此发送消息以开始新的一轮，或在新聊天中继续。",
   "Compact & Resume is still waiting for this chat's handoff: {0} reloads did not collect it. The request was already sent, so it is not sent again. Open the chat to let it finish, or cancel compaction to return to it.": "压缩并继续 仍在等待此聊天的交接内容：重新加载 {0} 次都没有取到。请求已经发送，因此不会再次发送。请打开聊天让它完成，或取消压缩以返回聊天。",
-  "Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.": "已停止尝试恢复此聊天：已向浏览器提出 {0} 次尝试，但都没有被接手，因此此聊天没有可重新加载的页面。重新打开它的标签页后，恢复会继续。"
+  "Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.": "已停止尝试恢复此聊天：已向浏览器提出 {0} 次尝试，但都没有被接手，因此此聊天没有可重新加载的页面。重新打开它的标签页后，恢复会继续。",
+  "Goal reached. The reviewer's findings on the last step were not sent to ChatGPT: {0}": "目标已达成。审阅者对上一步的意见没有发送给 ChatGPT：{0}",
+  "Goal paused: the reviewer found a problem Goal cannot safely go past (\"{0}\"). Check it, then send a message or switch Goal back on.": "目标已暂停：审阅者发现了一个目标无法安全越过的问题（\"{0}\"）。请检查，然后发送消息或重新开启目标。",
+  "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "目标已暂停：ChatGPT 连续三次给出相同的回答（\"{0}\"）。目标看到的是回答而不是工具结果，所以再问一次只会重复。请检查聊天，然后发送消息或重新开启目标。"
 }

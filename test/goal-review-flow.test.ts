@@ -5,6 +5,7 @@
  * blocking finding pauses Goal and tells the person instead of typing anything.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { APP_NOTES } from '../src/shared/app-notes.js';
 
 vi.mock('electron', () => ({
   app: { getPath: () => '', getVersion: () => '0.0.0' },
@@ -120,6 +121,9 @@ it('pauses Goal on a blocking finding instead of typing anything, and says why',
   expect(goal.goalSwitchFor('c-blocking').enabled).toBe(false);
   const notes = (await readRecentEvents(sessionId, 20)).filter(event => event.kind === 'note');
   expect(JSON.stringify(notes)).toContain('the migration drops the users table');
+  // #2343: the pause names its translatable wording and carries the finding as its argument.
+  expect(notes.map(note => note.kind === 'note' ? note.key : undefined)).toEqual([APP_NOTES.goalPausedReview]);
+  expect(notes[0]!.kind === 'note' && notes[0]!.args?.[0]).toContain('the migration drops the users table');
 });
 
 it('cancels the review in progress when Goal is switched off for the chat, or turned to Loop', async () => {
@@ -153,6 +157,8 @@ it('shows the reviewer\'s last findings in the chat when the Goal ends without a
   expect(met.view.stage).toBe('no-reply');
   const notes = (await readRecentEvents(met.sessionId, 20)).filter(event => event.kind === 'note');
   expect(JSON.stringify(notes)).toContain('src/sum.js:1 sum subtracts.');
+  expect(notes.map(note => note.kind === 'note' ? note.key : undefined)).toEqual([APP_NOTES.goalReachedReviewerHeld]);
+  expect(notes[0]!.kind === 'note' && notes[0]!.args).toEqual(['src/sum.js:1 sum subtracts.']);
   const clean = await draftWith('c-met-clean', { text: 'No problems found.' }, decision('stop'));
   expect((await readRecentEvents(clean.sessionId, 20)).filter(event => event.kind === 'note')).toEqual([]);
 });
