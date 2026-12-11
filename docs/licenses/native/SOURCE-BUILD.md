@@ -120,7 +120,9 @@ retaining exported interfaces and library names. Under application resources:
 
 - Windows: `app.asar.unpacked/node_modules/@img/sharp-win32-{x64|arm64}/lib/`, with
   `libvips-42.dll` and `libvips-cpp-8.18.8.dll`.
-- Linux: `app.asar.unpacked/node_modules/@img/sharp-libvips-linux-{x64|arm64}/lib/`.
+- Electron/Linux x64: `app.asar.unpacked/node_modules/@janhapke/sharp-electron/linux-x64/sharp/src/build/Release/`, with
+  `sharp-linux-x64-0.35.4.node` and adjacent `libvips-cpp.so.8.18.6`.
+- Linux ARM64: `app.asar.unpacked/node_modules/@img/sharp-libvips-linux-arm64/lib/`.
 - macOS: `app.asar.unpacked/node_modules/@img/sharp-libvips-darwin-{x64|arm64}/lib/`
   under `Chat On Steroids.app/Contents/Resources`.
 

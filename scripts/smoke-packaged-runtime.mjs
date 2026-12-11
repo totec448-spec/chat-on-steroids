@@ -130,6 +130,11 @@ if (targetPlatform === 'linux' && targetArch === 'x64') {
   required('app.asar.unpacked/node_modules/@janhapke/sharp-electron/LICENSE');
   required('app.asar.unpacked/node_modules/@janhapke/sharp-electron/linux-x64/sharp/src/build/Release/sharp-linux-x64-0.35.4.node');
   required('app.asar.unpacked/node_modules/@janhapke/sharp-electron/linux-x64/sharp/src/build/Release/libvips-cpp.so.8.18.6');
+} else {
+  const foreignSharpRuntime = path.join(resourcesDir, 'app.asar.unpacked', 'node_modules', '@janhapke', 'sharp-electron');
+  if (existsSync(foreignSharpRuntime)) {
+    throw new Error(`Linux x64-only Sharp runtime leaked into ${targetPlatform}-${targetArch}`);
+  }
 }
 
 const extensionManifest = JSON.parse(readFileSync(path.join(resourcesDir, 'extension', 'manifest.json'), 'utf8'));
