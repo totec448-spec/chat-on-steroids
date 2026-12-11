@@ -1,8 +1,14 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error The helper is a plain Node script without type declarations.
 import * as script from '../scripts/update-native-sources.mjs';
 
-const { expandUrl, parseVersions, parseCargoLock, posixDownloads, posixPatches, isNoticeFile, renderSection, mirrored } = script as {
+const { expandUrl, parseVersions, parseCargoLock, posixDownloads, posixPatches, isNoticeFile, renderSection, mirrored,
+  writeAtomic, loadVersions, noticeState, needsSection, publish, removeOnSignal } = script as {
   expandUrl: (template: string, versions: Record<string, string>) => string;
   parseVersions: (text: string) => Record<string, string>;
   parseCargoLock: (text: string) => Array<{ name: string; version: string; sha256: string }>;
@@ -11,7 +17,14 @@ const { expandUrl, parseVersions, parseCargoLock, posixDownloads, posixPatches, 
   isNoticeFile: (name: string) => boolean;
   renderSection: (entry: Record<string, string>, files: Array<[string, string]>) => string;
   mirrored: (url: string) => string;
+  writeAtomic: (file: string, data: string | Buffer) => Promise<void>;
+  loadVersions: (url: string, fetchImpl: (url: string) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>) => Promise<Record<string, string>>;
+  noticeState: (text: string) => { checksums: Set<string>; evidence: Set<string> };
+  needsSection: (source: Record<string, string>, state: { checksums: Set<string>; evidence: Set<string> }, supplements: Array<{ id: string }>) => boolean;
+  publish: (directory: string, notices: string, inventory: Record<string, unknown>, write?: (file: string, data: string) => Promise<void>) => Promise<void>;
+  removeOnSignal: (work: string, processLike: EventEmitter, remove: (work: string, options: unknown) => void, exit: (code: number) => void) => void;
 };
+const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 
 describe('native source inventory update (#2453)', () => {
   const versions = parseVersions('VERSION_GLIB=2.91.0\nVERSION_EXPAT=2.11.0\nVERSION_FREETYPE=2.15.0\nVERSION_VIPS=8.18.8-rc1\nVERSION_FONTCONFIG=2.18.4\n# VERSION_X=1\n');
@@ -60,5 +73,86 @@ describe('native source inventory update (#2453)', () => {
   it('renders a section the way the existing notices are written', () => {
     expect(renderSection({ id: 'zlib-ng', version: '2.3.3', url: 'https://u', sha256: 'ab' }, [['zlib-ng-2.3.3/LICENSE.md', 'text\n'], ['zlib-ng-2.3.3/NOTICE', 'more\n']]))
       .toBe(`${'='.repeat(80)}\nzlib-ng 2.3.3\nSource: https://u\nSource SHA-256: ab\n\n--- zlib-ng-2.3.3/LICENSE.md ---\ntext\n\n\n--- zlib-ng-2.3.3/NOTICE ---\nmore\n\n\n`);
+  });
+
+  describe('publication and notice matching (#2463 review)', () => {
+    const directory = () => fs.mkdtemp(path.join(os.tmpdir(), 'nsu-test-'));
+
+    it('leaves no temporary file behind when the rename fails, and keeps the original error', async () => {
+      const dir = await directory();
+      try {
+        // A non-empty directory in the way makes the rename fail after the data was written.
+        await fs.mkdir(path.join(dir, 'target'));
+        await fs.writeFile(path.join(dir, 'target', 'keep'), 'x');
+        await expect(writeAtomic(path.join(dir, 'target'), 'data')).rejects.toThrow();
+        expect((await fs.readdir(dir)).filter(name => name.endsWith('.tmp'))).toEqual([]);
+        await writeAtomic(path.join(dir, 'fine.txt'), 'ok');
+        expect(await fs.readFile(path.join(dir, 'fine.txt'), 'utf8')).toBe('ok');
+        expect((await fs.readdir(dir)).filter(name => name.endsWith('.tmp'))).toEqual([]);
+      } finally { await fs.rm(dir, { recursive: true, force: true }); }
+    });
+
+    it('stops on an HTTP error loading the previous release instead of reading an empty list', async () => {
+      await expect(loadVersions('https://example.test/versions.properties', async () => ({ ok: false, status: 404, text: async () => '404: Not Found' }))).rejects.toThrow('HTTP 404');
+      await expect(loadVersions('https://example.test/versions.properties', async () => ({ ok: true, status: 200, text: async () => 'VERSION_VIPS=8.18.6\n' }))).resolves.toEqual({ VIPS: '8.18.6' });
+    });
+
+    it('matches sections to archives by checksum, so two archives of one id and version are both covered', () => {
+      const first = { id: 'png', version: '1.6.59', type: 'archive', sha256: sha('github archive') };
+      const second = { id: 'png', version: '1.6.59', type: 'archive', sha256: sha('sourceforge archive') };
+      const text = renderSection({ ...first, url: 'https://u1' }, [['libpng/LICENSE', 'text\n']]);
+      const state = noticeState(text);
+      expect(needsSection(first, state, [])).toBe(false);
+      expect(needsSection(second, state, [])).toBe(true);
+      expect(needsSection({ ...first, type: 'build-repo', sha256: sha('x') }, state, [])).toBe(false);
+    });
+
+    it('lets a supplement cover its own crate release only', () => {
+      const state = noticeState('');
+      const crate = (version: string) => ({ id: `crate-selectors-${version}`, version, type: 'rust-crate', sha256: sha(version) });
+      const supplements = [{ id: 'crate-selectors-0.38.0/SOURCE-HEADER-EVIDENCE.rs' }];
+      expect(needsSection(crate('0.38.0'), state, supplements)).toBe(false);
+      expect(needsSection(crate('0.40.0'), state, supplements)).toBe(true);
+    });
+
+    it('finds evidence sections that an interrupted run wrote without their supplement entry', () => {
+      const text = `${'='.repeat(80)}\ncrate-selectors-0.40.0/SOURCE-HEADER-EVIDENCE.rs\nSource: https://u\nSHA-256: ${sha('0.40.0')}\n\nheader\n`;
+      const state = noticeState(text);
+      expect(state.evidence.has('crate-selectors-0.40.0')).toBe(true);
+      expect(state.checksums.has(sha('0.40.0'))).toBe(true);
+    });
+
+    it('repairs the notices hash when a run stopped between the two writes', async () => {
+      const dir = await directory();
+      try {
+        const inventory: Record<string, unknown> = { format: 1, sources: [], componentNoticesSha256: 'stale' };
+        const writes: string[] = [];
+        const failing = async (file: string, data: string) => {
+          writes.push(path.basename(file));
+          if (file.endsWith('sources.json')) throw new Error('interrupted');
+          await writeAtomic(file, data);
+        };
+        await expect(publish(dir, 'notices one\n', inventory, failing)).rejects.toThrow('interrupted');
+        expect(writes).toEqual(['COMPONENT-NOTICES.txt', 'sources.json']);
+        expect(await fs.readFile(path.join(dir, 'COMPONENT-NOTICES.txt'), 'utf8')).toBe('notices one\n');
+        await fs.writeFile(path.join(dir, 'sources.json'), JSON.stringify({ format: 1, componentNoticesSha256: 'stale' }));
+        // The same run again: the notices are unchanged (no section is added twice), the hash is recomputed and written.
+        await publish(dir, 'notices one\n', { ...inventory }, writeAtomic);
+        const written = JSON.parse(await fs.readFile(path.join(dir, 'sources.json'), 'utf8'));
+        expect(written.componentNoticesSha256).toBe(sha('notices one\n'));
+      } finally { await fs.rm(dir, { recursive: true, force: true }); }
+    });
+
+    it('removes the extraction directory when the process is interrupted', () => {
+      const emitter = new EventEmitter();
+      const removed: string[] = [];
+      const exits: number[] = [];
+      removeOnSignal('/tmp/work', emitter, work => removed.push(work), code => exits.push(code));
+      emitter.emit('SIGINT');
+      expect(removed).toEqual(['/tmp/work']);
+      expect(exits).toEqual([130]);
+      emitter.emit('SIGTERM');
+      expect(exits).toEqual([130, 143]);
+    });
   });
 });
