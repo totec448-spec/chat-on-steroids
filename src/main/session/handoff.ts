@@ -126,7 +126,7 @@ export function stripAnalysisScratchpad(text: string): string {
 }
 
 function advanceFence(state: FenceState | null, line: string): FenceState | null {
-  const match = FENCE_LINE.exec(line);
+  const match = FENCE_LINE.exec(line.replace(/\r$/, ''));
   if (!match) return state;
   const marker = match[1]!;
   const rest = match[2]!;
@@ -263,13 +263,14 @@ function trimPriorityPass(
     }))
     .filter((item) => item.section.priority === priority && item.section.text.length > item.floor);
 
-  const totalShrinkable = candidates.reduce((sum, item) => sum + (item.section.text.length - item.floor), 0);
-  if (totalShrinkable <= 0) return;
+  let remainingShrinkable = candidates.reduce((sum, item) => sum + (item.section.text.length - item.floor), 0);
+  if (remainingShrinkable <= 0) return;
 
   for (const item of candidates) {
-    if (excess <= 0) break;
+    if (excess <= 0 || remainingShrinkable <= 0) break;
     const shrinkable = item.section.text.length - item.floor;
-    const share = Math.min(shrinkable, Math.ceil((shrinkable / totalShrinkable) * excess));
+    const share = Math.min(shrinkable, Math.ceil((shrinkable / remainingShrinkable) * excess));
+    remainingShrinkable -= shrinkable;
     const budget = Math.max(item.floor, item.section.text.length - share);
     if (budget < item.section.text.length) {
       item.section.text = sliceFenceSafe(item.section.text, budget, SECTION_OMISSION_MARKER);

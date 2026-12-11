@@ -137,4 +137,43 @@ describe('section-aware handoff budgeting and brief hygiene', () => {
     const handoff = await prepareHandoff({ sessionId: session.id, text: unclosed });
     expect(handoff.text).toBe(unclosed);
   });
+
+  it('keeps CRLF fenced code blocks balanced when trimming unstructured prose', async () => {
+    const session = await createSession({ conversationId: 'budget-crlf-fence' });
+    const prefix = 'TASK — Fix parser crash on Windows CRLF fixtures.\r\n\r\n```ts\r\n';
+    const codeBody = Array.from({ length: 1_200 }, (_, i) => `const line_${i} = "sample payload entry ${i} for parser";`).join('\r\n');
+    const proseTail = '\r\n```\r\n\r\n' + Array.from({ length: 1_400 }, (_, i) => `Observed follow-up detail ${i} after the fixture block.`).join('\r\n') + '\r\n\r\nNEXT — Verify with vitest.';
+    const text = prefix + codeBody + proseTail;
+
+    expect(text.length).toBeGreaterThan(MAX_CHATGPT_MESSAGE_CHARS);
+    const handoff = await prepareHandoff({ sessionId: session.id, text });
+    const bootstrap = resumeBootstrapText(handoff.text);
+
+    expect(bootstrap.length).toBeLessThanOrEqual(MAX_CHATGPT_MESSAGE_CHARS);
+    expect(handoff.text).toContain('TASK — Fix parser crash on Windows CRLF fixtures.');
+    expect(handoff.text).toContain('NEXT — Verify with vitest.');
+    expect(hasBalancedCodeFences(handoff.text)).toBe(true);
+  });
+
+  it('absorbs the entire excess from bulk sections without trimming critical sections when bulk capacity is sufficient', async () => {
+    const session = await createSession({ conversationId: 'budget-bulk-capacity' });
+    const task = `TASK\n${'Original goal requirement. '.repeat(38).trim()}`;
+    const done = `DONE\n${'Completed bulk migration item for archive record.\n'.repeat(1_200).trim()}`;
+    const currentState = `CURRENT STATE\n${'Exact active branch, symbol, and failure context. '.repeat(80).trim()}`;
+    const files = `FILES\n${'src/generated/archive-file-entry-description.ts\n'.repeat(1_250).trim()}`;
+    const next = `NEXT\n${'1. Apply single-flight lock and re-run tests. '.repeat(13).trim()}`;
+    const doNot = `DO NOT\n${'- Never revert fallback token handling. '.repeat(10).trim()}`;
+    const text = [task, done, currentState, files, next, doNot].join('\n\n');
+
+    expect(text.length).toBeGreaterThan(120_000);
+    const handoff = await prepareHandoff({ sessionId: session.id, text });
+    const bootstrap = resumeBootstrapText(handoff.text);
+
+    expect(bootstrap.length).toBeLessThanOrEqual(MAX_CHATGPT_MESSAGE_CHARS);
+    expect(handoff.text).toContain(task);
+    expect(handoff.text).toContain(currentState);
+    expect(handoff.text).toContain(next);
+    expect(handoff.text).toContain(doNot);
+    expect(handoff.notes.some((note) => /\(DONE, FILES\)/.test(note))).toBe(true);
+  });
 });
