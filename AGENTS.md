@@ -7290,6 +7290,15 @@ are separate checks; inspect the actual assembled artifacts. Hooks installed wit
 Release completion requires every target, assembly/hash check, Publish and public artifact
 inspection to pass, preserving the user's exact requested title/changelog.
 
+Bumping sharp (#2453): `docs/licenses/native/sources.json` is a cumulative inventory, and its `packages` must equal the
+locked native packages, so `verify:notices` fails until it is updated. Do not just edit `packages`: run
+`scripts/update-native-sources.mjs` (arguments in its header: the sharp-libvips tag and the one before it, the
+build-win64-mxe tag, the MXE base branch and the two dated Rust nightlies the release logs record). It appends the
+component archives from the recipe (`build/posix.sh`), the build repositories, the rust-src archives, the crates of
+librsvg's Cargo.lock and of the vendored standard library, and the matching `COMPONENT-NOTICES.txt` sections, then
+refreshes the notices hash. The crate set is exact only from the release CI logs (`Locking 0 packages`, rustc and
+cargo-c versions); update the versions in `SOURCE-BUILD.md` and `README.md` by hand.
+
 ## 21. Known implementation gaps — not intended behavior
 
 These are source-level discrepancies checked for this map, not new live reproductions or

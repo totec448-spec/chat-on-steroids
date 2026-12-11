@@ -17,7 +17,7 @@ Upstream build/source projects:
 - Windows libvips builds: https://github.com/libvips/build-win64-mxe
 - libvips source: https://github.com/libvips/libvips
 
-The current dependency set uses sharp 0.35.4 / libvips 8.18.6. The release pipeline
+The current dependency set uses sharp 0.35.6 / libvips 8.18.8. The release pipeline
 places `Chat-On-Steroids-Native-Sources.tar.gz` beside the matching installers at:
 https://github.com/totec448-spec/chat-on-steroids/releases
 Use the source archive and checksums from the same release as your installer.
