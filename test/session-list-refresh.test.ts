@@ -1285,12 +1285,15 @@ it('discards pending in-memory notification and detail timers on simulated resta
   await endSession(session.id);
 
   // Simulate process restart: reset recorder/store timers and reload renderer module cleanly.
-  dropOldSub();
   resetRecorderForTests();
   resetSessionStoreForTests();
   vi.resetModules();
+  // The old subscriber stays attached through the reset. A delivery before it is legitimate (on a slow machine the 180 ms
+  // cooldown above can expire during the awaits); only what arrives after the restart would be a timer that outlived it.
+  staleDeliveries.length = 0;
 
   await new Promise(resolve => setTimeout(resolve, 250));
+  dropOldSub();
   expect(oldReads.length).toBe(readsBeforeHide);
   expect(staleDeliveries).toHaveLength(0);
 
