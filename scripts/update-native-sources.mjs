@@ -18,6 +18,7 @@
  *  - Notices: for archives and crates, the license-like files of the archive, in the format of the existing sections.
  */
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
@@ -97,13 +98,73 @@ export const COMPONENTS = [
   ['fribidi', 'fribidi', 'FRIBIDI'], ['pango', 'pango', 'PANGO'], ['rsvg', 'rsvg', 'RSVG'], ['cgif', 'cgif', 'CGIF'], ['uhdr', 'uhdr', 'UHDR'], ['vips', 'vips', 'VIPS']
 ];
 
+/** Temporary files being written now, so a signal can remove them too. */
+export const pendingTemporaries = new Set();
+
+export async function writeAtomic(file, data, remove = (target, options) => fs.rm(target, options)) {
+  const temporary = `${file}.${process.pid}.tmp`;
+  pendingTemporaries.add(temporary);
+  try {
+    await fs.writeFile(temporary, data);
+    await fs.rename(temporary, file);
+  } finally {
+    // After a rename the temporary name is gone; after a failure it is ours to remove, and the original error stays.
+    // Registered until the removal has finished: a signal that arrives during it still finds the file.
+    await remove(temporary, { force: true, recursive: true }).catch(() => undefined);
+    pendingTemporaries.delete(temporary);
+  }
+}
+
+/** The recipe's versions.properties of one release; an HTTP error is an error, not an empty list. */
+export async function loadVersions(url, fetchImpl = fetchWithRetry) {
+  const response = await fetchImpl(url);
+  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+  return parseVersions(await response.text());
+}
+
+/** What COMPONENT-NOTICES.txt already holds, keyed by archive checksum (two archives can share an id and version). */
+export function noticeState(text) {
+  return {
+    checksums: new Set([...text.matchAll(/^(?:Source )?SHA-256: ([0-9a-f]{64})$/gm)].map(match => match[1])),
+    evidence: new Set([...text.matchAll(/^(crate-[^\n/]+)\/SOURCE-HEADER-EVIDENCE\.rs$/gm)].map(match => match[1]))
+  };
+}
+
+/** A supplement covers one crate release: crate ids carry their version, so the prefix of its id names exactly one archive. */
+export function needsSection(source, state, supplements) {
+  if (!['archive', 'rust-crate'].includes(source.type) || state.checksums.has(source.sha256)) return false;
+  return !(source.type === 'rust-crate' && supplements.some(item => item.id.split('/')[0] === source.id));
+}
+
+/**
+ * The notices go first and the inventory, which carries their hash, last. A run that stops between the two is repaired by
+ * running it again: sections are matched by checksum, so none is added twice, and the hash is always recomputed.
+ */
+export async function publish(directory, notices, inventory, write = writeAtomic) {
+  await write(path.join(directory, 'COMPONENT-NOTICES.txt'), notices);
+  inventory.componentNoticesSha256 = sha256(Buffer.from(notices));
+  await write(path.join(directory, 'sources.json'), JSON.stringify(inventory, null, 2) + '\n');
+}
+
+/** A signal ends the process without running `finally`, so the extraction directory and any write in flight are removed on SIGINT and SIGTERM as well. */
+export function removeOnSignal(work, processLike = process, remove = fsSync.rmSync, exit = code => process.exit(code)) {
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+    processLike.once(signal, () => {
+      for (const temporary of pendingTemporaries) remove(temporary, { force: true });
+      remove(work, { recursive: true, force: true });
+      exit(code);
+    });
+  }
+}
+
 async function download(url, cache, name = createHash('sha256').update(url).digest('hex')) {
   const file = path.join(cache, name);
   try { return await fs.readFile(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   const response = await fetchWithRetry(url, { timeoutMs: 600_000, headers: { 'User-Agent': 'chat-on-steroids-native-sources' } });
   if (!response.ok) throw new Error(`Download failed: ${url}: HTTP ${response.status}`);
   const bytes = Buffer.from(await response.arrayBuffer());
-  await fs.writeFile(file, bytes);
+  // Published only once complete: an interrupted run must not leave a partial file that the next run takes for a cache hit.
+  await writeAtomic(file, bytes);
   return bytes;
 }
 
@@ -174,6 +235,7 @@ const extensionOf = url => (/\.(tar\.(?:gz|xz|bz2)|tgz|crate|patch)(?:$|\?)/.exe
 
 async function main() {
   const work = await fs.mkdtemp(path.join(os.tmpdir(), 'native-sources-'));
+  removeOnSignal(work);
   try { await run(work); } finally { await fs.rm(work, { recursive: true, force: true }); }
 }
 
@@ -225,7 +287,7 @@ async function run(work) {
   const slvDirectory = await unpack(await download(archiveOf('lovell/sharp-libvips', slvCommit), cache), work);
   const slvRoot = path.join(slvDirectory.path, (await fs.readdir(slvDirectory.path))[0]);
   const versions = parseVersions(await fs.readFile(path.join(slvRoot, 'versions.properties'), 'utf8'));
-  const previousVersions = parseVersions(await (await fetchWithRetry(`https://raw.githubusercontent.com/lovell/sharp-libvips/${args['previous-libvips']}/versions.properties`)).text());
+  const previousVersions = await loadVersions(`https://raw.githubusercontent.com/lovell/sharp-libvips/${args['previous-libvips']}/versions.properties`);
   const downloads = posixDownloads(await fs.readFile(path.join(slvRoot, 'build', 'posix.sh'), 'utf8'));
   const winChecksums = new Set();
   let mxeRoot = '';
@@ -314,12 +376,16 @@ async function run(work) {
 
   // 5. Notice sections for every archive and crate that has none yet.
   const text = await fs.readFile(path.join(nativeDirectory, 'COMPONENT-NOTICES.txt'), 'utf8');
-  const have = new Set([...text.matchAll(/^={80}\n(.+)$/gm)].map(match => match[1]));
-  const supplements = new Set(inventory.noticeSupplements.map(item => item.id.split('/')[0]));
+  const state = noticeState(text);
+  // A run interrupted after the notices were written: its evidence sections exist, so only the supplement entries are missing.
+  for (const source of inventory.sources) {
+    if (source.type === 'rust-crate' && state.evidence.has(source.id) && !inventory.noticeSupplements.some(item => item.id === `${source.id}/${EVIDENCE}`))
+      inventory.noticeSupplements.push({ id: `${source.id}/${EVIDENCE}`, url: source.url, sha256: source.sha256 });
+  }
   const sections = [];
   const without = [];
   for (const source of inventory.sources) {
-    if (!['archive', 'rust-crate'].includes(source.type) || have.has(`${source.id} ${source.version}`) || supplements.has(source.id)) continue;
+    if (!needsSection(source, state, inventory.noticeSupplements)) continue;
     const body = added.find(item => item.entry.url === source.url)?.body ?? await download(source.url, cache);
     const directory = await unpack(body, work);
     const files = await noticeFiles(directory);
@@ -334,9 +400,7 @@ async function run(work) {
   for (const line of todo) console.log(`TODO: ${line}`);
   if (!apply) return;
   const notices = text.replace(/\n*$/, '\n') + (sections.length ? '\n' + sections.join('\n') : '');
-  await fs.writeFile(path.join(nativeDirectory, 'COMPONENT-NOTICES.txt'), notices);
-  inventory.componentNoticesSha256 = sha256(Buffer.from(notices));
-  await fs.writeFile(inventoryPath, JSON.stringify(inventory, null, 2) + '\n');
+  await publish(nativeDirectory, notices, inventory);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await main();
