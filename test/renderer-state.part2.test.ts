@@ -1364,6 +1364,47 @@ it.each([false, true])('preserves a repeated newer browser MCP edit when the fir
   expect(mounted.state.config.mcp.browserToolsEnabled).toBe(!saved);
 });
 
+it.each([false, true])('restores browser MCP exposure when a newer edit fails local validation and the pending save is refused (saved: %s)', async (saved) => {
+  let rejectFirst!: () => void;
+  const saveSettings = vi.fn(async (patch: any) => {
+    mounted.state.config = { ...mounted.state.config, ...structuredClone(patch) };
+    return { ok: true, data: structuredClone(mounted.state) };
+  }).mockImplementationOnce(() => new Promise(resolve => {
+    rejectFirst = () => resolve({ ok: false, error: 'Settings could not be saved.' } as any);
+  }));
+  const mounted = await mountChat({}, [], { saveSettings });
+  const w = mounted.window;
+  mounted.state.config.mcp = { instructions: '', persistentUrls: false, browserToolsEnabled: saved };
+  mounted.push(structuredClone(mounted.state));
+  const box = w.document.getElementById('browserMcpTools') as HTMLInputElement;
+  const rules = w.document.getElementById('commandAllowlistRules') as HTMLTextAreaElement;
+  box.focus();
+  box.checked = !saved;
+  box.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  rules.value = 'git status && echo hi';
+  rules.dispatchEvent(new w.Event('input', { bubbles: true }));
+  expect(w.document.getElementById('commandAllowlistError')!.hidden).toBe(false);
+  box.focus();
+  box.checked = saved;
+  box.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await settle();
+  expect(saveSettings).toHaveBeenCalledTimes(1);
+  expect(box.checked).toBe(!saved);
+  rejectFirst();
+  await settle();
+  expect(box.checked).toBe(saved);
+  rules.value = 'git status';
+  rules.dispatchEvent(new w.Event('input', { bubbles: true }));
+  const developer = w.document.getElementById('developerMode') as HTMLInputElement;
+  developer.checked = !developer.checked;
+  developer.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(2));
+  expect(saveSettings.mock.calls[1]?.[0].mcp.browserToolsEnabled).toBe(saved);
+  await settle();
+  expect(mounted.state.config.mcp.browserToolsEnabled).toBe(saved);
+});
+
 it.each([false, true])('restores focused browser MCP exposure after a failed save (saved: %s)', async (saved) => {
   const saveSettings = vi.fn(async (_patch: any) => ({ ok: false, error: 'Settings could not be saved.' }));
   const mounted = await mountChat({}, [], { saveSettings });

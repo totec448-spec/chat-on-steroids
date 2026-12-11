@@ -614,7 +614,7 @@ function browserMcpToolsRow(): HTMLElement {
   input.addEventListener('change', async () => {
     const edit = ++browserMcpEditSequence;
     const chosen = input.checked;
-    if (await save()) return;
+    if (await save({ browserMcpEdit: edit })) return;
     if (edit === browserMcpEditSequence && input.checked === chosen) {
       input.checked = requestedSettings?.mcp?.browserToolsEnabled ?? state?.config.mcp?.browserToolsEnabled ?? true;
     }
@@ -899,9 +899,11 @@ let settingsSaveQueue: Promise<void> = Promise.resolve();
 let requestedSettings: SettingsPatch | null = null;
 // Repeated choices are distinct edits: an older refusal must not undo the newest toggle.
 let browserMcpEditSequence = 0;
+// A locally refused edit never supersedes a pending save for rollback purposes.
+let browserMcpQueuedEditSequence = 0;
 
 /** Resolves true once main saved the form, false when nothing was saved (an invalid field, a refusal). */
-function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: AppearanceSettings } = {}): Promise<boolean> {
+function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: AppearanceSettings; browserMcpEdit?: number } = {}): Promise<boolean> {
   if (applying || !state) return Promise.resolve(false);
 
   const previous: AppState['config'] = requestedSettings
@@ -998,7 +1000,8 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
     }
   };
   requestedSettings = patch;
-  const browserMcpEdit = browserMcpEditSequence;
+  if (over.browserMcpEdit !== undefined) browserMcpQueuedEditSequence = over.browserMcpEdit;
+  const browserMcpEdit = browserMcpQueuedEditSequence;
 
   const work = settingsSaveQueue.then(
     () => saveSnapshot(patch, previous, browserMcpEdit),
@@ -1087,7 +1090,7 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config'], 
     if (state && (!requestedSettings || requestedSettings.mcp?.suppressUnattributedNotices === patch.mcp?.suppressUnattributedNotices)) {
       $<HTMLInputElement>('mcpSuppressUnattributedNotices').checked = state.config.mcp?.suppressUnattributedNotices === true;
     }
-    if (state && browserMcpEdit === browserMcpEditSequence) {
+    if (state && browserMcpEdit === browserMcpQueuedEditSequence) {
       $<HTMLInputElement>('browserMcpTools').checked = state.config.mcp?.browserToolsEnabled !== false;
     }
     // And the secrets shield: an unticked switch left by a refused save must not turn it off later.
