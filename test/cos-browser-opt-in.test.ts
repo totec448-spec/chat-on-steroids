@@ -8,14 +8,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const app = vi.hoisted(() => {
   const ipc = new Map<string, (event: { sender: unknown }, ...args: unknown[]) => void>();
   return {
-    config: { ui: { chatBrowser: 'chrome' as string } },
+    config: { ui: { chatBrowser: 'chrome' as string, cosBrowserMinimize: undefined as 'taskbar' | 'tray' | undefined, showTrayIcon: undefined as boolean | undefined, cosBrowserTrayHint: undefined as boolean | undefined } },
+    configQueue: Promise.resolve() as Promise<void>,
+    notificationSupported: true,
+    showNotification: vi.fn(),
     ipc,
     bridgeListeners: [] as Array<() => void>,
     sessionListeners: [] as Array<() => void>,
     bridgeStatus: vi.fn(async () => ({ present: true })),
     liveConversations: vi.fn(() => [{ conversationId: 'chat-a', generating: true }, { conversationId: 'chat-b', generating: false }]),
     moduleLoads: 0,
-    assets: null as null | { preloadDir: string; rendererDir: string },
+    assets: null as null | { preloadDir: string; rendererDir: string; minimizeTo: () => string; onUserHide: () => void },
     browser: {
       running: false,
       start: vi.fn(async () => { app.browser.running = true; }),
@@ -30,9 +33,28 @@ const app = vi.hoisted(() => {
 
 vi.mock('electron', () => ({
   app: { getAppPath: () => '/fixture/app' },
-  ipcMain: { on: (channel: string, listener: any) => app.ipc.set(channel, listener) }
+  ipcMain: { on: (channel: string, listener: any) => app.ipc.set(channel, listener) },
+  Notification: class {
+    static isSupported() { return app.notificationSupported; }
+    show() { app.showNotification(); }
+  }
 }));
-vi.mock('../src/main/config.js', () => ({ getConfig: () => app.config }));
+// The updater reads the last published value only when it reaches the front of the queue.
+const updateConfig = (
+  update: (latest: typeof app.config) => typeof app.config | Promise<typeof app.config>,
+  afterPublish?: (next: typeof app.config, previous: typeof app.config) => void | Promise<void>
+) => {
+  const pending = app.configQueue.then(async () => {
+    const previous = app.config;
+    const next = await update(previous);
+    app.config = next;
+    await afterPublish?.(next, previous);
+    return next;
+  });
+  app.configQueue = pending.then(() => undefined, () => undefined);
+  return pending;
+};
+vi.mock('../src/main/config.js', () => ({ getConfig: () => app.config, updateConfig }));
 vi.mock('../src/main/logger.js', () => ({ logWarn: vi.fn() }));
 vi.mock('../src/main/bridge.js', () => ({
   bridgeStatus: app.bridgeStatus,
@@ -44,7 +66,7 @@ vi.mock('../src/main/session/recorder.js', () => ({
 }));
 vi.mock('../src/main/cos-browser/host.js', () => ({
   CosBrowser: class {
-    constructor(assets: { preloadDir: string; rendererDir: string }) { app.moduleLoads++; app.assets = assets; }
+    constructor(assets: { preloadDir: string; rendererDir: string; minimizeTo: () => string; onUserHide: () => void }) { app.moduleLoads++; app.assets = assets; }
     running() { return app.browser.running; }
     start() { return app.browser.start(); }
     stop() { app.browser.stop(); }
@@ -56,10 +78,18 @@ vi.mock('../src/main/cos-browser/host.js', () => ({
 }));
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
 
 beforeEach(() => {
   vi.resetModules();
-  app.config.ui.chatBrowser = 'chrome';
+  app.config.ui = { chatBrowser: 'chrome', cosBrowserMinimize: undefined, showTrayIcon: undefined, cosBrowserTrayHint: undefined };
+  app.configQueue = Promise.resolve();
+  app.notificationSupported = true;
+  app.showNotification.mockClear();
   app.ipc.clear();
   app.bridgeListeners.length = 0;
   app.sessionListeners.length = 0;
@@ -68,7 +98,7 @@ beforeEach(() => {
   for (const mock of [app.bridgeStatus, app.liveConversations, app.browser.start, app.browser.stop, app.browser.setAppConnected,
     app.browser.setGeneratingConversations, app.browser.toolbarAction, app.browser.signInAction]) mock.mockClear();
 });
-afterEach(() => { vi.resetModules(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
 
 describe('with another browser selected', () => {
   it.each(['chrome', 'edge', 'brave'])('never loads, starts or hooks the built-in browser (%s)', async browser => {
@@ -126,7 +156,7 @@ describe('with the built-in browser selected', () => {
     const selection = await import('../src/main/cos-browser/selection.js');
     await selection.syncCosBrowser();
     await settle();
-    app.config.ui.chatBrowser = 'chrome';
+    app.config.ui = { chatBrowser: 'chrome', cosBrowserMinimize: undefined, showTrayIcon: undefined, cosBrowserTrayHint: undefined };
     await selection.syncCosBrowser();
     expect(app.browser.stop).toHaveBeenCalledTimes(1);
     for (const mock of [app.bridgeStatus, app.liveConversations, app.browser.setAppConnected, app.browser.setGeneratingConversations]) mock.mockClear();
@@ -139,4 +169,70 @@ describe('with the built-in browser selected', () => {
     expect(app.browser.toolbarAction).not.toHaveBeenCalled();
     expect(app.browser.signInAction).not.toHaveBeenCalled();
   });
+});
+
+it.each(['darwin', 'win32', 'linux'])('resolves the built-in browser minimize destination from live preferences on %s', async platform => {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }));
+  const { syncCosBrowser } = await import('../src/main/cos-browser/selection.js');
+  app.config.ui.chatBrowser = 'cos';
+  await syncCosBrowser();
+  const { minimizeTo, onUserHide } = app.assets!;
+  expect(minimizeTo()).toBe('taskbar');
+  app.config.ui.cosBrowserMinimize = 'tray';
+  expect(minimizeTo()).toBe('tray');
+  app.config.ui.showTrayIcon = false;
+  expect(minimizeTo()).toBe(platform === 'darwin' ? 'taskbar' : 'tray');
+  expect(app.config.ui.cosBrowserMinimize).toBe('tray');
+  if (platform === 'darwin') onUserHide(); // no tray-only notice or persisted hint while the icon is absent
+  app.config.ui.showTrayIcon = true;
+  expect(minimizeTo()).toBe('tray');
+  app.config.ui.cosBrowserMinimize = 'taskbar';
+  expect(minimizeTo()).toBe('taskbar');
+});
+
+it('keeps the tray hint available when closing races a pending macOS tray Off save', async () => {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
+  app.config.ui.chatBrowser = 'cos';
+  app.config.ui.showTrayIcon = true;
+  const { syncCosBrowser } = await import('../src/main/cos-browser/selection.js');
+  await syncCosBrowser();
+  const { onUserHide } = app.assets!;
+  const writeStarted = deferred();
+  const finishOff = deferred();
+  const off = updateConfig(async config => {
+    writeStarted.resolve();
+    await finishOff.promise;
+    return { ...config, ui: { ...config.ui, showTrayIcon: false } };
+  });
+  await writeStarted.promise;
+  expect(app.config.ui.showTrayIcon).toBe(true);
+  onUserHide();
+  finishOff.resolve();
+  await off;
+  await app.configQueue;
+  expect(app.config.ui.showTrayIcon).toBe(false);
+  expect(app.showNotification).not.toHaveBeenCalled();
+  expect(app.config.ui.cosBrowserTrayHint).toBeUndefined();
+
+  await updateConfig(config => ({ ...config, ui: { ...config.ui, showTrayIcon: true } }));
+  onUserHide();
+  onUserHide(); // A second close can enqueue before the first hint marker is saved.
+  await app.configQueue;
+  expect(app.showNotification).toHaveBeenCalledTimes(1);
+  expect(app.config.ui.cosBrowserTrayHint).toBe(true);
+  onUserHide();
+  await app.configQueue;
+  expect(app.showNotification).toHaveBeenCalledTimes(1);
+});
+
+it('leaves the hint available when system notifications are unsupported', async () => {
+  app.config.ui.chatBrowser = 'cos';
+  app.config.ui.showTrayIcon = true;
+  app.notificationSupported = false;
+  const { syncCosBrowser } = await import('../src/main/cos-browser/selection.js');
+  await syncCosBrowser();
+  app.assets!.onUserHide();
+  await app.configQueue;
+  expect(app.showNotification).not.toHaveBeenCalled();
+  expect(app.config.ui.cosBrowserTrayHint).toBeUndefined();
 });

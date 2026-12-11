@@ -970,6 +970,7 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
       keepAwake: $<HTMLSelectElement>('keepAwake').value !== 'off',
       keepScreenAwake: $<HTMLSelectElement>('keepAwake').value === 'screen',
       minimizeToTray: $<HTMLInputElement>('minimizeToTray').checked,
+      showTrayIcon: $<HTMLInputElement>('showTrayIcon').checked,
       developerMode: $<HTMLInputElement>('developerMode').checked,
       playfulStatus: $<HTMLInputElement>('playfulStatus').checked,
       playfulContinue: $<HTMLInputElement>('playfulContinue').checked,
@@ -1079,6 +1080,10 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config'], 
     }
     if (state && (!requestedSettings || requestedSettings.ui.linuxDesktopEnabled === patch.ui.linuxDesktopEnabled)) {
       $<HTMLInputElement>('linuxDesktopEnabled').checked = state.config.ui.linuxDesktopEnabled === true;
+    }
+    // A focused checkbox must roll back too, unless a newer save still owns the choice.
+    if (state && !requestedSettings) {
+      $<HTMLInputElement>('showTrayIcon').checked = state.config.ui.showTrayIcon !== false;
     }
     // And message times: a switch left on after a failed save would show what the setting hides.
     if (state && (!requestedSettings || requestedSettings.ui.showMessageTimes === patch.ui.showMessageTimes)) {
@@ -2045,6 +2050,11 @@ function apply(next: AppState): void {
     config.ui.minimizeToTray,
     previousState?.config.ui.minimizeToTray
   );
+  // A second click can return to the last saved value; an older reply must not repaint it.
+  if (!requestedSettings) {
+    applyChecked($<HTMLInputElement>('showTrayIcon'), config.ui.showTrayIcon !== false,
+      previousState ? previousState.config.ui.showTrayIcon !== false : undefined);
+  }
   applyChecked(
     $<HTMLInputElement>('privacyScreenshots'),
     config.ui.privacyScreenshots,
@@ -2060,9 +2070,11 @@ function apply(next: AppState): void {
   // Only macOS screenshots can show the whole screen; on Windows every capture is one window
   // already, so the switch would change nothing there.
   $('privacyScreenshotsSetting').hidden = !(next.platform?.desktopAutomation ?? true) || next.platform?.family !== 'macos';
+  $('showTrayIconRow').hidden = next.platform?.family !== 'macos';
   if (next.platform?.family === 'macos') {
     ui($('backgroundRunningCopy'), 'textContent', () => t("Leave it running while you use its plugins in ChatGPT. It stays available from the menu bar and Dock when you close the window."));
     ui($('minimizeToTrayCopy'), 'textContent', () => t("Hide the window to the menu bar when closed"));
+    ui($('showTrayIconCopy'), 'textContent', () => t("Show icon in the menu bar"));
     ui($('cosBrowserMinimizeTaskbar'), 'textContent', () => t("Dock"));
     ui($('cosBrowserMinimizeTray'), 'textContent', () => t("Menu bar"));
   } else {
@@ -3149,6 +3161,7 @@ for (const id of [
   'startAtLogin',
   'keepAwake',
   'minimizeToTray',
+  'showTrayIcon',
   'developerMode',
   'playfulStatus',
   'playfulContinue',

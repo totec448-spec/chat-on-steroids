@@ -8,6 +8,7 @@ import { bridgeStatus, onBridgeChange } from '../bridge.js';
 import { getConfig, updateConfig } from '../config.js';
 import { logWarn } from '../logger.js';
 import { mainText } from '../main-texts.js';
+import { shouldShowTrayIcon } from '../window-lifecycle.js';
 import { liveConversations, onSessionChange } from '../session/recorder.js';
 import { CosBrowser } from './host.js';
 
@@ -20,7 +21,10 @@ export const cosBrowser = new CosBrowser({
   rendererDir: path.join(out, 'renderer'),
   rendererUrl: () => process.env.ELECTRON_RENDERER_URL ?? null,
   onUserHide: showTrayHint,
-  minimizeTo: () => getConfig().ui.cosBrowserMinimize === 'tray' ? 'tray' : 'taskbar'
+  minimizeTo: () => {
+    const { cosBrowserMinimize, showTrayIcon } = getConfig().ui;
+    return cosBrowserMinimize === 'tray' && shouldShowTrayIcon(process.platform, showTrayIcon) ? 'tray' : 'taskbar';
+  }
 });
 
 /**
@@ -28,18 +32,23 @@ export const cosBrowser = new CosBrowser({
  * tray and its chats go on, which a closed window does not suggest. Once per install.
  */
 function showTrayHint(): void {
-  if (getConfig().ui.cosBrowserTrayHint === true) return;
-  void updateConfig(config => ({ ...config, ui: { ...config.ui, cosBrowserTrayHint: true } }))
-    .then(() => {
-      if (!Notification.isSupported()) return;
-      new Notification({
-        title: mainText('The Chat On Steroids browser is still running'),
-        body: mainText(process.platform === 'darwin'
-          ? 'Your chats keep going. Choose Show browser in the menu bar icon’s menu to bring it back.'
-          : 'Your chats keep going. Choose Show browser in the tray icon’s menu to bring it back.')
-      }).show();
-    })
-    .catch(error => logWarn(`cos browser: tray notice: ${error instanceof Error ? error.message : String(error)}`));
+  const { cosBrowserTrayHint, showTrayIcon } = getConfig().ui;
+  // Closing still hides the browser; View → Show browser can recover it without a tray.
+  if (cosBrowserTrayHint === true || !shouldShowTrayIcon(process.platform, showTrayIcon)) return;
+  void updateConfig(config => {
+    // Recheck after any earlier tray setting write, before consuming the once-per-install hint.
+    const { cosBrowserTrayHint, showTrayIcon } = config.ui;
+    if (cosBrowserTrayHint === true || !shouldShowTrayIcon(process.platform, showTrayIcon) || !Notification.isSupported()) return config;
+    return { ...config, ui: { ...config.ui, cosBrowserTrayHint: true } };
+  }, (next, previous) => {
+    if (next.ui.cosBrowserTrayHint !== true || previous.ui.cosBrowserTrayHint === true) return;
+    new Notification({
+      title: mainText('The Chat On Steroids browser is still running'),
+      body: mainText(process.platform === 'darwin'
+        ? 'Your chats keep going. Choose Show browser in the menu bar icon’s menu to bring it back.'
+        : 'Your chats keep going. Choose Show browser in the tray icon’s menu to bring it back.')
+    }).show();
+  }).catch(error => logWarn(`cos browser: tray notice: ${error instanceof Error ? error.message : String(error)}`));
 }
 
 /** The dot on the toolbar's companion button: does its extension reach the app right now. */
