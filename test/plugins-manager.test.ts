@@ -713,6 +713,21 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     expect(JSON.stringify(result.content)).toContain('PLUGIN_IMAGE_UNSUPPORTED');
     expect(JSON.stringify(result.content)).not.toContain(data);
   });
+  // Formats the app does not preview are refused by their signature, whatever mime type the plugin declares.
+  it.each([
+    ['TIFF', 'image/tiff', async () => (await sharp({ create: { width: 1, height: 1, channels: 3, background: '#00ff00' } }).tiff().toBuffer())],
+    ['BMP', 'image/bmp', async () => Buffer.concat([Buffer.from('BM'), Buffer.alloc(60)])],
+    ['HEIC', 'image/heic', async () => Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypheic'), Buffer.alloc(40)])],
+    ['TIFF declared as PNG', 'image/png', async () => (await sharp({ create: { width: 1, height: 1, channels: 3, background: '#00ff00' } }).tiff().toBuffer())]
+  ])('refuses a %s image result without decoding it', async (_name, mimeType, make) => {
+    const data = (await make()).toString('base64');
+    await fs.writeFile(entry, fixture.replace("content:[{type:'text',text:process.env.TEST_SECRET||m.params.arguments.value}]", `content:[{type:'image',mimeType:'${mimeType}',data:'${data}'}]`));
+    await manager.install({ source: { kind: 'command', command: process.execPath, args: [entry] } });
+    const result = await manager.call(manager.tools()[0]!.name, { value: 'safe' });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain('PLUGIN_IMAGE_UNSUPPORTED');
+    expect(JSON.stringify(result.content)).not.toContain(data);
+  });
   it('still returns a raster image result unchanged', async () => {
     const data = (await sharp({ create: { width: 1, height: 1, channels: 4, background: '#ff0000' } }).png().toBuffer()).toString('base64');
     await fs.writeFile(entry, fixture.replace("content:[{type:'text',text:process.env.TEST_SECRET||m.params.arguments.value}]", `content:[{type:'image',mimeType:'image/png',data:'${data}'}]`));
