@@ -101,7 +101,7 @@ export const COMPONENTS = [
 /** Temporary files being written now, so a signal can remove them too. */
 export const pendingTemporaries = new Set();
 
-export async function writeAtomic(file, data) {
+export async function writeAtomic(file, data, remove = (target, options) => fs.rm(target, options)) {
   const temporary = `${file}.${process.pid}.tmp`;
   pendingTemporaries.add(temporary);
   try {
@@ -110,7 +110,7 @@ export async function writeAtomic(file, data) {
   } finally {
     // After a rename the temporary name is gone; after a failure it is ours to remove, and the original error stays.
     // Registered until the removal has finished: a signal that arrives during it still finds the file.
-    await fs.rm(temporary, { force: true, recursive: true }).catch(() => undefined);
+    await remove(temporary, { force: true, recursive: true }).catch(() => undefined);
     pendingTemporaries.delete(temporary);
   }
 }

@@ -17,7 +17,7 @@ const { expandUrl, parseVersions, parseCargoLock, posixDownloads, posixPatches, 
   isNoticeFile: (name: string) => boolean;
   renderSection: (entry: Record<string, string>, files: Array<[string, string]>) => string;
   mirrored: (url: string) => string;
-  writeAtomic: (file: string, data: string | Buffer) => Promise<void>;
+  writeAtomic: (file: string, data: string | Buffer, remove?: (target: string, options: unknown) => Promise<void>) => Promise<void>;
   loadVersions: (url: string, fetchImpl: (url: string) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>) => Promise<Record<string, string>>;
   noticeState: (text: string) => { checksums: Set<string>; evidence: Set<string> };
   needsSection: (source: Record<string, string>, state: { checksums: Set<string>; evidence: Set<string> }, supplements: Array<{ id: string }>) => boolean;
@@ -91,6 +91,26 @@ describe('native source inventory update (#2453)', () => {
         await writeAtomic(path.join(dir, 'fine.txt'), 'ok');
         expect(await fs.readFile(path.join(dir, 'fine.txt'), 'utf8')).toBe('ok');
         expect((await fs.readdir(dir)).filter(name => name.endsWith('.tmp'))).toEqual([]);
+      } finally { await fs.rm(dir, { recursive: true, force: true }); }
+    });
+
+    it('keeps a temporary file registered until its removal has finished', async () => {
+      const dir = await directory();
+      try {
+        await fs.mkdir(path.join(dir, 'target'));
+        await fs.writeFile(path.join(dir, 'target', 'keep'), 'x');
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        let removing!: () => void;
+        const started = new Promise<void>(resolve => { removing = resolve; });
+        const write = writeAtomic(path.join(dir, 'target'), 'data', async (target, options) => { removing(); await held; await fs.rm(target, options as object); });
+        const settled = write.catch(error => error);
+        await started;
+        // The removal has begun but not finished: a signal now must still find the file.
+        expect([...pendingTemporaries]).toHaveLength(1);
+        release();
+        expect(await settled).toBeInstanceOf(Error);
+        expect([...pendingTemporaries]).toEqual([]);
       } finally { await fs.rm(dir, { recursive: true, force: true }); }
     });
 
