@@ -109,8 +109,9 @@ export async function writeAtomic(file, data) {
     await fs.rename(temporary, file);
   } finally {
     // After a rename the temporary name is gone; after a failure it is ours to remove, and the original error stays.
-    pendingTemporaries.delete(temporary);
+    // Registered until the removal has finished: a signal that arrives during it still finds the file.
     await fs.rm(temporary, { force: true, recursive: true }).catch(() => undefined);
+    pendingTemporaries.delete(temporary);
   }
 }
 

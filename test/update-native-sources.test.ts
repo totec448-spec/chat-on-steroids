@@ -87,6 +87,7 @@ describe('native source inventory update (#2453)', () => {
         await fs.writeFile(path.join(dir, 'target', 'keep'), 'x');
         await expect(writeAtomic(path.join(dir, 'target'), 'data')).rejects.toThrow();
         expect((await fs.readdir(dir)).filter(name => name.endsWith('.tmp'))).toEqual([]);
+        expect([...pendingTemporaries]).toEqual([]);
         await writeAtomic(path.join(dir, 'fine.txt'), 'ok');
         expect(await fs.readFile(path.join(dir, 'fine.txt'), 'utf8')).toBe('ok');
         expect((await fs.readdir(dir)).filter(name => name.endsWith('.tmp'))).toEqual([]);
