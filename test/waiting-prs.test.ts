@@ -47,3 +47,33 @@ it('watches drafts the not-ready bot made, and still skips other drafts, maintai
   expect(watched({ ...pr, author_association: 'OWNER' })).toBe(false);
   expect(watched({ ...pr, user: { type: 'Bot' } })).toBe(false);
 });
+
+// A plain contributor draft nobody has touched for two weeks: one reminder, closed a week later. Only the author's own
+// activity counts; a maintainer's comment on a draft does not keep it alive.
+// @ts-expect-error The script is plain Node without type declarations.
+import { decideQuiet as decideQuietAction, quietDraft as isQuietDraft } from '../scripts/waiting-prs.mjs';
+const decideQuiet = decideQuietAction as (events: Event[], now: number) => 'remind' | 'close' | null;
+const quietDraft = isQuietDraft as (pr: { draft: boolean; author_association: string; user: { type: string }; labels?: Array<{ name: string }> }) => boolean;
+
+it('reminds a draft after 14 quiet days and closes it 7 days after the reminder', () => {
+  const events: Event[] = [{ at: day(0), by: 'author' }, { at: day(3), by: 'maintainer' }];
+  expect(decideQuiet(events, at(13.9))).toBeNull();
+  expect(decideQuiet(events, at(14))).toBe('remind');
+  events.push({ at: day(14), by: 'reminder' });
+  expect(decideQuiet(events, at(20.9))).toBeNull();
+  expect(decideQuiet(events, at(21))).toBe('close');
+});
+it('lets any push or reply from the author restart the draft clock, a failed check or a maintainer does not', () => {
+  const events: Event[] = [{ at: day(0), by: 'author' }, { at: day(14), by: 'reminder' }, { at: day(16), by: 'author' }];
+  expect(decideQuiet(events, at(29.9))).toBeNull();
+  expect(decideQuiet(events, at(30))).toBe('remind');
+  expect(decideQuiet([{ at: day(0), by: 'author' }, { at: day(13), by: 'checks' }, { at: day(13), by: 'maintainer' }], at(14))).toBe('remind');
+});
+it('follows only plain contributor drafts: not ready ones, maintainers, bots and ready PRs have their own rules', () => {
+  const pr = { draft: true, author_association: 'CONTRIBUTOR', user: { type: 'User' }, labels: [] as Array<{ name: string }> };
+  expect(quietDraft(pr)).toBe(true);
+  expect(quietDraft({ ...pr, draft: false })).toBe(false);
+  expect(quietDraft({ ...pr, labels: [{ name: 'not-ready' }] })).toBe(false);
+  expect(quietDraft({ ...pr, author_association: 'OWNER' })).toBe(false);
+  expect(quietDraft({ ...pr, user: { type: 'Bot' } })).toBe(false);
+});

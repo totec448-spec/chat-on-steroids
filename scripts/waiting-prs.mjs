@@ -4,6 +4,8 @@ const API = 'https://api.github.com';
 const DAY = 86_400_000;
 export const REMIND_AFTER_DAYS = 3;
 export const CLOSE_AFTER_REMINDER_DAYS = 3;
+export const DRAFT_QUIET_DAYS = 14;
+export const DRAFT_CLOSE_AFTER_REMINDER_DAYS = 7;
 export const MARK = '<!-- waiting-on-author -->';
 const MAINTAINER = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
@@ -30,8 +32,29 @@ export function watched(pr) {
   return !pr.draft || (pr.labels ?? []).some(label => label.name === 'not-ready');
 }
 
+/**
+ * What to do with a plain contributor draft: nothing, one reminder, or close. A draft is not reviewed, so nobody
+ * is waiting on a maintainer; only the author's own push, comment or review counts as activity. 14 quiet days earn
+ * one reminder, 7 more days close it, and any word from the author starts over.
+ */
+export function decideQuiet(events, now) {
+  const last = kind => Math.max(0, ...events.filter(event => event.by === kind).map(event => Date.parse(event.at)));
+  const author = last('author');
+  const reminder = last('reminder');
+  if (reminder > author) return now - reminder >= DRAFT_CLOSE_AFTER_REMINDER_DAYS * DAY ? 'close' : null;
+  return now - author >= DRAFT_QUIET_DAYS * DAY ? 'remind' : null;
+}
+
+/** Contributor drafts the quiet-draft rule follows: not maintainers, not bots, and not the red-PR drafts `watched` already follows. */
+export function quietDraft(pr) {
+  if (MAINTAINER.has(pr.author_association) || pr.user?.type === 'Bot') return false;
+  return pr.draft === true && !(pr.labels ?? []).some(label => label.name === 'not-ready');
+}
+
 export const REMINDER = `${MARK}
 Friendly nudge: this PR has been waiting for an answer or a fix for ${REMIND_AFTER_DAYS} days. Anything from you (a push, a reply, or "I need more time") keeps it open. Without that it will be closed in ${CLOSE_AFTER_REMINDER_DAYS} days. It can be reopened any time, nothing is lost.`;
+export const DRAFT_REMINDER = `${MARK}
+Friendly nudge: this draft has had no push or reply from you for ${DRAFT_QUIET_DAYS} days. Anything from you (a push, a reply, or "I need more time") keeps it open. Without that it will be closed in ${DRAFT_CLOSE_AFTER_REMINDER_DAYS} days; you can reopen it whenever you pick it up again.`;
 export const CLOSING = 'Closing this for now since it has been quiet for a while. Thanks for the work! Reopen it whenever you pick it up again, or push to the branch and ask us to reopen.';
 
 async function github(path, token, init = {}) {
@@ -69,10 +92,12 @@ async function main() {
   if (!repository || !token) throw new Error('GITHUB_REPOSITORY and GH_TOKEN are required');
   const prs = await github(`/repos/${repository}/pulls?state=open&per_page=100`, token);
   for (const pr of prs) {
-    if (!watched(pr)) continue;
-    const action = decide(await eventsFor(repository, pr, token), Date.now());
+    const draft = !watched(pr) && quietDraft(pr);
+    if (!draft && !watched(pr)) continue;
+    const events = await eventsFor(repository, pr, token);
+    const action = (draft ? decideQuiet : decide)(events, Date.now());
     if (!action) continue;
-    const body = action === 'remind' ? REMINDER : CLOSING;
+    const body = action === 'remind' ? (draft ? DRAFT_REMINDER : REMINDER) : CLOSING;
     await github(`/repos/${repository}/issues/${pr.number}/comments`, token, { method: 'POST', body: JSON.stringify({ body }) });
     if (action === 'close') await github(`/repos/${repository}/pulls/${pr.number}`, token, { method: 'PATCH', body: JSON.stringify({ state: 'closed' }) });
     console.log(`#${pr.number}: ${action}`);
