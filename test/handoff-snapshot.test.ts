@@ -7,6 +7,7 @@ import {
   resetSessionStoreForTests
 } from '../src/main/session/store.js';
 import { prepareHandoff, resumeBootstrapMatches, resumeBootstrapText } from '../src/main/session/handoff.js';
+import { resetWorkspaces, setWorkspaceFor } from '../src/main/workspace.js';
 import { MAX_CHATGPT_MESSAGE_CHARS } from '../src/shared/user-prompt.js';
 import type { ToolCallRecord } from '../src/shared/session.js';
 import { makeTempDir, removeTempDir } from './helpers.js';
@@ -238,5 +239,43 @@ describe('verified session snapshot in handoffs', () => {
 
     const handoff = await prepareHandoff({ sessionId: session.id, text: BASE_BRIEF });
     expect(handoff.text).toBe(BASE_BRIEF);
+  });
+
+  it('formats modified file paths relative to the workspace/project root and never leaks user home prefixes', async () => {
+    const session = await createSession({ conversationId: 'snap-paths' });
+    setWorkspaceFor('chat:snap-paths', {
+      virtual: '/workspace/my-project',
+      real: 'C:\\Users\\alice\\work\\my-project'
+    });
+    const now = Date.now();
+    await appendEvent(session.id, {
+      kind: 'tool_call',
+      source: 'mcp',
+      time: now,
+      call: makeCall({
+        callId: 'p1',
+        conversationId: 'snap-paths',
+        tool: 'apply_patch',
+        summary: { kind: 'edit', tone: 'good', title: 'Edited src/auth.ts', metric: '+4' },
+        changes: [
+          { path: '/workspace/my-project/src/auth.ts', added: 4, removed: 0, approximate: false },
+          { path: 'C:\\Users\\alice\\work\\my-project\\src\\auth.ts', added: 2, removed: 1, approximate: false },
+          { path: 'C:\\Users\\alice\\Documents\\notes.md', added: 1, removed: 0, approximate: false },
+          { path: '/Users/bob/other/index.ts', added: 3, removed: 0, approximate: false }
+        ]
+      })
+    });
+
+    try {
+      const handoff = await prepareHandoff({ sessionId: session.id, text: BASE_BRIEF });
+      expect(handoff.text).toContain('- src/auth.ts (+6 −1)');
+      expect(handoff.text).toContain('- ~/Documents/notes.md (+1)');
+      expect(handoff.text).toContain('- ~/other/index.ts (+3)');
+      expect(handoff.text).not.toContain('alice');
+      expect(handoff.text).not.toContain('bob');
+      expect(handoff.text).not.toContain('C:\\Users');
+    } finally {
+      resetWorkspaces();
+    }
   });
 });

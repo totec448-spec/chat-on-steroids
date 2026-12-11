@@ -11,8 +11,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Handoff, SessionEvent, ToolCallRecord } from '../../shared/session.js';
 import { continuationMarkerOf, unescapeMarkdown } from '../../shared/session.js';
+import { shortPath } from '../../shared/virtual-path.js';
 import { formatDelta } from '../diffstat.js';
 import { logInfo } from '../logger.js';
+import { getSessionProject } from '../projects.js';
+import { workspaceForChat } from '../workspace.js';
 import { getSession, readRecentEvents, readSessionPlan, readSessionUserRequests, saveHandoff } from './store.js';
 import type { UserRequest } from '../../shared/user-requests.js';
 import { destinationContinuationMarker } from './handoff-prompt.js';
@@ -85,6 +88,56 @@ const MAX_SNAPSHOT_FILES = 30;
 const MAX_SNAPSHOT_COMMANDS = 12;
 const MAX_SNAPSHOT_CHARS = 4_000;
 
+export interface SnapshotProjectRoot {
+  virtual?: string | null;
+  real?: string | null;
+}
+
+function normalizeSlashes(value: string): string {
+  return value.replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
+function relativeToRoot(rawPath: string, root: string | null | undefined, caseInsensitive: boolean): string | null {
+  if (!root) return null;
+  const cleanPath = normalizeSlashes(rawPath);
+  const cleanRoot = normalizeSlashes(root);
+  if (!cleanRoot) return null;
+  const cmpPath = caseInsensitive ? cleanPath.toLowerCase() : cleanPath;
+  const cmpRoot = caseInsensitive ? cleanRoot.toLowerCase() : cleanRoot;
+  if (cmpPath === cmpRoot) return '.';
+  if (cmpPath.startsWith(`${cmpRoot}/`)) return cleanPath.slice(cleanRoot.length + 1);
+  return null;
+}
+
+/**
+ * Formats a recorded file change path for the handoff snapshot: prefers a project-relative path
+ * when the session's project or workspace root is known, strips the virtual root otherwise, and
+ * never leaves a user home directory prefix (`C:\Users\<name>\…`, `/Users/<name>/…`, `/home/<name>/…`).
+ */
+export function formatSnapshotPath(rawPath: string, projectRoot?: SnapshotProjectRoot | null): string {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return trimmed;
+  const normalized = normalizeSlashes(trimmed);
+  const isWindowsAbs = /^[a-z]:\//i.test(normalized);
+
+  const fromVirtual = relativeToRoot(normalized, projectRoot?.virtual, false);
+  if (fromVirtual !== null) return fromVirtual;
+
+  const fromReal = relativeToRoot(normalized, projectRoot?.real, isWindowsAbs || /^[a-z]:\//i.test(normalizeSlashes(projectRoot?.real ?? '')));
+  if (fromReal !== null) return fromReal;
+
+  if (isWindowsAbs) {
+    const winHome = /^[a-z]:\/users\/[^/]+(?:\/(.*))?$/i.exec(normalized);
+    if (winHome) return winHome[1] ? `~/${winHome[1]}` : '~';
+    return normalized;
+  }
+  const posixHome = /^\/(?:Users|home)\/[^/]+(?:\/(.*))?$/.exec(normalized);
+  if (posixHome) return posixHome[1] ? `~/${posixHome[1]}` : '~';
+
+  if (normalized.startsWith('/')) return shortPath(normalized);
+  return normalized;
+}
+
 /**
  * Compact, machine-verified appendix built strictly from recorded tool calls in the current
  * generation (after the previous handoff). Gives the replacement chat ground truth for edited
@@ -92,7 +145,8 @@ const MAX_SNAPSHOT_CHARS = 4_000;
  */
 export function handoffVerifiedSnapshotNotice(
   events: readonly SessionEvent[],
-  sourceConversationId: string | null
+  sourceConversationId: string | null,
+  projectRoot?: SnapshotProjectRoot | null
 ): { text: string; files: number; commands: number } {
   let startIndex = 0;
   for (let i = events.length - 1; i >= 0; i--) {
@@ -124,8 +178,9 @@ export function handoffVerifiedSnapshotNotice(
     if (call.outcome === 'ok' && call.changes?.length) {
       const isDelete = call.summary.kind === 'delete';
       for (const change of call.changes) {
-        const prev = fileMap.get(change.path);
-        fileMap.set(change.path, {
+        const displayPath = formatSnapshotPath(change.path, projectRoot);
+        const prev = fileMap.get(displayPath);
+        fileMap.set(displayPath, {
           added: (prev?.added ?? 0) + change.added,
           removed: (prev?.removed ?? 0) + change.removed,
           approximate: (prev?.approximate ?? false) || change.approximate,
@@ -517,7 +572,9 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
     maxBytes: MAX_SNAPSHOT_READ_BYTES,
     orderByOrigin: true
   }).catch(() => []);
-  const snapshot = handoffVerifiedSnapshotNotice(recentToolEvents, sourceConversationId);
+  const projectRoot = (await getSessionProject(input.sessionId).catch(() => null))
+    ?? workspaceForChat(sourceConversationId);
+  const snapshot = handoffVerifiedSnapshotNotice(recentToolEvents, sourceConversationId, projectRoot);
   if (snapshot.text) {
     logInfo(`handoff snapshot: attached ${snapshot.files} modified file(s) and ${snapshot.commands} command(s) for ${input.sessionId}`);
   }
