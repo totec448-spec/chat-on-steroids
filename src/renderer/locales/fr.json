@@ -1,4 +1,8 @@
 {
+  "Native desktop apps.": "Applications natives du bureau.",
+  "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "Activez les outils MCP du navigateur ou un accès natif au bureau compatible pour utiliser ce plugin.",
+  "Enable browser MCP tools": "Activer les outils MCP du navigateur",
+  "Turn off to use another browser MCP integration. Native Desktop access and the browser extension are unchanged.": "Désactivez cette option pour utiliser une autre intégration MCP du navigateur. L’accès natif au bureau et l’extension compagnon restent inchangés.",
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "À propos de Chat On Steroids (dev)",
   "DEV": "DEV",
@@ -867,6 +871,7 @@
   "Disconnect": "Déconnecter",
   "Leave it running while you use its plugins in ChatGPT. It stays available from the menu bar and Dock when you close the window.": "Laissez-le tourner tant que vous utilisez ses plugins dans ChatGPT. Quand vous fermez la fenêtre, il reste accessible depuis la barre des menus et le Dock.",
   "Hide the window to the menu bar when closed": "Masquer la fenêtre dans la barre de menus à la fermeture",
+  "Show icon in the menu bar": "Afficher l'icône dans la barre des menus",
   "Leave it running while you use its plugins in ChatGPT. It stays in the tray when you close the window.": "Laissez-le tourner tant que vous utilisez ses plugins dans ChatGPT. Quand vous fermez la fenêtre, il reste dans la zone de notification.",
   "Keep running in the tray when closed": "Continuer à tourner dans la zone de notification à la fermeture",
   "A key is stored with secure OS credential storage. Type a new one to replace it, or use Remove stored API key.": "Une clé est stockée dans le gestionnaire d'identifiants sécurisé du système. Saisissez-en une nouvelle pour la remplacer, ou utilisez Supprimer la clé d'API stockée.",
@@ -4224,5 +4229,10 @@
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "Les pages du navigateur intégré ont maintenant un menu pour couper, copier, coller et sélectionner, et pour copier les liens et les images.",
   "Renames reach ChatGPT": "Le renommage atteint ChatGPT",
   "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Un réglage facultatif renomme le chat ChatGPT ouvert quand il est renommé ici.",
+  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "Le navigateur n'a pas pris en charge la reprise de ce chat ; l'app affiche donc son onglet pour poursuivre.",
+  "This chat stopped: its last turn ran for ten minutes without producing anything and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "Ce chat s'est arrêté : son dernier tour a duré dix minutes sans rien produire et rien n'a suivi. Envoyez un message ici pour lancer un nouveau tour, ou continuez dans un nouveau chat.",
+  "This chat stopped: its last turn ended in a transport failure and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "Ce chat s'est arrêté : son dernier tour s'est terminé par une erreur de transport et rien n'a suivi. Envoyez un message ici pour lancer un nouveau tour, ou continuez dans un nouveau chat.",
+  "Compact & Resume is still waiting for this chat's handoff: {0} reloads did not collect it. The request was already sent, so it is not sent again. Open the chat to let it finish, or cancel compaction to return to it.": "Compacter et reprendre attend toujours la transmission de ce chat : {0} rechargements ne l'ont pas récupérée. La demande a déjà été envoyée, elle n'est donc pas renvoyée. Ouvrez le chat pour la laisser aboutir, ou annulez la compaction pour y revenir.",
+  "Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.": "La reprise de ce chat a été abandonnée : {0} tentatives ont été proposées au navigateur et aucune n'a été prise en charge, ce chat n'a donc aucune page à recharger. Rouvrez son onglet et la reprise reprend.",
   "Compaction focus can be at most {0} characters.": "L’objectif de compactage peut contenir au maximum {0} caractères."
 }

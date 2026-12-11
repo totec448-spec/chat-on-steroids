@@ -1,4 +1,8 @@
 {
+  "Native desktop apps.": "Нативные приложения компьютера.",
+  "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "Чтобы использовать этот плагин, включите браузерные MCP-инструменты или поддерживаемый нативный доступ к рабочему столу.",
+  "Enable browser MCP tools": "Включить браузерные MCP-инструменты",
+  "Turn off to use another browser MCP integration. Native Desktop access and the browser extension are unchanged.": "Отключите, чтобы использовать другую браузерную MCP-интеграцию. Нативный доступ к рабочему столу и расширение CoS не изменятся.",
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "О Chat On Steroids (dev)",
   "DEV": "DEV",
@@ -887,6 +891,7 @@
   "Disconnect": "Отключиться",
   "Leave it running while you use its plugins in ChatGPT. It stays available from the menu bar and Dock when you close the window.": "Оставьте приложение запущенным, пока используете его плагины в ChatGPT. После закрытия окна оно останется доступно из строки меню и Dock.",
   "Hide the window to the menu bar when closed": "При закрытии скрывать окно в строку меню",
+  "Show icon in the menu bar": "Показывать значок в строке меню",
   "Leave it running while you use its plugins in ChatGPT. It stays in the tray when you close the window.": "Оставьте приложение запущенным, пока используете его плагины в ChatGPT. После закрытия окна оно останется в области уведомлений.",
   "Keep running in the tray when closed": "После закрытия продолжать работу в области уведомлений",
   "A key is stored with secure OS credential storage. Type a new one to replace it, or use Remove stored API key.": "Ключ сохранён в безопасном хранилище учётных данных ОС. Введите новый, чтобы заменить его, или нажмите «Удалить сохранённый API-ключ».",
@@ -4309,5 +4314,10 @@
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "Страницы встроенного браузера теперь имеют меню: вырезать, копировать, вставить, выделить, а также копировать ссылки и изображения.",
   "Renames reach ChatGPT": "Переименование доходит до ChatGPT",
   "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Необязательная настройка переименовывает открытый чат в ChatGPT, когда его переименовывают здесь.",
+  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "Браузер не принял восстановление этого чата, поэтому приложение показывает его вкладку, чтобы продолжить.",
+  "This chat stopped: its last turn ran for ten minutes without producing anything and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "Этот чат остановился: его последний ход шёл десять минут, ничего не выдав, и после него ничего не последовало. Отправьте сообщение сюда, чтобы начать новый ход, или продолжите в новом чате.",
+  "This chat stopped: its last turn ended in a transport failure and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "Этот чат остановился: его последний ход закончился ошибкой передачи, и после него ничего не последовало. Отправьте сообщение сюда, чтобы начать новый ход, или продолжите в новом чате.",
+  "Compact & Resume is still waiting for this chat's handoff: {0} reloads did not collect it. The request was already sent, so it is not sent again. Open the chat to let it finish, or cancel compaction to return to it.": "Сжать и продолжить всё ещё ждёт передачу этого чата: {0} перезагрузок её не получили. Запрос уже отправлен, поэтому повторно он не отправляется. Откройте чат, чтобы дать ей завершиться, или отмените сжатие, чтобы вернуться к нему.",
+  "Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.": "Попытки восстановить этот чат прекращены: браузеру предложили {0} попыток, но ни одну не взяли, поэтому у этого чата нет страницы для перезагрузки. Откройте его вкладку снова, и восстановление продолжится.",
   "Compaction focus can be at most {0} characters.": "Фокус сжатия может содержать не более {0} символов."
 }

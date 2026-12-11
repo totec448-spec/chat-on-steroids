@@ -1,4 +1,8 @@
 {
+  "Native desktop apps.": "原生桌面應用程式。",
+  "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "啟用瀏覽器 MCP 工具或受支援的原生桌面存取以使用此外掛程式。",
+  "Enable browser MCP tools": "啟用瀏覽器 MCP 工具",
+  "Turn off to use another browser MCP integration. Native Desktop access and the browser extension are unchanged.": "關閉後可使用其他瀏覽器 MCP 整合。原生桌面存取和配套擴充功能不受影響。",
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "關於 Chat On Steroids (dev)",
   "DEV": "DEV",
@@ -1025,6 +1029,7 @@
   "Disconnect": "中斷連線",
   "Leave it running while you use its plugins in ChatGPT. It stays available from the menu bar and Dock when you close the window.": "在 ChatGPT 中使用它的外掛時，請保持它執行。關閉視窗後仍可從選單列和 Dock 使用。",
   "Hide the window to the menu bar when closed": "關閉視窗時隱藏到選單列",
+  "Show icon in the menu bar": "在選單列中顯示圖示",
   "Leave it running while you use its plugins in ChatGPT. It stays in the tray when you close the window.": "在 ChatGPT 中使用它的外掛時，請保持它執行。關閉視窗後它會留在系統匣中。",
   "Keep running in the tray when closed": "關閉視窗後在系統匣中繼續執行",
   "A key is stored with secure OS credential storage. Type a new one to replace it, or use Remove stored API key.": "金鑰已儲存在系統安全認證資料儲存中。輸入新金鑰可替換，也可點選「刪除已儲存的 API 金鑰」。",
@@ -4054,5 +4059,10 @@
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "內建瀏覽器的頁面現在有選單，可剪下、複製、貼上、全選，也可複製連結和圖片。",
   "Renames reach ChatGPT": "重新命名同步到 ChatGPT",
   "An opt-in setting renames the open ChatGPT chat when you rename it here.": "開啟選用設定後，在這裡重新命名聊天時，已開啟的 ChatGPT 聊天也會一併重新命名。",
+  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "瀏覽器沒有接手此聊天的復原，因此應用程式正在顯示它的分頁以便繼續。",
+  "This chat stopped: its last turn ran for ten minutes without producing anything and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "此聊天已停止：它的上一輪執行了十分鐘卻沒有產生任何內容，之後也沒有後續。請在此傳送訊息以開始新的一輪，或在新聊天中繼續。",
+  "This chat stopped: its last turn ended in a transport failure and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "此聊天已停止：它的上一輪因傳輸故障而結束，之後也沒有後續。請在此傳送訊息以開始新的一輪，或在新聊天中繼續。",
+  "Compact & Resume is still waiting for this chat's handoff: {0} reloads did not collect it. The request was already sent, so it is not sent again. Open the chat to let it finish, or cancel compaction to return to it.": "壓縮並繼續 仍在等待此聊天的交接內容：重新載入 {0} 次都沒有取到。請求已經送出，因此不會再次送出。請開啟聊天讓它完成，或取消壓縮以返回聊天。",
+  "Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.": "已停止嘗試復原此聊天：已向瀏覽器提出 {0} 次嘗試，但都沒有被接手，因此此聊天沒有可重新載入的頁面。重新開啟它的分頁後，復原會繼續。",
   "Compaction focus can be at most {0} characters.": "壓縮重點最多只能包含 {0} 個字元。"
 }

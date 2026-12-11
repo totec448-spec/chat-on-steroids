@@ -210,7 +210,7 @@ define the tool/config/wire contract. README and worklogs are secondary and can 
 | Goal / Loop | Off, preferred mode Goal. Both decision backends default to ChatGPT, helper `gpt-6` High (`DEFAULT_HELPER_CHAT_MODEL`, which High runs on its thinking lane); a config holding a superseded helper (`SUPERSEDED_HELPER_CHAT_MODELS`: `gpt-5.6-sol`, `gpt-6-thinking`) adopts it on load. | API uses the configured OpenRouter/custom endpoint and stored model. These defaults are not account-availability proof. |
 | Ordinary new-chat model | Automatic: no persisted model or reasoning override. | Optional `ui.defaultChatModel` / `ui.defaultChatReasoning` apply only to a fresh ordinary chat before it has a conversation selection. A recorded conversation or accepted opening input wins. Worker and Goal/Loop/Plan defaults remain separate. |
 | Desktop | Windows on; macOS retains its off default and separate native OS consent; Linux supports extension browser control. | Existing screen/control grants also govern browser tools; unsupported native clipboard remains masked. No new per-tab permission dialog. |
-| Shell/UI | Dark theme, minimize to tray, no automatic connector connection/login startup by default. | Optional browser/finish/plan choices are resolved by current config and their consumer, not invented from absent fields. |
+| Shell/UI | Dark theme, minimize to tray, show tray icon on macOS (default on; `ui.showTrayIcon`), no automatic connector connection/login startup by default. | Optional browser/finish/plan choices are resolved by current config and their consumer, not invented from absent fields. |
 | Command policy | Off, in Allowlist mode, with no rules. | Missing legacy settings stay Off; a missing mode defaults to Allowlist. Rules and mode persist while Off. An enabled empty Allowlist rejects every launch; an enabled empty Denylist permits simple supported commands. |
 | Plugin auto-refresh | On. | Configs written before the setting existed read Off (schema default); conservative recovery also turns it off. While it is off and `ui.autoRefreshPluginsAsked` is not set, the window offers it once (`pluginRefresh:offer`); either answer sets `autoRefreshPluginsAsked`, which a settings save never clears. Local status/discovery never claims ChatGPT refreshed its connector snapshot. |
 | Turn-done notifications | On (`ui.turnNotifications`, missing means on). | Codex's turn-completion notification. `turn-notifications.ts` watches session changes and notifies once per newer `lastTurnEndAt` of a top-level chat whose outcome is `completed` and has no new active turn, while the window is unfocused. Seeded from the session list at startup, so older turns never notify. Workers, helpers, chats whose Goal/Loop switch is on, and chats that got a Session-finish or stuck notice in the last 2 minutes stay quiet. The body is the answer's first paragraph as plain text (140 characters). On Linux, clicking this or a Session-finish notification explicitly requests the recorded ChatGPT conversation in the selected browser (`openSessionChat`: reuse the existing tab, otherwise open one). A missing or malformed recorded conversation ID is refused without opening a tab or focusing CoS. Windows/macOS still open the chat in CoS. The Session-finish notification's **Write Directly** action always opens the CoS composer. The native notice objects are retained for clicks/actions (bounded to 128 notices/24 hours) so a GC'd Electron wrapper cannot silently lose the click; logs distinguish the received click from the dispatched browser reveal, which does not guarantee OS window focus. Notice objects and click handlers belong to the current Electron process: a notification left visible by GNOME across an app restart cannot be relied on to respond to clicks; only notifications issued by the new process are actionable. No automatic browser activation happens until the user clicks. |
@@ -452,6 +452,8 @@ the finish setting controls `session_finish`. Windows publishes four observation
 screen access, nine input/launch methods under control, and clipboard methods under their own
 permissions. Multiline `type_text` additionally requires clipboard write. macOS `computer`
 registration can exist for control or clipboard access; each action rechecks its own permission.
+
+`mcp.browserToolsEnabled` (Settings → Desktop permissions, default on) controls only CoS's model-facing browser MCP tools. Explicit changes invalidate discovery and refresh publication; live browser dispatch and queued browser work recheck the switch. Native permissions, companion transport and external MCP plugins are unchanged.
 
 ChatGPT may cache one surface's complete tool list. Core/Desktop exposure is monotonic for an
 endpoint lifetime: a previously exposed schema can remain while a revoked handler returns
@@ -3127,7 +3129,24 @@ tab list from one browser carries `browser: { id, name, host }`, also when it is
 the broker writes it from its own poll record, never from the extension's reply. `host` is discovery
 information on the same trust as the header the app already routes by (the extension reports it itself): it says
 which kind of browser an id belongs to, not who controls it, and it is not proof of ownership or a host
-generation (#482). The MV3 custodian persists leases and
+generation (#482).
+Verified built-in browser binding (#2356). Every `browsers` entry, and the `browser` of a tab list, also carries
+`binding: { verified, generation? }`. `verified` is true only when the app itself established that the poller is the
+built-in browser's own worker: the broker's `poll(browserId, name, enabled, host, instance)` takes the instance proof the
+app minted for that worker and handed only to it, and it counts only together with host `cos`. The header, a browser id
+or a name a companion supplies never verifies; a poll for a verified browser's id without the proof gets no work and
+changes nothing. `generation` is an opaque, non-secret label for one continuous worker instance, minted by the broker; a
+replacement worker, a reconnect after presence lapsed and a broker reset each mint a new one, and an old one never becomes
+valid again. It authorizes nothing and exposes no secret. A browser tool call may name `expectedGeneration`: the broker
+refuses a call whose generation is not the current one before queueing it, again at the claim (nothing is dispatched), and
+a result from a host replaced after dispatch is refused; the call then stays `BROWSER_RESULT_UNCONFIRMED` and is never
+replayed. A call that names none behaves as before. Landed in slices: the broker contract first (instance proof,
+generation, `expectedGeneration` in `BrowserControlBroker.execute`); then the proof itself: `ExtensionWorkerLink` mints one
+per linked worker (`src/main/cos-browser/worker-instance.ts`), answers it only on that worker's own `cos-browser:api`
+channel under the call name `cos.workerInstance` (never forwarded to `chrome.*`), and releases it when the worker stops or
+the link closes; the worker sends it as the `x-extension-instance` header of its authenticated `/browser-control` requests only (never on `/hello`, pairing or any other route), and the bridge passes it to
+`poll` only when it is a proof the app minted and has not released. A poll for a verified browser's id without a valid proof gets no work and is logged (one line a minute per browser, never the proof). A restarted worker gets a new proof and so a new
+generation. Every browser tool's schema offers an optional `expectedGeneration` (a UUID: the `binding.generation` a `browser_tabs` list showed); the broker enforces it as above. Live proof of a stale generation across a real browser restart is still to do. The MV3 custodian persists leases and
 one pending result receipt in session storage. After worker reconstruction it renews debugger
 subscriptions; it does not auto-attach a debugger Chrome has cancelled. Detach/unpair/restart
 revoke custody. In-flight work cannot borrow a replacement lease.
@@ -7270,6 +7289,28 @@ are separate checks; inspect the actual assembled artifacts. Hooks installed wit
 `npm run hooks:install` help keep personal identities/session provenance out of public history.
 Release completion requires every target, assembly/hash check, Publish and public artifact
 inspection to pass, preserving the user's exact requested title/changelog.
+
+ChatGPT's annotation marker (#2461). A turn can end with a final answer that is only the literal `:codex-annotation` (with or
+without its `{index id}` part), after a person annotated an earlier answer. ChatGPT ends that turn itself, so the app keeps it
+as recorded: no new outcome and no edited text. `/events` writes one app-log line per message (`session/annotation-marker.ts`),
+naming the chat and never the text, so a Diagnostics report shows it.
+
+Translatable app notes (#2343). A `note` event may carry `key` and `args` beside its English `message`. The English sentence
+stays the forensic record and what exports and the Control API read; `key` is the English template (`{0}`, `{1}` for arguments),
+which is also its entry in every language catalog, and `args` the strings that fill it. The timeline note and the recovery
+banner show `t(key, args)` when `key` is one of the notes listed in `src/shared/app-notes.ts`, and the recorded sentence
+otherwise (older recordings, unknown keys). A site migrates by adding its template to `APP_NOTES`, its 12 catalog entries, and
+calling `recordAppNote(sessionId, key, args)` instead of `recordNote`; nothing existing changes until its site is migrated.
+Migrated so far: the "the browser did not pick up this chat's recovery" note, the two "This chat stopped" notes, the Compact & Resume "still waiting for this chat's handoff" note and the "Stopped trying to recover this chat" note.
+
+Bumping sharp (#2453): `docs/licenses/native/sources.json` is a cumulative inventory, and its `packages` must equal the
+locked native packages, so `verify:notices` fails until it is updated. Do not just edit `packages`: run
+`scripts/update-native-sources.mjs` (first without `--apply`, which downloads and checks everything and prints the plan and the manual TODOs, then again with `--apply`, which writes the files; arguments in its header: the sharp-libvips tag and the one before it, the
+build-win64-mxe tag, the MXE base branch and the two dated Rust nightlies the release logs record). It appends the
+component archives from the recipe (`build/posix.sh`), the build repositories, the rust-src archives, the crates of
+librsvg's Cargo.lock and of the vendored standard library, and the matching `COMPONENT-NOTICES.txt` sections, then
+refreshes the notices hash. The crate set is exact only from the release CI logs (`Locking 0 packages`, rustc and
+cargo-c versions); update the versions in `SOURCE-BUILD.md` and `README.md` by hand.
 
 ## 21. Known implementation gaps — not intended behavior
 

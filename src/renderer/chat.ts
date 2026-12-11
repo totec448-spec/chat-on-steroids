@@ -15,6 +15,7 @@ import { createWorkspaceTerminal } from './workspace-terminal.js';
 import { sendTerminalSelection } from './terminal-selection.js';
 import { createWorkspaceDocks } from './workspace-docks.js';
 import { currentLanguage, ui, t, tn } from './i18n.js';
+import { isAppNoteKey } from '../shared/app-notes.js';
 import { APP_COMMANDS, initSkills } from './skills.js';
 import { imageStorageButton } from './image-storage.js';
 import { applyChatModels, applyComposerSessionModel, initChatModels, confirmedComposerModel, composerSendModel, ensureComposerModel, chatModelName } from './chat-models.js';
@@ -6153,7 +6154,8 @@ function eventBody(event: SessionEvent, context?: { id: string; current: () => b
     case 'tool_call':
       return toolBody(event, context);
     case 'note':
-      return el('p', 'meta', event.message.text);
+      // The recorded sentence is English; a note that names one the app can translate is shown in the person's language.
+      return el('p', 'meta', () => noteText(event));
     /**
      * Rendered rather than left to fall through to "Unknown event".
      *
@@ -7429,6 +7431,8 @@ const expandedRecoveryEpisodes = new Set<string>();
 function episodeItemText(item: EpisodeItem): string {
   if (item.kind === 'continue') return item.text === 'fresh-turn' ? t('Fresh turn started') : t('Automatic Continue sent');
   if (item.kind === 'turn') return t('The turn failed');
+  // A note is translated by its key; one recorded without a key (an older build) stays as recorded, as in the banner.
+  if (item.kind === 'note') return isAppNoteKey(item.noteKey) ? t(item.noteKey, item.noteArgs ?? []) : item.text;
   return item.kind === 'reload' ? repairRowText(t(item.text)) : t(item.text);
 }
 
@@ -7601,6 +7605,10 @@ function paintRecoveryRows(): boolean {
  * note) stays here until a newer question or turn supersedes it, or it is dismissed.
  */
 /** Per shown stop note: how long the chat's newest answer was when the note first showed. */
+/** A note's sentence: in the person's language when it names one the app can translate, as recorded otherwise (#2343). */
+function noteText(event: Extract<SessionEvent, { kind: 'note' }>): string {
+  return isAppNoteKey(event.key) ? t(event.key, event.args ?? []) : event.message.text;
+}
 const verdictAnswerChars = new Map<string, number>();
 function paintRecoveryVerdict(host: HTMLElement, sessionId: string | null): boolean {
   const verdict = detailFor === selectedId ? [...events].reverse().find(event => event.source === 'app' && event.kind === 'note' && !event.continuation) : undefined;
@@ -7620,7 +7628,7 @@ function paintRecoveryVerdict(host: HTMLElement, sessionId: string | null): bool
       (event.kind === 'assistant_message' && event.source === 'extension')));
   if (superseded || grew || (!!sessionId && dismissedRecoveryNotices.get(sessionId) === revision)) return false;
   const row = el('div', 'recovery-notice');
-  row.append(icon('i-pulse'), el('span', 'queue-label', verdict.message.text),
+  row.append(icon('i-pulse'), el('span', 'queue-label', () => noteText(verdict)),
     dockAction(() => t('Dismiss recovery notice'), 'i-x', () => {
       if (sessionId) dismissedRecoveryNotices.set(sessionId, revision);
       host.hidden = true; host.replaceChildren();

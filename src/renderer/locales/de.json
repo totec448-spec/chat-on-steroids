@@ -1,4 +1,8 @@
 {
+  "Native desktop apps.": "Native Desktop-Apps.",
+  "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "Aktiviere Browser-MCP-Werkzeuge oder unterstützten nativen Desktop-Zugriff, um diesen Plugin zu verwenden.",
+  "Enable browser MCP tools": "Browser-MCP-Werkzeuge aktivieren",
+  "Turn off to use another browser MCP integration. Native Desktop access and the browser extension are unchanged.": "Deaktivieren, um eine andere Browser-MCP-Integration zu verwenden. Der native Desktop-Zugriff und die Begleiterweiterung bleiben unverändert.",
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "Über Chat On Steroids (dev)",
   "DEV": "DEV",
@@ -836,6 +840,7 @@
   "Disconnect": "Trennen",
   "Leave it running while you use its plugins in ChatGPT. It stays available from the menu bar and Dock when you close the window.": "Lass ihn laufen, solange du seine Plugins in ChatGPT nutzt. Nach dem Schließen des Fensters bleibt er über die Menüleiste und das Dock erreichbar.",
   "Hide the window to the menu bar when closed": "Fenster beim Schließen in die Menüleiste verstecken",
+  "Show icon in the menu bar": "Symbol in der Menüleiste anzeigen",
   "Leave it running while you use its plugins in ChatGPT. It stays in the tray when you close the window.": "Lass ihn laufen, solange du seine Plugins in ChatGPT nutzt. Nach dem Schließen des Fensters bleibt er im Infobereich.",
   "Keep running in the tray when closed": "Nach dem Schließen im Infobereich weiterlaufen",
   "A key is stored with secure OS credential storage. Type a new one to replace it, or use Remove stored API key.": "Ein Schlüssel ist im sicheren Zugangsdatenspeicher des Betriebssystems gespeichert. Gib einen neuen ein, um ihn zu ersetzen, oder nutze „Gespeicherten API-Schlüssel entfernen“.",
@@ -4139,5 +4144,10 @@
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "Seiten im integrierten Browser haben jetzt ein Menü zum Ausschneiden, Kopieren, Einfügen und Auswählen sowie zum Kopieren von Links und Bildern.",
   "Renames reach ChatGPT": "Umbenennen erreicht ChatGPT",
   "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Eine optionale Einstellung benennt den offenen ChatGPT-Chat um, wenn er hier umbenannt wird.",
+  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "Der Browser hat die Wiederherstellung dieses Chats nicht übernommen, deshalb zeigt die App seinen Tab, damit es weitergeht.",
+  "This chat stopped: its last turn ran for ten minutes without producing anything and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "Dieser Chat wurde angehalten: Sein letzter Durchgang lief zehn Minuten, ohne etwas zu liefern, und danach kam nichts mehr. Sende hier eine Nachricht, um einen neuen Durchgang zu starten, oder setze in einem neuen Chat fort.",
+  "This chat stopped: its last turn ended in a transport failure and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "Dieser Chat wurde angehalten: Sein letzter Durchgang endete mit einem Übertragungsfehler, und danach kam nichts mehr. Sende hier eine Nachricht, um einen neuen Durchgang zu starten, oder setze in einem neuen Chat fort.",
+  "Compact & Resume is still waiting for this chat's handoff: {0} reloads did not collect it. The request was already sent, so it is not sent again. Open the chat to let it finish, or cancel compaction to return to it.": "Komprimieren & Fortsetzen wartet noch auf die Übergabe dieses Chats: {0} Neuladungen haben sie nicht abgeholt. Die Anfrage wurde schon gesendet und wird nicht erneut gesendet. Öffne den Chat, damit sie fertig wird, oder breche die Komprimierung ab, um zu ihm zurückzukehren.",
+  "Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.": "Die Wiederherstellung dieses Chats wurde aufgegeben: {0} Versuche wurden dem Browser angeboten, und keiner wurde aufgegriffen; dieser Chat hat daher keine Seite zum Neuladen. Öffne seinen Tab erneut, dann wird die Wiederherstellung fortgesetzt.",
   "Compaction focus can be at most {0} characters.": "Der Fokus für das Komprimieren darf höchstens {0} Zeichen lang sein."
 }

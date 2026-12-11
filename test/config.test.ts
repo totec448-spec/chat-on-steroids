@@ -44,6 +44,19 @@ describe('browser bridge port config', () => {
 });
 
 describe('settings migration', () => {
+  it('defaults browser MCP tools to on for missing and damaged settings and persists explicit choices', async () => {
+    const fresh = defaultConfig();
+    expect(fresh.mcp.browserToolsEnabled).toBe(true);
+    const { browserToolsEnabled: _, ...legacyMcp } = fresh.mcp;
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...fresh, mcp: legacyMcp }), 'utf8');
+    expect((await loadConfig()).mcp.browserToolsEnabled).toBe(true);
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...fresh, mcp: { ...fresh.mcp, browserToolsEnabled: 'no' } }), 'utf8');
+    expect((await loadConfig()).mcp.browserToolsEnabled).toBe(true);
+    for (const browserToolsEnabled of [false, true]) {
+      await saveConfig({ ...fresh, mcp: { ...fresh.mcp, browserToolsEnabled } });
+      expect((await loadConfig()).mcp.browserToolsEnabled).toBe(browserToolsEnabled);
+    }
+  });
   it('defaults unattributed notice suppression to off and preserves an explicit choice', async () => {
     const fresh = defaultConfig();
     expect(fresh.mcp.suppressUnattributedNotices).toBe(false);
@@ -432,6 +445,7 @@ describe('settings migration', () => {
     // an upgrade never moves a running Goal loop onto an endpoint nobody chose.
     expect(loaded.goal.provider).toEqual({ kind: 'openrouter', baseUrl: '' });
     expect(loaded.ui.autoConnect).toBe(true);
+    expect(loaded.ui.showTrayIcon).toBe(true);
     expect(loaded.ui.privacyScreenshots).toBe(false);
     // #1797: a config from before the secrets shield has it on.
     expect(loaded.ui.secretsShield).toBe(true);
@@ -1439,3 +1453,13 @@ it('defaults native Web renaming off for new, old and damaged settings', async (
   expect((await loadConfig()).sessions.renameWebChatTitles).toBe(true);
 });
 
+it('loads showTrayIcon as on by default and falls back to true when damaged', async () => {
+  for (const [saved, loadedAs] of [[true, true], [false, false], [undefined, true]]) {
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...defaultConfig(), ui: { ...defaultConfig().ui, showTrayIcon: saved } }), 'utf8');
+    expect((await loadConfig()).ui.showTrayIcon).toBe(loadedAs);
+  }
+  for (const damaged of ['yes', 1, null, { on: true }]) {
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...defaultConfig(), ui: { ...defaultConfig().ui, showTrayIcon: damaged } }), 'utf8');
+    expect((await loadConfig()).ui.showTrayIcon).toBe(true);
+  }
+});

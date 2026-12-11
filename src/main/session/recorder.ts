@@ -90,6 +90,7 @@ import { editReplacement, replacedQuestion } from './edits.js';
 import { takeAutomaticReply } from './automatic-replies.js';
 import { noteRouteRequestSighted } from '../tunnel/route-settle.js';
 import { isChatBlocked } from './blocked-chats.js';
+import { fillNote } from '../../shared/app-notes.js';
 
 interface LiveConversation {
   /** Recording-only workflow continuity, advanced solely by explicit continued turn ends. */
@@ -3327,16 +3328,22 @@ async function recordChatObservationsNow(
 }
 
 /** Records something the app itself decided, e.g. a saved handoff. */
-export async function recordNote(sessionId: string, text: string, continuation?: string): Promise<void> {
+export async function recordNote(sessionId: string, text: string, continuation?: string, translation?: { key: string; args?: string[] }): Promise<void> {
   if (!recordingEnabled()) return;
   await appendEvent(sessionId, {
     time: Date.now(),
     source: 'app',
     kind: 'note',
     message: await storeText(sessionId, text, 4000),
-    ...(continuation ? { continuation } : {})
+    ...(continuation ? { continuation } : {}),
+    ...(translation ? { key: translation.key, ...(translation.args?.length ? { args: translation.args.map(arg => String(arg).slice(0, 1000)) } : {}) } : {})
   }).catch(() => undefined);
   notifyChanged(sessionId);
+}
+
+/** A note that can be shown in the person's language: its English sentence is recorded, its key and arguments beside it (#2343). */
+export function recordAppNote(sessionId: string, key: string, args?: string[], continuation?: string): Promise<void> {
+  return recordNote(sessionId, fillNote(key, args), continuation, { key, ...(args ? { args } : {}) });
 }
 
 /**

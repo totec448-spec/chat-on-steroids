@@ -1276,21 +1276,23 @@ it('discards pending in-memory notification and detail timers on simulated resta
   await vi.waitFor(() => expect(staleDeliveries).toHaveLength(1), { timeout: 400 });
   staleDeliveries.length = 0;
 
+  // Append a new persisted event before the simulated process restart. The writes come first and take as long as they take:
+  // the timers below are scheduled right before the reset, with no await between, so they are still pending when it runs.
+  await appendEvent(session.id, { time: 2_000, source: 'app', kind: 'note', message: { text: 'Persisted after crash', truncated: false, chars: 21 } });
+  await endSession(session.id);
+
   notifyChanged(session.id); // Pending 180 ms recorder cooldown timer
   first.emit({ allTranscripts: false, sessionIds: [session.id] }); // Pending 400 ms listTimer + detail refresh
   first.mod.chatVisible(false);
 
-  // Append a new persisted event before simulated process restart.
-  await appendEvent(session.id, { time: 2_000, source: 'app', kind: 'note', message: { text: 'Persisted after crash', truncated: false, chars: 21 } });
-  await endSession(session.id);
-
   // Simulate process restart: reset recorder/store timers and reload renderer module cleanly.
-  dropOldSub();
   resetRecorderForTests();
   resetSessionStoreForTests();
   vi.resetModules();
+  // The old subscriber stays attached through the reset: whatever it receives from here on is a timer that outlived the restart.
 
   await new Promise(resolve => setTimeout(resolve, 250));
+  dropOldSub();
   expect(oldReads.length).toBe(readsBeforeHide);
   expect(staleDeliveries).toHaveLength(0);
 

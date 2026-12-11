@@ -20,6 +20,8 @@ import { userPromptText } from '../src/shared/user-prompt.js';
 import { currentCoreInstructions } from '../src/main/mcp/instructions.js';
 import { browserControl } from '../src/main/browser-control.js';
 import { cosSignInTransfer } from '../src/main/cos-browser/sign-in-transfer.js';
+import { APP_NOTES } from '../src/shared/app-notes.js';
+import { mintWorkerInstance, resetWorkerInstances } from '../src/main/cos-browser/worker-instance.js';
 import { foldProgress, type SessionEvent } from '../src/shared/session.js';
 import type { ContinuationSnapshot } from '../src/main/session/continuation.js';
 import type { SwarmSnapshot } from '../src/main/agents.js';
@@ -292,7 +294,7 @@ interface Reply {
 function request(
   method: string,
   path: string,
-  options: { body?: unknown; origin?: string | null; auth?: string | null; raw?: string; extensionVersion?: string; protocol?: number; extensionBuild?: string; browser?: string; host?: string; engine?: string; userAgent?: string } = {}
+  options: { body?: unknown; origin?: string | null; auth?: string | null; raw?: string; extensionVersion?: string; protocol?: number; extensionBuild?: string; browser?: string; host?: string; instance?: string; engine?: string; userAgent?: string } = {}
 ): Promise<Reply> {
   const url = new URL(path, base);
   const payload = options.raw ?? (options.body === undefined ? null : JSON.stringify(options.body));
@@ -305,6 +307,7 @@ function request(
   if (options.extensionBuild) headers['x-extension-build'] = options.extensionBuild;
   if (options.browser) headers['x-extension-browser'] = options.browser;
   if (options.host) headers['x-extension-host'] = options.host;
+  if (options.instance) headers['x-extension-instance'] = options.instance;
   if (options.engine) headers['x-extension-engine'] = options.engine;
   if (options.userAgent) headers['user-agent'] = options.userAgent;
   if (payload !== null) {
@@ -755,6 +758,36 @@ describe('direct browser control over the paired bridge', () => {
     try {
       expect(Object.fromEntries(browserControl.browsers().map(b => [b.id, b.host]))).toEqual({ [built]: 'cos', [ordinary]: 'browser', [old]: 'unknown' });
     } finally { browserControl.reset(); }
+  });
+  // #2356: only a poll carrying the proof the app minted for its own browser's worker is verified. The host header any
+  // local process can send never is.
+  it('verifies a poll only when it carries a live worker proof from the built-in browser', async () => {
+    browserControl.reset(); await pair();
+    const proof = mintWorkerInstance();
+    const [verified, noProof, forged, wrongHost, released] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const poll = (browserId: string, options: { host: string; instance?: string }) =>
+      request('POST', '/browser-control', { ...options, body: { action: 'poll', browserId, name: 'Fixture', enabled: true } });
+    try {
+      for (const [id, options] of [[verified, { host: 'cos', instance: proof }], [noProof, { host: 'cos' }],
+        [forged, { host: 'cos', instance: randomUUID() }], [wrongHost, { host: 'browser', instance: proof }]] as const)
+        expect((await poll(id, options)).status).toBe(200);
+      const binding = Object.fromEntries(browserControl.browsers().map(b => [b.id, b.binding.verified]));
+      expect(binding).toEqual({ [verified]: true, [noProof]: false, [forged]: false, [wrongHost]: false });
+      // A verified browser's id polled without its proof: no work, no change, and one log line a minute that never holds the proof.
+      const refusal = () => getLog().filter(entry => entry.message.includes(`verified built-in browser ${verified} carried no valid worker proof`));
+      for (const options of [{ host: 'cos' }, { host: 'cos', instance: randomUUID() }]) {
+        const refused = await poll(verified, options);
+        expect(refused.status).toBe(200);
+        expect(refused.body).not.toHaveProperty('unproven');
+        expect(refused.body.requests).toEqual([]);
+      }
+      expect(refusal()).toHaveLength(1);
+      expect(refusal()[0]!.message).not.toContain(proof);
+      expect(browserControl.browsers().find(b => b.id === verified)!.binding.verified).toBe(true);
+      resetWorkerInstances();
+      expect((await poll(released, { host: 'cos', instance: proof })).status).toBe(200);
+      expect(browserControl.browsers().find(b => b.id === released)!.binding.verified).toBe(false);
+    } finally { browserControl.reset(); resetWorkerInstances(); }
   });
   it('requires extension authentication and transfers each exact command once', async () => {
     browserControl.reset();
@@ -1877,6 +1910,24 @@ describe('observations', () => {
     }
   });
 
+  // #2461: ChatGPT can end a turn with only its annotation marker. The turn is kept as ChatGPT ended it; the log says so once.
+  it('keeps a final answer that is only the annotation marker as it came, and logs it once without its text', async () => {
+    await pair();
+    const conversationId = 'f0f00004-1111-4111-8111-111111111111';
+    const post = (text: string, messageId: string, state: 'final' | 'streaming' = 'final') => request('POST', '/events', { body: { conversationId, events: [
+      { kind: 'assistant_message', time: Date.now(), turnId: 'turn-1', text, renderedHtml: `<p>${text}</p>`, messageId, state, final: state === 'final' }
+    ] } });
+    const lines = () => getLog().filter(entry => entry.message.includes(`${conversationId} is only ChatGPT's annotation marker`));
+    const first = await post(':codex-annotation', 'marker-1');
+    expect(first.status).toBe(200);
+    await post(':codex-annotation', 'marker-1');
+    await post('A real answer', 'answer-1');
+    await post(':codex-annotation', 'marker-2', 'streaming');
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]!.message).not.toContain(':codex-annotation');
+    const events = await readEvents(first.body.sessionId);
+    expect(events.some(event => event.kind === 'assistant_message' && event.message.text === ':codex-annotation')).toBe(true);
+  });
   it('stores what the page reported and skips what it does not recognise', async () => {
     await pair();
     const conversationId = 'f0f00003-1111-4111-8111-111111111111';
@@ -4331,7 +4382,7 @@ describe('automatic compaction', () => {
     try {
       await pair();
       const conversationId = `a1a1a1a1-0000-4000-8000-00000000${outcome === 'stalled' ? 'de01' : 'de02'}`;
-      await request('POST', '/events', { body: { conversationId, events: [
+      const opened = await request('POST', '/events', { body: { conversationId, events: [
         { kind: 'user_message', time: Date.now(), text: 'audit the homelab', messageId: `m-${outcome}` },
         { kind: 'turn_start', time: Date.now(), turnId: `turn-${outcome}` }
       ] } });
@@ -4353,6 +4404,10 @@ describe('automatic compaction', () => {
       // of a turn that simply never spoke.
       expect(told.find(item => item.title === 'A chat stopped')!.body)
         .toContain(outcome === 'stalled' ? 'produced nothing' : 'failed');
+      // #2343: the timeline note carries the key of its wording, so it shows in the person's language.
+      const notes = (await readEvents(opened.body.sessionId)).filter(event => event.kind === 'note');
+      expect(notes.map(note => note.kind === 'note' ? note.key : undefined))
+        .toEqual([outcome === 'stalled' ? APP_NOTES.chatStoppedStalled : APP_NOTES.chatStoppedTransport]);
     } finally {
       setStuckNotifier(null);
       vi.useRealTimers();

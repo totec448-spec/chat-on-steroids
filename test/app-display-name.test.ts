@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom';
 import { load as loadYaml } from 'js-yaml';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { APP_DISPLAY_NAME } from '../src/shared/app-brand-name.js';
+import { reconcileTrayState, shouldShowTrayIcon } from '../src/main/window-lifecycle.js';
 import { MAIN_TEXTS } from '../src/shared/main-texts.js';
 
 const name = `${APP_DISPLAY_NAME} (dev)` as const;
@@ -82,12 +83,36 @@ it.each([
   // Exercise the actual tooltip path with both branding modes and localized status labels.
   const { mainText, setMainTextTranslations } = await import('../src/main/main-texts.js');
   const source = read('src/main/index.ts');
-  const tooltip = source.slice(source.indexOf('function refreshTray(): void'), source.indexOf('  const cosBrowser = loadedCosBrowser();'))
-    .replace('function refreshTray(): void', 'function refreshTray()') + '\n}';
-  const tray = { setImage: vi.fn(), setToolTip: vi.fn() };
+  const refresh = source.slice(source.indexOf('function refreshTray('), source.indexOf("app.on('second-instance'"))
+    .replace('function refreshTray(target?: unknown): void', 'function refreshTray(target)')
+    .replace('function syncTray(): void', 'function syncTray()');
+  class Tray {
+    setImage = vi.fn();
+    setToolTip = vi.fn();
+    setContextMenu = vi.fn();
+    destroy = vi.fn();
+    on = vi.fn();
+  }
+  const tray = new Tray();
   const status = { state: 'disconnected', offlineCause: '' };
-  const context = vm.createContext({ appBrand, mainText, tray, getStatus: () => status, trayIcon: vi.fn() });
-  vm.runInContext(tooltip, context);
+  const config = { ui: { showTrayIcon: true, chatBrowser: 'chrome' } };
+  const windowActivation = { request: vi.fn() };
+  const logInfo = vi.fn();
+  const context = vm.createContext({ appBrand, mainText, Tray, tray, getStatus: () => status,
+    trayIcon: vi.fn(), loadedCosBrowser: () => null, Menu: native.Menu, windowActivation,
+    getConfig: () => config, process: { platform: 'darwin' }, quitting: false, logInfo,
+    reconcileTrayState, shouldShowTrayIcon, trayGuidArgsForPlatform: () => [] });
+  vm.runInContext(refresh, context);
+  config.ui.showTrayIcon = false;
+  vm.runInContext('syncTray()', context);
+  expect(tray.destroy).toHaveBeenCalledOnce();
+  expect(context.tray).toBeNull();
+  config.ui.showTrayIcon = true;
+  const created = vm.runInContext('syncTray(); tray', context) as Tray;
+  expect(created).not.toBe(tray);
+  expect(created.setContextMenu).toHaveBeenCalledExactlyOnceWith({ items: expect.arrayContaining([
+    expect.objectContaining({ label: 'Open', click: windowActivation.request })
+  ]) });
   const languages: Record<string, string>[] = [{}, { Connected: '接続済み', 'Not connected': '未接続', 'No internet': 'インターネット接続なし', 'OpenAI outage': 'OpenAIの障害' }];
   for (const translations of languages) {
     setMainTextTranslations(translations);
@@ -97,9 +122,15 @@ it.each([
     ] as const) {
       Object.assign(status, { state, offlineCause });
       vm.runInContext('refreshTray()', context);
-      expect(tray.setToolTip).toHaveBeenLastCalledWith(`${displayName} — ${translations[label] ?? label}`);
+      expect(created.setToolTip).toHaveBeenLastCalledWith(`${displayName} — ${translations[label] ?? label}`);
     }
   }
+  config.ui.showTrayIcon = false;
+  vm.runInContext('syncTray()', context);
+  config.ui.showTrayIcon = true;
+  vm.runInContext('quitting = true; syncTray()', context);
+  expect(context.tray).toBeNull();
+  expect(logInfo).toHaveBeenLastCalledWith('tray icon: skipping visibility sync during shutdown');
   const window = { isDestroyed: () => false, setTitle: vi.fn() };
   refreshNativeBrand(window as never);
   expect(native.app.setAboutPanelOptions).toHaveBeenCalledWith({ applicationName: displayName, applicationVersion: '2.1.55' });

@@ -562,7 +562,8 @@ export type SessionEvent =
    * An app-authored line. `continuation` names the Compact & Resume it is about, so the
    * timeline can fold the note into that compaction's one row instead of showing it loose.
    */
-  | (BaseEvent & { kind: 'note'; message: StoredText; continuation?: string })
+  /** `key` and `args` (src/shared/app-notes.ts) let the timeline show the note in the person's language; `message` stays the English record. */
+  | (BaseEvent & { kind: 'note'; message: StoredText; continuation?: string; key?: string; args?: string[] })
   /**
    * A message routed between agents.
    *

@@ -4,9 +4,9 @@ import { BROWSER_READ_TOOLS, BROWSER_WRITE_TOOLS } from '../src/shared/browser-c
 
 const native = vi.hoisted(() => ({
   act: vi.fn(), getWindowState: vi.fn(), call: null as any, apis: [] as any[],
-  allowUnattributed: false, correlations: new Map<string, { sessionId: string }>()
+  allowUnattributed: false, browserToolsEnabled: true, correlations: new Map<string, { sessionId: string }>()
 }));
-vi.mock('../src/main/config.js', () => ({ getConfig: () => ({ multiAgent: { allowUnattributedCalls: native.allowUnattributed } }) }));
+vi.mock('../src/main/config.js', () => ({ getConfig: () => ({ multiAgent: { allowUnattributedCalls: native.allowUnattributed }, mcp: { browserToolsEnabled: native.browserToolsEnabled } }) }));
 vi.mock('../src/main/session/correlation.js', () => ({
   requestCorrelation: (requestId: string) => native.correlations.get(requestId) ?? null,
   onRequestCorrelation: () => () => undefined
@@ -44,6 +44,7 @@ const window = { app: 'fixture.exe', id: 71 };
 let principalSequence = 0;
 beforeEach(() => {
   vi.clearAllMocks(); native.apis.length = 0; native.correlations.clear(); native.allowUnattributed = false;
+  native.browserToolsEnabled = true;
   native.call = { caller: { sessionId: `test-${++principalSequence}` } };
 });
 
@@ -195,6 +196,17 @@ describe('Windows Desktop public registrar', () => {
     native.getWindowState.mockResolvedValue({ window: { id: 71, title: 'Editor', process: 'notepad' } });
     await api.call('press_key', { window, key });
     expect(native.apis[0].press_key).toHaveBeenCalledExactlyOnceWith({ window, key });
+  });
+  it('refuses browser tab shortcuts without recommending disabled browser MCP tools', async () => {
+    native.browserToolsEnabled = false;
+    const api = surface();
+    native.getWindowState.mockResolvedValue({ window: { id: 71, title: 'Owned browser popup', process: 'chrome' } });
+    const result = await api.call('press_key', { window, key: 'Control_L+t' });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('No keys were sent');
+    expect(result.content[0].text).not.toContain('browser_tabs');
+    expect(result.content[0].text).not.toContain('browser_snapshot');
+    expect(native.apis).toHaveLength(0);
   });
   it('returns actionable native failure details without repeating input or inventing completion', async () => {
     const api = surface();

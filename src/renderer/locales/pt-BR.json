@@ -1,4 +1,8 @@
 {
+  "Native desktop apps.": "Aplicativos nativos do computador.",
+  "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "Ative as ferramentas MCP do navegador ou o acesso nativo compatível ao computador para usar este plugin.",
+  "Enable browser MCP tools": "Ativar ferramentas MCP do navegador",
+  "Turn off to use another browser MCP integration. Native Desktop access and the browser extension are unchanged.": "Desative para usar outra integração MCP de navegador. O acesso nativo à área de trabalho e a extensão complementar não mudam.",
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "Sobre o Chat On Steroids (dev)",
   "DEV": "DEV",
@@ -848,6 +852,7 @@
   "Disconnect": "Desconectar",
   "Leave it running while you use its plugins in ChatGPT. It stays available from the menu bar and Dock when you close the window.": "Mantenha-o em execução enquanto você usa os plugins dele no ChatGPT. Ele continua disponível na barra de menus e no Dock quando você fecha a janela.",
   "Hide the window to the menu bar when closed": "Ocultar a janela na barra de menus ao fechar",
+  "Show icon in the menu bar": "Mostrar ícone na barra de menus",
   "Leave it running while you use its plugins in ChatGPT. It stays in the tray when you close the window.": "Mantenha-o em execução enquanto você usa os plugins dele no ChatGPT. Ele continua na bandeja do sistema quando você fecha a janela.",
   "Keep running in the tray when closed": "Continuar em execução na área de notificação ao fechar",
   "A key is stored with secure OS credential storage. Type a new one to replace it, or use Remove stored API key.": "Uma chave está armazenada no gerenciador seguro de credenciais do sistema operacional. Digite uma nova para substituí-la ou escolha Remover chave de API salva.",
@@ -4224,5 +4229,10 @@
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "As páginas do navegador integrado agora têm um menu para recortar, copiar, colar e selecionar, e para copiar links e imagens.",
   "Renames reach ChatGPT": "A renomeação chega ao ChatGPT",
   "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Uma configuração opcional renomeia a conversa aberta no ChatGPT quando ela é renomeada aqui.",
+  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "O navegador não assumiu a recuperação deste chat, então o app está mostrando a aba dele para continuar.",
+  "This chat stopped: its last turn ran for ten minutes without producing anything and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "Este chat parou: o último turno ficou dez minutos sem produzir nada e nada veio depois. Envie uma mensagem aqui para começar um novo turno ou continue em um novo chat.",
+  "This chat stopped: its last turn ended in a transport failure and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "Este chat parou: o último turno terminou com uma falha de transporte e nada veio depois. Envie uma mensagem aqui para começar um novo turno ou continue em um novo chat.",
+  "Compact & Resume is still waiting for this chat's handoff: {0} reloads did not collect it. The request was already sent, so it is not sent again. Open the chat to let it finish, or cancel compaction to return to it.": "O Compactar e retomar ainda espera a passagem deste chat: {0} recarregamentos não a coletaram. A solicitação já foi enviada, então não é enviada de novo. Abra o chat para deixá-la terminar ou cancele a compactação para voltar a ele.",
+  "Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.": "Parei de tentar recuperar este chat: {0} tentativas foram oferecidas ao navegador e nenhuma foi assumida, então este chat não tem página para recarregar. Abra a aba dele de novo e a recuperação recomeça.",
   "Compaction focus can be at most {0} characters.": "O foco de compactação pode ter no máximo {0} caracteres."
 }

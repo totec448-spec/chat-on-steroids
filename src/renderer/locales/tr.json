@@ -1,4 +1,8 @@
 {
+  "Native desktop apps.": "Yerel masaüstü uygulamaları.",
+  "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "Bu eklentiyi kullanmak için tarayıcı MCP araçlarını veya desteklenen yerel masaüstü erişimini açın.",
+  "Enable browser MCP tools": "Tarayıcı MCP araçlarını etkinleştir",
+  "Turn off to use another browser MCP integration. Native Desktop access and the browser extension are unchanged.": "Başka bir tarayıcı MCP entegrasyonu kullanmak için kapatın. Yerel masaüstü erişimi ve yardımcı uzantı değişmez.",
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "Chat On Steroids (dev) Hakkında",
   "DEV": "DEV",
@@ -849,6 +853,7 @@
   "Disconnect": "Bağlantıyı kes",
   "Leave it running while you use its plugins in ChatGPT. It stays available from the menu bar and Dock when you close the window.": "ChatGPT'de eklentilerini kullanırken uygulamayı açık bırakın. Pencereyi kapattığınızda menü çubuğundan ve Dock'tan erişilebilir kalır.",
   "Hide the window to the menu bar when closed": "Kapatıldığında pencereyi menü çubuğuna gizle",
+  "Show icon in the menu bar": "Menü çubuğunda simgeyi göster",
   "Leave it running while you use its plugins in ChatGPT. It stays in the tray when you close the window.": "ChatGPT'de eklentilerini kullanırken uygulamayı açık bırakın. Pencereyi kapattığınızda sistem tepsisinde kalır.",
   "Keep running in the tray when closed": "Kapatıldığında sistem tepsisinde çalışmaya devam et",
   "A key is stored with secure OS credential storage. Type a new one to replace it, or use Remove stored API key.": "Bir anahtar, işletim sisteminin güvenli kimlik bilgisi deposunda saklanıyor. Değiştirmek için yeni bir anahtar girin veya Kaydedilen API anahtarını kaldır seçeneğini kullanın.",
@@ -4139,5 +4144,10 @@
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "Yerleşik tarayıcının sayfalarında artık kes, kopyala, yapıştır, seç ile bağlantı ve görsel kopyalama menüsü var.",
   "Renames reach ChatGPT": "Yeniden adlandırma ChatGPT'ye ulaşır",
   "An opt-in setting renames the open ChatGPT chat when you rename it here.": "İsteğe bağlı bir ayar, burada yeniden adlandırıldığında açık ChatGPT sohbetini de yeniden adlandırır.",
+  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "Tarayıcı bu sohbetin kurtarma işlemini almadı, bu yüzden uygulama devam edebilmek için sekmesini gösteriyor.",
+  "This chat stopped: its last turn ran for ten minutes without producing anything and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "Bu sohbet durdu: son turu on dakika boyunca hiçbir şey üretmedi ve sonrasında hiçbir şey gelmedi. Yeni bir tur başlatmak için buraya bir mesaj gönderin ya da yeni bir sohbette devam edin.",
+  "This chat stopped: its last turn ended in a transport failure and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "Bu sohbet durdu: son turu bir aktarım hatasıyla bitti ve sonrasında hiçbir şey gelmedi. Yeni bir tur başlatmak için buraya bir mesaj gönderin ya da yeni bir sohbette devam edin.",
+  "Compact & Resume is still waiting for this chat's handoff: {0} reloads did not collect it. The request was already sent, so it is not sent again. Open the chat to let it finish, or cancel compaction to return to it.": "Sıkıştır ve sürdür bu sohbetin devir notunu hâlâ bekliyor: {0} yeniden yükleme onu alamadı. İstek zaten gönderildi, bu yüzden yeniden gönderilmiyor. Tamamlanması için sohbeti açın ya da sıkıştırmayı iptal edip sohbete dönün.",
+  "Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.": "Bu sohbeti kurtarma denemesi bırakıldı: tarayıcıya {0} deneme sunuldu ve hiçbiri alınmadı, bu yüzden bu sohbetin yeniden yüklenecek bir sayfası yok. Sekmesini yeniden açın, kurtarma devam eder.",
   "Compaction focus can be at most {0} characters.": "Sıkıştırma odağı en fazla {0} karakter olabilir."
 }

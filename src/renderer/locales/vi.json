@@ -1,4 +1,8 @@
 {
+  "Native desktop apps.": "Ứng dụng máy tính gốc.",
+  "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "Bật công cụ MCP trình duyệt hoặc quyền truy cập máy tính gốc được hỗ trợ để sử dụng plugin này.",
+  "Enable browser MCP tools": "Bật công cụ MCP của trình duyệt",
+  "Turn off to use another browser MCP integration. Native Desktop access and the browser extension are unchanged.": "Tắt để sử dụng tích hợp MCP trình duyệt khác. Quyền truy cập màn hình nền gốc và tiện ích đồng hành không thay đổi.",
   "Chat On Steroids (dev)": "Chat On Steroids (dev)",
   "About Chat On Steroids (dev)": "Giới thiệu về Chat On Steroids (dev)",
   "DEV": "DEV",
@@ -818,6 +822,7 @@
   "Disconnect": "Ngắt kết nối",
   "Leave it running while you use its plugins in ChatGPT. It stays available from the menu bar and Dock when you close the window.": "Giữ ứng dụng chạy khi dùng các plugin của nó trong ChatGPT. Nó vẫn khả dụng từ thanh menu và Dock khi bạn đóng cửa sổ.",
   "Hide the window to the menu bar when closed": "Ẩn cửa sổ vào thanh menu khi đóng",
+  "Show icon in the menu bar": "Hiển thị biểu tượng trên thanh menu",
   "Leave it running while you use its plugins in ChatGPT. It stays in the tray when you close the window.": "Giữ ứng dụng chạy khi dùng các plugin của nó trong ChatGPT. Nó vẫn ở khay hệ thống khi đóng cửa sổ.",
   "Keep running in the tray when closed": "Tiếp tục chạy trong khay hệ thống khi đóng",
   "A key is stored with secure OS credential storage. Type a new one to replace it, or use Remove stored API key.": "Một key được lưu trong bộ lưu trữ thông tin xác thực an toàn của hệ điều hành. Nhập key mới để thay thế hoặc dùng Xóa API key đã lưu.",
@@ -4054,5 +4059,10 @@
   "Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.": "Các trang trong trình duyệt tích hợp giờ có menu để cắt, sao chép, dán, chọn và sao chép liên kết, hình ảnh.",
   "Renames reach ChatGPT": "Đổi tên đến được ChatGPT",
   "An opt-in setting renames the open ChatGPT chat when you rename it here.": "Một tùy chọn đổi tên cuộc trò chuyện đang mở trong ChatGPT khi tên được đổi ở đây.",
+  "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.": "Trình duyệt không nhận phần khôi phục của cuộc trò chuyện này, nên ứng dụng đang hiển thị tab của nó để tiếp tục.",
+  "This chat stopped: its last turn ran for ten minutes without producing anything and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "Cuộc trò chuyện này đã dừng: lượt cuối cùng chạy mười phút mà không tạo ra gì và sau đó không có gì tiếp theo. Hãy gửi tin nhắn ở đây để bắt đầu một lượt mới, hoặc tiếp tục trong một cuộc trò chuyện mới.",
+  "This chat stopped: its last turn ended in a transport failure and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.": "Cuộc trò chuyện này đã dừng: lượt cuối cùng kết thúc bằng lỗi truyền tải và sau đó không có gì tiếp theo. Hãy gửi tin nhắn ở đây để bắt đầu một lượt mới, hoặc tiếp tục trong một cuộc trò chuyện mới.",
+  "Compact & Resume is still waiting for this chat's handoff: {0} reloads did not collect it. The request was already sent, so it is not sent again. Open the chat to let it finish, or cancel compaction to return to it.": "Compact & Resume vẫn đang chờ bản bàn giao của cuộc trò chuyện này: {0} lần tải lại chưa lấy được. Yêu cầu đã được gửi nên sẽ không gửi lại. Hãy mở cuộc trò chuyện để nó hoàn tất, hoặc hủy nén để quay lại.",
+  "Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.": "Đã ngừng thử khôi phục cuộc trò chuyện này: đã đề nghị trình duyệt {0} lần thử nhưng không lần nào được nhận, nên cuộc trò chuyện này không có trang để tải lại. Hãy mở lại tab của nó và việc khôi phục sẽ tiếp tục.",
   "Compaction focus can be at most {0} characters.": "Trọng tâm nén có thể dài tối đa {0} ký tự."
 }
