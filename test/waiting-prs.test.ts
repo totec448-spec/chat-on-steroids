@@ -127,3 +127,24 @@ it('decides a PR marked ready after the listing by the ready rule, not the draft
     expect(await run('o/r', { ...draftPr, draft: false }, 't', at(21))).toBeNull();
   } finally { vi.unstubAllGlobals(); }
 });
+
+it('counts an author reply in a diff thread as activity, and a maintainer\'s inline comment as a question', async () => {
+  const draft = { ...draftPr, draft: true };
+  const inline = [
+    { body: 'Please rename this.', created_at: day(1), user: { login: 'maintainer', type: 'User' }, author_association: 'OWNER' },
+    { body: 'Renamed.', created_at: day(20), user: { login: 'author', type: 'User' }, author_association: 'CONTRIBUTOR' },
+    { body: 'drive-by', created_at: day(21), user: { login: 'someone', type: 'User' }, author_association: 'NONE' }
+  ];
+  vi.stubGlobal('fetch', async (url: string) => {
+    const rows = /\/commits\/[^/]+\/check-runs/.test(url) ? { check_runs: [] } : /\/pulls\/\d+\/comments/.test(url) ? ((/[?&]page=1\b/.test(url)) ? inline : []) : [];
+    return { ok: true, status: 200, json: async () => rows };
+  });
+  try {
+    const events = await (eventsForPr as (repository: string, pr: unknown, token: string) => Promise<Event[]>)('o/r', draft, 't');
+    expect(events.filter(event => event.by === 'author').map(event => event.at)).toContain(day(20));
+    expect(events.filter(event => event.by === 'maintainer').map(event => event.at)).toEqual([day(1)]);
+    // 14 quiet days after the reply, not after the opening: the draft is not reminded at day 15.
+    expect(decideQuiet(events, at(30))).toBeNull();
+    expect(decideQuiet(events, at(34))).toBe('remind');
+  } finally { vi.unstubAllGlobals(); }
+});

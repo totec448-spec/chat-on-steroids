@@ -79,10 +79,11 @@ async function all(path, token) {
 }
 
 export async function eventsFor(repository, pr, token) {
-  const [commits, comments, reviews, checks] = await Promise.all([
+  const [commits, comments, reviews, inline, checks] = await Promise.all([
     all(`/repos/${repository}/pulls/${pr.number}/commits`, token),
     all(`/repos/${repository}/issues/${pr.number}/comments`, token),
     all(`/repos/${repository}/pulls/${pr.number}/reviews`, token),
+    all(`/repos/${repository}/pulls/${pr.number}/comments`, token),
     github(`/repos/${repository}/commits/${pr.head.sha}/check-runs?per_page=100`, token)
   ]);
   const events = [{ at: pr.created_at, by: 'author' }];
@@ -97,6 +98,11 @@ export async function eventsFor(repository, pr, token) {
   for (const review of reviews) {
     if (review.user.login === pr.user.login) events.push({ at: review.submitted_at, by: 'author' });
     else if (MAINTAINER.has(review.author_association) && review.state !== 'APPROVED') events.push({ at: review.submitted_at, by: 'maintainer' });
+  }
+  // Replies in a diff thread are not issue comments: an author who answers a review only there is not quiet.
+  for (const comment of inline) {
+    if (comment.user.login === pr.user.login) events.push({ at: comment.created_at, by: 'author' });
+    else if (MAINTAINER.has(comment.author_association)) events.push({ at: comment.created_at, by: 'maintainer' });
   }
   for (const run of checks.check_runs) if (run.conclusion === 'failure' && run.completed_at) events.push({ at: run.completed_at, by: 'checks' });
   return events;
