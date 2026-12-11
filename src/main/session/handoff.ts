@@ -159,40 +159,42 @@ function sliceFenceSafe(text: string, maxChars: number, marker: string): string 
   if (text.length <= maxChars) return text;
   if (maxChars <= marker.length + 8) return text.slice(0, Math.max(0, maxChars));
 
-  // Reserve room for closing/reopening fences if the cut lands inside a fenced code block.
-  const fencePad = 32;
-  const room = Math.max(8, maxChars - marker.length - fencePad);
-  const headRoom = Math.floor(room * 0.4);
-  const tailRoom = room - headRoom;
+  const buildCut = (pad: number) => {
+    const room = Math.max(8, maxChars - marker.length - pad);
+    const headRoom = Math.floor(room * 0.4);
+    const tailRoom = room - headRoom;
 
-  let headEnd = headRoom;
-  const headBreak = text.lastIndexOf('\n', headEnd);
-  if (headBreak > headEnd - 400 && headBreak > 0) headEnd = headBreak;
+    let headEnd = headRoom;
+    const headBreak = text.lastIndexOf('\n', headEnd);
+    if (headBreak > headEnd - 400 && headBreak > 0) headEnd = headBreak;
 
-  let tailStart = text.length - tailRoom;
-  const tailBreak = text.indexOf('\n', tailStart);
-  if (tailBreak >= 0 && tailBreak < tailStart + 400 && tailBreak + 1 < text.length) {
-    tailStart = tailBreak + 1;
+    let tailStart = text.length - tailRoom;
+    const tailBreak = text.indexOf('\n', tailStart);
+    if (tailBreak >= 0 && tailBreak < tailStart + 400 && tailBreak + 1 < text.length) {
+      tailStart = tailBreak + 1;
+    }
+
+    const head = text.slice(0, headEnd);
+    const tail = text.slice(tailStart);
+    const headFence = fenceStateAtOffset(text, headEnd);
+    const tailFence = fenceStateAtOffset(text, tailStart);
+    const closeHead = headFence ? `\n${headFence.char.repeat(headFence.len)}` : '';
+    const reopenTail = tailFence ? `${tailFence.char.repeat(tailFence.len)}${tailFence.info.slice(0, 16)}\n` : '';
+    return {
+      assembled: `${head}${closeHead}${marker}${reopenTail}${tail}`,
+      fenceOverhead: closeHead.length + reopenTail.length
+    };
+  };
+
+  // Reserve room for typical closing/reopening fences; if a long fence exceeds that pad,
+  // re-slice once with the exact fence overhead so retained fence delimiters are never clipped.
+  let attempt = buildCut(32);
+  if (attempt.assembled.length <= maxChars) return attempt.assembled;
+  if (attempt.fenceOverhead > 32 && attempt.fenceOverhead < maxChars - marker.length - 8) {
+    attempt = buildCut(attempt.fenceOverhead);
+    if (attempt.assembled.length <= maxChars) return attempt.assembled;
   }
-
-  let head = text.slice(0, headEnd);
-  let tail = text.slice(tailStart);
-
-  const headFence = fenceStateAtOffset(text, headEnd);
-  const tailFence = fenceStateAtOffset(text, tailStart);
-  const closeHead = headFence ? `\n${headFence.char.repeat(headFence.len)}` : '';
-  const reopenTail = tailFence ? `${tailFence.char.repeat(tailFence.len)}${tailFence.info.slice(0, 16)}\n` : '';
-
-  const assembled = `${head}${closeHead}${marker}${reopenTail}${tail}`;
-  if (assembled.length <= maxChars) return assembled;
-
-  // Tight budget fallback: trim head/tail slightly to guarantee <= maxChars while keeping fences closed.
-  const over = assembled.length - maxChars;
-  const trimHead = Math.min(head.length, Math.ceil(over / 2));
-  const trimTail = Math.min(tail.length, over - trimHead);
-  head = head.slice(0, Math.max(0, head.length - trimHead));
-  tail = tail.slice(trimTail);
-  return `${head}${closeHead}${marker}${reopenTail}${tail}`.slice(0, maxChars);
+  return attempt.assembled.slice(0, maxChars);
 }
 
 interface BriefSection {

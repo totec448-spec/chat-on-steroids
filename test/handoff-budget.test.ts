@@ -176,4 +176,16 @@ describe('section-aware handoff budgeting and brief hygiene', () => {
     expect(handoff.text).toContain(doNot);
     expect(handoff.notes.some((note) => /\(DONE, FILES\)/.test(note))).toBe(true);
   });
+
+  it('keeps long fence delimiters intact when fence overhead exceeds the initial pad', async () => {
+    const session = await createSession({ conversationId: 'budget-long-fence' });
+    const fence = '`'.repeat(20);
+    const text = `${fence}\n${'x'.repeat(38_263)}\n${'x'.repeat(70_000)}\n${fence}\n${'p'.repeat(57_406)}`;
+
+    const handoff = await prepareHandoff({ sessionId: session.id, text });
+    const bootstrap = resumeBootstrapText(handoff.text);
+
+    expect(bootstrap.length).toBeLessThanOrEqual(MAX_CHATGPT_MESSAGE_CHARS);
+    expect(hasBalancedCodeFences(handoff.text)).toBe(true);
+  });
 });
