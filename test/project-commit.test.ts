@@ -12,6 +12,10 @@ import {
 import { addProject } from '../src/main/projects.js';
 import { validateNewRoot } from '../src/main/sandbox.js';
 
+// Each case drives real git processes (about 200 calls in this file). On the Windows runners one case took longer than the global
+// 30 s limit twice on main (2026-12-11), and the retry then hit EBUSY on the first run's folder, so the file gets a 90 s limit.
+vi.setConfig({ testTimeout: 90_000 });
+
 const logged = vi.hoisted(() => [] as string[]);
 vi.mock('../src/main/logger.js', async original => {
   const real = await original<typeof import('../src/main/logger.js')>();
