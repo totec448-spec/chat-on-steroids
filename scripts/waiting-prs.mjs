@@ -67,11 +67,22 @@ async function github(path, token, init = {}) {
   return response.status === 204 ? null : response.json();
 }
 
+/** Every page of a list: a reply on page 2 is still the author's reply. */
+async function all(path, token) {
+  const rows = [];
+  for (let page = 1; page <= 50; page++) {
+    const batch = await github(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`, token);
+    rows.push(...batch);
+    if (batch.length < 100) break;
+  }
+  return rows;
+}
+
 export async function eventsFor(repository, pr, token) {
   const [commits, comments, reviews, checks] = await Promise.all([
-    github(`/repos/${repository}/pulls/${pr.number}/commits?per_page=100`, token),
-    github(`/repos/${repository}/issues/${pr.number}/comments?per_page=100`, token),
-    github(`/repos/${repository}/pulls/${pr.number}/reviews?per_page=100`, token),
+    all(`/repos/${repository}/pulls/${pr.number}/commits`, token),
+    all(`/repos/${repository}/issues/${pr.number}/comments`, token),
+    all(`/repos/${repository}/pulls/${pr.number}/reviews`, token),
     github(`/repos/${repository}/commits/${pr.head.sha}/check-runs?per_page=100`, token)
   ]);
   const events = [{ at: pr.created_at, by: 'author' }];
@@ -91,23 +102,32 @@ export async function eventsFor(repository, pr, token) {
   return events;
 }
 
+/** The decision for one open PR under whichever rule currently applies to it: { action, draft } or null. */
+export async function check(repository, pr, token, now) {
+  const draft = !watched(pr) && quietDraft(pr);
+  if (!draft && !watched(pr)) return null;
+  const action = (draft ? decideQuiet : decide)(await eventsFor(repository, pr, token), now);
+  return action ? { action, draft } : null;
+}
+
 async function main() {
   const repository = process.env.GITHUB_REPOSITORY;
   const token = process.env.GH_TOKEN;
   if (!repository || !token) throw new Error('GITHUB_REPOSITORY and GH_TOKEN are required');
-  const prs = await github(`/repos/${repository}/pulls?state=open&per_page=100`, token);
-  for (const pr of prs) {
-    const draft = !watched(pr) && quietDraft(pr);
-    if (!draft && !watched(pr)) continue;
-    const events = await eventsFor(repository, pr, token);
-    const action = (draft ? decideQuiet : decide)(events, Date.now());
-    if (!action) continue;
-    // Anything the author did while this run was reading is checked once more before a PR is closed.
-    if (action === 'close' && (draft ? decideQuiet : decide)(await eventsFor(repository, pr, token), Date.now()) !== 'close') continue;
+  const prs = await all(`/repos/${repository}/pulls?state=open`, token);
+  for (const listed of prs) {
+    let decision = await check(repository, listed, token, Date.now());
+    if (!decision) continue;
+    // Before a PR is closed, read it again: the author may have replied, pushed or marked it ready since the listing.
+    if (decision.action === 'close') {
+      decision = await check(repository, await github(`/repos/${repository}/pulls/${listed.number}`, token), token, Date.now());
+      if (decision?.action !== 'close') continue;
+    }
+    const { action, draft } = decision;
     const body = action === 'remind' ? (draft ? DRAFT_REMINDER : REMINDER) : (draft ? DRAFT_CLOSING : CLOSING);
-    await github(`/repos/${repository}/issues/${pr.number}/comments`, token, { method: 'POST', body: JSON.stringify({ body }) });
-    if (action === 'close') await github(`/repos/${repository}/pulls/${pr.number}`, token, { method: 'PATCH', body: JSON.stringify({ state: 'closed' }) });
-    console.log(`#${pr.number}: ${action}`);
+    await github(`/repos/${repository}/issues/${listed.number}/comments`, token, { method: 'POST', body: JSON.stringify({ body }) });
+    if (action === 'close') await github(`/repos/${repository}/pulls/${listed.number}`, token, { method: 'PATCH', body: JSON.stringify({ state: 'closed' }) });
+    console.log(`#${listed.number}: ${action}`);
   }
 }
 

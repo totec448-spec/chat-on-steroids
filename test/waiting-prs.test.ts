@@ -102,3 +102,28 @@ it('trusts a draft reminder marker only from a bot, and counts the author quotin
     expect(decideQuiet(events, at(23))).toBeNull();
   } finally { vi.unstubAllGlobals(); }
 });
+
+// @ts-expect-error The script is plain Node without type declarations.
+import { check as checkPr } from '../scripts/waiting-prs.mjs';
+const stubGithub = (comments: (page: number) => unknown[]) => vi.stubGlobal('fetch', async (url: string) => {
+  const page = Number(/[?&]page=(\d+)/.exec(url)?.[1] ?? 1);
+  const rows = /\/commits\/[^/]+\/check-runs/.test(url) ? { check_runs: [] } : /\/issues\/\d+\/comments/.test(url) ? comments(page) : [];
+  return { ok: true, status: 200, json: async () => rows };
+});
+const draftPr = { number: 1, draft: true, created_at: day(0), author_association: 'CONTRIBUTOR', user: { login: 'author', type: 'User' }, labels: [], head: { sha: 'abc' } };
+const botReminder = { body: `${DRAFT_MARK} nudge`, created_at: day(14), user: { login: 'github-actions[bot]', type: 'Bot' }, author_association: 'NONE' };
+it('reads every comment page, so an author reply on page 2 keeps the draft open', async () => {
+  const filler = Array.from({ length: 99 }, (_, i) => ({ body: 'ci', created_at: day(2), user: { login: `u${i}`, type: 'User' }, author_association: 'NONE' }));
+  stubGithub(page => page === 1 ? [botReminder, ...filler] : [{ body: 'back', created_at: day(20), user: { login: 'author', type: 'User' }, author_association: 'CONTRIBUTOR' }]);
+  try { expect(await (checkPr as (...a: unknown[]) => Promise<unknown>)('o/r', draftPr, 't', at(21))).toBeNull(); }
+  finally { vi.unstubAllGlobals(); }
+});
+it('decides a PR marked ready after the listing by the ready rule, not the draft rule', async () => {
+  stubGithub(() => [botReminder]);
+  const run = checkPr as (...a: unknown[]) => Promise<{ action: string; draft: boolean } | null>;
+  try {
+    expect(await run('o/r', draftPr, 't', at(21))).toEqual({ action: 'close', draft: true });
+    // Ready now, and nobody has asked the author anything: nothing to close.
+    expect(await run('o/r', { ...draftPr, draft: false }, 't', at(21))).toBeNull();
+  } finally { vi.unstubAllGlobals(); }
+});
