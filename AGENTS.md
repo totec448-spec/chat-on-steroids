@@ -7290,6 +7290,11 @@ are separate checks; inspect the actual assembled artifacts. Hooks installed wit
 Release completion requires every target, assembly/hash check, Publish and public artifact
 inspection to pass, preserving the user's exact requested title/changelog.
 
+ChatGPT's annotation marker (#2461). A turn can end with a final answer that is only the literal `:codex-annotation` (with or
+without its `{index id}` part), after a person annotated an earlier answer. ChatGPT ends that turn itself, so the app keeps it
+as recorded: no new outcome and no edited text. `/events` writes one app-log line per message (`session/annotation-marker.ts`),
+naming the chat and never the text, so a Diagnostics report shows it.
+
 Bumping sharp (#2453): `docs/licenses/native/sources.json` is a cumulative inventory, and its `packages` must equal the
 locked native packages, so `verify:notices` fails until it is updated. Do not just edit `packages`: run
 `scripts/update-native-sources.mjs` (first without `--apply`, which downloads and checks everything and prints the plan and the manual TODOs, then again with `--apply`, which writes the files; arguments in its header: the sharp-libvips tag and the one before it, the
