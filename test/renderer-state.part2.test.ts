@@ -1323,6 +1323,47 @@ it.each([false, true])('keeps the newer queued browser MCP choice after an older
   expect(box.checked).toBe(saved);
 });
 
+it.each([false, true])('preserves a repeated newer browser MCP edit when the first save fails (saved: %s)', async (saved) => {
+  const pending: Array<(ok: boolean) => void> = [];
+  const calls: any[] = [];
+  const mounted = await mountChat({}, [], { saveSettings: (patch: any) => {
+    calls.push(structuredClone(patch));
+    return new Promise(resolve => pending.push(ok => {
+      if (!ok) { resolve({ ok: false, error: 'Settings could not be saved.' }); return; }
+      mounted.state.config = { ...mounted.state.config, ...structuredClone(patch) };
+      resolve({ ok: true, data: structuredClone(mounted.state) });
+    }));
+  } });
+  const w = mounted.window;
+  mounted.state.config.mcp = { instructions: '', persistentUrls: false, browserToolsEnabled: saved };
+  mounted.push(structuredClone(mounted.state));
+  const box = w.document.getElementById('browserMcpTools') as HTMLInputElement;
+  const toggle = (checked: boolean) => {
+    box.checked = checked;
+    box.dispatchEvent(new w.Event('change', { bubbles: true }));
+  };
+  box.focus();
+  toggle(!saved);
+  await waitFor(() => expect(calls).toHaveLength(1));
+  toggle(saved);
+  toggle(!saved);
+  pending.shift()!(false);
+  await waitFor(() => expect(calls).toHaveLength(2));
+  expect(box.checked).toBe(!saved);
+  const developer = w.document.getElementById('developerMode') as HTMLInputElement;
+  developer.checked = !developer.checked;
+  developer.dispatchEvent(new w.Event('change', { bubbles: true }));
+  pending.shift()!(true);
+  await waitFor(() => expect(calls).toHaveLength(3));
+  pending.shift()!(true);
+  await waitFor(() => expect(calls).toHaveLength(4));
+  expect(calls.map(patch => patch.mcp.browserToolsEnabled)).toEqual([!saved, saved, !saved, !saved]);
+  pending.shift()!(true);
+  await settle();
+  expect(box.checked).toBe(!saved);
+  expect(mounted.state.config.mcp.browserToolsEnabled).toBe(!saved);
+});
+
 it.each([false, true])('restores focused browser MCP exposure after a failed save (saved: %s)', async (saved) => {
   const saveSettings = vi.fn(async (_patch: any) => ({ ok: false, error: 'Settings could not be saved.' }));
   const mounted = await mountChat({}, [], { saveSettings });

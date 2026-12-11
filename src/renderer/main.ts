@@ -612,9 +612,12 @@ function browserMcpToolsRow(): HTMLElement {
   input.type = 'checkbox';
   input.id = 'browserMcpTools';
   input.addEventListener('change', async () => {
+    const edit = ++browserMcpEditSequence;
     const chosen = input.checked;
     if (await save()) return;
-    if (input.checked === chosen) input.checked = requestedSettings?.mcp?.browserToolsEnabled ?? state?.config.mcp?.browserToolsEnabled ?? true;
+    if (edit === browserMcpEditSequence && input.checked === chosen) {
+      input.checked = requestedSettings?.mcp?.browserToolsEnabled ?? state?.config.mcp?.browserToolsEnabled ?? true;
+    }
   });
   const body = el('span');
   body.append(el('strong', '', () => t('Enable browser MCP tools')),
@@ -894,6 +897,8 @@ function toolsOn(next: AppState): number {
 // cannot repaint a control before the later save has captured what the user changed there.
 let settingsSaveQueue: Promise<void> = Promise.resolve();
 let requestedSettings: SettingsPatch | null = null;
+// Repeated choices are distinct edits: an older refusal must not undo the newest toggle.
+let browserMcpEditSequence = 0;
 
 /** Resolves true once main saved the form, false when nothing was saved (an invalid field, a refusal). */
 function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: AppearanceSettings } = {}): Promise<boolean> {
@@ -993,10 +998,11 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
     }
   };
   requestedSettings = patch;
+  const browserMcpEdit = browserMcpEditSequence;
 
   const work = settingsSaveQueue.then(
-    () => saveSnapshot(patch, previous),
-    () => saveSnapshot(patch, previous)
+    () => saveSnapshot(patch, previous, browserMcpEdit),
+    () => saveSnapshot(patch, previous, browserMcpEdit)
   );
   settingsSaveQueue = work.then(
     () => undefined,
@@ -1005,7 +1011,7 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
   return work;
 }
 
-async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']): Promise<boolean> {
+async function saveSnapshot(patch: SettingsPatch, previous: AppState['config'], browserMcpEdit: number): Promise<boolean> {
   const toolSurfaceChanged =
     previous.multiAgent.enabled !== patch.multiAgent.enabled ||
     (previous.mcp?.browserToolsEnabled !== false) !== (patch.mcp?.browserToolsEnabled !== false) ||
@@ -1081,7 +1087,7 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']):
     if (state && (!requestedSettings || requestedSettings.mcp?.suppressUnattributedNotices === patch.mcp?.suppressUnattributedNotices)) {
       $<HTMLInputElement>('mcpSuppressUnattributedNotices').checked = state.config.mcp?.suppressUnattributedNotices === true;
     }
-    if (state && (!requestedSettings || requestedSettings.mcp?.browserToolsEnabled === patch.mcp?.browserToolsEnabled)) {
+    if (state && browserMcpEdit === browserMcpEditSequence) {
       $<HTMLInputElement>('browserMcpTools').checked = state.config.mcp?.browserToolsEnabled !== false;
     }
     // And the secrets shield: an unticked switch left by a refused save must not turn it off later.
