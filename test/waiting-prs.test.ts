@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 // @ts-expect-error The helper is a plain Node script without type declarations.
 import { decide as decideAction } from '../scripts/waiting-prs.mjs';
 
-type Event = { at: string; by: 'author' | 'maintainer' | 'checks' | 'reminder' };
+type Event = { at: string; by: 'author' | 'maintainer' | 'checks' | 'reminder' | 'draftReminder' };
 const decide = decideAction as (events: Event[], now: number) => 'remind' | 'close' | null;
 const day = (n: number) => new Date(Date.UTC(2026, 9, 1) + n * 86_400_000).toISOString();
 const at = (n: number) => Date.parse(day(n));
@@ -59,15 +59,20 @@ it('reminds a draft after 14 quiet days and closes it 7 days after the reminder'
   const events: Event[] = [{ at: day(0), by: 'author' }, { at: day(3), by: 'maintainer' }];
   expect(decideQuiet(events, at(13.9))).toBeNull();
   expect(decideQuiet(events, at(14))).toBe('remind');
-  events.push({ at: day(14), by: 'reminder' });
+  events.push({ at: day(14), by: 'draftReminder' });
   expect(decideQuiet(events, at(20.9))).toBeNull();
   expect(decideQuiet(events, at(21))).toBe('close');
 });
 it('lets any push or reply from the author restart the draft clock, a failed check or a maintainer does not', () => {
-  const events: Event[] = [{ at: day(0), by: 'author' }, { at: day(14), by: 'reminder' }, { at: day(16), by: 'author' }];
+  const events: Event[] = [{ at: day(0), by: 'author' }, { at: day(14), by: 'draftReminder' }, { at: day(16), by: 'author' }];
   expect(decideQuiet(events, at(29.9))).toBeNull();
   expect(decideQuiet(events, at(30))).toBe('remind');
   expect(decideQuiet([{ at: day(0), by: 'author' }, { at: day(13), by: 'checks' }, { at: day(13), by: 'maintainer' }], at(14))).toBe('remind');
+});
+it('does not close a draft on the 3-day reminder of the other rule, only on its own', () => {
+  const events: Event[] = [{ at: day(0), by: 'author' }, { at: day(1), by: 'maintainer' }, { at: day(4), by: 'reminder' }];
+  expect(decideQuiet(events, at(11))).toBeNull();
+  expect(decideQuiet(events, at(14))).toBe('remind');
 });
 it('follows only plain contributor drafts: not ready ones, maintainers, bots and ready PRs have their own rules', () => {
   const pr = { draft: true, author_association: 'CONTRIBUTOR', user: { type: 'User' }, labels: [] as Array<{ name: string }> };

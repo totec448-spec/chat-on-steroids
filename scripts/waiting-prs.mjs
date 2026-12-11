@@ -7,6 +7,7 @@ export const CLOSE_AFTER_REMINDER_DAYS = 3;
 export const DRAFT_QUIET_DAYS = 14;
 export const DRAFT_CLOSE_AFTER_REMINDER_DAYS = 7;
 export const MARK = '<!-- waiting-on-author -->';
+export const DRAFT_MARK = '<!-- quiet-draft -->';
 const MAINTAINER = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
 /**
@@ -40,7 +41,8 @@ export function watched(pr) {
 export function decideQuiet(events, now) {
   const last = kind => Math.max(0, ...events.filter(event => event.by === kind).map(event => Date.parse(event.at)));
   const author = last('author');
-  const reminder = last('reminder');
+  // Only a reminder sent by this rule counts: the 3-day reminder of the other rule says something else.
+  const reminder = last('draftReminder');
   if (reminder > author) return now - reminder >= DRAFT_CLOSE_AFTER_REMINDER_DAYS * DAY ? 'close' : null;
   return now - author >= DRAFT_QUIET_DAYS * DAY ? 'remind' : null;
 }
@@ -53,8 +55,9 @@ export function quietDraft(pr) {
 
 export const REMINDER = `${MARK}
 Friendly nudge: this PR has been waiting for an answer or a fix for ${REMIND_AFTER_DAYS} days. Anything from you (a push, a reply, or "I need more time") keeps it open. Without that it will be closed in ${CLOSE_AFTER_REMINDER_DAYS} days. It can be reopened any time, nothing is lost.`;
-export const DRAFT_REMINDER = `${MARK}
-Friendly nudge: this draft has had no push or reply from you for ${DRAFT_QUIET_DAYS} days. Anything from you (a push, a reply, or "I need more time") keeps it open. Without that it will be closed in ${DRAFT_CLOSE_AFTER_REMINDER_DAYS} days; you can reopen it whenever you pick it up again.`;
+export const DRAFT_REMINDER = `${DRAFT_MARK}
+Friendly nudge: this draft has had no push or reply from you for ${DRAFT_QUIET_DAYS} days. Anything from you (a push, a reply, or "I need more time") keeps it open. Without that it will be closed in ${DRAFT_CLOSE_AFTER_REMINDER_DAYS} days. You can reopen it whenever you pick it up again; add a reply or a push when you do, otherwise the next daily check closes it again.`;
+export const DRAFT_CLOSING = 'Closing this draft for now since it has been quiet for a while. Thanks for the work! Reopen it whenever you pick it up again, and add a reply or a push when you do, otherwise the next daily check closes it again.';
 export const CLOSING = 'Closing this for now since it has been quiet for a while. Thanks for the work! Reopen it whenever you pick it up again, or push to the branch and ask us to reopen.';
 
 async function github(path, token, init = {}) {
@@ -74,7 +77,8 @@ async function eventsFor(repository, pr, token) {
   const events = [{ at: pr.created_at, by: 'author' }];
   for (const commit of commits) events.push({ at: commit.commit.committer.date, by: 'author' });
   for (const comment of comments) {
-    if (comment.body?.includes(MARK)) events.push({ at: comment.created_at, by: 'reminder' });
+    if (comment.body?.includes(DRAFT_MARK)) events.push({ at: comment.created_at, by: 'draftReminder' });
+    else if (comment.body?.includes(MARK)) events.push({ at: comment.created_at, by: 'reminder' });
     else if (comment.user.login === pr.user.login) events.push({ at: comment.created_at, by: 'author' });
     else if (MAINTAINER.has(comment.author_association)) events.push({ at: comment.created_at, by: 'maintainer' });
   }
@@ -97,7 +101,7 @@ async function main() {
     const events = await eventsFor(repository, pr, token);
     const action = (draft ? decideQuiet : decide)(events, Date.now());
     if (!action) continue;
-    const body = action === 'remind' ? (draft ? DRAFT_REMINDER : REMINDER) : CLOSING;
+    const body = action === 'remind' ? (draft ? DRAFT_REMINDER : REMINDER) : (draft ? DRAFT_CLOSING : CLOSING);
     await github(`/repos/${repository}/issues/${pr.number}/comments`, token, { method: 'POST', body: JSON.stringify({ body }) });
     if (action === 'close') await github(`/repos/${repository}/pulls/${pr.number}`, token, { method: 'PATCH', body: JSON.stringify({ state: 'closed' }) });
     console.log(`#${pr.number}: ${action}`);
