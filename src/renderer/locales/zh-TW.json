@@ -4066,5 +4066,6 @@
   "Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.": "已停止嘗試復原此聊天：已向瀏覽器提出 {0} 次嘗試，但都沒有被接手，因此此聊天沒有可重新載入的頁面。重新開啟它的分頁後，復原會繼續。",
   "Goal reached. The reviewer's findings on the last step were not sent to ChatGPT: {0}": "目標已達成。審閱者對上一步的意見沒有傳送給 ChatGPT：{0}",
   "Goal paused: the reviewer found a problem Goal cannot safely go past (\"{0}\"). Check it, then send a message or switch Goal back on.": "目標已暫停：審閱者發現了一個目標無法安全越過的問題（\"{0}\"）。請檢查，然後傳送訊息或重新開啟目標。",
-  "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "目標已暫停：ChatGPT 連續三次給出相同的回答（\"{0}\"）。目標看到的是回答而不是工具結果，所以再問一次只會重複。請檢查聊天，然後傳送訊息或重新開啟目標。"
+  "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "目標已暫停：ChatGPT 連續三次給出相同的回答（\"{0}\"）。目標看到的是回答而不是工具結果，所以再問一次只會重複。請檢查聊天，然後傳送訊息或重新開啟目標。",
+  "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "子代理 {0}：休眠超過 30 分鐘，已結束背景程序 {1}。該子代理的聊天與歷史記錄仍然可用。"
 }
