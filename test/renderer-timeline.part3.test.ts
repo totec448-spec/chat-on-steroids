@@ -643,23 +643,30 @@ it('preserves a controls IPC rejection when no successor was queued', async () =
   expect(calls).toBe(1);
 });
 
-it('handles the returned rejection for fire-and-forget controls refresh callers', async () => {
+it('observes fire-and-forget and awaited failures across a queued controls refresh', async () => {
   const { w } = await boot([toolCall(1, 'controls-fire-and-forget-rejection')]);
   const chat = await import('../src/renderer/chat.js');
   const api = (w as any).api;
-  const failure = new Error('terminal controls IPC rejection');
+  const firstFailure = new Error('first controls IPC rejection');
+  const trailingFailure = new Error('trailing controls IPC rejection');
   let calls = 0;
   const unhandled: unknown[] = [];
   const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
-  api.getSessionControls = () => { calls++; return Promise.reject(failure); };
+  api.getSessionControls = () => {
+    calls++;
+    return Promise.reject(calls === 1 ? firstFailure : trailingFailure);
+  };
 
   process.once('unhandledRejection', onUnhandled);
   try {
+    // The second refresh is a distinct request while the first is running, so it queues one
+    // trailing read. Both returned chains are observed even though the first caller drops its
+    // promise; the awaited caller receives the final queued failure.
     void chat.refreshSessionControls();
-    await expect(chat.refreshSessionControls()).rejects.toBe(failure);
+    await expect(chat.refreshSessionControls()).rejects.toBe(trailingFailure);
     await Promise.resolve();
     await new Promise<void>(resolve => setImmediate(resolve));
-    expect(calls).toBe(1);
+    expect(calls).toBe(2);
     expect(unhandled).toEqual([]);
   } finally {
     process.off('unhandledRejection', onUnhandled);
