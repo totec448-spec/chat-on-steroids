@@ -19,6 +19,18 @@ describe('a final answer that is only ChatGPT\'s annotation marker (#2461)', () 
     expect(log.mock.calls[0]![0]).toContain('annotation marker');
     expect(log.mock.calls[0]![0]).not.toContain(':codex-annotation');
   });
+  it('still recognises a replay of a recent message when the window is full', () => {
+    resetAnnotationNotes();
+    const log = vi.fn();
+    for (let index = 0; index < 500; index++) noteAnnotationOnly('chat', `message-${index}`, log);
+    noteAnnotationOnly('chat', 'message-500', log);
+    // message-499 is the newest before the boundary: replaying it must not log again.
+    noteAnnotationOnly('chat', 'message-499', log);
+    expect(log).toHaveBeenCalledTimes(501);
+    // The oldest key was the one evicted.
+    noteAnnotationOnly('chat', 'message-0', log);
+    expect(log).toHaveBeenCalledTimes(502);
+  });
   it('keeps its memory bounded', () => {
     resetAnnotationNotes();
     const log = vi.fn();
