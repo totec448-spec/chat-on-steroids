@@ -103,7 +103,7 @@ it.each([
     trayIcon: vi.fn(), loadedCosBrowser: () => null, Menu: native.Menu, windowActivation,
     getConfig: () => config, process: { platform: 'darwin' }, quitting: false, logInfo,
     reconcileTrayState, shouldShowTrayIcon, trayGuidArgsForPlatform: () => [],
-    trayPresentationChanges, lastTrayPresentation: null, connect: vi.fn(), disconnect: vi.fn(),
+    trayPresentationChanges, lastTrayPresentation: null, trayUnchangedNoted: false, connect: vi.fn(), disconnect: vi.fn(),
     app: { quit: vi.fn() }, logWarn: vi.fn() });
   vm.runInContext(refresh, context);
   config.ui.showTrayIcon = false;
@@ -159,11 +159,11 @@ it('does not republish unchanged tray state during repeated tunnel health report
     appBrand: { displayName: APP_DISPLAY_NAME }, mainText: (value: string) => value,
     Tray: class Tray {}, getConfig: () => ({ ui: { chatBrowser: 'chrome' } }),
     tray, getStatus: () => status, trayIcon: vi.fn(), trayPresentationChanges,
-    lastTrayPresentation: null, loadedCosBrowser: () => null,
+    lastTrayPresentation: null, trayUnchangedNoted: false, loadedCosBrowser: () => null,
     Menu: { buildFromTemplate: vi.fn(items => items) },
     windowActivation: { request: vi.fn() },
     connect: vi.fn(), disconnect: vi.fn(), app: { quit: vi.fn() },
-    logWarn: vi.fn(), quitting: false
+    logInfo: vi.fn(), logWarn: vi.fn(), quitting: false
   });
   vm.runInContext(refresh, context);
   vm.runInContext('refreshTray()', context);
@@ -171,6 +171,8 @@ it('does not republish unchanged tray state during repeated tunnel health report
   expect(tray.setImage).toHaveBeenCalledTimes(1);
   expect(tray.setToolTip).toHaveBeenCalledTimes(1);
   expect(tray.setContextMenu).toHaveBeenCalledTimes(1);
+  expect(context.logInfo).toHaveBeenCalledTimes(1);
+  expect(context.logInfo).toHaveBeenCalledWith('tray: skipped unchanged native presentation; health refresh reported no visible changes');
 });
 
 it('preserves literal package identity and the display-only state projection', () => {

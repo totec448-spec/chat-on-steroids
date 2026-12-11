@@ -163,6 +163,7 @@ let window: BrowserWindow | null = null;
 let savedWindowBounds: unknown = null;
 let tray: Tray | null = null;
 let lastTrayPresentation: TrayPresentation | null = null;
+let trayUnchangedNoted = false;
 /** Linux only: whether a StatusNotifier watcher owns its bus name, read once the tray exists; null until then or when unknown. */
 let linuxTrayVisible: boolean | null = null;
 /** Linux only: the window was hidden before the tray check answered, so a later "no tray" has to bring it back. */
@@ -454,6 +455,15 @@ function refreshTray(target?: unknown): void {
   ]);
   const nextPresentation = { running, tooltip, menuKey };
   const changes = trayPresentationChanges(lastTrayPresentation, nextPresentation);
+
+  if (changes.image || changes.tooltip || changes.menu) {
+    trayUnchangedNoted = false;
+  } else if (!trayUnchangedNoted) {
+    // One diagnostic explains the whole unchanged-health streak without filling the log
+    // every 15 seconds while the tunnel republishes the same snapshot.
+    logInfo('tray: skipped unchanged native presentation; health refresh reported no visible changes');
+    trayUnchangedNoted = true;
+  }
 
   if (changes.image) current.setImage(trayIcon(running));
   // Not lowercased: that would break translated nouns ("Keine Internetverbindung").
