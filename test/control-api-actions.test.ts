@@ -933,6 +933,15 @@ describe('cancelling', () => {
     }
   });
 
+  it('reports a dismissed tool message as unconfirmed even when it still carries a browser authorization flag', async () => {
+    const injected = row({ text: 'injected', state: 'tool', owner: 'req-1', conversationId: CHAT, offeredAt: 5, toolTurnId: 'turn-1', requiresAuthorization: true });
+    await seed([injected]);
+    const dismissed = await post('/v1/inputs/' + injected.id + '/cancel', { dismissUnconfirmed: true });
+    expect(dismissed.status).toBe(200);
+    expect(dismissed.body.input).toMatchObject({ state: 'cancelled', delivery: 'unconfirmed' });
+    expect((await post('/v1/inputs/' + injected.id + '/cancel', { dismissUnconfirmed: true })).body.input.delivery).toBe('unconfirmed');
+  });
+
   it('keeps an unconfirmed tool message while a tool call of its chat is still running', async () => {
     const { trackInFlight, emptyEvidence } = await import('../src/main/mcp/call-context.js');
     const injected = row({ text: 'injected', state: 'tool', owner: 'req-1', conversationId: CHAT, offeredAt: 5, toolTurnId: 'turn-1' });

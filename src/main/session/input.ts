@@ -461,6 +461,8 @@ export type DeliveryProof = 'sent' | 'not_sent' | 'unconfirmed' | 'pending';
  */
 export function deliveryProof(row: Readonly<InputEntry>): DeliveryProof {
   if (row.deliveredAt !== undefined) return 'sent';
+  // A dismissed handout may have arrived, whatever browser metadata the row still carries (#2440).
+  if (row.dismissedHandout === true) return 'unconfirmed';
   // `sent` says the page or the exact request confirmed it, so a row with that state and no
   // receipt is a gap in the record, not proof that nothing was sent.
   if (row.state === 'sent') return 'unconfirmed';
