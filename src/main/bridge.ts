@@ -3272,7 +3272,12 @@ async function fileCompactionTicket(sessionId: string, id: string, automatic = f
   if (isChatBlocked(id)) throw new Error('chat_blocked');
   if (automatic && !automaticCompactionAllowed(await getSession(sessionId))) throw new Error('automatic_compaction_disabled');
   const existing = continuationForSession(sessionId);
-  const opened = existing ?? await openContinuationNow(sessionId, id, automatic, null, focus ?? null);
+  const normalizedFocus = typeof focus === 'string' && focus.trim() ? focus.trim() : null;
+  if (existing && normalizedFocus && existing.focus !== normalizedFocus) {
+    logInfo(`bridge: refused conflicting compaction focus for ${sessionId} while continuation ${existing.token.slice(0, 8)} is already open`);
+    throw new Error('compaction_focus_conflict');
+  }
+  const opened = existing ?? await openContinuationNow(sessionId, id, automatic, null, normalizedFocus);
   rememberToken(sessionId, opened.token);
   notifyBrowserActivity(id);
   changed();
@@ -5367,7 +5372,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       try {
         ticket = await fileCompactionTicket(sessionId, id, body['automatic'] === true, requestedFocus);
       } catch (err) {
-        logWarn(`bridge: could not durably file Compact & Resume for ${sessionId} — ${err instanceof Error ? err.message : String(err)}`);
+        const message = err instanceof Error ? err.message : String(err);
+        if (message === 'compaction_focus_conflict') {
+          return json(res, 409, { error: 'compaction_focus_conflict', sessionId }, origin);
+        }
+        logWarn(`bridge: could not durably file Compact & Resume for ${sessionId} — ${message}`);
         return json(res, 503, { error: 'continuation_not_durable', retryable: true, sessionId }, origin);
       }
       const { opened, started } = ticket;
@@ -5417,6 +5426,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
 
     const already = continuationForSession(sessionId);
     if (already) {
+      if (requestedFocus && already.focus !== requestedFocus) {
+        logInfo(`bridge: refused conflicting /compact focus for ${sessionId} while continuation ${already.token.slice(0, 8)} is already open`);
+        return json(res, 409, { error: 'compaction_focus_conflict', sessionId }, origin);
+      }
       const prompt =
         already.state === 'awaiting-summary' && sendUnattempted(already.sourceSend)
           ? nativeHandoffPrompt(

@@ -173,6 +173,22 @@ describe('per-compaction /compact focus', () => {
     expect(pickup.status).toBe(202);
     expect(pickup.body.prompt).toContain('Keep the migration rollback steps');
     expect(continuationForSession(sessionId)?.focus).toBe('Keep the migration rollback steps');
+
+    // Same-focus retry and focus-free recovery remain idempotent, while a conflicting focus is refused.
+    const sameFocus = await request('POST', '/compact', {
+      body: { conversationId: CHAT_D, ticket: true, focus: 'Keep the migration rollback steps' }
+    });
+    expect(sameFocus.status).toBe(202);
+    const conflictTicket = await request('POST', '/compact', {
+      body: { conversationId: CHAT_D, ticket: true, focus: 'Different focus instruction' }
+    });
+    expect(conflictTicket.status).toBe(409);
+    expect(conflictTicket.body.error).toBe('compaction_focus_conflict');
+    const conflictPrompt = await request('POST', '/compact', {
+      body: { conversationId: CHAT_D, focus: 'Different focus instruction' }
+    });
+    expect(conflictPrompt.status).toBe(409);
+    expect(conflictPrompt.body.error).toBe('compaction_focus_conflict');
   });
 
   it('omits focus when none was supplied', () => {

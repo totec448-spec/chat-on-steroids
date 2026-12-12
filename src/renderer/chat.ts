@@ -1499,13 +1499,17 @@ const MODE_COMMANDS = new Set(['plan', 'goal', 'loop']);
 /** The draft a typed /image is being sent from (#1701): that one message asks for a picture. */
 let pictureRequestFor: string | null = null;
 
-async function triggerCompaction(focus?: string): Promise<void> {
-  const id = selectedId; if (!id) return;
+async function triggerCompaction(focus?: string): Promise<boolean> {
+  const id = selectedId; if (!id) return false;
   const button = $<HTMLButtonElement>('compactSession');
-  if (button.disabled) return;
+  if (button.disabled) return false;
   button.disabled = true;
-  try { await run(api.compactSession(id, focus)); }
-  finally { button.disabled = false; if (selectedId === id) void refreshSessionControls(); }
+  try {
+    const result = await run(api.compactSession(id, focus));
+    return result !== null;
+  } finally {
+    if (selectedId === id) { button.disabled = false; void refreshSessionControls(); }
+  }
 }
 
 /** What a slash command does, picked from the composer menu or typed at the start of a message. */
@@ -1568,7 +1572,11 @@ async function sendTypedCommand(controlAction: boolean, delivery?: 'auto' | 'aft
       }
       input.value = '';
       input.dispatchEvent(new Event('input', { bubbles: true }));
-      void triggerCompaction(focus);
+      const accepted = await triggerCompaction(focus);
+      if (!accepted && selection === selectionGeneration && input.value === '') {
+        input.value = draft;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
       return;
     }
     runComposerCommand(name);
