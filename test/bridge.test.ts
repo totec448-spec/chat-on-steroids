@@ -10629,6 +10629,7 @@ describe('targeted open', () => {
       setBrowserOpener(async (url) => { opened.push(url); });
       await pair();
       const { sessionId, token } = await automaticCompactedSession('69999999-7777-8888-9999-aaaaaaaaaaa1', 'the hourly brief');
+      const priorLog = new Set(getLog());
       const resumes = () => pendingCommands().filter(entry => entry.what.startsWith('resume:'));
       const fail = async () => {
         const [command] = resumes();
@@ -10656,9 +10657,9 @@ describe('targeted open', () => {
       expect(offeredAt.length).toBeGreaterThanOrEqual(2);
       expect(offeredAt.length).toBeLessThanOrEqual(3);
       for (let at = 1; at < offeredAt.length; at++) expect(offeredAt[at]! - offeredAt[at - 1]!).toBe(60 * 60_000);
-      expect(getLog().filter(entry => entry.message.includes('could not open its new chat after 3 pickups — trying once an hour'))).toHaveLength(1);
+      expect(getLog().filter(entry => !priorLog.has(entry) && entry.message.includes('could not open its new chat after 3 pickups — trying once an hour'))).toHaveLength(1);
       expect(continuationByToken(token)?.state).not.toBe('aborted');
-      expect(getLog().filter(entry => entry.message.includes('trying once an hour'))).toHaveLength(1);
+      expect(getLog().filter(entry => !priorLog.has(entry) && entry.message.includes('trying once an hour'))).toHaveLength(1);
       void sessionId;
     } finally {
       vi.useRealTimers();
