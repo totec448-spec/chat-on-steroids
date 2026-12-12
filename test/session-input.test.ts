@@ -38,6 +38,7 @@ vi.mock('../src/main/session/store.js', () => ({
   turnHasMcpCall: vi.fn(async () => true),
   createSession: vi.fn(async (options: { reservedId: string; origin: { kind: string } }) => { const row = openings.get(options.reservedId) ?? { id: options.reservedId, conversationId: null, origin: options.origin, chatIds: [], events: 0 }; openings.set(row.id, row); return row; }),
   rebindSession: vi.fn(async (id: string, from: string | null, to: string) => { const row = openings.get(id); if (!row || row.conversationId !== from) return false; row.conversationId = to; return true; }),
+  withSessionMutationFence: vi.fn(async (id: string, operation: (summary: unknown) => Promise<unknown>) => operation(openings.get(id) ?? ({ id, conversationId: id === 'session-two' ? 'conversation-b' : binding.conversationId, activeTurnId: binding.activeTurnId }))),
   getSession: vi.fn(async (id: string) => openings.get(id) ?? ({ id, conversationId: id === 'session-two' ? 'conversation-b' : binding.conversationId, activeTurnId: binding.activeTurnId,
     origin: { kind: binding.origin }, lastToolCallAt: binding.lastToolCallAt,
     finishTurn: { turnId: binding.activeTurnId, released: binding.finishReleased },
@@ -867,7 +868,7 @@ describe('durable user input ownership', () => {
   // labelled it "Steered active turn". The app's own send is marked automatic when it returns, like a Goal follow-up.
   it.each([
     ['into the running turn', async () => { binding.activeTurnId = 'plain-turn'; return fileRotationInput(sessionId, 'plain-turn'); }],
-    ['after a Stop', async () => { binding.activeTurnId = null; return fileRotationContinueAfterStop(sessionId, 'stopped-turn'); }]
+    ['after a Stop', async () => { binding.activeTurnId = null; return fileRotationContinueAfterStop(sessionId, 'stopped-turn', binding.conversationId); }]
   ] as const)('notes a rotation continue filed %s, so the recorder marks the returning message automatic', async (_name, file) => {
     resetAutomaticRepliesForTests();
     binding.model = 'gpt-5.6-sol';

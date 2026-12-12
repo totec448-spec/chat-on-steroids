@@ -45,7 +45,7 @@ import { pendingBrowserPreferenceRequest, acknowledgeBrowserPreferences } from '
 import { acceptWebChatTitle, authorizeWebChatRename, offerWebChatTitleCheck } from './web-chat-title.js';
 import { sessionFinishHeld, releaseSessionFinish, getSessionFinishDraft, sessionFinishWaiting } from './session/finish.js';
 import { observeUsage } from './session/usage.js';
-import { inBrowserDelivery, automaticSendKind, heldBySendCheck, holdInputForSendCheck, pendingBrowserInputs, claimBrowserInput, acknowledgeBrowserInput, bindBrowserInputProject, failBrowserInput, lostBrowserOpening, completeBrowserDecision, listInputs, fileSilenceInput, fileRecoveryInput, advanceRecoveryInput, hasQueuedAfterTurnInput, inputBeforeGoal, pendingQueuedPickups, queuedInputOfferBlocker, continueAsOrdinaryMessage, recordQueuedPickupAttemptNow, syncQueuedPickupRecoveryNow, deferSilenceInput, revokeSilenceInputs, withdrawOwnContinuesAfterStop, endRecoveryInput, failBranchInput, retryUnclaimedInput, failInputsForDeletedConversation, ownUnsentTexts, ownSentResidue, retireMismatchedRecoveryInput, noteInputHeld } from './session/input.js';
+import { inBrowserDelivery, deliveryProof, automaticSendKind, heldBySendCheck, holdInputForSendCheck, pendingBrowserInputs, claimBrowserInput, acknowledgeBrowserInput, bindBrowserInputProject, failBrowserInput, lostBrowserOpening, completeBrowserDecision, listInputs, fileSilenceInput, fileRecoveryInput, advanceRecoveryInput, hasQueuedAfterTurnInput, inputBeforeGoal, pendingQueuedPickups, queuedInputOfferBlocker, continueAsOrdinaryMessage, recordQueuedPickupAttemptNow, syncQueuedPickupRecoveryNow, deferSilenceInput, revokeSilenceInputs, withdrawOwnContinuesAfterStop, endRecoveryInput, failBranchInput, retryUnclaimedInput, failInputsForDeletedConversation, ownUnsentTexts, ownSentResidue, retireMismatchedRecoveryInput, noteInputHeld } from './session/input.js';
 /**
  * The local bridge between the Chrome extension and this app.
  *
@@ -10132,13 +10132,13 @@ function queueBrowserRecovery(
  */
 const owedContinueDeps: OwedDeps = {
   now: () => Date.now(),
-  file: (sessionId, turnId) => fileRotationContinueAfterStop(sessionId, turnId),
+  file: (sessionId, turnId, conversationId, stillOwed) => fileRotationContinueAfterStop(sessionId, turnId, conversationId, stillOwed),
   state: async (sessionId, conversationId, since) => {
     const session = await getSession(sessionId);
     if (!session || session.conversationId !== conversationId) return 'gone';
     const rows = (await listInputs()).filter(row => row.sessionId === sessionId && row.createdAt >= since - 1_000);
     if (rows.some(row => row.purpose === 'rotation' && row.afterStop === true &&
-        (row.state === 'sent' || (row.state === 'browser' && row.sendAuthorizedAt !== undefined)))) return 'delivered';
+        ['sent', 'unconfirmed'].includes(deliveryProof(row)))) return 'delivered';
     // Anything the person wrote after the Stop (here or in ChatGPT) is the chat's next turn: the Continue is not owed any more.
     if (rows.some(row => !(row.purpose === 'rotation' && row.afterStop === true) && row.state !== 'cancelled' && row.state !== 'failed')) return 'moved';
     const [lastQuestion] = await readRecentEvents(sessionId, 1, { kinds: ['user_message'] });
@@ -10283,8 +10283,8 @@ async function noteRecoveryObservations(
     void clearRotationFence(conversationId);
     // Owed from here until it is sent: a page that refuses it before Send, or a stopped request that keeps
     // working, no longer leaves the chat idle (#2131).
-    noteOwedContinue(conversationId, sessionId, fencedTurn, owedContinueDeps);
-    void fileRotationContinueAfterStop(sessionId, fencedTurn).then(row => {
+    const stillOwed = noteOwedContinue(conversationId, sessionId, fencedTurn, owedContinueDeps);
+    void fileRotationContinueAfterStop(sessionId, fencedTurn, conversationId, stillOwed).then(row => {
       logInfo(row ? `turn rotation: ${conversationId} — turn ${fencedTurn} stopped; continuing in a fresh turn`
         : `turn rotation: ${conversationId} — turn ${fencedTurn} stopped; a message was already waiting, so it goes instead of the continue`);
       changed();
