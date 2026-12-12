@@ -385,6 +385,11 @@ async function harness(
   };
 
   window.eval(domSource);
+  // This fixture models a legacy Chat page and does not load the MAIN-world helper.
+  // Supply its synchronous acknowledgement; the real adapter still checks the
+  // composer mode and the exact route-stamped selection. The shell suite exercises
+  // the real helper, including a missing acknowledgement and a changed selection.
+  window.addEventListener('clf-picker-before-send-v1', event => event.preventDefault());
   // Ordinary degraded-lifecycle fixtures explicitly supply current native model proof.
   // The default remains an unknown/closed picker, matching the real page.
   if (confirmedNonPro) window.CLF_DOM.visibleModelSelection = () => ({ model: 'GPT-5.6 Sol', reasoningEffort: 'high' });
@@ -421,6 +426,25 @@ async function harness(
     advance,
     close: () => dom.window.close()
   };
+}
+
+/** Model the native closed picker mark when a worker test stubs its selection UI. */
+function proveFixturePicker(live: Harness, model = 'gpt-5.6-sol', effort = 'high') {
+  const form = live.document.querySelector('#composer-form')!;
+  let trigger = form.querySelector<HTMLButtonElement>('[data-fixture-picker]');
+  if (!trigger) {
+    trigger = live.document.createElement('button');
+    trigger.type = 'button';
+    trigger.setAttribute('aria-haspopup', 'menu');
+    trigger.setAttribute('data-fixture-picker', '');
+    trigger.setAttribute('data-codex-intelligence-trigger', '');
+    trigger.getClientRects = () => [{ width: 80, height: 28 }] as unknown as DOMRectList;
+    form.append(trigger);
+  }
+  trigger.setAttribute('data-clf-picker-route', live.window.location.pathname);
+  trigger.setAttribute('data-clf-selected-route', live.window.location.pathname);
+  trigger.setAttribute('data-clf-selected-model', model);
+  trigger.setAttribute('data-clf-selected-effort', effort);
 }
 
 /**
@@ -3689,7 +3713,7 @@ describe('desktop input delivery and helper ownership', () => {
     await settle();
     await new Promise(resolve => globalThis.setTimeout(resolve, 300));
     await settle();
-    expect(selection).toHaveBeenCalledWith('gpt-5.6-sol', 'high', expect.any(Function), expect.any(Function));
+    expect(selection).toHaveBeenCalledWith('gpt-5.6-sol', 'high', expect.any(Function), expect.any(Function), undefined, { exactEffort: type === 'worker', requireChatProof: type === 'worker' });
     expect(live.sent.find(message => message.type === 'command_step' && message.step === 'model-diagnostic')?.modelSelection).toEqual({ ...diagnostic, attempt: 1 });
     const steps = live.sent.filter(message => message.type === 'command_step' && message.step !== 'model-diagnostic').map(message => message.step);
     const modelFailure = (message: Record<string, any>) => message.type === 'ack' && String(message.error ?? '').includes('model or reasoning');
@@ -18546,7 +18570,7 @@ describe('the fresh chat the app opened', () => {
     ]);
   });
 
-  it.each([true, false])('journals the verified worker model only after successful bootstrap (%s)', async confirmed => {
+  it.each([{ confirmed: true, native: true }, { confirmed: false, native: true }, { confirmed: true, native: false }])('journals native worker model proof only after successful bootstrap (confirmed=$confirmed, native=$native)', async ({ confirmed, native }) => {
     let release!: (value: unknown) => void;
     const redeemed = new Promise(resolve => { release = resolve; });
     const workerChat = '22222222-3333-4444-5555-666666666666';
@@ -18559,11 +18583,20 @@ describe('the fresh chat the app opened', () => {
         userTurn(document, 'verified-worker-user', 'Worker task', { sent: false });
       });
     });
-    (live.window as any).CLF_DOM.selectModelSettings = vi.fn(async () => confirmed);
+    const window = live.window as any;
+    window.CLF_DOM.selectModelSettings = vi.fn(async () => {
+      if (confirmed && native) proveFixturePicker(live!);
+      return confirmed;
+    });
+    // The homepage stamp expires when Send creates a conversation; bootstrap must
+    // retain the actual confirmed pair, and must refuse Send when proof is absent.
     release({ ok: true, command: { id: 'cmd-model', type: 'worker', text: 'Worker task', agent: 'worker-1', model: 'gpt-5.6-sol', reasoningEffort: 'high' } });
     await settle(400); await live.hook.flush();
     const selections = live.sent.filter(message => message.type === 'events').flatMap(message => message.entries).filter(entry => entry.event.kind === 'model_selection');
-    expect(selections).toEqual(confirmed ? [expect.objectContaining({ conversationId: workerChat,
+    expect(live.sent.filter(message => message.type === 'ack')).toContainEqual(expect.objectContaining({
+      id: 'cmd-model', status: confirmed && native ? 'sent' : 'failed'
+    }));
+    expect(selections).toEqual(confirmed && native ? [expect.objectContaining({ conversationId: workerChat,
       event: expect.objectContaining({ model: 'gpt-5.6-sol', reasoningEffort: 'high' }) })] : []);
   });
 
@@ -18581,7 +18614,9 @@ describe('the fresh chat the app opened', () => {
         userTurn(document, 'stepped-worker-user', 'Private worker task', { sent: false });
       });
     });
-    (live.window as any).CLF_DOM.selectModelSettings = outcome === 'sends' ? vi.fn(async () => true) : vi.fn(() => new Promise(() => undefined));
+    (live.window as any).CLF_DOM.selectModelSettings = outcome === 'sends'
+      ? vi.fn(async () => { proveFixturePicker(live!); return true; })
+      : vi.fn(() => new Promise(() => undefined));
     release({ ok: true, command: { id: 'cmd-steps', type: 'worker', text: 'Private worker task', agent: 'worker-1', model: 'gpt-5.6-sol', reasoningEffort: 'high' } });
     await settle(400);
     const steps = live.sent.filter(message => message.type === 'command_step');
@@ -18615,7 +18650,9 @@ describe('the fresh chat the app opened', () => {
       picks++;
       // The announcement opens as the picker does, and the picker cannot confirm behind it.
       if (when === 'over the model picker' && picks === 1) { announcement(live!.document); return false; }
-      return !live!.document.querySelector('[role="dialog"]');
+      if (live!.document.querySelector('[role="dialog"]')) return false;
+      proveFixturePicker(live!);
+      return true;
     });
     release({ ok: true, command: { id: 'cmd-announce', type: 'worker', text: 'Worker task', agent: 'worker-1', model: 'gpt-5.6-sol', reasoningEffort: 'high' } });
     await settle(600);
@@ -18657,6 +18694,7 @@ describe('the fresh chat the app opened', () => {
         picks++;
         diagnostic({ outcome: outcome.confirmed ? 'confirmed' : 'failed', failure: outcome.failure ?? null, failedPhase: outcome.failedPhase ?? null,
           selected: chosen, after: outcome.after ?? chosen });
+        if (outcome.confirmed) proveFixturePicker(live!, chosen.model, chosen.effort);
         return outcome.confirmed;
       });
       release({ ok: true, command: { id: 'cmd-takeback', type: 'worker', text: 'Worker task', agent: 'worker-1', model: 'gpt-6-thinking', reasoningEffort: 'high' } });
@@ -18846,6 +18884,7 @@ describe('the fresh chat the app opened', () => {
       // the replacement on the next browser task so the old implementation's direct
       // insert after selectModelSettings deterministically observes composer_missing.
       live!.window.setTimeout(() => parent.prepend(replacement), 50);
+      proveFixturePicker(live!);
       return true;
     });
     try {
@@ -18888,6 +18927,7 @@ describe('the fresh chat the app opened', () => {
         editor.setAttribute('contenteditable', 'true');
         editor.removeAttribute('aria-disabled');
       }, 50);
+      proveFixturePicker(live!);
       return true;
     });
     try {
@@ -18939,6 +18979,7 @@ describe('the fresh chat the app opened', () => {
       const replacement = old.cloneNode(true);
       old.remove();
       globalThis.setTimeout(() => parent.prepend(replacement), 300);
+      proveFixturePicker(live!);
       return true;
     });
     try {
@@ -19014,6 +19055,7 @@ describe('the fresh chat the app opened', () => {
       const replacement = old.cloneNode(true);
       old.remove();
       live!.window.setTimeout(() => parent.prepend(replacement), 13_000);
+      proveFixturePicker(live!);
       return true;
     });
     try {

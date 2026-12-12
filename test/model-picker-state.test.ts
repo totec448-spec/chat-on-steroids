@@ -217,6 +217,22 @@ it.each([['xhigh', 11], ['medium', 10]] as const)('selects the nearest offered e
   expect(await f.api.selectModelSettings('future-model', effort), `${effort} refused instead of rounded`).toBe(true);
   expect(f.state.currentBucket).toBe(bucket);
 });
+it.each(['xhigh', 'medium'])('refuses an unoffered %s effort under the exact worker policy and restores the native selection', async effort => {
+  const f = fixture(), reports: any[] = [], catalog = vi.fn();
+  expect(await f.api.selectModelSettings('future-model', effort, () => true,
+    (report: any) => reports.push(report), catalog, { exactEffort: true })).toBe(false);
+  expect(f.state.selectedVersionEntry.id).toBe('latest');
+  expect(f.state.currentSelection).toBe(f.selections[0]![1]);
+  expect(reports.at(-1)).toMatchObject({ outcome: 'failed', failure: 'not-offered', resolved: null, selected: null, restore: 'confirmed', closed: true });
+  expect(catalog).not.toHaveBeenCalled();
+  expect(page.window.document.querySelector('[data-testid="composer-intelligence-picker-content"]')).toBeNull();
+});
+it('keeps catalog collection compatible with an offered exact worker effort', async () => {
+  const f = fixture(), catalog = vi.fn();
+  expect(await f.api.selectModelSettings('future-model', 'ultra', () => true, undefined, catalog, { exactEffort: true })).toBe(true);
+  expect(f.state.currentSelection).toBe(f.selections[1]![1]);
+  expect(catalog).toHaveBeenCalledOnce();
+});
 // CodeRabbit on #1972: an effort-only request (a wake keeps the chat's model) never moves to another
 // model that happens to offer that effort; it rounds within the current model.
 it('keeps an effort-only request on the current model', async () => {
@@ -762,17 +778,28 @@ it('confirms the exact model and effort and refuses visible upgrade-only entries
   expect(await f.api.selectModelSettings('gpt-6-pro', 'pro')).toBe(false);
   expect(f.state.currentSelection).toMatchObject({ modelSlug: 'future-model', thinkingEffort: 'ultra' });
 });
-function workSurfaceFixture(cold: boolean) {
+function workSurfaceFixture(cold: boolean, modern = false) {
   const f = fixture(), doc = page.window.document;
   const versions = f.props.modelsData.versions;
   // Work has a different account picker. The Chat reader must not treat it as
   // an unavailable Chat model, including while the home editor hydrates first.
   f.props.modelsData.versions = [];
-  doc.body.insertAdjacentHTML('afterbegin', '<button role="radio" data-tpp-toggle-value="chatgpt" aria-checked="false">Chat</button><button role="radio" data-tpp-toggle-value="work" aria-checked="true">Work</button>');
-  const chat = doc.querySelector('[data-tpp-toggle-value="chatgpt"]')!;
+  if (modern) {
+    const form = doc.querySelector('form')!, main = doc.createElement('main');
+    form.before(main); main.append(form);
+  }
+  (modern ? doc.querySelector('main')! : doc.body).insertAdjacentHTML('afterbegin', modern
+    ? '<header><div role="group" aria-label="Composer mode"><button type="button" aria-pressed="false">Chat</button><button type="button" aria-pressed="true"><span>Work</span></button></div></header>'
+    : '<button role="radio" data-tpp-toggle-value="chatgpt" aria-checked="false">Chat</button><button role="radio" data-tpp-toggle-value="work" aria-checked="true">Work</button>');
+  const chat = doc.querySelector(modern ? '[aria-label="Composer mode"] > button:first-child' : '[data-tpp-toggle-value="chatgpt"]')!;
+  const work = doc.querySelector(modern ? '[aria-label="Composer mode"] > button:last-child' : '[data-tpp-toggle-value="work"]')!;
+  const modeProps = { value: 'work', onValueChange: vi.fn(), workRequiresUpgrade: false };
+  if (modern) (chat.parentElement as any).__reactFiber$test = { memoizedProps: modeProps, return: null };
+  const attribute = modern ? 'aria-pressed' : 'aria-checked';
   const switchChat = vi.fn(() => {
-    chat.setAttribute('aria-checked', 'true');
-    doc.querySelector('[data-tpp-toggle-value="work"]')!.setAttribute('aria-checked', 'false');
+    modeProps.value = 'chat';
+    chat.setAttribute(attribute, 'true');
+    work.setAttribute(attribute, 'false');
     doc.querySelector('#prompt-textarea')!.replaceWith(doc.querySelector('#prompt-textarea')!.cloneNode(true));
     f.props.modelsData.versions = versions;
   });
@@ -782,8 +809,177 @@ function workSurfaceFixture(cold: boolean) {
     trigger.remove();
     queueMicrotask(() => parent.prepend(trigger));
   }
-  return { ...f, chat, switchChat };
+  return { ...f, chat, work, modeProps, switchChat };
 }
+it('recognizes the new native pressed-button Composer mode before account model discovery', async () => {
+  const f = workSurfaceFixture(false, true);
+  expect(await f.api.modelPickerReadable()).toBe(true);
+  expect(await f.api.prepareChatModelSurface(() => false)).toBe(false);
+  expect(f.switchChat).not.toHaveBeenCalled();
+  expect(await f.api.prepareChatModelSurface()).toBe(true);
+  expect(f.switchChat).toHaveBeenCalledTimes(1);
+  expect(f.chat.getAttribute('aria-pressed')).toBe('true');
+  expect(f.work.getAttribute('aria-pressed')).toBe('false');
+  expect(await f.api.prepareChatModelSurface()).toBe(true);
+  expect(f.switchChat).toHaveBeenCalledTimes(1);
+});
+it('uses native mode identity with translated labels and reversed pressed-button order', async () => {
+  const f = workSurfaceFixture(false, true), group = f.chat.parentElement!;
+  group.setAttribute('aria-label', 'Kompositionsmodus');
+  f.chat.textContent = 'Unterhaltung'; f.work.textContent = 'Arbeit';
+  group.prepend(f.work);
+  expect(await f.api.selectModelSettings('future-model', 'ultra')).toBe(true);
+  expect(f.switchChat).toHaveBeenCalledTimes(1);
+  expect(f.modeProps.value).toBe('chat');
+  expect(f.state.currentSelection).toMatchObject({ modelSlug: 'future-model', thinkingEffort: 'ultra' });
+  expect(f.modeProps.onValueChange).not.toHaveBeenCalled();
+});
+it.each([false, true])('selects exact worker model and effort after the pressed-button Work transition (cold=%s)', async cold => {
+  const f = workSurfaceFixture(cold, true);
+  expect(await f.api.selectModelSettings('future-model', 'ultra')).toBe(true);
+  expect(f.switchChat).toHaveBeenCalledTimes(1);
+  expect(f.state.currentSelection).toMatchObject({ modelSlug: 'future-model', thinkingEffort: 'ultra' });
+  expect(page.window.document.querySelector('#prompt-textarea')!.textContent).toBe('');
+  expect(await f.api.selectModelSettings('future-model', 'ultra')).toBe(true);
+  expect(f.switchChat).toHaveBeenCalledTimes(1);
+});
+it('does not passively confirm a worker model in an unreadable Work mode', async () => {
+  const f = workSurfaceFixture(false, true);
+  f.props.modelsData.versions = f.versions;
+  delete (f.chat.parentElement as any).__reactFiber$test;
+  const current = f.state.currentSelection;
+  expect(await f.api.selectModelSettings(current.modelSlug, 'high', undefined, undefined, undefined,
+    { exactEffort: true, requireChatProof: true })).toBe(false);
+  expect(f.switchChat).not.toHaveBeenCalled();
+  expect(f.actions).not.toHaveBeenCalled();
+});
+it('keeps an exact passive worker match on the legacy surface without a mode control', async () => {
+  const f = fixture(), current = f.state.currentSelection;
+  expect(await f.api.selectModelSettings(current.modelSlug, 'high', undefined, undefined, undefined,
+    { exactEffort: true, requireChatProof: true })).toBe(true);
+  expect(f.actions).not.toHaveBeenCalled();
+});
+it('drops worker dispatch proof if a modern Chat header loses its mode owner', async () => {
+  const f = workSurfaceFixture(false, true);
+  await f.api.prepareChatModelSurface();
+  const current = f.state.currentSelection;
+  expect(await f.api.selectModelSettings(current.modelSlug, 'high', undefined, undefined, undefined,
+    { exactEffort: true, requireChatProof: true })).toBe(true);
+  expect(f.api.visibleModelSelection(true, true)).not.toBeNull();
+  const group = f.chat.parentElement!;
+  group.replaceWith(group.cloneNode(true));
+  const replacement = page.window.document.querySelector('[aria-label="Composer mode"]')!;
+  replacement.removeAttribute('data-clf-composer-mode-route');
+  expect(f.api.visibleModelSelection(true, true)).toBeNull();
+});
+it('does not accept an effort-only passive match from the Work surface', async () => {
+  const f = workSurfaceFixture(false, true);
+  // Unlike an unreadable picker, this Work picker can prove High right away.
+  // It must not become the selected Chat model merely because the effort agrees.
+  f.props.modelsData.versions = f.versions;
+  const original = f.state.currentSelection;
+  const work = { ...original, modelSlug: 'example-work-only' };
+  f.state.bucketSelections = [work]; f.state.currentBucket = work.bucket; f.state.currentSelection = work;
+  f.chat.addEventListener('click', () => {
+    f.state.bucketSelections = f.selections[0]!; f.state.currentBucket = original.bucket; f.state.currentSelection = original;
+  });
+  const reports: any[] = [];
+  expect(await f.api.selectModelSettings(null, 'high', () => true, (report: any) => reports.push(report))).toBe(true);
+  expect(f.switchChat).toHaveBeenCalledTimes(1);
+  expect(reports.at(-1)?.selected).toEqual({ model: original.modelSlug, effort: 'high' });
+});
+it('switches the new mode before waiting for a MAIN-proved Chat picker', async () => {
+  const f = workSurfaceFixture(false, true);
+  const trigger = page.window.document.querySelector('form button')!;
+  trigger.setAttribute('data-composer-navigation-target', 'reasoning');
+  // With no readable Work metadata there is no MAIN ownership stamp yet.
+  expect(trigger.getAttribute('data-clf-picker-route')).toBeNull();
+  expect(await f.api.selectModelSettings('future-model', 'ultra')).toBe(true);
+  expect(f.switchChat).toHaveBeenCalledTimes(1);
+});
+it.each(['both-pressed', 'both-unpressed', 'disabled', 'unknown-mode', 'missing-signature', 'conflicting-values', 'duplicate', 'extra-control'])('refuses an ambiguous or unavailable modern composer mode (%s)', async problem => {
+  const f = workSurfaceFixture(false, true);
+  const group = f.chat.parentElement!;
+  if (problem === 'both-pressed') f.chat.setAttribute('aria-pressed', 'true');
+  if (problem === 'both-unpressed') f.work.setAttribute('aria-pressed', 'false');
+  if (problem === 'disabled') f.chat.setAttribute('disabled', '');
+  if (problem === 'unknown-mode') f.modeProps.value = 'unrecognized';
+  if (problem === 'missing-signature') delete (group as any).__reactFiber$test;
+  if (problem === 'conflicting-values') (group as any).__reactFiber$test.return = {
+    memoizedProps: { ...f.modeProps, value: 'chat' }, return: null
+  };
+  if (problem === 'duplicate') {
+    const duplicate = group.cloneNode(true);
+    (duplicate as any).__reactFiber$test = (group as any).__reactFiber$test;
+    group.after(duplicate);
+  }
+  if (problem === 'extra-control') group.insertAdjacentHTML('beforeend', '<button aria-pressed="false">Other</button>');
+  expect(await f.api.prepareChatModelSurface()).toBe(false);
+  expect(f.switchChat).not.toHaveBeenCalled();
+  expect(f.actions).not.toHaveBeenCalled();
+});
+it.each([true, false])('ignores an unrelated header toggle alongside the account picker (mode=%s)', async hasMode => {
+  const f = hasMode ? workSurfaceFixture(false, true) : fixture();
+  page.window.document.body.insertAdjacentHTML('afterbegin', '<header><div role="group"><button aria-pressed="true">A</button><button aria-pressed="false">B</button></div></header>');
+  expect(await f.api.prepareChatModelSurface()).toBe(true);
+  expect(await f.api.selectModelSettings('future-model', 'low', undefined, undefined, undefined,
+    { exactEffort: true, requireChatProof: true })).toBe(true);
+});
+
+it('invalidates earlier mode proof when the native mode owner becomes unreadable', async () => {
+  const f = workSurfaceFixture(false, true), group = f.chat.parentElement!;
+  expect(await f.api.prepareChatModelSurface()).toBe(true);
+  expect(f.switchChat).toHaveBeenCalledTimes(1);
+  f.modeProps.value = 'unrecognized';
+  expect(await f.api.prepareChatModelSurface()).toBe(false);
+  expect(group.hasAttribute('data-clf-composer-mode-route')).toBe(false);
+  expect(f.chat.hasAttribute('data-clf-composer-mode')).toBe(false);
+  expect(f.work.hasAttribute('data-clf-composer-mode')).toBe(false);
+  expect(f.switchChat).toHaveBeenCalledTimes(1);
+});
+it('ignores a quoted Composer mode group inside conversation content', async () => {
+  const f = fixture();
+  page.window.document.body.insertAdjacentHTML('beforeend', '<main><header><div class="markdown"><div role="group" aria-label="Composer mode"><button aria-pressed="false">Chat</button><button aria-pressed="true">Work</button></div></div></header></main>');
+  const fake = page.window.document.querySelector('.markdown button')!;
+  const click = vi.fn(); fake.addEventListener('click', click);
+  expect(await f.api.prepareChatModelSurface()).toBe(true);
+  expect(await f.api.selectModelSettings('gpt-5-6-thinking', 'high')).toBe(true);
+  expect(click).not.toHaveBeenCalled();
+});
+it('does not click the new mode switch again after a remount', async () => {
+  const f = workSurfaceFixture(false, true);
+  f.chat.addEventListener('click', () => {
+    const group = f.chat.parentElement!, fresh = group.cloneNode(true);
+    (fresh as any).__reactFiber$test = (group as any).__reactFiber$test;
+    group.replaceWith(fresh);
+  });
+  expect(await f.api.prepareChatModelSurface()).toBe(true);
+  expect(await f.api.prepareChatModelSurface()).toBe(true);
+  expect(f.switchChat).toHaveBeenCalledTimes(1);
+});
+it('re-proves a mode header remounted while the post-click metadata reply is pending', async () => {
+  vi.useFakeTimers();
+  const f = workSurfaceFixture(false, true), win = page.window;
+  const started = Date.now();
+  let remounted = false;
+  win.addEventListener('message', event => {
+    if (event.data?.source !== 'clf-picker-ask' || !f.switchChat.mock.calls.length || remounted) return;
+    // MAIN has stamped the original header, but its reply has not reached the
+    // isolated caller. React replaces that header with unstamped native nodes.
+    const group = f.chat.parentElement!, fresh = group.cloneNode(true) as HTMLElement;
+    fresh.removeAttribute('data-clf-composer-mode-route');
+    for (const button of fresh.querySelectorAll('[data-clf-composer-mode]')) button.removeAttribute('data-clf-composer-mode');
+    (fresh as any).__reactFiber$test = { memoizedProps: f.modeProps, return: null };
+    group.replaceWith(fresh); remounted = true;
+  });
+  const result = f.api.prepareChatModelSurface();
+  await vi.runAllTimersAsync();
+  expect(remounted).toBe(true);
+  expect(await result).toBe(true);
+  expect(f.switchChat).toHaveBeenCalledTimes(1);
+  expect(f.modeProps.value).toBe('chat');
+  expect(Date.now() - started).toBeLessThan(5000);
+});
 it.each([false, true])('selects a worker model from the native Work surface after picker hydration (cold=%s)', async cold => {
   const f = workSurfaceFixture(cold);
   expect(await f.api.selectModelSettings('future-model', 'ultra')).toBe(true);
@@ -793,8 +989,8 @@ it.each([false, true])('selects a worker model from the native Work surface afte
   expect(await f.api.selectModelSettings('future-model', 'ultra')).toBe(true);
   expect(f.switchChat).toHaveBeenCalledTimes(1);
 });
-it('refuses model selection when the owned page changes during the Work to Chat transition', async () => {
-  const f = workSurfaceFixture(false);
+it.each([false, true])('refuses model selection when the owned page changes during the Work to Chat transition (modern=%s)', async modern => {
+  const f = workSurfaceFixture(false, modern);
   let current = true;
   f.chat.addEventListener('click', () => { current = false; });
   expect(await f.api.selectModelSettings('future-model', 'ultra', () => current)).toBe(false);
@@ -1285,6 +1481,97 @@ it('falls back to clicking the trigger when synthetic Enter does not open the pi
   const result = f.api.selectModelSettings('future-model', 'low');
   await vi.runAllTimersAsync();
   expect(await result).toBe(true);
+  expect(doc.querySelector('[data-testid="composer-intelligence-picker-content"]')).toBeNull();
+});
+
+it.each([false, true])('re-acquires the model trigger remounted during the final pre-Enter metadata read (modern=%s)', async modern => {
+  vi.useFakeTimers();
+  const f = fixture(), win = page.window, doc = win.document;
+  const trigger = doc.querySelector('button')!;
+  if (modern) trigger.setAttribute('data-composer-navigation-target', 'reasoning');
+  const fresh = trigger.cloneNode(true) as HTMLButtonElement;
+  (fresh as any).__reactFiber$test = (trigger as any).__reactFiber$test;
+  fresh.setAttribute('data-selected-reasoning-effort', 'high');
+  expect(fresh.hasAttribute('data-clf-picker-route')).toBe(false);
+  const detachedInput = vi.fn();
+  trigger.addEventListener('keydown', event => {
+    if (!trigger.isConnected) { detachedInput(); event.stopImmediatePropagation(); }
+  }, true);
+  const renderPanel = attachMockPickerPanel(doc, f, fresh);
+  fresh.addEventListener('click', renderPanel);
+  // Native selection updates both Fiber and the replacement trigger's machine
+  // effort. A modern trigger must still prove the final pair after close.
+  if (modern) doc.addEventListener('keydown', () => {
+    const effort = f.state.currentSelection.thinkingEffort;
+    fresh.setAttribute('data-selected-reasoning-effort', effort === 'extended' ? 'high' : effort === 'standard' ? 'medium' : effort);
+  });
+  let reads = 0, remounted = false;
+  win.addEventListener('message', event => {
+    if (event.data?.source !== 'clf-picker-ask' || ++reads !== 4) return;
+    // MAIN already read High. The replacement starts on Medium and opens only on click.
+    f.state.currentSelection = f.selections[0]![0]!;
+    f.state.currentBucket = f.state.currentSelection.bucket;
+    fresh.setAttribute('data-selected-reasoning-effort', 'medium');
+    trigger.replaceWith(fresh); remounted = true;
+  });
+  const result = f.api.selectModelSettings('future-model', 'low');
+  await vi.runAllTimersAsync();
+  expect(remounted).toBe(true);
+  expect(detachedInput).not.toHaveBeenCalled();
+  expect(await result).toBe(true);
+  expect(f.state.currentSelection).toMatchObject({ modelSlug: 'future-model', thinkingEffort: 'low' });
+  expect(doc.querySelector('[data-testid="composer-intelligence-picker-content"]')).toBeNull();
+});
+
+it('preserves the native action sequence on an unchanged legacy Chat composer', async () => {
+  const f = fixture(), doc = page.window.document;
+  doc.body.insertAdjacentHTML('afterbegin', '<button role="radio" data-tpp-toggle-value="chatgpt" aria-checked="true">Chat</button><button role="radio" data-tpp-toggle-value="work" aria-checked="false">Work</button>');
+  const trigger = doc.querySelector('button[aria-haspopup="menu"]')!;
+  const actions: string[] = [];
+  doc.addEventListener('click', event => {
+    const target = event.target as HTMLElement;
+    actions.push('click:' + (target === trigger ? 'trigger' : target.getAttribute('data-tpp-toggle-value') ?? target.getAttribute('role') ?? target.tagName));
+  }, true);
+  doc.addEventListener('keydown', event => {
+    const target = event.target as HTMLElement;
+    actions.push(event.key + ':' + (target === trigger ? 'trigger' : target.getAttribute('role') ?? target.tagName));
+  }, true);
+  expect(await f.api.selectModelSettings('gpt-5-6-thinking', 'high')).toBe(true);
+  expect(actions).toEqual([]);
+  expect(await f.api.selectModelSettings('future-model', 'ultra')).toBe(true);
+  // Native trace observed on the unchanged legacy picker before the composer fix.
+  expect(actions).toEqual(['Enter:trigger', 'click:menuitem', 'Enter:menuitemradio', 'ArrowRight:menuitem', 'Escape:DIV']);
+});
+
+it.each([false, true])('does not act on a remounted trigger after cancelling its pending selection (modern=%s)', async modern => {
+  vi.useFakeTimers();
+  const f = fixture(), win = page.window, doc = win.document;
+  const trigger = doc.querySelector('button')!;
+  if (modern) trigger.setAttribute('data-composer-navigation-target', 'reasoning');
+  const replacement = trigger.cloneNode(true) as HTMLButtonElement;
+  (replacement as any).__reactFiber$test = (trigger as any).__reactFiber$test;
+  const input = vi.fn(), focus = vi.fn();
+  for (const node of [trigger, replacement]) {
+    node.addEventListener('keydown', input);
+    node.addEventListener('click', input);
+    node.addEventListener('focus', focus);
+  }
+  let reads = 0, current = true;
+  win.addEventListener('message', event => {
+    if (event.data?.source !== 'clf-picker-ask' || ++reads !== 4) return;
+    // The original MAIN-world read has happened, but its asynchronous reply
+    // is still in flight when React replaces the trigger and the request is cancelled.
+    trigger.replaceWith(replacement);
+    current = false;
+  });
+  const result = f.api.selectModelSettings('future-model', 'low', () => current);
+  await vi.runAllTimersAsync();
+  expect(replacement.isConnected).toBe(true);
+  expect(await result).toBe(false);
+  expect(input).not.toHaveBeenCalled();
+  expect(focus).not.toHaveBeenCalled();
+  expect(f.actions).not.toHaveBeenCalled();
+  expect(f.state.currentSelection).toBe(f.selections[0]![1]);
   expect(doc.querySelector('[data-testid="composer-intelligence-picker-content"]')).toBeNull();
 });
 

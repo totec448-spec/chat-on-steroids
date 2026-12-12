@@ -3489,6 +3489,12 @@ reports tell the prime to resolve the cause before requesting a replacement work
 The existing readiness observer refreshes MAIN ownership proof as the account picker hydrates.
 A first empty snapshot must not leave an otherwise ready shell waiting for a stamp that only
 another snapshot can create. Cancellation and the same document/draft checks remain required.
+A fresh Chat worker whose saved settings leave both model and effort unspecified still prepares
+Chat before insertion. An unrecognized mode group in the editor's own main surface is not
+proof of Chat; an unrelated external header does not block the legacy picker.
+After mention settling, the final pre-click guard synchronously refreshes MAIN's read-only
+mode and picker evidence. It refuses an unknown mode, a missing MAIN acknowledgment or a
+changed confirmed pair; old DOM stamps alone do not authorize the click.
 
 Discovery elects an existing visible composer. An explicitly authorized helper may transfer
 its still-empty document and opening authority to the first user input, rather than opening a

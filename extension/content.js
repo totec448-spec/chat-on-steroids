@@ -1085,8 +1085,8 @@
   let mentionPlugins = false;
   function sendSubmittedText(stillCurrent, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null,
                              matchesUser = matchesSubmittedUser, receiptTimeoutMs = null, explain = null, mention = currentCoreMention(), sentRequest = null,
-                             whileGenerating = false, stillCurrentAfterClick = null) {
-    return CLF_DOM.send({ stillCurrent, stillCurrentAfterClick, clearAcceptedDraft, beforeSend, acceptUserReceipt, matchesUser, receiptTimeoutMs, mention, explain, sentRequest, whileGenerating,
+                             whileGenerating = false, stillCurrentAfterClick = null, verifyBeforeClick = null) {
+    return CLF_DOM.send({ stillCurrent, stillCurrentAfterClick, clearAcceptedDraft, beforeSend, acceptUserReceipt, matchesUser, receiptTimeoutMs, mention, explain, sentRequest, whileGenerating, verifyBeforeClick,
       observeEvidence: check => { pageViewChecks.add(check); return () => pageViewChecks.delete(check); } });
   }
   const GOAL_MARKER_INSTRUCTION = '\n\nFor this Goal session only: at the end of each final reply, write exactly one separate last line: [[COS_GOAL:COMPLETE]] if the entire requested task is finished, or [[COS_GOAL:CONTINUE]] if requested work remains. Do not claim completion for partial work. If user input is required, explain it and omit both markers.';
@@ -12674,14 +12674,16 @@
     ), 'transient'));
     if (await failIfRetargeted()) return;
 
-    if (boot.model || boot.reasoningEffort) step('model');
+    const freshWorker = boot.type === 'worker';
+    const requestedSettings = Boolean(boot.model || boot.reasoningEffort);
+    if (requestedSettings) step('model');
     // An announcement that opened over the picker refuses the choice; closing it earns one more try.
     const chooseModel = () => {
       const attempt = ++modelAttempt;
       return CLF_DOM.selectModelSettings(boot.model, boot.reasoningEffort, stillOnTarget, diagnostic => {
         modelDiagnostic = { ...diagnostic, attempt };
         step('model-diagnostic', modelDiagnostic);
-      });
+      }, undefined, { exactEffort: freshWorker, requireChatProof: freshWorker });
     };
     // Confirmed is what the picker proved; only that is ever reported as the chat's model.
     // A choice ChatGPT takes back as the picker closes (`changed` at `close`, #2085) earns the same one
@@ -12694,9 +12696,16 @@
       return failure === 'changed' && failedPhase === 'close' && !!selected && !!after &&
         (selected.model !== after.model || selected.effort !== after.effort);
     };
-    const modelConfirmed = !!(boot.model || boot.reasoningEffort) && (await chooseModel() ||
+    const modelConfirmed = requestedSettings && (await chooseModel() ||
       ((tookBack() || (await closeAnnouncements(stillOnTarget)).length > 0) && stillOnTarget() && await chooseModel()));
-    let mayGoOn = !(boot.model || boot.reasoningEffort) || modelConfirmed;
+    // Omitted model settings mean the Chat default, not the current Chat/Work mode.
+    const chatDefault = freshWorker && !requestedSettings;
+    if (chatDefault && !await CLF_DOM.prepareChatModelSurface(stillOnTarget, true)) {
+      if (await failIfRetargeted()) return;
+      return void (await fail(t('content_bootstrap_composer_unavailable',
+        'ChatGPT never re-exposed a usable composer after model selection'), 'chat-surface-unconfirmed'));
+    }
+    let mayGoOn = !requestedSettings || modelConfirmed;
     // A wake or a Compact & Resume goes out on ChatGPT's current model rather than not at all: a worker
     // that never wakes stops its whole run (#1952), and an abandoned resume stops its chat for good
     // (2026-11-01, Mac). A resume tries the model again in its new chat (publishBootstrapSelection).
@@ -12709,16 +12718,20 @@
         'The requested model or reasoning is unavailable or could not be confirmed in ChatGPT'
       ) + (why ? ` (${why})` : '')));
     }
+    // Freeze the actual, route-stamped native pair after successful selection. A family
+    // request can resolve to a different execution id; recovery may round a missing effort.
+    // Neither makes the requested pair evidence of what the picker actually confirmed.
+    const confirmedSelection = modelConfirmed ? CLF_DOM.visibleModelSelection?.(true, freshWorker) : null;
     // ChatGPT's Chat/Work/model transition can replace the entire home composer after
     // the picker has already confirmed the requested selection. Do not treat that
     // transient unmount as a failed bootstrap: reacquire the editing host under the
     // same route/command fence before inserting authored text. This is deliberately
     // after selection, because the pre-selection composer is no longer authoritative.
-    if (boot.model || boot.reasoningEffort) step('composer-after-model');
+    if (requestedSettings) step('composer-after-model');
     // The app's reply to the stage just reported may carry a later deadline. Give it a moment to land, so the
     // wait below is sized by the deadline the app now allows and not by the one this page redeemed under.
-    if (boot.model || boot.reasoningEffort) await Promise.race([lastStepReply, new Promise(resolve => setTimeout(resolve, 1_500))]);
-    if ((boot.model || boot.reasoningEffort) && !(await waitForComposer(commandWaitMs(12_000, 5_000), stillOnTarget, () => commandExpiresAt === null ? null : commandExpiresAt - 5_000))) {
+    if (requestedSettings) await Promise.race([lastStepReply, new Promise(resolve => setTimeout(resolve, 1_500))]);
+    if ((requestedSettings || chatDefault) && !(await waitForComposer(commandWaitMs(12_000, 5_000), stillOnTarget, () => commandExpiresAt === null ? null : commandExpiresAt - 5_000))) {
       if (await failIfRetargeted()) return;
       return void (await fail(t(
         'content_bootstrap_composer_unavailable',
@@ -12761,12 +12774,12 @@
       // further native mutation will wake a hidden document.
       observe();
       // A wake that went on without the picker's proof reports nothing (CodeRabbit on #1972).
-      if (!boot.model || !modelConfirmed) return;
+      if (!confirmedSelection) return;
       // The picker proved this selection before the new worker had a conversation.
       // Once Send supplies its identity, journal that proof through the ordinary
       // model-selection owner. The closed picker cannot rediscover it passively.
-      if (conversationId === id) emit({ kind: 'model_selection', model: boot.model,
-        ...(boot.reasoningEffort ? { reasoningEffort: boot.reasoningEffort } : {}), time: selectionConfirmedAt });
+      if (conversationId === id) emit({ kind: 'model_selection', model: confirmedSelection.model,
+        ...(confirmedSelection.reasoningEffort ? { reasoningEffort: confirmedSelection.reasoningEffort } : {}), time: selectionConfirmedAt });
     };
     if (await failIfRetargeted()) return;
     // A worker brief, Resume handoff or helper prompt never goes into an anonymous signed-out chat.
@@ -12928,6 +12941,7 @@
     rememberUserSend();
     // The bootstrap's own receipt, which allows for the composer's Markdown escaping — see
     // matchesSubmittedBootstrap. Every other caller keeps the exact comparison.
+    let selectionChanged = false;
     const authorizeBootstrapSend = () => {
       if (attempt && boot.type === 'worker') attempt.phase = 'dispatching';
       return true;
@@ -12943,6 +12957,11 @@
         return false;
       }
       return true;
+    };
+    const verifyWorkerSend = () => {
+      selectionChanged = (modelConfirmed && !confirmedSelection) ||
+        !CLF_DOM.verifyWorkerChatSelection(confirmedSelection);
+      return !selectionChanged;
     };
     const sendEpoch = epoch;
     const acceptResumeReceipt = (message, route) => {
@@ -12963,7 +12982,7 @@
                                   why => { sendRefusal = why; },
                                   currentCoreMention(), boot.type === 'resume'
                                     ? clickedAt => sentRequestSince(clickedAt, sendEpoch) : null,
-                                  false, reportingBootstrap))) {
+                                  false, reportingBootstrap, freshWorker ? verifyWorkerSend : null))) {
       // Once send() was invoked, a missing/cleared draft cannot prove that no click
       // happened. Only the exact pre-click check above may release the dispatch.
       if (boot.type === 'resume') {
@@ -12975,6 +12994,8 @@
       // The draft is a separate matter: left in the box it read as a message the user still had
       // to send (#864). Clear only our own unchanged text; anything the user typed stays.
       await bootstrapDraft.clear();
+      if (selectionChanged) return void (await fail(t('content_bootstrap_model_unavailable',
+        'The requested model or reasoning is unavailable or could not be confirmed in ChatGPT')));
       const notAccepted = t('content_bootstrap_send_not_accepted', 'ChatGPT did not accept the bootstrap send');
       // Refusals decided before the native Send click: nothing reached ChatGPT (#1086).
       if (revivalBecameBusy) sendRefusal = 'page-busy';
