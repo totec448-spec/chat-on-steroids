@@ -4068,5 +4068,6 @@
   "Goal paused: the reviewer found a problem Goal cannot safely go past (\"{0}\"). Check it, then send a message or switch Goal back on.": "目標已暫停：審閱者發現了一個目標無法安全越過的問題（\"{0}\"）。請檢查，然後傳送訊息或重新開啟目標。",
   "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "目標已暫停：ChatGPT 連續三次給出相同的回答（\"{0}\"）。目標看到的是回答而不是工具結果，所以再問一次只會重複。請檢查聊天，然後傳送訊息或重新開啟目標。",
   "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "子代理 {0}：休眠超過 30 分鐘，已結束背景程序 {1}。該子代理的聊天與歷史記錄仍然可用。",
-  "Compaction focus can be at most {0} characters.": "壓縮重點最多只能包含 {0} 個字元。"
+  "Compaction focus can be at most {0} characters.": "壓縮重點最多只能包含 {0} 個字元。",
+  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "此聊天的頁面曾中斷一段時間。這段時間的對話是從頁面歷史中補上的，因此其記錄可能不完整（可能缺少工具呼叫與時間資訊）。"
 }
