@@ -1851,6 +1851,51 @@ describe('native image readiness', () => {
       draft.dispose();
     }
   });
+  it.each([
+    { scenario: 'matching', height: 1079, expected: true },
+    { scenario: 'different', height: 1080, expected: false },
+  ])('waits for the re-encoded preview to load before checking its pixel size ($scenario size)', async ({ height, expected }) => {
+    const input = upload();
+    input.accept = '';
+    const draft = api.captureComposerDraft('Exact app prompt');
+    const recordAttachments = vi.spyOn(draft, 'attachments');
+    const authorize = vi.fn(async () => true);
+    const click = vi.fn(() => user('Exact app prompt'));
+    button.addEventListener('click', click);
+    const name = 'image(20261211-215426).webp';
+    let image!: HTMLImageElement;
+    const size = { complete: false, width: 0, height: 0 };
+    input.addEventListener('change', () => {
+      const area = document.createElement('div');
+      area.setAttribute('data-composer-attachments', '');
+      area.innerHTML = `<div role="button" aria-label="${name}"><img alt="${name}" src="data:image/webp;base64,YQ=="><button type="button" aria-label="Quitar ${name}"></button></div>`;
+      image = area.querySelector('img')!;
+      Object.defineProperty(image, 'complete', { get: () => size.complete });
+      Object.defineProperty(image, 'naturalWidth', { get: () => size.width });
+      Object.defineProperty(image, 'naturalHeight', { get: () => size.height });
+      input.form!.append(area);
+    });
+    const file = new dom.window.File([pngBytes(1919, 1079)], 'image.png', { type: 'image/png' });
+    try {
+      const delivery = api.uploadImages([], () => true, draft, [file])
+        .then(ready => ready && draft.current() && api.send({ beforeSend: authorize }));
+      const settled = vi.fn();
+      void delivery.then(settled);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(settled).not.toHaveBeenCalled();
+      // The preview decodes later; no DOM mutation, only the load event.
+      Object.assign(size, { complete: true, width: 1919, height });
+      image.dispatchEvent(new dom.window.Event('load'));
+      if (expected) await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+      else await vi.advanceTimersByTimeAsync(600_000);
+      await expect(delivery).resolves.toBe(expected);
+      expect(recordAttachments).toHaveBeenCalledTimes(expected ? 1 : 0);
+      expect(authorize).toHaveBeenCalledTimes(expected ? 1 : 0);
+      expect(click).toHaveBeenCalledTimes(expected ? 1 : 0);
+    } finally {
+      draft.dispose();
+    }
+  });
   it.each(['duplicate', 'disabled', 'foreign'])('does not dispatch an upload with %s native ownership', async reason => {
     const input = upload(); const changed = vi.fn(); input.addEventListener('change', changed);
     if (reason === 'duplicate') input.after(input.cloneNode());
