@@ -175,7 +175,7 @@ import {
 import { inFlightMcpRequests, inFlightToolCalls, onRunningToolChange, runningToolCalls, runningToolConversations, runningToolProgress, sentResults, settlingToolCalls } from './mcp/call-context.js';
 import { automaticSendRefusal, chatsAtOnceStatus, noteChatLimit, restoreChatsAtOnce, setWorkingChatsSource } from './chats-at-once.js';
 import { nativeHandoffPrompt } from './session/handoff-prompt.js';
-import { DEFAULT_HANDOFF_PROMPT } from '../shared/handoff.js';
+import { DEFAULT_HANDOFF_PROMPT, MAX_COMPACT_FOCUS_CHARS } from '../shared/handoff.js';
 import { briefShortfall, resumeBootstrapText } from './session/handoff.js';
 import { ownCoreHint,
   PRIME_ID,
@@ -3266,20 +3266,29 @@ export async function setSessionAutomation(sessionId: string, automation: Sessio
   return sessionControlsFor(sessionId);
 }
 /** One ticket publication boundary shared by browser and app controls. */
-async function fileCompactionTicket(sessionId: string, id: string, automatic = false) {
+async function fileCompactionTicket(sessionId: string, id: string, automatic = false, focus?: string | null) {
   if (await controlledConversation(sessionId) !== id) throw new Error('conversation_changed');
   if (goalWorkerChat(id)) throw new Error('worker_compaction_disabled');
   if (isChatBlocked(id)) throw new Error('chat_blocked');
   if (automatic && !automaticCompactionAllowed(await getSession(sessionId))) throw new Error('automatic_compaction_disabled');
   const existing = continuationForSession(sessionId);
-  const opened = existing ?? await openContinuationNow(sessionId, id, automatic);
+  const normalizedFocus = typeof focus === 'string' && focus.trim() ? focus.trim() : null;
+  if (existing && normalizedFocus && existing.focus !== normalizedFocus) {
+    logInfo(`bridge: refused conflicting compaction focus for ${sessionId} while continuation ${existing.token.slice(0, 8)} is already open`);
+    throw new Error('compaction_focus_conflict');
+  }
+  const opened = existing ?? await openContinuationNow(sessionId, id, automatic, null, normalizedFocus);
   rememberToken(sessionId, opened.token);
   notifyBrowserActivity(id);
   changed();
   return { opened, started: !existing };
 }
-export async function compactSession(sessionId: string): Promise<SessionControlsView> {
-  const { opened } = await fileCompactionTicket(sessionId, await controlledConversation(sessionId));
+export async function compactSession(sessionId: string, focus?: string | null): Promise<SessionControlsView> {
+  if (typeof focus === 'string' && focus.trim().length > MAX_COMPACT_FOCUS_CHARS) {
+    logInfo(`bridge: refused compaction focus for ${sessionId} (${focus.trim().length} > ${MAX_COMPACT_FOCUS_CHARS} chars)`);
+    throw new Error(`Compaction focus can be at most ${MAX_COMPACT_FOCUS_CHARS} characters.`);
+  }
+  const { opened } = await fileCompactionTicket(sessionId, await controlledConversation(sessionId), false, focus);
   if (opened.state === 'awaiting-summary') {
     // The companion owns exact-tab discovery/opening even when Chrome is already
     // running. A cold process start alone cannot deliver a manual desktop request.
@@ -5348,6 +5357,12 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       }
     }
 
+    const requestedFocus = typeof body['focus'] === 'string' ? body['focus'].trim() : null;
+    if (typeof body['summary'] !== 'string' && requestedFocus && requestedFocus.length > MAX_COMPACT_FOCUS_CHARS) {
+      logInfo(`bridge: refused /compact focus for ${sessionId} (${requestedFocus.length} > ${MAX_COMPACT_FOCUS_CHARS} chars)`);
+      return json(res, 400, { error: 'focus_too_long', maxChars: MAX_COMPACT_FOCUS_CHARS, sessionId }, origin);
+    }
+
     // File the ticket before the browser interrupts or settles anything. This endpoint does
     // not hand out the prompt: a page that dies after this durable 202 leaves work to collect,
     // while a page that survives must still pass the existing stop/tool barrier below and ask
@@ -5355,9 +5370,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (body['ticket'] === true) {
       let ticket: Awaited<ReturnType<typeof fileCompactionTicket>>;
       try {
-        ticket = await fileCompactionTicket(sessionId, id, body['automatic'] === true);
+        ticket = await fileCompactionTicket(sessionId, id, body['automatic'] === true, requestedFocus);
       } catch (err) {
-        logWarn(`bridge: could not durably file Compact & Resume for ${sessionId} — ${err instanceof Error ? err.message : String(err)}`);
+        const message = err instanceof Error ? err.message : String(err);
+        if (message === 'compaction_focus_conflict') {
+          return json(res, 409, { error: 'compaction_focus_conflict', sessionId }, origin);
+        }
+        logWarn(`bridge: could not durably file Compact & Resume for ${sessionId} — ${message}`);
         return json(res, 503, { error: 'continuation_not_durable', retryable: true, sessionId }, origin);
       }
       const { opened, started } = ticket;
@@ -5404,15 +5423,21 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (await conversationWasSuperseded(id)) {
       return json(res, 409, { error: 'conversation_superseded' }, origin);
     }
+
     const already = continuationForSession(sessionId);
     if (already) {
+      if (requestedFocus && already.focus !== requestedFocus) {
+        logInfo(`bridge: refused conflicting /compact focus for ${sessionId} while continuation ${already.token.slice(0, 8)} is already open`);
+        return json(res, 409, { error: 'compaction_focus_conflict', sessionId }, origin);
+      }
       const prompt =
         already.state === 'awaiting-summary' && sendUnattempted(already.sourceSend)
           ? nativeHandoffPrompt(
               already.token,
               getConfig().goal.includeToolCalls === true,
               getConfig().compaction.handoffPrompt ?? DEFAULT_HANDOFF_PROMPT,
-              getConfig().compaction.handoffLength
+              getConfig().compaction.handoffLength,
+              { focus: already.focus }
             )
           : null;
       return json(
@@ -5432,7 +5457,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
 
     let opened;
     try {
-      opened = await openContinuationNow(sessionId, id, false);
+      opened = await openContinuationNow(sessionId, id, false, null, requestedFocus);
     } catch (err) {
       logWarn(`bridge: could not durably open Compact & Resume for ${sessionId} — ${err instanceof Error ? err.message : String(err)}`);
       return json(res, 503, { error: 'continuation_not_durable', retryable: true, sessionId }, origin);
@@ -5456,7 +5481,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           opened.token,
           getConfig().goal.includeToolCalls === true,
           getConfig().compaction.handoffPrompt ?? DEFAULT_HANDOFF_PROMPT,
-          getConfig().compaction.handoffLength
+          getConfig().compaction.handoffLength,
+          { focus: opened.focus }
         ),
         job: resumeJobFor(sessionId)
       },
