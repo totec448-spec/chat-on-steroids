@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { APP_DISPLAY_NAME } from '../src/shared/app-brand-name.js';
 import { reconcileTrayState, shouldShowTrayIcon } from '../src/main/window-lifecycle.js';
 import { MAIN_TEXTS } from '../src/shared/main-texts.js';
+import { trayPresentationChanges } from '../src/main/tray-state.js';
 
 const name = `${APP_DISPLAY_NAME} (dev)` as const;
 const about = `About ${APP_DISPLAY_NAME} (dev)` as const;
@@ -101,8 +102,12 @@ it.each([
   const context = vm.createContext({ appBrand, mainText, Tray, tray, getStatus: () => status,
     trayIcon: vi.fn(), loadedCosBrowser: () => null, Menu: native.Menu, windowActivation,
     getConfig: () => config, process: { platform: 'darwin' }, quitting: false, logInfo,
-    reconcileTrayState, shouldShowTrayIcon, trayGuidArgsForPlatform: () => [] });
+    reconcileTrayState, shouldShowTrayIcon, trayGuidArgsForPlatform: () => [],
+    trayPresentationChanges, lastTrayPresentation: null, trayUnchangedNoted: false, connect: vi.fn(), disconnect: vi.fn(),
+    app: { quit: vi.fn() }, logWarn: vi.fn() });
   vm.runInContext(refresh, context);
+  // Populate the cache before destroying the tray so recreation must invalidate it.
+  vm.runInContext('refreshTray()', context);
   config.ui.showTrayIcon = false;
   vm.runInContext('syncTray()', context);
   expect(tray.destroy).toHaveBeenCalledOnce();
@@ -110,6 +115,8 @@ it.each([
   config.ui.showTrayIcon = true;
   const created = vm.runInContext('syncTray(); tray', context) as Tray;
   expect(created).not.toBe(tray);
+  expect(created.setImage).toHaveBeenCalledOnce();
+  expect(created.setToolTip).toHaveBeenCalledOnce();
   expect(created.setContextMenu).toHaveBeenCalledExactlyOnceWith({ items: expect.arrayContaining([
     expect.objectContaining({ label: 'Open', click: windowActivation.request })
   ]) });
@@ -143,6 +150,90 @@ it.each([
   } else expect(native.Menu.setApplicationMenu).not.toHaveBeenCalled();
 });
 
+it('does not republish unchanged tray state during repeated tunnel health reports', () => {
+  const source = read('src/main/index.ts');
+  const start = source.indexOf('function refreshTray(target?: unknown): void');
+  const end = source.indexOf('\n}\n', start) + 2;
+  const refresh = source.slice(start, end).replace('function refreshTray(target?: unknown): void', 'function refreshTray(target)');
+  const tray = { setImage: vi.fn(), setToolTip: vi.fn(), setContextMenu: vi.fn() };
+  const status = { state: 'connected', offlineCause: '' };
+  const context = vm.createContext({
+    appBrand: { displayName: APP_DISPLAY_NAME }, mainText: (value: string) => value,
+    Tray: class Tray {}, getConfig: () => ({ ui: { chatBrowser: 'chrome' } }),
+    tray, getStatus: () => status, trayIcon: vi.fn(), trayPresentationChanges,
+    lastTrayPresentation: null, trayUnchangedNoted: false, loadedCosBrowser: () => null,
+    Menu: { buildFromTemplate: vi.fn(items => items) },
+    windowActivation: { request: vi.fn() },
+    connect: vi.fn(), disconnect: vi.fn(), app: { quit: vi.fn() },
+    logInfo: vi.fn(), logWarn: vi.fn(), quitting: false
+  });
+  vm.runInContext(refresh, context);
+  vm.runInContext('refreshTray()', context);
+  vm.runInContext('refreshTray()', context);
+  vm.runInContext('refreshTray()', context);
+  expect(tray.setImage).toHaveBeenCalledTimes(1);
+  expect(tray.setToolTip).toHaveBeenCalledTimes(1);
+  expect(tray.setContextMenu).toHaveBeenCalledTimes(1);
+  expect(context.logInfo).toHaveBeenCalledTimes(1);
+  expect(context.logInfo).toHaveBeenCalledWith('tray: skipped unchanged native presentation; health refresh reported no visible changes');
+
+  Object.assign(status, { state: 'disconnected' });
+  vm.runInContext('refreshTray()', context);
+  expect(context.logInfo).toHaveBeenCalledTimes(1);
+  vm.runInContext('refreshTray()', context);
+  vm.runInContext('refreshTray()', context);
+  expect(context.logInfo).toHaveBeenCalledTimes(2);
+  expect(tray.setImage).toHaveBeenCalledTimes(2);
+  expect(tray.setToolTip).toHaveBeenCalledTimes(2);
+  expect(tray.setContextMenu).toHaveBeenCalledTimes(2);
+});
+
+it('updates the localized CoS browser menu label when its visibility changes', () => {
+  const source = read('src/main/index.ts');
+  const start = source.indexOf('function refreshTray(target?: unknown): void');
+  const end = source.indexOf('\n}\n', start) + 2;
+  const refresh = source.slice(start, end).replace('function refreshTray(target?: unknown): void', 'function refreshTray(target)');
+  const tray = { setImage: vi.fn(), setToolTip: vi.fn(), setContextMenu: vi.fn() };
+  const browser = { visible: vi.fn(() => false), hide: vi.fn(), show: vi.fn(async () => undefined) };
+  const translations: Record<string, string> = {
+    'Show browser': 'Browser anzeigen',
+    'Hide browser': 'Browser ausblenden'
+  };
+  const context = vm.createContext({
+    appBrand: { displayName: APP_DISPLAY_NAME },
+    mainText: (value: string) => translations[value] ?? value,
+    Tray: class Tray {},
+    getConfig: () => ({ ui: { chatBrowser: 'cos' } }),
+    tray,
+    getStatus: () => ({ state: 'connected', offlineCause: '' }),
+    trayIcon: vi.fn(),
+    trayPresentationChanges,
+    lastTrayPresentation: null,
+    trayUnchangedNoted: false,
+    loadedCosBrowser: () => browser,
+    Menu: { buildFromTemplate: vi.fn(items => items) },
+    windowActivation: { request: vi.fn() },
+    connect: vi.fn(), disconnect: vi.fn(), app: { quit: vi.fn() },
+    logInfo: vi.fn(), logWarn: vi.fn(), quitting: false
+  });
+
+  vm.runInContext(refresh, context);
+  vm.runInContext('refreshTray()', context);
+  expect(context.lastTrayPresentation.menuKey).toContain('Browser anzeigen');
+  expect(tray.setContextMenu).toHaveBeenCalledOnce();
+  expect(tray.setContextMenu.mock.lastCall?.[0]).toEqual(expect.arrayContaining([
+    expect.objectContaining({ label: 'Browser anzeigen' })
+  ]));
+
+  browser.visible.mockReturnValue(true);
+  vm.runInContext('refreshTray()', context);
+  expect(context.lastTrayPresentation.menuKey).toContain('Browser ausblenden');
+  expect(tray.setContextMenu).toHaveBeenCalledTimes(2);
+  expect(tray.setContextMenu.mock.lastCall?.[0]).toEqual(expect.arrayContaining([
+    expect.objectContaining({ label: 'Browser ausblenden' })
+  ]));
+});
+
 it('preserves literal package identity and the display-only state projection', () => {
   expect(APP_DISPLAY_NAME).toBe('Chat On Steroids');
   const pkg = JSON.parse(read('package.json'));
@@ -154,6 +245,10 @@ it('preserves literal package identity and the display-only state projection', (
   expect(read('src/renderer/main.ts')).toContain('applyAppBrand(next.displayName ?? APP_DISPLAY_NAME)');
   expect(read('src/renderer/index.html')).not.toContain('(dev)');
   expect((main + read('src/main/app-brand.ts')).replace(/\/\/[^\n]*/g, '')).not.toMatch(/app\.setName\s*\(|app\.setPath\s*\(|app\.name\s*=/);
+  expect(builder.files).toEqual(expect.arrayContaining(['!node_modules/@janhapke/sharp-electron/**/*']));
+  expect((builder.linux as { files: Array<Record<string, unknown>> }).files).toEqual(expect.arrayContaining([
+    expect.objectContaining({ from: 'resources/packaging/native/linux/${arch}/node_modules', to: 'node_modules' })
+  ]));
 });
 
 // The user's idea: a development build reads as a badge beside the name, not as "(dev)" glued to it.

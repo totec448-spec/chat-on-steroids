@@ -2,7 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Stats } from 'node:fs';
-import sharp from 'sharp';
+import sharp from './sharp.js';
 import { hasRasterSignature } from './fsops.js';
 import { logInfo, logWarn } from './logger.js';
 import { getConfig } from './config.js';

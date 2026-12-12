@@ -11,7 +11,19 @@
     "@img/sharp-linux-x64": "0.35.6",
     "@img/sharp-win32-arm64": "0.35.6",
     "@img/sharp-win32-x64": "0.35.6",
-    "sharp": "0.35.6"
+    "sharp": "0.35.6",
+    "@janhapke/sharp-electron": "0.35.4-electron.1",
+    "sharp-upstream": "0.35.4",
+    "sharp-upstream/node_modules/@img/sharp-darwin-arm64": "0.35.4",
+    "sharp-upstream/node_modules/@img/sharp-darwin-x64": "0.35.4",
+    "sharp-upstream/node_modules/@img/sharp-libvips-darwin-arm64": "1.3.3",
+    "sharp-upstream/node_modules/@img/sharp-libvips-darwin-x64": "1.3.3",
+    "sharp-upstream/node_modules/@img/sharp-libvips-linux-arm64": "1.3.3",
+    "sharp-upstream/node_modules/@img/sharp-libvips-linux-x64": "1.3.3",
+    "sharp-upstream/node_modules/@img/sharp-linux-arm64": "0.35.4",
+    "sharp-upstream/node_modules/@img/sharp-linux-x64": "0.35.4",
+    "sharp-upstream/node_modules/@img/sharp-win32-arm64": "0.35.4",
+    "sharp-upstream/node_modules/@img/sharp-win32-x64": "0.35.4"
   },
   "sources": [
     {
@@ -11807,6 +11819,18 @@
       ],
       "file": "uhdr-platform-detection-c8afce75.patch",
       "bytes": 6305
+    },
+    {
+      "id": "sharp-electron-glib-isolation",
+      "url": "https://github.com/janhapke/sharp-electron/archive/f7afa507bfc6975bad73ed9c6a8ee5c3be88b848.tar.gz",
+      "version": "0.35.4-electron.1@f7afa507bfc6975bad73ed9c6a8ee5c3be88b848",
+      "type": "build-repo",
+      "targets": [
+        "linux"
+      ],
+      "file": "sharp-electron-f7afa507.tar.gz",
+      "bytes": 50967,
+      "sha256": "5826538e26d76f7db44b1adfe0766e6f00c86ce3c9495225d26386198d0247de"
     }
   ],
   "noticeSupplements": [

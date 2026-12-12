@@ -14,7 +14,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import sharp from 'sharp';
+import sharp from '../sharp.js';
 import { userTitle } from './title.js';
 import type {
   ActivitySummary,

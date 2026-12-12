@@ -126,6 +126,17 @@ if (targetPlatform === 'win32') {
   }
 }
 
+if (targetPlatform === 'linux' && targetArch === 'x64') {
+  required('app.asar.unpacked/node_modules/@janhapke/sharp-electron/LICENSE');
+  required('app.asar.unpacked/node_modules/@janhapke/sharp-electron/linux-x64/sharp/src/build/Release/sharp-linux-x64-0.35.4.node');
+  required('app.asar.unpacked/node_modules/@janhapke/sharp-electron/linux-x64/sharp/src/build/Release/libvips-cpp.so.8.18.6');
+} else {
+  const foreignSharpRuntime = path.join(resourcesDir, 'app.asar.unpacked', 'node_modules', '@janhapke', 'sharp-electron');
+  if (existsSync(foreignSharpRuntime)) {
+    throw new Error(`Linux x64-only Sharp runtime leaked into ${targetPlatform}-${targetArch}`);
+  }
+}
+
 const extensionManifest = JSON.parse(readFileSync(path.join(resourcesDir, 'extension', 'manifest.json'), 'utf8'));
 if (extensionManifest.version !== expectedVersion) {
   throw new Error(`Packaged extension ${extensionManifest.version} does not match app ${expectedVersion}`);
@@ -189,7 +200,9 @@ runExecutable(path.join(resourcesDir, 'tunnel', `cloudflared${suffix}`), ['--ver
 const probe = String.raw`
 (async () => {
   const base = process.env.COS_RESOURCES_DIR;
-  const sharp = require(base + '/app.asar/node_modules/sharp');
+  const sharp = process.platform === 'linux' && process.arch === 'x64'
+    ? require(base + '/app.asar/node_modules/@janhapke/sharp-electron')
+    : require(base + '/app.asar/node_modules/sharp');
   const pty = require(base + '/app.asar/node_modules/node-pty');
   const Parser = require(base + '/app.asar/node_modules/tree-sitter');
   const Bash = require(base + '/app.asar/node_modules/tree-sitter-bash');
@@ -213,6 +226,9 @@ const probe = String.raw`
     '@modelcontextprotocol/node'
   ]) appRequire(dependency);
   const png = await sharp({ create: { width: 2, height: 2, channels: 4, background: { r: 1, g: 2, b: 3, alpha: 1 } } }).png().toBuffer();
+  const decoded = await sharp(png).metadata();
+  const resized = await sharp(png).resize(1, 1).png().toBuffer();
+  if (decoded.width !== 2 || decoded.height !== 2 || resized.length === 0) throw new Error('Packaged Sharp image decode failed');
   const parser = new Parser();
   parser.setLanguage(Bash);
   const tree = parser.parse('echo packaged-tree-sitter');
