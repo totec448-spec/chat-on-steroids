@@ -5352,6 +5352,12 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       }
     }
 
+    const requestedFocus = typeof body['focus'] === 'string' ? body['focus'].trim() : null;
+    if (typeof body['summary'] !== 'string' && requestedFocus && requestedFocus.length > MAX_COMPACT_FOCUS_CHARS) {
+      logInfo(`bridge: refused /compact focus for ${sessionId} (${requestedFocus.length} > ${MAX_COMPACT_FOCUS_CHARS} chars)`);
+      return json(res, 400, { error: 'focus_too_long', maxChars: MAX_COMPACT_FOCUS_CHARS, sessionId }, origin);
+    }
+
     // File the ticket before the browser interrupts or settles anything. This endpoint does
     // not hand out the prompt: a page that dies after this durable 202 leaves work to collect,
     // while a page that survives must still pass the existing stop/tool barrier below and ask
@@ -5359,7 +5365,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (body['ticket'] === true) {
       let ticket: Awaited<ReturnType<typeof fileCompactionTicket>>;
       try {
-        ticket = await fileCompactionTicket(sessionId, id, body['automatic'] === true);
+        ticket = await fileCompactionTicket(sessionId, id, body['automatic'] === true, requestedFocus);
       } catch (err) {
         logWarn(`bridge: could not durably file Compact & Resume for ${sessionId} — ${err instanceof Error ? err.message : String(err)}`);
         return json(res, 503, { error: 'continuation_not_durable', retryable: true, sessionId }, origin);
@@ -5407,11 +5413,6 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     // instead and no page is allowed to submit it again.
     if (await conversationWasSuperseded(id)) {
       return json(res, 409, { error: 'conversation_superseded' }, origin);
-    }
-    const requestedFocus = typeof body['focus'] === 'string' ? body['focus'].trim() : null;
-    if (requestedFocus && requestedFocus.length > MAX_COMPACT_FOCUS_CHARS) {
-      logInfo(`bridge: refused /compact focus for ${sessionId} (${requestedFocus.length} > ${MAX_COMPACT_FOCUS_CHARS} chars)`);
-      return json(res, 400, { error: 'focus_too_long', maxChars: MAX_COMPACT_FOCUS_CHARS, sessionId }, origin);
     }
 
     const already = continuationForSession(sessionId);

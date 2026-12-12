@@ -1560,6 +1560,12 @@ async function sendTypedCommand(controlAction: boolean, delivery?: 'auto' | 'aft
       return;
     }
     if (focus) {
+      const button = $<HTMLButtonElement>('compactSession');
+      if (!selectedId || button.disabled) {
+        input.value = draft;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return;
+      }
       input.value = '';
       input.dispatchEvent(new Event('input', { bubbles: true }));
       void triggerCompaction(focus);

@@ -18,7 +18,7 @@ vi.mock('electron', () => ({
 const { defaultConfig, initConfigPath, saveConfig } = await import('../src/main/config.js');
 const { initSecretsPath, setSecret } = await import('../src/main/secrets.js');
 const { compactSession, resetBridgeForTests, setBrowserOpener, startBridge, stopBridge } = await import('../src/main/bridge.js');
-const { flushDurable, initDurableStore, writeDurableNow } = await import('../src/main/durable.js');
+const { flushDurable, initDurableStore, readDurable, writeDurableNow } = await import('../src/main/durable.js');
 const { initSessionStore, rebindSession, resetSessionStoreForTests } = await import('../src/main/session/store.js');
 const { resetRecorderForTests } = await import('../src/main/session/recorder.js');
 const {
@@ -33,6 +33,8 @@ const EXTENSION_ORIGIN = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
 const CHAT_A = 'f0f00091-1111-4111-8111-111111111111';
 const CHAT_B = 'f0f00092-1111-4111-8111-111111111111';
 const CHAT_C = 'f0f00093-1111-4111-8111-111111111111';
+const CHAT_D = 'f0f00094-1111-4111-8111-111111111111';
+const CHAT_E = 'f0f00095-1111-4111-8111-111111111111';
 
 let dir: string;
 let base: string;
@@ -142,6 +144,35 @@ describe('per-compaction /compact focus', () => {
     const bridgeRes = await request('POST', '/compact', { body: { conversationId: CHAT_C, focus: tooLong } });
     expect(bridgeRes.status).toBe(400);
     expect(bridgeRes.body.error).toBe('focus_too_long');
+
+    const ticketRes = await request('POST', '/compact', { body: { conversationId: CHAT_C, ticket: true, focus: tooLong } });
+    expect(ticketRes.status).toBe(400);
+    expect(ticketRes.body.error).toBe('focus_too_long');
+  });
+
+  it('retains focus across ticket filing and durable restart recovery', async () => {
+    const rec = await request('POST', '/events', {
+      body: {
+        conversationId: CHAT_D,
+        events: [{ kind: 'user_message', time: Date.now(), text: 'restart with focus', messageId: 'm-restart' }]
+      }
+    });
+    const sessionId = rec.body.sessionId as string;
+
+    const filed = await request('POST', '/compact', {
+      body: { conversationId: CHAT_D, ticket: true, focus: 'Keep the migration rollback steps' }
+    });
+    expect(filed.status).toBe(202);
+    expect(filed.body.filed).toBe(true);
+
+    const saved = await readDurable(CONTINUATIONS_STATE);
+    resetContinuationsForTests();
+    await restoreContinuations(saved as Parameters<typeof restoreContinuations>[0]);
+
+    const pickup = await request('POST', '/compact', { body: { conversationId: CHAT_D } });
+    expect(pickup.status).toBe(202);
+    expect(pickup.body.prompt).toContain('Keep the migration rollback steps');
+    expect(continuationForSession(sessionId)?.focus).toBe('Keep the migration rollback steps');
   });
 
   it('omits focus when none was supplied', () => {
@@ -157,6 +188,13 @@ describe('per-compaction /compact focus', () => {
       }
     });
     const sessionId = rec.body.sessionId as string;
+    const rec2 = await request('POST', '/events', {
+      body: {
+        conversationId: CHAT_E,
+        events: [{ kind: 'user_message', time: Date.now(), text: 'absent focus snapshot', messageId: 'm-3' }]
+      }
+    });
+    const sessionId2 = rec2.body.sessionId as string;
     const now = Date.now();
     const snapshot = {
       version: 1 as const,
@@ -181,6 +219,25 @@ describe('per-compaction /compact focus', () => {
           sourceSend: { state: 'not-attempted' as const, messageId: null },
           destinationSend: { state: 'not-attempted' as const, conversationId: null, messageId: null },
           error: null
+        },
+        {
+          token: 'absenttok1234567890ab',
+          sessionId: sessionId2,
+          from: CHAT_E,
+          to: null,
+          openedAt: now,
+          touchedAt: now,
+          sourceProgress: 0,
+          automatic: false,
+          askedAt: null,
+          project: null,
+          state: 'awaiting-summary' as const,
+          summary: '',
+          handoffId: null,
+          claimedBy: null,
+          sourceSend: { state: 'not-attempted' as const, messageId: null },
+          destinationSend: { state: 'not-attempted' as const, conversationId: null, messageId: null },
+          error: null
         }
       ]
     };
@@ -188,8 +245,7 @@ describe('per-compaction /compact focus', () => {
 
     resetContinuationsForTests();
     await restoreContinuations(snapshot);
-    const restored = continuationForSession(sessionId);
-    expect(restored).not.toBeNull();
-    expect(restored?.focus).toBeNull();
+    expect(continuationForSession(sessionId)?.focus).toBeNull();
+    expect(continuationForSession(sessionId2)?.focus).toBeNull();
   });
 });
