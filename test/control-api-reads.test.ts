@@ -375,6 +375,7 @@ describe('sessions', () => {
       expect(body.live.job).toEqual({
         stage: 'handoff-pending',
         startedAt: expect.any(Number),
+        nextTryAt: null,
         automatic: false,
         busy: true,
         sourceSend: 'not-attempted',
