@@ -352,11 +352,37 @@ export async function startMcpServer(
   // A TCP connection or incomplete body is not an accepted MCP operation. Only
   // requests handed to the adapter own a response that must survive Disconnect.
   const sockets = new Map<Socket, Set<http.ServerResponse>>();
+  const finishedSockets = new WeakSet<Socket>();
+  const retiringSockets = new WeakSet<Socket>();
   let stopping: Promise<void> | null = null;
   let forceTimer: ReturnType<typeof setTimeout> | null = null;
   let forceDeadline = Infinity;
   let stopped = false;
+  const retireSocket = (socket: Socket, responses: Set<http.ServerResponse>): void => {
+    if (responses.size !== 0 || socket.destroyed || retiringSockets.has(socket)) return;
+    retiringSockets.add(socket);
+    if (!finishedSockets.has(socket)) {
+      // Never-admitted TCP/partial HTTP input has no completed reply to protect.
+      socket.destroy();
+      return;
+    }
+    // HTTP finish is a local write boundary, not a peer receipt. On Windows an
+    // immediate idle-socket destroy after finish can reset the entire reply.
+    // Match the Control API's bounded receive window and graceful FIN. The
+    // retirement deadline starts only AFTER the last accepted response ends;
+    // ordinary Disconnect still never force-closes an active MCP operation.
+    const halfClose = setTimeout(() => {
+      if (!socket.destroyed) socket.end();
+    }, process.platform === 'win32' ? 100 : 0);
+    const forceClose = setTimeout(() => socket.destroy(), 2_000);
+    halfClose.unref();
+    forceClose.unref();
+    socket.once('close', () => { clearTimeout(halfClose); clearTimeout(forceClose); });
+  };
   const server = http.createServer((req, res) => {
+    // A retiring connection may still accept TCP bytes until FIN. Those bytes
+    // cannot acquire admission or append a response to the retiring transport.
+    if (retiringSockets.has(req.socket)) { req.resume(); return; }
     if (stopping) {
       res.setHeader('connection', 'close');
       jsonError(res, 503, 'server_stopping');
@@ -380,6 +406,7 @@ export async function startMcpServer(
     const publication = { completedAt: null as number | null, failed: false };
     res.once('close', () => { if (publication.completedAt === null) publication.failed = true; });
     res.on('finish', () => {
+      finishedSockets.add(req.socket);
       if (res.statusCode >= 200 && res.statusCode < 300 && !publication.failed) publication.completedAt = Date.now();
       else publication.failed = true;
       const shape = route
@@ -445,6 +472,7 @@ export async function startMcpServer(
     const requestId = requestIdFromHeader(req.headers['x-request-id']);
     if (requestId) noteRouteRequestArrived(requestId);
     const dispatch = async (body?: unknown): Promise<void> => {
+      if (retiringSockets.has(req.socket)) return;
       if (stopping || res.destroyed) {
         if (!res.destroyed) {
           res.setHeader('connection', 'close');
@@ -456,10 +484,8 @@ export async function startMcpServer(
       const responses = sockets.get(socket)!;
       responses.add(res);
       const release = (): void => {
-        responses.delete(res);
-        // Flush the completed response without waiting for the peer to close its
-        // half of the connection. Immediate destroy() could lose buffered bytes.
-        if (stopping && responses.size === 0) socket.destroySoon();
+        if (!responses.delete(res)) return;
+        if (stopping) retireSocket(socket, responses);
       };
       res.once('finish', release);
       res.once('close', release);
@@ -485,7 +511,7 @@ export async function startMcpServer(
     };
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       void readBoundedJsonBody(req).then((parsed) => {
-        if (res.destroyed) return;
+        if (res.destroyed || retiringSockets.has(req.socket)) return;
         if (parsed.error === 'payload_too_large') {
           jsonError(res, 413, 'payload_too_large');
           return;
@@ -503,10 +529,26 @@ export async function startMcpServer(
     void dispatch();
   });
   server.on('connection', (socket) => {
-    sockets.set(socket, new Set());
+    const responses = new Set<http.ServerResponse>();
+    sockets.set(socket, responses);
     socket.once('close', () => sockets.delete(socket));
+    // Node may invoke destroySoon for Connection: close before our finish
+    // listener releases the accepted response. During shutdown, use the same
+    // retirement fence; outside shutdown retain the normal HTTP lifecycle.
+    const destroySoon = socket.destroySoon.bind(socket);
+    socket.destroySoon = () => {
+      if (stopping) retireSocket(socket, responses);
+      else destroySoon();
+    };
     if (stopping) socket.destroy();
   });
+  const closeIdleConnections = server.closeIdleConnections.bind(server);
+  // Node's server.close() calls closeIdleConnections synchronously. Override
+  // that destructive idle sweep as well as the explicit stop-time sweep.
+  server.closeIdleConnections = () => {
+    if (!stopping) { closeIdleConnections(); return; }
+    for (const [socket, responses] of sockets) retireSocket(socket, responses);
+  };
 
   // Reject slow or oversized bodies rather than holding sockets open indefinitely.
   server.headersTimeout = 30_000;
@@ -565,9 +607,7 @@ export async function startMcpServer(
           logInfo('server stopped');
           resolveStop();
         });
-        for (const [socket, responses] of sockets) {
-          if (responses.size === 0) socket.destroy();
-        }
+        server.closeIdleConnections();
       }
       // Final shutdown can escalate an ordinary drain already in progress. Repeated
       // calls share custody and may shorten, but never extend, its force deadline.
