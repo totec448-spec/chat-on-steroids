@@ -1521,6 +1521,31 @@ export function cancelInput(id: string): Promise<boolean> {
   });
 }
 
+export type DismissUnconfirmed = 'dismissed' | 'not_found' | 'refused';
+
+/**
+ * Retire the record of a message that was handed out as a tool result and never confirmed (#2440).
+ * Cancel refuses it because the message may have reached ChatGPT, and that refusal stays: this is
+ * for a person who looked at the chat and decided it did not arrive. The row ends as cancelled with
+ * the same "will not be resent" outcome the app already shows, so its delivery stays `unconfirmed`
+ * (it is not claimed as unsent) and nothing offers it again. A tool call still running in the chat
+ * may be carrying it, so that is refused too.
+ */
+export function dismissUnconfirmedInput(id: string): Promise<DismissUnconfirmed> {
+  return serial(async () => {
+    const current = await load();
+    const row = current.find((entry) => entry.id === id);
+    if (!row) return 'not_found';
+    if (row.state !== 'tool' || row.deliveredAt !== undefined || row.offeredAt === undefined || row.purpose === 'decision' ||
+        row.opening || row.companionInputId || current.some((other) => other.companionInputId === row.id) ||
+        (row.conversationId && inFlightToolCalls(row.conversationId) > 0)) return 'refused';
+    await commit(current.map((entry) => entry === row
+      ? { ...entry, state: 'cancelled', cancelledByUser: true, error: UNCONFIRMED_SEND } : entry));
+    offered.delete(id);
+    return 'dismissed';
+  });
+}
+
 /** Retire an unbound chat's opening before Remove deletes its local reservation.
  * Unlike Cancel delivery, Remove detaches any late receipt from that reservation.
  * Keep the admission tombstone and Send evidence: an authorized Send may have happened. */
