@@ -55,8 +55,10 @@ app.whenReady().then(async () => {
   doc.head.append(styles);
   const html = fixture.serialize();
   fixture.window.close();
+  // Use the app's native compositor. Offscreen capture can lose its Viz surface after the window is
+  // resized on macOS, even while the DOM/layout assertions pass, and reject with UnknownVizError.
   const win = new BrowserWindow({ show: false, width: 1280, height: 820,
-    webPreferences: { sandbox: true, offscreen: true, backgroundThrottling: false } });
+    webPreferences: { sandbox: true, backgroundThrottling: false } });
   try {
     await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
     await win.webContents.executeJavaScript(code);
