@@ -599,13 +599,16 @@ describe('claiming', () => {
       release = resolve;
     });
     const real = store.rebindSession;
+    let entered!: () => void;
+    const rebindEntered = new Promise<void>(resolve => { entered = resolve; });
     const spy = vi.spyOn(store, 'rebindSession').mockImplementation(async (...args) => {
+      entered();
       await held;
       return real(...args);
     });
 
     const commit = commitContinuation(token, CHAT_B);
-    await Promise.resolve();
+    await rebindEntered;
     expect(continuationForSession(sessionId)?.state).toBe('committing');
 
     // The retrying claimant wants its brief; what it must not get is the state put back to
@@ -1359,6 +1362,26 @@ describe('the swarm handover', () => {
 });
 
 describe('restart lifetime recovery', () => {
+  it.each([undefined, 'damaged'])('restores a dispatched legacy ticket without a usable askedAt (%s)', async askedAt => {
+    vi.useFakeTimers();
+    const summary = await createSession({ title: 'legacy automatic handover', conversationId: CHAT_A });
+    const opened = await openContinuationNow(summary.id, CHAT_A, true);
+    expect((await beginContinuationSourceSendNow(opened.token))?.allowed).toBe(true);
+    expect(await dispatchContinuationSourceSendNow(opened.token)).toBe(true);
+    const saved = snapshotContinuations();
+    const record = saved.entries.find(entry => entry.token === opened.token)!;
+    record.askedAt = askedAt as unknown as number | undefined;
+    vi.setSystemTime(Date.now() + 1_000);
+    const restoredAt = Date.now();
+    resetContinuationsForTests();
+    await restoreContinuations(saved);
+    expect(continuationByToken(opened.token)).toMatchObject({
+      state: 'awaiting-summary', askedAt: restoredAt,
+      sourceSend: { state: 'dispatched-unresolved' }
+    });
+    expect(await dispatchContinuationSourceSendNow(opened.token)).toBe(false);
+  });
+
   it('gives up an automatic handover that never lands, so the source chat gets its tools back', async () => {
     vi.useFakeTimers();
     const summary = await createSession({ title: 'stuck auto handover', conversationId: CHAT_A });

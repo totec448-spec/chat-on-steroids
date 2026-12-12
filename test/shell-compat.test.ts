@@ -2280,6 +2280,21 @@ it('reports app sightings for shell turns from the native mapping', async () => 
   expect(JSON.stringify(turn)).not.toContain('PRIVATE_TOOL_RESULT');
 });
 
+it('does not publish partial app sightings when a later selected message conflicts with history', async () => {
+  const f = fixture(), { mapping } = liveShellMapping(f, true);
+  const message = mapping[CALL].message;
+  message.author = { role: 'tool', name: 'api_tool.call_tool' };
+  message.metadata.invoked_resource = { app_name: 'Chat On Steroids Core', resource_uri: '/asdk_app_x1/link_x/read' };
+  mapping[ANSWER].message.metadata = { request_id: OTHER };
+  expect((await f.ask()).turns[0].sightings).toContainEqual(expect.objectContaining({ requestId: OTHER, appId: 'asdk_app_x1' }));
+  f.queries.push({ queryKey: ['chatgpt-conversation', THREAD], state: { data: { conversation_id: THREAD, mapping: {
+    [ANSWER]: { id: ANSWER, message: { id: ANSWER, metadata: { request_id: 'wfr_conflicting_history' } } }
+  } } } });
+  const disputed = (await f.ask()).turns[0];
+  expect(disputed.requests).toEqual([]);
+  expect(disputed.sightings).toEqual([]);
+});
+
 // Measured live 2026-10-11: in a new chat the result row is in ChatGPT's mapping but not among the
 // turn's message ids, so it is found by this turn's own request id instead.
 it('reports an app sighting for a shell result outside the turn\'s message ids, matched by this turn\'s request id', async () => {

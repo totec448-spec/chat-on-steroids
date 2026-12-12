@@ -4067,5 +4067,6 @@
   "Goal reached. The reviewer's findings on the last step were not sent to ChatGPT: {0}": "ゴールを達成しました。最後のステップに対するレビュアーの指摘は ChatGPT に送られませんでした: {0}",
   "Goal paused: the reviewer found a problem Goal cannot safely go past (\"{0}\"). Check it, then send a message or switch Goal back on.": "ゴールを一時停止しました: レビュアーがゴールでは安全に先へ進めない問題を見つけました (\"{0}\")。確認してから、メッセージを送るかゴールを再びオンにしてください。",
   "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "ゴールを一時停止しました: ChatGPT が同じ回答を3回続けて返しました (\"{0}\")。ゴールが見るのは回答でありツールの結果ではないため、もう一度尋ねても繰り返すだけです。チャットを確認してから、メッセージを送るかゴールを再びオンにしてください。",
+  "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "ワーカー {0}: 30分以上スリープしていたため、バックグラウンドプロセス {1} を終了しました。ワーカーのチャットと履歴はそのまま残っています。",
   "Compaction focus can be at most {0} characters.": "圧縮フォーカスは最大 {0} 文字までです。"
 }

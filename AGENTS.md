@@ -4231,7 +4231,10 @@ awaiting-summary -> awaiting-chat -> claimed -> committing -> committed
    `turn_end`, exactly one nonempty final. That outranks the mounted Fiber shape, which can
    lose the terminal when ChatGPT remounts a long answer under another assistant id. A second
    generation for the same user message (Retry/regenerate) fails closed; never pick the
-   newest final. After #1205 resolves the native GPT-6 `dil` reference to its
+   newest final. Interval boundaries use durable first-appearance order rather than presentation
+   grouping. A subsequent continuation marker is a question boundary even if shown as an
+   injected message. A known generation question id must name the handoff's exact anchor.
+   After #1205 resolves the native GPT-6 `dil` reference to its
    `fallbackMarkdown`, large stable finals can still have more than 120k of
    rendered HTML. The page attaches a bounded (256k), escaped visible-text
    rendering only with a unique, exact native/Fiber/selection message owner;
@@ -4353,6 +4356,13 @@ The continuation WAL freezes the source's confirmed model and reasoning selectio
 session and selection both name A. Placement and bootstrap project that one intent; B's native
 picker still verifies and records its own selection before Send. Legacy or unobserved selection
 stays null and is never reconstructed from a later change in A.
+
+The WAL is one file for all continuation tokens. In addition to the per-token checkpoint
+locks, serialize whole-file commit generations until their persisted records are published;
+background snapshots read current records at write time. The first durable source dispatch
+records the automatic handover's `askedAt` in that same generation, rather than starting its
+deadline again after a restart. Older records without a usable timestamp retain the existing
+restore-time fallback.
 
 An expired automatic browser command durably releases only its own unattempted destination
 claim before command retirement. Redeem, destination checkpoints and retirement serialize
@@ -6382,7 +6392,9 @@ Page side: fiber.js decides ownership once (`ownResult`, `ownRequestPath`, `ownS
 proven app id, then proven link, then the configured/proven name, except that a name match on a
 surface with a proven app but a different id is foreign. Rows carry `own`; content.js trusts it.
 Turns carry `sightings` for every connector's result rows, emitted once per request id as
-`app_sightings`. The Core @-mention, plugin refresh (`ownSnapshot`, native installed-link IDs) and the
+`app_sightings`. A live shell message whose request id conflicts with its cached counterpart
+invalidates the whole metadata observation, including any sightings collected earlier in that pass.
+The Core @-mention, plugin refresh (`ownSnapshot`, native installed-link IDs) and the
 Plugins catalog limit use proven ids first.
 Request-id traces (#1752, diagnostics only): usage.js also walks every frame of a chat's response
 stream (HTTP and socket) for id-named fields holding a request-id-shaped value that is neither the
@@ -7301,7 +7313,7 @@ which is also its entry in every language catalog, and `args` the strings that f
 banner show `t(key, args)` when `key` is one of the notes listed in `src/shared/app-notes.ts`, and the recorded sentence
 otherwise (older recordings, unknown keys). A site migrates by adding its template to `APP_NOTES`, its 12 catalog entries, and
 calling `recordAppNote(sessionId, key, args)` instead of `recordNote`; nothing existing changes until its site is migrated.
-Migrated so far: the "the browser did not pick up this chat's recovery" note, the two "This chat stopped" notes, the Compact & Resume "still waiting for this chat's handoff" note the "Stopped trying to recover this chat" note, and the three Goal notes (reached with held reviewer findings, paused on a reviewer finding, paused on a repeated answer; their quoted text is an argument).
+Migrated so far: the "the browser did not pick up this chat's recovery" note, the two "This chat stopped" notes, the Compact & Resume "still waiting for this chat's handoff" note the "Stopped trying to recover this chat" note, and the sleeping-worker process audit note, the three Goal notes (reached with held reviewer findings, paused on a reviewer finding, paused on a repeated answer; their quoted text is an argument).
 
 Bumping sharp (#2453): `docs/licenses/native/sources.json` is a cumulative inventory, and its `packages` must equal the
 locked native packages, so `verify:notices` fails until it is updated. Do not just edit `packages`: run

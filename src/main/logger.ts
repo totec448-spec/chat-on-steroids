@@ -265,8 +265,10 @@ export function redact(message: string): string {
     .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, 'sk-***')
     .replace(/\b(ey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/g, '***jwt***')
     .replace(/\b[A-Za-z0-9_-]{40,}\b/g, (match) =>
-      // Long opaque strings are tokens far more often than they are prose.
-      /^[A-Za-z0-9_-]+$/.test(match) ? '***' : match
+      // Long opaque strings are tokens far more often than they are prose. A run of at least three short lowercase words
+      // joined by hyphens is one of the app's own reason codes (`attachment-draft-changed-editor-replaced`), never a token:
+      // masking those left a failure's reason unreadable in the Diagnostics report (#2462).
+      /^[a-z]{1,14}(?:-[a-z]{1,14}){2,}$/.test(match) ? match : /^[A-Za-z0-9_-]+$/.test(match) ? '***' : match
     );
 }
 

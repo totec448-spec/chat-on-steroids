@@ -4322,5 +4322,6 @@
   "Goal reached. The reviewer's findings on the last step were not sent to ChatGPT: {0}": "Цель достигнута. Замечания проверяющего по последнему шагу не были отправлены в ChatGPT: {0}",
   "Goal paused: the reviewer found a problem Goal cannot safely go past (\"{0}\"). Check it, then send a message or switch Goal back on.": "Цель приостановлена: проверяющий нашёл проблему, которую Цель не может безопасно обойти (\"{0}\"). Проверьте её, затем отправьте сообщение или снова включите Цель.",
   "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "Цель приостановлена: ChatGPT трижды подряд дал один и тот же ответ (\"{0}\"). Цель видит ответы, а не результаты инструментов, поэтому повторный вопрос лишь повторит то же. Проверьте чат, затем отправьте сообщение или снова включите Цель.",
+  "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "Воркер {0}: фоновый процесс {1} завершён после более чем 30 минут сна. Чат воркера и его история остаются доступными.",
   "Compaction focus can be at most {0} characters.": "Фокус сжатия может содержать не более {0} символов."
 }

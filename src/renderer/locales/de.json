@@ -4152,5 +4152,6 @@
   "Goal reached. The reviewer's findings on the last step were not sent to ChatGPT: {0}": "Goal erreicht. Die Befunde des Prüfers zum letzten Schritt wurden nicht an ChatGPT gesendet: {0}",
   "Goal paused: the reviewer found a problem Goal cannot safely go past (\"{0}\"). Check it, then send a message or switch Goal back on.": "Goal pausiert: Der Prüfer hat ein Problem gefunden, an dem Goal nicht sicher vorbeikommt (\"{0}\"). Prüfe es und sende dann eine Nachricht oder schalte Goal wieder ein.",
   "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "Goal pausiert: ChatGPT hat dreimal hintereinander dieselbe Antwort gegeben (\"{0}\"). Goal sieht Antworten, keine Tool-Ergebnisse, daher würde erneutes Nachfragen sich nur wiederholen. Sieh dir den Chat an und sende dann eine Nachricht oder schalte Goal wieder ein.",
+  "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "Worker {0}: Hintergrundprozess {1} nach mehr als 30 Minuten Schlaf beendet. Der Worker-Chat und sein Verlauf bleiben verfügbar.",
   "Compaction focus can be at most {0} characters.": "Der Fokus für das Komprimieren darf höchstens {0} Zeichen lang sein."
 }

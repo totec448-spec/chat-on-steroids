@@ -4067,5 +4067,6 @@
   "Goal reached. The reviewer's findings on the last step were not sent to ChatGPT: {0}": "目标已达成。审阅者对上一步的意见没有发送给 ChatGPT：{0}",
   "Goal paused: the reviewer found a problem Goal cannot safely go past (\"{0}\"). Check it, then send a message or switch Goal back on.": "目标已暂停：审阅者发现了一个目标无法安全越过的问题（\"{0}\"）。请检查，然后发送消息或重新开启目标。",
   "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "目标已暂停：ChatGPT 连续三次给出相同的回答（\"{0}\"）。目标看到的是回答而不是工具结果，所以再问一次只会重复。请检查聊天，然后发送消息或重新开启目标。",
+  "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "子智能体 {0}：休眠超过 30 分钟，已结束后台进程 {1}。该子智能体的聊天和历史记录仍然可用。",
   "Compaction focus can be at most {0} characters.": "压缩重点最多只能包含 {0} 个字符。"
 }

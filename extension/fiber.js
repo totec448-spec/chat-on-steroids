@@ -2046,7 +2046,10 @@
       // The stripped entries below carry no app identity; read it here, ids only (sightingsOf).
       for (const sighting of sightingsOf([message])) if (sightings.length < 50 && !sightings.some(prior => prior.requestId === sighting.requestId && prior.appId === sighting.appId)) sightings.push(sighting);
       const request = str(message.metadata?.request_id), cached = data?.mapping?.[id]?.message;
-      if (live && cached?.id === id && request && cached.metadata?.request_id && cached.metadata.request_id !== request) return [];
+      if (live && cached?.id === id && request && cached.metadata?.request_id && cached.metadata.request_id !== request) {
+        sightings.length = 0;
+        return [];
+      }
       const publicMessage = selected.has(id) && message.author?.role === 'assistant' && !hiddenMessage(message) &&
         message.metadata?.is_visually_hidden_reasoning_group !== true && message.metadata?.summary_type !== 'raw_cot';
       const thought = publicMessage && thoughtMessage(message) && Array.isArray(message.content.thoughts)

@@ -66,7 +66,7 @@ import {
 } from '../agents.js';
 import { clearChatWorkspace, moveChatWorkspace, workspaceForChat } from '../workspace.js';
 import { clearGoalObjective, clearGoalSwitch, goalObjectiveFor, goalSwitchFor, moveGoalObjective, moveGoalSwitch, retireGoalDraftsFor } from '../goal.js';
-import { writeDurableNow, writeDurableSoon } from '../durable.js';
+import { writeDurableNow, writeDurableSnapshotSoon } from '../durable.js';
 import { handoffContinuationId, handoffMatchesContinuation, prepareHandoff, resumeBootstrapMatches } from './handoff.js';
 import { ensureHandoffRecorded, recordHandoff, recordNote, rebindConversation } from './recorder.js';
 import { endResumeClaim, noteResumeClaim, noteResumeDispatch, resetResumeGate } from './resume-gate.js';
@@ -371,11 +371,20 @@ export function snapshotContinuations(): ContinuationSnapshot {
 }
 
 function changed(): void {
-  writeDurableSoon(CONTINUATIONS_STATE, snapshotContinuations());
+  writeDurableSnapshotSoon(CONTINUATIONS_STATE, snapshotContinuations);
+}
+
+// Checkpoint locks serialize each token; the WAL contains every token. Build
+// and persist each whole-file generation only after its predecessor publishes.
+let walTail: Promise<unknown> = Promise.resolve();
+function serializeWal<T>(work: () => Promise<T>): Promise<T> {
+  const next = walTail.then(work, work);
+  walTail = next.catch(() => undefined);
+  return next;
 }
 
 async function changedNow(): Promise<void> {
-  await writeDurableNow(CONTINUATIONS_STATE, snapshotContinuations());
+  await serializeWal(() => writeDurableNow(CONTINUATIONS_STATE, snapshotContinuations()));
 }
 
 function publishRecord(entry: Continuation, record: ContinuationRecord): void {
@@ -415,26 +424,30 @@ async function transitionNow(
   entry: Continuation,
   derive: (current: ContinuationRecord) => ContinuationRecord
 ): Promise<ContinuationRecord> {
-  const current = durableRecord(entry);
-  const next = derive(current);
-  // Any semantic transition is forward progress, so it renews the waiting deadline. Without this
-  // the stamp would only ever be set at open and the manual clock would be back to counting from
-  // there — the same bug in a new field.
-  if (JSON.stringify(next) !== JSON.stringify(current)) next.touchedAt = Date.now();
-  try {
-    // Persist the proposed semantic state before publishing it into the live transaction.
-    // If the durable boundary rejects, callers still see the previous state and can retry or
-    // abort safely instead of inheriting a half-published `committing`/handoff transition.
-    await writeDurableNow(CONTINUATIONS_STATE, snapshotWith(entry.token, next));
-  } catch (err) {
-    // writeDurableNow deliberately preserves a failed generation for retry. This staged
-    // transaction rejected that generation, so supersede it with the still-authoritative
-    // current snapshot before a background retry can publish a transition we never accepted.
-    writeDurableSoon(CONTINUATIONS_STATE, snapshotContinuations());
-    throw err;
-  }
-  publishRecord(entry, next);
-  return next;
+  return serializeWal(async () => {
+    const current = durableRecord(entry);
+    const next = derive(current);
+    // Any semantic transition is forward progress, so it renews the waiting deadline. Without this
+    // the stamp would only ever be set at open and the manual clock would be back to counting from
+    // there — the same bug in a new field.
+    if (JSON.stringify(next) !== JSON.stringify(current)) next.touchedAt = Date.now();
+    try {
+      // Persist the proposed semantic state before publishing it into the live transaction.
+      // If the durable boundary rejects, callers still see the previous state and can retry or
+      // abort safely instead of inheriting a half-published `committing`/handoff transition.
+      await writeDurableNow(CONTINUATIONS_STATE, snapshotWith(entry.token, next), {
+        onPersisted: () => publishRecord(entry, next)
+      });
+    } catch (err) {
+      // writeDurableNow deliberately preserves a failed generation for retry. This staged
+      // transaction rejected that generation, so supersede it with the still-authoritative
+      // current snapshot before a background retry can publish a transition we never accepted.
+      changed();
+      throw err;
+    }
+    publishRecord(entry, next);
+    return next;
+  });
 }
 
 export type ContinuationCommitResult =
@@ -842,14 +855,18 @@ export async function openContinuationNow(
       entry.requestedModel = requestedModel(source.selectedModel);
     }
     try {
-      await writeDurableNow(CONTINUATIONS_STATE, snapshotWith(entry.token, durableRecord(entry)));
+      await serializeWal(async () => {
+        await writeDurableNow(CONTINUATIONS_STATE, snapshotWith(entry.token, durableRecord(entry)), {
+          onPersisted: () => byToken.set(entry.token, entry)
+        });
+        byToken.set(entry.token, entry);
+      });
     } catch (err) {
       // Rejecting the staged open must supersede durable.ts's retained failed generation,
       // otherwise its retry could resurrect a token the bridge never returned to the page.
-      writeDurableSoon(CONTINUATIONS_STATE, snapshotContinuations());
+      changed();
       throw err;
     }
-    byToken.set(entry.token, entry);
     beginPrimeTransfer(fromConversationId);
     logInfo(`continuation ${entry.token.slice(0, 8)} durably opened for session ${sessionId} in chat ${fromConversationId}`);
     return view(entry);
@@ -919,12 +936,14 @@ export async function dispatchContinuationSourceSendNow(token: string, before?: 
     const entry = byToken.get(token);
     if (!entry || !isOpen(entry) || entry.state !== 'awaiting-summary') return false;
     if (entry.sourceSend.state !== 'attempted-unresolved') return false;
+    const dispatchedAt = Date.now();
     await transitionNow(entry, (current) => ({
       ...current,
+      askedAt: current.askedAt ?? dispatchedAt,
       sourceSend: {
         state: 'dispatched-unresolved', messageId: null,
         before: typeof before === 'string' && before ? before.slice(0, 200) : null,
-        dispatchedAt: Date.now()
+        dispatchedAt
       }
     }));
     return true;
