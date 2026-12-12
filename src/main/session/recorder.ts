@@ -32,7 +32,7 @@ import type {
 } from '../../shared/session.js';
 import { CHAT_ACTIVE_MS, estimateTokens, isUnattributedSession, originTitle, UNATTRIBUTED_SESSION_TITLE } from '../../shared/session.js';
 import { isProModel } from '../../shared/chat-models.js';
-import { chatErrorMessageKey } from '../../shared/chat-error.js';
+import { chatErrorMessageKey, MAXIMUM_LENGTH_NOTICE } from '../../shared/chat-error.js';
 import { continuedRequestTurn, effectiveFinalTurnId, overlappingRequestTurns, recordedRequestTurn, responseTurnId, turnOpenAt } from '../../shared/chronology.js';
 import { getConfig } from '../config.js';
 import { logInfo, logWarn } from '../logger.js';
@@ -2391,8 +2391,8 @@ export interface ChatObservation {
   /** Internal React conversation id used only to cross-check the URL conversation id. */
   fiberConversationId?: string;
   outcome?: TurnOutcome;
-  /** Thinking failed closes input; stream_gone only files a recoverable transport episode. */
-  reason?: 'thinking_failed' | 'stream_gone';
+  /** Thinking failed closes input; stream_gone files a transport episode; maximum_length records the native notice only. */
+  reason?: 'thinking_failed' | 'stream_gone' | 'maximum_length';
   /** On `turn_end`: a message sent into the running answer ended this turn and the response went on (#1301). */
   continued?: true;
   detail?: string;
@@ -3111,6 +3111,21 @@ async function recordChatObservationsNow(
         // canonical question, not that document. Keep the original notice throughout
         // recovery; a genuinely new question gives the same error a new owner.
         const text = chatErrorMessageKey(item.text ?? '', item.recoverable === true);
+        const hardLimit = item.reason === 'maximum_length' && item.recoverable === false &&
+          item.blocking !== true && MAXIMUM_LENGTH_NOTICE.test((item.text ?? '').trim());
+        if (hardLimit) {
+          // A terminal banner can survive a document reload. The first typed notice
+          // for this exact conversation and authored question owns that episode.
+          const [boundary] = await readRecentEvents(sessionId, 1, {
+            kinds: ['chat_error', 'user_message'], orderByOrigin: true, before: Number.POSITIVE_INFINITY,
+            acceptEvent: event => event.kind === 'chat_error'
+              ? event.conversationId === conversationId && event.reason === 'maximum_length' &&
+                event.recoverable === false && event.blocking !== true &&
+                typeof event.message?.text === 'string' && MAXIMUM_LENGTH_NOTICE.test(event.message.text.trim())
+              : event.kind === 'user_message' && event.conversationId === conversationId && event.automatic !== true
+          });
+          if (boundary?.kind === 'chat_error') continue;
+        }
         const question = item.recoverable === true ? await readLatestUserMessage(sessionId) : undefined;
         const recent = await readRecentEvents(sessionId, 32, { kinds: ['chat_error'], maxBytes: 256 * 1024 });
         // A history limit that keeps answering the same way is one notice, not one per retry: on
@@ -3124,7 +3139,7 @@ async function recordChatObservationsNow(
         if (item.blocking === true && Number.isFinite(item.retryAt) && newest?.kind === 'chat_error' && newest.blocking === true &&
             item.time - newest.time <= 30 * 60_000 &&
             chatErrorMessageKey(newest.message.text, newest.recoverable === true) === text) continue;
-        if (recent.some(event => event.kind === 'chat_error' &&
+        if (!hardLimit && recent.some(event => event.kind === 'chat_error' && event.reason !== 'maximum_length' &&
             ((question && event.recoverable === true && event.seq > (question.origin ?? question.seq)) ||
             ((Math.abs(item.time - event.time) <= 30_000 ||
               (item.reason === 'thinking_failed' && event.reason === item.reason && event.turnId === item.turnId)) &&
@@ -3137,6 +3152,7 @@ async function recordChatObservationsNow(
           ...base,
           kind: 'chat_error',
           ...(item.reason === 'thinking_failed' || item.reason === 'stream_gone' ? { reason: item.reason } : {}),
+          ...(hardLimit ? { reason: 'maximum_length' as const, conversationId } : {}),
           ...(typeof item.recoverable === 'boolean' ? { recoverable: item.recoverable } : {}),
           ...(typeof item.blocking === 'boolean' ? { blocking: item.blocking } : {}),
           // The same bounds the bridge applies before it honors a Retry-After.

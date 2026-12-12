@@ -2043,7 +2043,7 @@ var CLF_DOM = (() => {
         const full = maximumLengthNotice(button);
         if (!full || noticeCards.has(full.node)) continue;
         noticeCards.add(full.node);
-        out.push({ ...full, turnId: null, recoverable: false });
+        out.push({ ...full, turnId: null, recoverable: false, reason: 'maximum_length' });
       }
       for (const turn of turns()) {
         if (turn.role !== 'assistant') continue;
