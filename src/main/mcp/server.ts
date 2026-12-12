@@ -374,7 +374,11 @@ export async function startMcpServer(
     const halfClose = setTimeout(() => {
       if (!socket.destroyed) socket.end();
     }, process.platform === 'win32' ? 100 : 0);
-    const forceClose = setTimeout(() => socket.destroy(), 2_000);
+    const forceClose = setTimeout(function closeRetiredSocket() {
+      if (socket.destroyed) return;
+      logWarn('server retirement deadline elapsed; closing an unclosed peer socket');
+      socket.destroy();
+    }, 2_000);
     halfClose.unref();
     forceClose.unref();
     socket.once('close', () => { clearTimeout(halfClose); clearTimeout(forceClose); });
@@ -382,8 +386,13 @@ export async function startMcpServer(
   const server = http.createServer((req, res) => {
     // A retiring connection may still accept TCP bytes until FIN. Those bytes
     // cannot acquire admission or append a response to the retiring transport.
-    if (retiringSockets.has(req.socket)) { req.resume(); return; }
+    if (retiringSockets.has(req.socket)) {
+      logInfo('server refused late request: socket retiring');
+      req.resume();
+      return;
+    }
     if (stopping) {
+      logInfo('server refused late request: stopping');
       res.setHeader('connection', 'close');
       jsonError(res, 503, 'server_stopping');
       return;
@@ -472,9 +481,13 @@ export async function startMcpServer(
     const requestId = requestIdFromHeader(req.headers['x-request-id']);
     if (requestId) noteRouteRequestArrived(requestId);
     const dispatch = async (body?: unknown): Promise<void> => {
-      if (retiringSockets.has(req.socket)) return;
+      if (retiringSockets.has(req.socket)) {
+        logInfo('server refused late request: socket retiring');
+        return;
+      }
       if (stopping || res.destroyed) {
         if (!res.destroyed) {
+          logInfo('server refused late request: stopping');
           res.setHeader('connection', 'close');
           jsonError(res, 503, 'server_stopping');
         }
@@ -511,7 +524,11 @@ export async function startMcpServer(
     };
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       void readBoundedJsonBody(req).then((parsed) => {
-        if (res.destroyed || retiringSockets.has(req.socket)) return;
+        if (retiringSockets.has(req.socket)) {
+          logInfo('server refused late request: body completed after socket retirement');
+          return;
+        }
+        if (res.destroyed) return;
         if (parsed.error === 'payload_too_large') {
           jsonError(res, 413, 'payload_too_large');
           return;

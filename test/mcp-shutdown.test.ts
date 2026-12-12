@@ -13,6 +13,7 @@ import { startMcpServer, type McpEndpoint } from '../src/main/mcp/server.js';
 import { initSessionStore, resetSessionStoreForTests, unsetSessionRootForTests } from '../src/main/session/store.js';
 import * as correlation from '../src/main/session/correlation.js';
 import { faultGate } from './helpers.js';
+import { onLog } from '../src/main/logger.js';
 
 let dir = '';
 let endpoint: McpEndpoint | null = null;
@@ -28,6 +29,29 @@ afterEach(async () => {
 });
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Observe only MCP retirement deadlines, not HTTP, Vitest or other timers.
+// The real timer handle is still cleared by the socket's close listener.
+function observeRetirementDeadlines(hold = false) {
+  const schedule = globalThis.setTimeout;
+  const callbacks: Array<() => void> = [];
+  const handles: Array<ReturnType<typeof setTimeout>> = [];
+  const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    if (callback.name !== 'closeRetiredSocket') return Reflect.apply(schedule, globalThis, [callback, delay, ...args]);
+    expect(delay).toBe(2_000);
+    callbacks.push(() => callback(...args));
+    const handle = hold ? schedule(() => {}, 60_000) : Reflect.apply(schedule, globalThis, [callback, delay, ...args]);
+    handles.push(handle);
+    return handle;
+  }) as typeof setTimeout);
+  return {
+    callbacks,
+    restore() {
+      spy.mockRestore();
+      for (const handle of handles) clearTimeout(handle);
+    }
+  };
+}
 
 // MCP legacy responses are chunked one-shot SSE. Parse the bytes, not UTF-16
 // offsets, and require the final zero chunk before accepting the RPC result.
@@ -82,7 +106,8 @@ function decodeFinishedMcpResponse(wire: Buffer): unknown {
   return decodeRpc(replies[0]!.text);
 }
 
-it.each([false, true])('retires a just-finished response without truncating it, with final escalation=%s', async (forceShutdown) => {
+it.each(['graceful', 'escalation', 'deadline'] as const)('retires a just-finished response without truncating it, close=%s', async (closeMode) => {
+  const forceShutdown = closeMode !== 'graceful';
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'clf-mcp-finished-'));
   initConfigPath(dir);
   initSessionStore(dir);
@@ -105,7 +130,7 @@ it.each([false, true])('retires a just-finished response without truncating it, 
   expect(server).toBeDefined();
   const draining = endpoint;
   const request = JSON.stringify({ jsonrpc: '2.0', id: 71, method: 'tools/call', params: { name: 'read', arguments: { paths: ['/probe/data.txt'], max_bytes: 60_000 } } });
-  const control = await fetch(draining.url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: request, signal: AbortSignal.timeout(5_000) });
+  const control = await fetch(draining.url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', connection: 'close' }, body: request, signal: AbortSignal.timeout(5_000) });
   expect(control.status).toBe(200);
   const controlText = await control.text();
   const controlData = controlText.split(/\r?\n/).filter(line => line.startsWith('data: ')).at(-1);
@@ -176,6 +201,9 @@ it.each([false, true])('retires a just-finished response without truncating it, 
   const deadline = <T>(promise: Promise<T>, stage: string): Promise<T> => Promise.race([
     promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`MCP retirement: ${stage}`)), 5_000); })
   ]).finally(() => { if (timer) clearTimeout(timer); });
+  const retirement = observeRetirementDeadlines(true);
+  const logs: string[] = [];
+  const unsubscribe = onLog(entry => logs.push(entry.message));
   try {
     await deadline(once(client, 'connect'), 'connect');
     client.pause();
@@ -184,6 +212,7 @@ it.each([false, true])('retires a just-finished response without truncating it, 
     expect(received).toBe(false);
     expect(destroyedBeforeRead).toBe(false);
     expect(draining.stop()).toBe(stopping);
+    expect(retirement.callbacks.length).toBeGreaterThan(0);
     // A later request on the retiring connection must never gain mutation
     // authority, even if the peer can still write before the FIN arrives.
     server!.prependOnceListener('request', req => {
@@ -191,6 +220,7 @@ it.each([false, true])('retires a just-finished response without truncating it, 
     });
     client.write(wireRequest(JSON.stringify({ jsonrpc: '2.0', id: 72, method: 'tools/call', params: { name: 'apply_patch', arguments: { patch: '*** Begin Patch\n*** Add File: /probe/late.txt\n+late\n*** End Patch' } } })));
     await deadline(lateSeen, 'late request reached parser');
+    expect(logs.filter(line => line === 'server refused late request: socket retiring')).toHaveLength(1);
     if (forceShutdown) {
       // Hold the FIN at the fixture boundary, but let the real response reach
       // the client. Escalate only after validating the complete reply, and
@@ -202,7 +232,13 @@ it.each([false, true])('retires a just-finished response without truncating it, 
       expect(decodeFinishedMcpResponse(Buffer.concat(chunks))).toEqual(expected);
       expect(client.writableEnded).toBe(false);
       expect(drainResolved).toBe(false);
-      expect(draining.stop({ forceAfterMs: 0 })).toBe(stopping);
+      if (closeMode === 'escalation') {
+        // The ordinary retirement callback remains held throughout this wait.
+        // Only final-shutdown escalation can complete the drain.
+        expect(draining.stop({ forceAfterMs: 0 })).toBe(stopping);
+      } else {
+        for (const expire of retirement.callbacks) expire();
+      }
     } else {
       client.resume();
       releaseFin();
@@ -211,6 +247,8 @@ it.each([false, true])('retires a just-finished response without truncating it, 
       expect(decodeFinishedMcpResponse(Buffer.concat(chunks))).toEqual(expected);
     }
     await deadline(stopping!, 'drain');
+    const timedOut = logs.filter(line => line === 'server retirement deadline elapsed; closing an unclosed peer socket');
+    expect(timedOut.length > 0).toBe(closeMode === 'deadline');
     // The validated client snapshot precedes force; verify the final server
     // stream as well, so a late response appended afterward cannot pass.
     expect(decodeFinishedMcpResponse(Buffer.concat(serverWrites))).toEqual(expected);
@@ -221,6 +259,8 @@ it.each([false, true])('retires a just-finished response without truncating it, 
     await draining.stop({ forceAfterMs: 0 });
     await stopping;
     await closed;
+    retirement.restore();
+    unsubscribe();
     endpoint = null;
   }
 });
@@ -293,6 +333,9 @@ it('drains both admitted pipelined responses at the server boundary and refuses 
     try { return await Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`MCP pipeline: ${stage}`)), 5_000); })]); }
     finally { if (timer) clearTimeout(timer); }
   };
+  const retirement = observeRetirementDeadlines();
+  const logs: string[] = [];
+  const unsubscribe = onLog(entry => logs.push(entry.message));
   try {
     await deadline(once(client, 'connect'), 'connect');
     client.write(wire('pipeline-first', rpc(81, 'read', { paths: ['/probe/first.txt'] })) + wire('pipeline-second', rpc(82, 'read', { paths: ['/probe/second.txt'] })) + wire('pipeline-late', lateBody).slice(0, -(lateBody.length - 1)));
@@ -309,9 +352,9 @@ it('drains both admitted pipelined responses at the server boundary and refuses 
     // headers even from a plain net.Server with no MCP or shutdown at all.
     await vi.waitFor(() => expect(Buffer.concat(chunks).subarray(-5).toString()).toBe('0\r\n\r\n'), { timeout: 1_500 });
     expect(decodeFinishedMcpResponse(Buffer.concat(chunks))).toMatchObject({ id: 81 });
-    // Deliberately exceed only the completed-transport retirement budget.
-    // The still-admitted second response must have no such ordinary deadline.
-    await sleep(2_100);
+    // Assert the admission invariant directly: there is no retirement timer
+    // while the second admitted response still owns this socket.
+    expect(retirement.callbacks).toHaveLength(0);
     expect(stopped).toBe(false);
     expect(closed).toBe(false);
     expect(finCalled).toBe(false);
@@ -319,6 +362,8 @@ it('drains both admitted pipelined responses at the server boundary and refuses 
     expect(admission.mock.calls.map(call => call[0])).toEqual(['pipeline-first', 'pipeline-second']);
     second.release();
     await deadline(stopping, 'drain');
+    expect(retirement.callbacks).toHaveLength(1);
+    expect(logs.filter(line => line === 'server refused late request: stopping')).toHaveLength(1);
     // Assert all framed bytes at the real server socket.write boundary. Do
     // not mistake this for a client receipt: the independent net.Server
     // control reproduced header stripping without MCP or server shutdown.
@@ -341,7 +386,7 @@ it('drains both admitted pipelined responses at the server boundary and refuses 
   } finally {
     first.release(); second.release(); client.destroy();
     await draining.stop({ forceAfterMs: 0 }); await stopping; await peerClosed;
-    admission.mockRestore(); endpoint = null;
+    retirement.restore(); unsubscribe(); admission.mockRestore(); endpoint = null;
   }
 });
 
