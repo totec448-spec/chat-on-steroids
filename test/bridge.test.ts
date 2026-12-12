@@ -10460,6 +10460,27 @@ describe('targeted open', () => {
     expect((await redeem(second.id, 'tab-2')).text).toContain('the kept brief');
   });
 
+  // After a failed Project entry the kept brief waits 15 minutes (then an hour) for the next opening pickup.
+  // The page was told 'opening' for all of it, which read as a spinner that never ends.
+  it('tells the page a kept automatic Compact & Resume is retrying, with its next try, until the next pickup', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    const { sessionId, token } = await automaticCompactedSession('68888888-7777-8888-9999-abcdef0aaaa1', 'the retry brief');
+    const first = queueResume(sessionId, token)!;
+    await waitForOpened(1, 10_000);
+    await redeem(first.id, 'tab-1');
+    expect(resumeJobFor(sessionId)).toMatchObject({ stage: 'opening', busy: true, nextTryAt: null });
+    const prior = new Set(getLog());
+    await request('POST', '/commands/ack', { body: { id: first.id, client: 'tab-1', status: 'failed',
+      error: 'nothing was sent', detail: 'project-entry:source-ready-timeout:last=candidate-count-0' } });
+    expect(resumeJobFor(sessionId)).toMatchObject({ stage: 'retrying', busy: true, destinationSend: { state: 'not-attempted' } });
+    expect(getLog().some(entry => !prior.has(entry) && entry.message.includes('the job is reported as retrying'))).toBe(true);
+    // The next pickup offers the same brief again: the job is opening again, not retrying.
+    const second = queueResume(sessionId, token)!;
+    expect(resumeJobFor(sessionId)).toMatchObject({ stage: expect.stringMatching(/^(opening|waiting-for-browser)$/), nextTryAt: null });
+    expect(second.id).not.toBe(first.id);
+  });
+
   // #2159 (2026-11-25, 2.1.55): a Compact & Resume failed on the Project entry and the log said only "ChatGPT
   // could not open the source Project", never which step. The page's reason was dropped when it was longer
   // than 146 characters or held a character outside the narrow set, and the reasons carry draft and chip evidence.

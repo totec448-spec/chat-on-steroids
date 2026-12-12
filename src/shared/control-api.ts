@@ -161,9 +161,11 @@ export interface ControlApiSessionList {
  * or one the app has just finished and not yet forgotten.
  */
 export interface ControlApiJob {
-  /** `handoff-pending`, `opening`, `waiting-for-browser`, `done` or `failed`. */
+  /** `handoff-pending`, `opening`, `retrying`, `waiting-for-browser`, `done` or `failed`. */
   stage: string;
   startedAt: number;
+  /** While `retrying` (ChatGPT did not open the Project in time; the saved brief is opened again): when the next try is due, else null. */
+  nextTryAt: number | null;
   /** Started by the app's own threshold rather than by a person. */
   automatic: boolean;
   /** True while the job is running: every stage but `done` and `failed`. */

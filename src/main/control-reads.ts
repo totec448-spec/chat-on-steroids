@@ -238,6 +238,7 @@ export function projectLive(controls: SessionControlsView): ControlApiLive {
       ? {
           stage: job.stage,
           startedAt: job.startedAt,
+          nextTryAt: job.nextTryAt,
           automatic: job.automatic,
           busy: job.busy,
           sourceSend: job.sourceSend.state,

@@ -1327,5 +1327,14 @@
   },
   "content_revival_draft_appeared": {
     "message": "Algo foi escrito no chat enquanto o despertar do worker era preparado, por isso o despertar não o substituiu."
+  },
+  "content_stage_retrying_open": {
+    "message": "A tentar abrir novamente o novo chat"
+  },
+  "content_retry_open_at": {
+    "message": "O ChatGPT não abriu o projeto a tempo. A transferência está guardada; a app tentará novamente às $1."
+  },
+  "content_retry_open_soon": {
+    "message": "O ChatGPT não abriu o projeto a tempo. A transferência está guardada; a app tentará novamente em breve."
   }
 }

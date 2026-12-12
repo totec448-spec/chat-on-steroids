@@ -1225,5 +1225,14 @@
   },
   "content_revival_draft_appeared": {
     "message": "準備喚醒工作者時，對話中輸入了內容，因此喚醒沒有取代它。"
+  },
+  "content_stage_retrying_open": {
+    "message": "正在重試開啟新聊天"
+  },
+  "content_retry_open_at": {
+    "message": "ChatGPT 未能及時開啟該專案。交接內容已儲存；應用程式將在 $1 重試。"
+  },
+  "content_retry_open_soon": {
+    "message": "ChatGPT 未能及時開啟該專案。交接內容已儲存；應用程式稍後將重試。"
   }
 }

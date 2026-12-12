@@ -6577,8 +6577,8 @@ polls, cut to fields that are a flag, a number, the running turn's id or one of 
 words: Stop pending, automation and block, how a message sent now would be delivered
 (`canSendDirectly`, `canInject`, `queueAtFinish`), whether the turn's finish is held or waited
 on, the deadlines the app holds for the chat (`recovery`, `goalWait`) and the compaction it is
-in or has just finished (`job`: stage, both send states, and an error masked and cut like other
-text). Drafts, the objective, the plan, and the continuation's token and ids are not
+in or has just finished (`job`: stage, both send states, `nextTryAt`, and an error masked and cut like other
+text; the stage is `handoff-pending`, `opening`, `retrying`, `waiting-for-browser`, `done` or `failed`, and `retrying` is an automatic ticket whose brief is saved after ChatGPT did not open the source Project in time, busy until its next opening pickup at `nextTryAt`, null when unknown or already due). Drafts, the objective, the plan, and the continuation's token and ids are not
 published. If a compaction moves the session to another chat while the read runs, `live` is
 null instead of describing a different chat than `session`. Start and stop are serialized; a
 settings change starts or stops it only when the switch changes. Shutdown stops it in the

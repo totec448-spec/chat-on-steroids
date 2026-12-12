@@ -1225,5 +1225,14 @@
   },
   "content_revival_draft_appeared": {
     "message": "准备唤醒工作者时，对话中输入了内容，因此唤醒没有替换它。"
+  },
+  "content_stage_retrying_open": {
+    "message": "正在重试打开新聊天"
+  },
+  "content_retry_open_at": {
+    "message": "ChatGPT 未能及时打开该项目。交接内容已保存；应用将在 $1 重试。"
+  },
+  "content_retry_open_soon": {
+    "message": "ChatGPT 未能及时打开该项目。交接内容已保存；应用稍后将重试。"
   }
 }

@@ -6640,6 +6640,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         // regions). Nothing was sent and the brief is fine: an automatic Compact & Resume keeps it, and
         // the next opening pickup opens the replacement chat again, instead of writing a new brief later.
         logInfo(`bridge: ${specKey(command.spec)} — ChatGPT did not open the source Project in time (${projectEntryDetail}); the brief is kept and the new chat is opened again at the next pickup`);
+        retryingOpenings.add(command.spec.token);
+        if (retryingOpenings.size > 50) retryingOpenings.delete(retryingOpenings.values().next().value!);
+        logInfo(`bridge: ${specKey(command.spec)} — the job is reported as retrying until the next opening pickup`);
         receipt = {
           id,
           client: client || command.owner,
@@ -7861,6 +7864,11 @@ export type ResumeStage =
   /** ChatGPT was asked for the brief and has not finished writing it yet. */
   | 'handoff-pending'
   | 'opening'
+  /**
+   * The brief is saved and ChatGPT could not open the source Project in time: nothing was sent, and the
+   * ticket opens the new chat again at its next pickup (`nextTryAt`).
+   */
+  | 'retrying'
   | 'waiting-for-browser'
   | 'done'
   | 'failed';
@@ -7883,6 +7891,8 @@ export interface ResumeJobView {
   automatic: boolean;
   /** True while the button must stay disabled. */
   busy: boolean;
+  /** While `retrying`: when the next opening pickup is due, or null when that is unknown or already due. */
+  nextTryAt: number | null;
   handoffId: string | null;
   sourceSend: {
     state: ContinuationSendState;
@@ -7896,7 +7906,9 @@ export interface ResumeJobView {
   error: string | null;
 }
 
-const RUNNING_STAGES = new Set<ResumeStage>(['handoff-pending', 'opening', 'waiting-for-browser']);
+const RUNNING_STAGES = new Set<ResumeStage>(['handoff-pending', 'opening', 'retrying', 'waiting-for-browser']);
+/** Tokens of automatic tickets whose Project entry failed and that wait for their next opening pickup. */
+const retryingOpenings = new Set<string>();
 
 /**
  * The token of the last continuation opened for a session.
@@ -7936,7 +7948,12 @@ export function resumeJobFor(sessionId: string): ResumeJobView | null {
           ? 'handoff-pending'
           : command && !isLeased(command) && !openInBrowser
             ? 'waiting-for-browser'
-            : 'opening';
+            : !command && retryingOpenings.has(entry.token)
+              ? 'retrying'
+              : 'opening';
+  if (stage === 'done' || stage === 'failed') retryingOpenings.delete(entry.token);
+  const watch = stage === 'retrying' ? compactionWatch.get(entry.from) : undefined;
+  const nextTryAt = watch?.token === entry.token && watch.nextAt > Date.now() ? watch.nextAt : null;
   return {
     sessionId,
     token: entry.token,
@@ -7944,6 +7961,7 @@ export function resumeJobFor(sessionId: string): ResumeJobView | null {
     startedAt: entry.openedAt,
     automatic: entry.automatic,
     busy: RUNNING_STAGES.has(stage),
+    nextTryAt,
     handoffId: entry.handoffId,
     sourceSend: entry.sourceSend,
     destinationSend: entry.destinationSend,

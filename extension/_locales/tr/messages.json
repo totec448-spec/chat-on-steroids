@@ -1276,5 +1276,14 @@
   },
   "content_revival_draft_appeared": {
     "message": "Çalışanın uyandırması hazırlanırken sohbete bir şey yazıldı, bu yüzden uyandırma onun yerine geçmedi."
+  },
+  "content_stage_retrying_open": {
+    "message": "Yeni sohbeti açma yeniden deneniyor"
+  },
+  "content_retry_open_at": {
+    "message": "ChatGPT projeyi zamanında açmadı. Devir kaydedildi; uygulama $1 saatinde yeniden deneyecek."
+  },
+  "content_retry_open_soon": {
+    "message": "ChatGPT projeyi zamanında açmadı. Devir kaydedildi; uygulama kısa süre içinde yeniden deneyecek."
   }
 }
