@@ -1057,6 +1057,12 @@ let activeDetailDirty = false;
 let activeDetailPushSeq = 0;
 let detailSatisfiedPushSeq = -1;
 let controlsRefreshNeeded = false;
+/** One selection's controls read plus a linked chain of coalesced trailing reads. A later
+ *  selection gets its own root immediately; a stalled IPC from an older selection must not
+ *  hold the newly selected chat hostage. Each queued pass has an explicit successor so a
+ *  waiter never has to infer ownership from a mutable global pointer. */
+type ControlsRefreshTask = { selection: number; promise: Promise<void>; successor: ControlsRefreshTask | null; started: boolean; settled: boolean }
+let controlsRefreshTask: ControlsRefreshTask | null = null;
 /** Transcript owners named by `session:changed` pushes that no catalog refresh has consumed yet. */
 let changedTranscripts: { all: boolean; ids: Set<string> } = { all: false, ids: new Set() };
 /** Summary values the selected transcript's latest live-tail read was requested against. */
@@ -1955,6 +1961,29 @@ function maybePageSessions(): void {
 
 let diagnosticsExpanded = false;
 
+type SidebarPolicySnapshot = { strictChatAllowlist: boolean; allowUnattributedCalls: boolean };
+/** Policy represented by the last sidebar paint that actually completed. A suppressed paint
+ *  (pointer interaction or active rename) must leave this old value in place so the next state
+ *  push retries the pending repaint even though its previous/current configs now match. */
+let paintedSidebarPolicy: SidebarPolicySnapshot | null = null;
+
+function sidebarPolicySnapshot(config: Config): SidebarPolicySnapshot {
+  return {
+    strictChatAllowlist: config.multiAgent.strictChatAllowlist === true,
+    allowUnattributedCalls: config.multiAgent.allowUnattributedCalls !== false
+  };
+}
+
+function sidebarPolicyMatches(left: SidebarPolicySnapshot | null, right: SidebarPolicySnapshot): boolean {
+  return left !== null && left.strictChatAllowlist === right.strictChatAllowlist &&
+    left.allowUnattributedCalls === right.allowUnattributedCalls;
+}
+
+function rememberPaintedSidebarPolicy(): void {
+  const config = deps.state()?.config;
+  if (config) paintedSidebarPolicy = sidebarPolicySnapshot(config);
+}
+
 /**
  * Which sidebar is drawn, chosen in Appearance. 'projects' is the project tree; 'inbox' is one flat
  * list filtered by project, with active chats first as cards and quiet ones settled below. A changed
@@ -2553,7 +2582,6 @@ function paintSessions(): void {
   // Korean) lives in that exact node. The edit's end repaints with everything that changed.
   if (renaming && (document.activeElement as HTMLElement | null)?.classList.contains('sess-rename')) return;
   const layout = sidebarLayout();
-  paintedLayout = layout;
   // The header's Mark all as seen shows only while a chat shows New response.
   const markAllSeenButton = $('markAllSeen'), markAllSeenFocused = document.activeElement === markAllSeenButton;
   markAllSeenButton.hidden = !sessions.some(newResponse);
@@ -2569,6 +2597,8 @@ function paintSessions(): void {
     keepFocus();
     syncSelectedWorkspace();
     scheduleToolActivityExpiry();
+    paintedLayout = layout;
+    rememberPaintedSidebarPolicy();
     return;
   }
   const projectList = $('projectList'), chatList = $('chatList');
@@ -2750,6 +2780,8 @@ function paintSessions(): void {
   $('sessionsEmpty').hidden = rows.length > 0;
 
   scheduleToolActivityExpiry();
+  paintedLayout = layout;
+  rememberPaintedSidebarPolicy();
 }
 
 /** The panels beside the chat follow the selected chat whichever sidebar drew it. */
@@ -3259,7 +3291,9 @@ function clearSummaryOffer(): void {
   if (lastSummaryTimer) { clearTimeout(lastSummaryTimer); lastSummaryTimer = null; }
   ui($('contextMeterNotice'), 'textContent', () => '');
   $('contextMeter').removeAttribute('data-attention');
-  $('resumeLastSummary').hidden = true;
+  const resume = $('resumeLastSummary');
+  resume.hidden = true;
+  delete resume.dataset.handoffId;
 }
 let controlledSessionId: string | null = null;
 let controlledTurnId: string | null = null;
@@ -3787,22 +3821,82 @@ function applyUserRequests(sessionId: string | null, requests: UserRequestView[]
  */
 let controlsAskedAt = 0;
 const RUNNING_CONTROLS_RECHECK_MS = 20_000;
-async function refreshSessionControls(): Promise<void> {
+/** @internal Exported so the renderer's promise/retry contract can be tested directly. */
+export function refreshSessionControls(): Promise<void> {
+  const selection = selectionGeneration;
+  // Retire selection-owned UI before joining any same-selection queue. A different selection
+  // gets an independent root below, but keeping this outside the task also means a saved-summary
+  // offer/status can never remain actionable while a queued read is waiting to start.
+  if (controlledSessionId !== selectedId || controlledSelection !== selection) {
+    ui($('sessionControlStatus'), 'textContent', () => '');
+    for (const action of ['compactSession', 'cancelCompaction', 'resumeLastSummary']) $(action).hidden = true;
+    clearSummaryOffer();
+  }
+  let root = controlsRefreshTask;
+  // Do not serialize a new selection behind a request that may never settle. The old root
+  // remains reachable by its existing callers; its generation fence prevents publication.
+  if (root && root.selection !== selection) root = null;
+  if (root) {
+    let tail = root;
+    while (tail.successor) tail = tail.successor;
+    if (tail.settled) { controlsRefreshTask = null; root = null; }
+  }
+  if (!root) {
+    root = createControlsRefreshTask(undefined, selection);
+    controlsRefreshTask = root;
+  } else {
+    let tail = root;
+    while (tail.successor) tail = tail.successor;
+    // Calls made before the queued pass starts share it; calls during that pass create its
+    // one trailing successor. This preserves one in-flight read and one pending read at a time.
+    if (tail.started) tail.successor = createControlsRefreshTask(tail.promise, selection);
+  }
+  // Keep the root reachable until every successor has settled. Observe the exact promise returned
+  // to callers so a fire-and-forget caller does not leave a second, unhandled rejection path.
+  const pending = awaitControlsRefreshTask(root);
+  const clearRoot = () => { if (controlsRefreshTask === root) controlsRefreshTask = null; };
+  void pending.then(clearRoot, clearRoot);
+  return pending;
+}
+
+function createControlsRefreshTask(after?: Promise<void>, selection = selectionGeneration): ControlsRefreshTask {
+  const task: ControlsRefreshTask = { selection, promise: Promise.resolve(), successor: null, started: false, settled: false };
+  const run = () => {
+    task.started = true;
+    // A queued pass whose owner was left before it started is obsolete. Do not spend another IPC
+    // read on it; existing waiters still settle through the explicit successor chain.
+    return task.selection === selectionGeneration ? refreshSessionControlsNow() : undefined;
+  };
+  // Start the first read before returning, preserving the old async function's synchronous
+  // prefix: callers can replace an IPC stub or change selection immediately after this call.
+  const work = after ? after.then(run, run) : Promise.resolve(run());
+  task.promise = work.then(
+    () => { task.settled = true; },
+    error => { task.settled = true; throw error; }
+  );
+  return task;
+}
+
+/** A queued successor supersedes its predecessor's failure, recursively through the whole chain. */
+async function awaitControlsRefreshTask(task: ControlsRefreshTask): Promise<void> {
+  try {
+    await task.promise;
+  } catch (error) {
+    if (!task.successor) throw error;
+    await awaitControlsRefreshTask(task.successor);
+    return;
+  }
+  if (task.successor) await awaitControlsRefreshTask(task.successor);
+}
+
+async function refreshSessionControlsNow(): Promise<void> {
   controlsRefreshNeeded = false;
-  const id = selectedId, generation = ++controlsGeneration;
+  const id = selectedId, selection = selectionGeneration, generation = ++controlsGeneration;
   const askedAt = controlsAskedAt = Date.now();
   const planHost = $('agentPlan');
   if (planHost.dataset.sessionId !== (id ?? '')) renderAgentPlan(planHost, id, null);
   if ((userRequestsFor?.sessionId ?? null) !== id) applyUserRequests(id, null);
   const menu = $('sessionControls');
-  if (controlledSessionId !== id || controlledSelection !== selectionGeneration) {
-    // Retire the previous selection's projection before awaiting the new owner's IPC.
-    // Replace the translation binding too, so a locale refresh cannot revive its status.
-    ui($('sessionControlStatus'), 'textContent', () => '');
-    for (const action of ['compactSession', 'cancelCompaction', 'resumeLastSummary']) $(action).hidden = true;
-    // The previous chat's offer must not stay on the next one (CodeRabbit on #2019).
-    clearSummaryOffer();
-  }
   paintAutomationSwitch();
   if (!id) { controlledSessionId = null; controlledTurnId = null; controlledHeldTurnId = null; controlledPageless = false; paintDeliveryControls(); menu.hidden = false;
     $<HTMLTextAreaElement>('sessionObjective').disabled = false;
@@ -3827,7 +3921,7 @@ async function refreshSessionControls(): Promise<void> {
     return;
   }
   const controls = await run(api.getSessionControls(id));
-  if (generation !== controlsGeneration || id !== selectedId) return;
+  if (generation !== controlsGeneration || selection !== selectionGeneration || id !== selectedId) return;
   if (!controls) controlsRefreshNeeded = true;
   renderAgentPlan(planHost, id, controls?.plan ?? null);
   // A failed read is not an empty list: keep the last view instead of calling steps gone (CodeRabbit on #2049).
@@ -9220,6 +9314,7 @@ function queuedWaitReason(entry: InputEntry): 'send-check' | 'extension' | 'tool
 
 export function chatApply(state: AppState, previous?: Config): void {
   const { config, bridge } = state;
+  const sidebarPolicyChanged = !sidebarPolicyMatches(paintedSidebarPolicy, sidebarPolicySnapshot(config));
   if (previous && JSON.stringify(previous.roots) !== JSON.stringify(config.roots)) reviewPanel?.invalidateChatEdits();
   applyRouteSettling(state.status.routeSettlingUntil ?? 0);
   if (bridgePresent !== bridge.present) { bridgePresent = bridge.present; paintPendingInputs(); }
@@ -9336,8 +9431,10 @@ export function chatApply(state: AppState, previous?: Config): void {
   $('bridgeState').classList.toggle('is-warn', browserRequired && (!bridge.present || !secureStorageAvailable));
   void showExtensionPath();
 
-  // A changed layout redraws even with nothing loaded yet: its own controls are the list's head.
-  if (sessions.length > 0 || sidebarLayout() !== paintedLayout) paintSessions();
+  // Session rows are owned by the catalog/session-change path. A general state push carries
+  // settings and connection status; rebuilding every sidebar row here detached the whole list
+  // on every bridge/status update, even when none of its data had changed.
+  if (sidebarPolicyChanged || sidebarLayout() !== paintedLayout) paintSessions();
 }
 
 /** Called when the Chat tab becomes visible or is left, so it only polls when shown. */

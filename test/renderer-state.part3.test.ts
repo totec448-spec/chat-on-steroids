@@ -744,7 +744,7 @@ it('shows each startup log line once and in order when lines arrive while the lo
     .toEqual(['app started', 'session catalog ready', 'renderer state ready', 'window loaded']);
 });
 
-it.each(['.project-menu'])('keeps keyboard focus on a project row button (%s) across an activity repaint', async selector => {
+it.each(['.project-menu'])('keeps keyboard focus on a project row button (%s) across a policy repaint', async selector => {
   // Seen live on Windows: after picking a project color, focus went back to the color button and
   // the next sidebar repaint dropped it to the page. Only the project heading kept its focus.
   const { project, session } = projectSidebarFixture();
@@ -759,10 +759,52 @@ it.each(['.project-menu'])('keeps keyboard focus on a project row button (%s) ac
   const before = control();
   before.focus();
   expect(doc.activeElement).toBe(before);
-  mounted.push(structuredClone(mounted.state));
+  const next = structuredClone(mounted.state);
+  next.config.multiAgent.strictChatAllowlist = true; // A policy change owns a real sidebar repaint.
+  mounted.push(next);
   await settle();
   expect(control()).not.toBe(before); // the repaint really replaced the row
   expect(doc.activeElement).toBe(control());
+});
+
+it('retries a sidebar policy repaint after a below-threshold pointer press suppresses it', async () => {
+  const { project, session } = projectSidebarFixture();
+  const mounted = await mountChat({}, [], {
+    listProjects: async () => ({ ok: true, data: [project] }),
+    listSessions: async () => ({ ok: true, data: { sessions: [session], activeId: null, pressure: [], blocked: [] } })
+  });
+  const w = mounted.window, doc = w.document;
+  const list = doc.getElementById('sessionList') as any;
+  // jsdom does not implement pointer capture; this below-threshold gesture never captures it.
+  list.hasPointerCapture = () => false;
+  const heading = doc.querySelector('[data-project-id="' + project.id + '"] > summary') as HTMLElement;
+  const row = () => doc.querySelector('[data-id="' + session.id + '"]') as HTMLElement;
+  await waitFor(() => expect(row()).not.toBeNull());
+  const originalRow = row();
+  const pointer = (type: string, pointerId: number) => {
+    const event = new w.MouseEvent(type, { bubbles: true, button: 0, clientX: 12, clientY: 12 });
+    Object.defineProperties(event, { pointerId: { value: pointerId }, isPrimary: { value: true } });
+    return event;
+  };
+
+  heading.dispatchEvent(pointer('pointerdown', 7));
+  const changed = structuredClone(mounted.state);
+  changed.config.multiAgent.strictChatAllowlist = true;
+  mounted.push(changed);
+  await settle();
+  // The pointer is still down, so paintSessions returns without consuming the policy change.
+  expect(row()).toBe(originalRow);
+  w.dispatchEvent(pointer('pointerup', 7)); // below the drag threshold: no repaint on release
+  await settle();
+  expect(row()).toBe(originalRow);
+
+  // Even though this push's previous config already has strict allowlisting enabled, the policy
+  // differs from the last successful paint, so the pending repaint must be retried.
+  mounted.push(structuredClone(changed));
+  await settle();
+  expect(row()).not.toBe(originalRow);
+  row().querySelector<HTMLButtonElement>('.sess-menu')!.click();
+  expect(doc.querySelector('.row-menu [data-row-action="trust"]')?.textContent).toContain('Trust chat');
 });
 
 it('saves this computer\'s connector name, and keeps the saved one while the typed one is invalid', async () => {

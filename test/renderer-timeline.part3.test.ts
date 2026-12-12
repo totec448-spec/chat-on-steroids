@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { JSDOM, T0, boot, settle, summary, text, toolCall, waitFor, type InputArgs, type InputEntry, type SessionEvent } from './renderer-timeline.harness.js';
+import { UNATTRIBUTED_SESSION_TITLE } from '../src/shared/session.js';
 
 vi.mock('../src/renderer/workspace-terminal.js', () => ({ createWorkspaceTerminal: () => ({
   update: vi.fn(), show: vi.fn(), hide: vi.fn(), hasTabs: () => false,
@@ -420,6 +421,302 @@ it('shows Send directly alone for a running turn, keeps After this turn selected
   expect((options.querySelector('[data-delivery="tool"]') as HTMLElement).hidden).toBe(false);
   expect(options.querySelector('[data-delivery="auto"]')!.textContent).toBe('Inject now');
   expect((w.document.getElementById('sendMode') as HTMLSelectElement).value).toBe('after-turn');
+});
+
+it('does not replace sidebar rows for a settings/status-only app state update', async () => {
+  const { w } = await boot([]);
+  await waitFor(() => expect(w.document.querySelector('#sessionList [data-id]')).not.toBeNull());
+  const row = w.document.querySelector<HTMLElement>('#sessionList [data-id]');
+
+  const chat = await import('../src/renderer/chat.js');
+  const state = (await (w as any).api.getState()).data;
+  chat.chatApply({ ...state, status: { ...state.status, routeSettlingUntil: Date.now() + 1_000 } });
+  await settle();
+
+  // The catalogue is owned by session:changed/loadSessions. A general state push must not
+  // detach and recreate every row in the sidebar.
+  expect(w.document.querySelector('#sessionList [data-id]')).toBe(row);
+});
+
+it('repaints prebuilt sidebar trust actions when strict chat allowlisting changes', async () => {
+  const { w } = await boot([]);
+  await waitFor(() => expect(w.document.querySelector('#sessionList .sess-menu')).not.toBeNull());
+  const chat = await import('../src/renderer/chat.js');
+  const state = (await (w as any).api.getState()).data;
+  const previous = JSON.parse(JSON.stringify(state.config));
+  expect(w.document.querySelector('.sess-menu')).not.toBeNull();
+
+  state.config.multiAgent.strictChatAllowlist = true;
+  chat.chatApply(state, previous);
+
+  const menuButton = w.document.querySelector<HTMLButtonElement>('#sessionList .sess-menu')!;
+  menuButton.click();
+  expect(w.document.querySelector('.row-menu [data-row-action="trust"]')?.textContent).toContain('Trust chat');
+});
+
+it('repaints the unattributed row badge and menu action when its allow switch changes', async () => {
+  const unattributed = {
+    ...summary([]),
+    id: 'unattributed-row',
+    title: UNATTRIBUTED_SESSION_TITLE,
+    conversationId: null,
+    origin: null
+  };
+  const { w } = await boot([], false, [], [], { sessions: [unattributed] });
+  await waitFor(() => expect(w.document.querySelector('#sessionList [data-id="unattributed-row"]')).not.toBeNull());
+  const chat = await import('../src/renderer/chat.js');
+  const api = (w as any).api;
+  const initialState = (await api.getState()).data;
+  let previousConfig = JSON.parse(JSON.stringify(initialState.config));
+  const row = w.document.querySelector<HTMLElement>('#sessionList [data-id="unattributed-row"]')!;
+
+  expect(row.querySelector('.session-status')?.getAttribute('aria-label')).toBe('blocked');
+  row.querySelector<HTMLButtonElement>('.sess-menu')!.click();
+  expect(w.document.querySelector('.row-menu [data-row-action="block"]')?.textContent).toContain('Allow unattributed calls');
+  row.querySelector<HTMLButtonElement>('.sess-menu')!.click();
+
+  initialState.config.multiAgent.allowUnattributedCalls = true;
+  chat.chatApply(initialState, previousConfig);
+  const allowedRow = w.document.querySelector<HTMLElement>('#sessionList [data-id="unattributed-row"]')!;
+  expect(allowedRow).not.toBe(row);
+  expect(allowedRow.querySelector('.session-status')).toBeNull();
+  expect(allowedRow.title).not.toContain('blocked');
+  allowedRow.querySelector<HTMLButtonElement>('.sess-menu')!.click();
+  expect(w.document.querySelector('.row-menu [data-row-action="block"]')?.textContent).toContain('Block unattributed calls');
+  allowedRow.querySelector<HTMLButtonElement>('.sess-menu')!.click();
+
+  previousConfig = JSON.parse(JSON.stringify(initialState.config));
+  initialState.config.multiAgent.allowUnattributedCalls = false;
+  chat.chatApply(initialState, previousConfig);
+  const blockedRow = w.document.querySelector<HTMLElement>('#sessionList [data-id="unattributed-row"]')!;
+  expect(blockedRow).not.toBe(allowedRow);
+  expect(blockedRow.querySelector('.session-status')?.getAttribute('aria-label')).toBe('blocked');
+  blockedRow.querySelector<HTMLButtonElement>('.sess-menu')!.click();
+  expect(w.document.querySelector('.row-menu [data-row-action="block"]')?.textContent).toContain('Allow unattributed calls');
+});
+
+it('coalesces overlapping app-state session-control refreshes into one trailing read', async () => {
+  const { w } = await boot([toolCall(1, 'controls-refresh')]);
+  const chat = await import('../src/renderer/chat.js');
+  const api = (w as any).api;
+  const original = api.getSessionControls;
+  let calls = 0;
+  let active = 0;
+  let maximumActive = 0;
+  let releaseFirst: (() => void) | undefined;
+  api.getSessionControls = (id: string) => {
+    calls++;
+    active++;
+    maximumActive = Math.max(maximumActive, active);
+    const result = calls === 1
+      ? new Promise((resolve) => { releaseFirst = () => { void original(id).then(resolve); }; })
+      : original(id);
+    return result.finally(() => { active--; });
+  };
+
+  chat.chatVisible(true);
+  const state = (await api.getState()).data;
+  chat.chatApply(state);
+  await waitFor(() => expect(calls).toBe(1), { timeout: 1_000 });
+  chat.chatApply(state);
+  chat.chatApply(state);
+  expect(calls).toBe(1);
+  expect(releaseFirst).toBeTypeOf('function');
+
+  releaseFirst!();
+  await waitFor(() => expect(calls).toBe(2), { timeout: 1_000 });
+  await settle();
+  expect(maximumActive).toBe(1);
+  expect(active).toBe(0);
+});
+
+it('retires the previous selection summary offer before a new selection read starts', async () => {
+  const first = { ...summary([]), id: summary([]).id, title: 'Summary A', updatedAt: T0 + 2_000 };
+  const second = { ...summary([]), id: 'summary-b', title: 'Summary B', updatedAt: T0 + 1_000 };
+  const { w } = await boot([toolCall(1, 'controls-summary-selection')], true, [], [], { sessions: [first, second] });
+  const chat = await import('../src/renderer/chat.js');
+  const api = (w as any).api;
+  const offer = { handoffId: 'saved-summary-a', createdAt: T0, earlierChat: false };
+  api.getSessionControls = async (id: string) => ({ ok: true, data: {
+    sessionId: id, conversationId: 'chat-a', automation: 'off', blocked: '', job: null,
+    plan: { updatedAt: 1, plan: [] }, lastSummary: offer
+  } });
+  await chat.refreshSessionControls();
+  const resume = w.document.getElementById('resumeLastSummary') as HTMLButtonElement;
+  const notice = w.document.getElementById('contextMeterNotice')!;
+  expect(resume.hidden).toBe(false);
+  expect(resume.dataset.handoffId).toBe(offer.handoffId);
+  expect(notice.textContent).toContain('last saved summary');
+
+  const pending: Array<{ id: string; resolve: (value: any) => void }> = [];
+  api.getSessionControls = (id: string) => new Promise(resolve => pending.push({ id, resolve }));
+  void chat.refreshSessionControls(); // another same-selection read is still in flight
+  await waitFor(() => expect(pending.map(request => request.id)).toEqual([first.id]));
+
+  (w.document.querySelector(`#sessionList [data-id="${second.id}"] [data-session-select]`) as HTMLElement).click();
+  await waitFor(() => expect(w.document.querySelector('.sess.is-sel')?.getAttribute('data-id')).toBe(second.id));
+  await waitFor(() => expect(pending.map(request => request.id)).toEqual([first.id, second.id]));
+  // The old offer is retired synchronously with the new selection, not after A's IPC settles.
+  expect(resume.hidden).toBe(true);
+  expect(resume.dataset.handoffId).toBeUndefined();
+  expect(notice.textContent).toBe('');
+
+  pending[1]!.resolve({ ok: true, data: { sessionId: second.id, conversationId: 'chat-b', automation: 'off', blocked: '', job: null, plan: { updatedAt: 2, plan: [] }, lastSummary: null } });
+  pending[0]!.resolve({ ok: true, data: { sessionId: first.id, conversationId: 'chat-a', automation: 'off', blocked: '', job: null, plan: { updatedAt: 1, plan: [] }, lastSummary: offer } });
+  await settle();
+  expect(resume.hidden).toBe(true);
+  expect(notice.textContent).toBe('');
+});
+
+it('refreshes the newly selected chat after a held controls read and ignores the old chat response', async () => {
+  const first = { ...summary([]), id: summary([]).id, title: 'Controls A', updatedAt: T0 + 2_000 };
+  const second = { ...summary([]), id: 'controls-b', title: 'Controls B', updatedAt: T0 + 1_000 };
+  const { w } = await boot([toolCall(1, 'controls-selection')], true, [], [], { sessions: [first, second] });
+  const chat = await import('../src/renderer/chat.js');
+  const api = (w as any).api;
+  const pending: Array<{ id: string; resolve: (value: any) => void }> = [];
+  api.getSessionControls = (id: string) => new Promise(resolve => pending.push({ id, resolve }));
+
+  chat.chatVisible(true);
+  chat.chatApply((await api.getState()).data);
+  await waitFor(() => expect(pending.map(request => request.id)).toEqual([first.id]));
+
+  // Select B through the same rendered sidebar control a user clicks.
+  (w.document.querySelector(`#sessionList [data-id="${second.id}"] [data-session-select]`) as HTMLElement).click();
+  await waitFor(() => expect(w.document.querySelector('.sess.is-sel')?.getAttribute('data-id')).toBe(second.id));
+  // A held request from the old selection must not serialize B's read behind it.
+  await waitFor(() => expect(pending.map(request => request.id)).toEqual([first.id, second.id]));
+
+  // A's read completes after the selection changed. Its distinctive status must not be painted.
+  pending[0]!.resolve({ ok: true, data: { sessionId: first.id, blocked: 'worker', automation: 'off' } });
+  await settle();
+  expect(pending.map(request => request.id)).toEqual([first.id, second.id]);
+  const status = w.document.getElementById('sessionControlStatus')!;
+  expect(status.textContent).not.toContain('This sub-agent is managed by its prime.');
+  expect(status.textContent).not.toContain('This chat is blocked.');
+
+  pending[1]!.resolve({ ok: true, data: { sessionId: second.id, blocked: 'blocked', automation: 'off' } });
+  await waitFor(() => expect(status.textContent).toContain('This chat is blocked.'));
+  expect(status.textContent).not.toContain('This sub-agent is managed by its prime.');
+});
+
+it('ignores a stale controls response when selection changes A→B→A before the first A read settles', async () => {
+  const first = { ...summary([]), id: summary([]).id, title: 'Controls A', updatedAt: T0 + 2_000 };
+  const second = { ...summary([]), id: 'controls-b-return', title: 'Controls B', updatedAt: T0 + 1_000 };
+  const { w } = await boot([toolCall(1, 'controls-selection-roundtrip')], true, [], [], { sessions: [first, second] });
+  const chat = await import('../src/renderer/chat.js');
+  const api = (w as any).api;
+  const pending: Array<{ id: string; resolve: (value: any) => void }> = [];
+  api.getSessionControls = (id: string) => new Promise(resolve => pending.push({ id, resolve }));
+
+  chat.chatVisible(true);
+  chat.chatApply((await api.getState()).data);
+  await waitFor(() => expect(pending.map(request => request.id)).toEqual([first.id]));
+
+  // Both changes go through the rendered sidebar controls, as in a real selection round-trip.
+  (w.document.querySelector(`#sessionList [data-id="${second.id}"] [data-session-select]`) as HTMLElement).click();
+  await waitFor(() => expect(w.document.querySelector('.sess.is-sel')?.getAttribute('data-id')).toBe(second.id));
+  await waitFor(() => expect(pending.map(request => request.id)).toEqual([first.id, second.id]));
+  (w.document.querySelector(`#sessionList [data-id="${first.id}"] [data-session-select]`) as HTMLElement).click();
+  await waitFor(() => expect(w.document.querySelector('.sess.is-sel')?.getAttribute('data-id')).toBe(first.id));
+  await waitFor(() => expect(pending.map(request => request.id)).toEqual([first.id, second.id, first.id]));
+
+  const status = w.document.getElementById('sessionControlStatus')!;
+  pending[0]!.resolve({ ok: true, data: { sessionId: first.id, blocked: 'worker', automation: 'off' } });
+  // The stale A result must be fenced by selectionGeneration even though selectedId is A again.
+  await settle();
+  expect(pending.map(request => request.id)).toEqual([first.id, second.id, first.id]);
+  expect(status.textContent).not.toContain('This sub-agent is managed by its prime.');
+  expect(status.textContent).not.toContain('This chat is blocked.');
+
+  pending[2]!.resolve({ ok: true, data: { sessionId: first.id, blocked: 'blocked', automation: 'off' } });
+  await waitFor(() => expect(status.textContent).toContain('This chat is blocked.'));
+  expect(status.textContent).not.toContain('This sub-agent is managed by its prime.');
+  // B's response is also stale after the later A selection and cannot replace its controls.
+  pending[1]!.resolve({ ok: true, data: { sessionId: second.id, blocked: 'worker', automation: 'off' } });
+  await settle();
+  expect(status.textContent).toContain('This chat is blocked.');
+  expect(pending.map(request => request.id)).toEqual([first.id, second.id, first.id]);
+});
+
+it('follows a trailing controls read when the held read rejects after selecting another chat', async () => {
+  const first = { ...summary([]), id: summary([]).id, title: 'Controls A', updatedAt: T0 + 2_000 };
+  const second = { ...summary([]), id: 'controls-b', title: 'Controls B', updatedAt: T0 + 1_000 };
+  const { w } = await boot([toolCall(1, 'controls-retry')], true, [], [], { sessions: [first, second] });
+  const chat = await import('../src/renderer/chat.js');
+  const api = (w as any).api;
+  const pending: Array<{ id: string; resolve: (value: any) => void; reject: (error: Error) => void }> = [];
+  api.getSessionControls = (id: string) => new Promise((resolve, reject) => pending.push({ id, resolve, reject }));
+
+  chat.chatVisible(true);
+  const state = (await api.getState()).data;
+  chat.chatApply(state);
+  await waitFor(() => expect(pending.map(request => request.id)).toEqual([first.id]));
+
+  // Selecting B starts its own read without waiting for A's potentially hung IPC request.
+  (w.document.querySelector(`#sessionList [data-id="${second.id}"] [data-session-select]`) as HTMLElement).click();
+  await waitFor(() => expect(w.document.querySelector('.sess.is-sel')?.getAttribute('data-id')).toBe(second.id));
+  await waitFor(() => expect(pending.map(request => request.id)).toEqual([first.id, second.id]));
+
+  // A rejects at the IPC boundary independently; it cannot delay or consume B's read.
+  pending[0]!.reject(new Error('IPC channel closed transiently'));
+  await settle();
+  expect(pending.map(request => request.id)).toEqual([first.id, second.id]);
+  // A push while pass two is executing must link a third pass, not lose it when pass two rejects.
+  chat.chatApply(state);
+  expect(pending).toHaveLength(2);
+  const status = w.document.getElementById('sessionControlStatus')!;
+  expect(status.textContent).not.toContain('This sub-agent is managed by its prime.');
+  expect(status.textContent).not.toContain('This chat is blocked.');
+
+  pending[1]!.reject(new Error('first B IPC attempt failed'));
+  await waitFor(() => expect(pending.map(request => request.id)).toEqual([first.id, second.id, second.id]));
+  pending[2]!.resolve({ ok: true, data: { sessionId: second.id, blocked: 'blocked', automation: 'off' } });
+  await waitFor(() => expect(status.textContent).toContain('This chat is blocked.'));
+  expect(status.textContent).not.toContain('This sub-agent is managed by its prime.');
+  await settle();
+});
+
+it('preserves a controls IPC rejection when no successor was queued', async () => {
+  const { w } = await boot([toolCall(1, 'controls-no-retry')]);
+  const chat = await import('../src/renderer/chat.js');
+  const api = (w as any).api;
+  const failure = new Error('IPC channel closed without a queued retry');
+  let calls = 0;
+  api.getSessionControls = () => { calls++; return Promise.reject(failure); };
+
+  await expect(chat.refreshSessionControls()).rejects.toBe(failure);
+  expect(calls).toBe(1);
+});
+
+it('observes fire-and-forget and awaited failures across a queued controls refresh', async () => {
+  const { w } = await boot([toolCall(1, 'controls-fire-and-forget-rejection')]);
+  const chat = await import('../src/renderer/chat.js');
+  const api = (w as any).api;
+  const firstFailure = new Error('first controls IPC rejection');
+  const trailingFailure = new Error('trailing controls IPC rejection');
+  let calls = 0;
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  api.getSessionControls = () => {
+    calls++;
+    return Promise.reject(calls === 1 ? firstFailure : trailingFailure);
+  };
+
+  process.once('unhandledRejection', onUnhandled);
+  try {
+    // The second refresh is a distinct request while the first is running, so it queues one
+    // trailing read. Both returned chains are observed even though the first caller drops its
+    // promise; the awaited caller receives the final queued failure.
+    void chat.refreshSessionControls();
+    await expect(chat.refreshSessionControls()).rejects.toBe(trailingFailure);
+    await Promise.resolve();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(calls).toBe(2);
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
 });
 
 it("retires the running turn's lines when the turn ends after its rows were drawn (2026-10-12)", async () => {
