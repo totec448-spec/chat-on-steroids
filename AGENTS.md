@@ -6514,6 +6514,9 @@ The local control API (`control-api.ts`, Settings → General → For developers
 below to a trusted local caller, typically an agent's MCP server watching the app from outside
 its process. It binds 127.0.0.1 on an ephemeral port
 and writes a per-launch token to `userData/control-api/`. The token is never issued over HTTP.
+The endpoint's `startedAt` identifies listener creation; the authenticated health response
+also publishes the same value as `listenerStartedAt`. Health's existing `startedAt` remains
+the estimated app process startup time. Older builds omit `listenerStartedAt`.
 It refuses any Origin and requires its own Host. Reads are GET only, without a body. Status is an
 allowlisted projection of the connection, bridge, plugin, updater and call-context owners.
 Its `toolCalls.active` lists up to 100 oldest running dispatches, including unattributed ones:

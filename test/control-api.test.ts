@@ -52,7 +52,7 @@ afterAll(async () => {
 async function readEndpoint() {
   const endpoint = JSON.parse(await fs.readFile(path.join(dir, 'control-api', 'endpoint.json'), 'utf8'));
   const token = (await fs.readFile(path.join(dir, 'control-api', 'token'), 'utf8')).trim();
-  return { ...endpoint, token } as { port: number; pid: number; protocol: number; token: string };
+  return { ...endpoint, token } as { port: number; pid: number; protocol: number; startedAt: string; token: string };
 }
 
 function request(
@@ -94,6 +94,27 @@ describe('local control API listener', () => {
     await controlApi.startControlApi();
     const second = await readEndpoint();
     expect(second.token).not.toBe(first.token);
+  });
+
+  it('publishes the exact listener timestamp in authenticated health', async () => {
+    await controlApi.startControlApi();
+    const first = await readEndpoint();
+    const readHealth = (endpoint: typeof first) => request(endpoint.port, '/v1/health', {
+      headers: { authorization: `Bearer ${endpoint.token}` }
+    });
+    const initial = await readHealth(first);
+    expect(initial.status).toBe(200);
+    expect(initial.body.listenerStartedAt).toBe(first.startedAt);
+    expect(typeof initial.body.startedAt).toBe('string');
+    await controlApi.startControlApi();
+    expect((await readHealth(first)).body.listenerStartedAt).toBe(first.startedAt);
+    await controlApi.stopControlApi();
+    await controlApi.startControlApi();
+    const second = await readEndpoint();
+    expect(second.token).not.toBe(first.token);
+    const restarted = await readHealth(second);
+    expect(restarted.status).toBe(200);
+    expect(restarted.body.listenerStartedAt).toBe(second.startedAt);
   });
 
   it('starting twice keeps one listener', async () => {
