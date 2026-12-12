@@ -4354,6 +4354,13 @@ session and selection both name A. Placement and bootstrap project that one inte
 picker still verifies and records its own selection before Send. Legacy or unobserved selection
 stays null and is never reconstructed from a later change in A.
 
+The WAL is one file for all continuation tokens. In addition to the per-token checkpoint
+locks, serialize whole-file commit generations until their persisted records are published;
+background snapshots read current records at write time. The first durable source dispatch
+records the automatic handover's `askedAt` in that same generation, rather than starting its
+deadline again after a restart. Older records without a usable timestamp retain the existing
+restore-time fallback.
+
 An expired automatic browser command durably releases only its own unattempted destination
 claim before command retirement. Redeem, destination checkpoints and retirement serialize
 through command custody; checkpoints also prove the exact document owner and WAL claimant.
