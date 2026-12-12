@@ -156,6 +156,8 @@ const entrySchema = inputArgs.extend({
   pickupRecovery: z.object({ attempts: z.number().int().min(0).max(BROWSER_PICKUP_ATTEMPT_LIMIT),
     nextAt: z.number().int().positive().optional(), stoppedAt: z.number().int().positive().optional() }).optional(),
   cancelledByUser: z.literal(true).optional(),
+  /** A tool handout whose record a person retired (#2440): it keeps its history entry, never a receipt. */
+  dismissedHandout: z.literal(true).optional(),
   error: z.string().max(200).optional(),
   owner: z.string().nullable(),
   createdAt: z.number(),
@@ -459,6 +461,8 @@ export type DeliveryProof = 'sent' | 'not_sent' | 'unconfirmed' | 'pending';
  */
 export function deliveryProof(row: Readonly<InputEntry>): DeliveryProof {
   if (row.deliveredAt !== undefined) return 'sent';
+  // A dismissed handout may have arrived, whatever browser metadata the row still carries (#2440).
+  if (row.dismissedHandout === true) return 'unconfirmed';
   // `sent` says the page or the exact request confirmed it, so a row with that state and no
   // receipt is a gap in the record, not proof that nothing was sent.
   if (row.state === 'sent') return 'unconfirmed';
@@ -477,7 +481,8 @@ function hasPendingUserInput(rows: InputEntry[], sessionId: string, now = Date.n
     (row.state === 'browser' || row.state === 'tool' || (row.state === 'queued' && row.dueAt <= now)));
 }
 const needsHistory = (row: InputEntry): boolean => row.purpose !== 'decision' && !row.historyRecorded &&
-  ((row.state === 'tool' && Number.isFinite(row.offeredAt)) || ((row.state === 'sent' || row.state === 'cancelled') && !!row.messageId));
+  (((row.state === 'tool' || (row.state === 'cancelled' && row.dismissedHandout === true)) && Number.isFinite(row.offeredAt)) ||
+    ((row.state === 'sent' || row.state === 'cancelled') && !!row.messageId));
 const pendingStages = (row: InputEntry): boolean => row.state === 'sent' && !!row.stages?.length && !row.stagesApplied;
 const ordered = (rows: InputEntry[]): InputEntry[] => [...rows].sort((a, b) =>
   (a.queueOrder ?? a.dueAt) - (b.queueOrder ?? b.dueAt) || a.createdAt - b.createdAt);
@@ -1518,6 +1523,31 @@ export function cancelInput(id: string): Promise<boolean> {
     decisionWaiters.delete(id);
     await removeWithdrawnOpening(entries!.find(row => row.id === found.id)!, entries!);
     return true;
+  });
+}
+
+export type DismissUnconfirmed = 'dismissed' | 'not_found' | 'refused';
+
+/**
+ * Retire the record of a message that was handed out as a tool result and never confirmed (#2440).
+ * Cancel refuses it because the message may have reached ChatGPT, and that refusal stays: this is
+ * for a person who looked at the chat and decided it did not arrive. The row ends as cancelled with
+ * the same "will not be resent" outcome the app already shows, so its delivery stays `unconfirmed`
+ * (it is not claimed as unsent) and nothing offers it again. A tool call still running in the chat
+ * may be carrying it, so that is refused too.
+ */
+export function dismissUnconfirmedInput(id: string): Promise<DismissUnconfirmed> {
+  return serial(async () => {
+    const current = await load();
+    const row = current.find((entry) => entry.id === id);
+    if (!row) return 'not_found';
+    if (row.state !== 'tool' || row.deliveredAt !== undefined || row.offeredAt === undefined || row.purpose === 'decision' ||
+        row.opening || row.companionInputId || current.some((other) => other.companionInputId === row.id) ||
+        (row.conversationId && inFlightToolCalls(row.conversationId) > 0)) return 'refused';
+    await commit(current.map((entry) => entry === row
+      ? { ...entry, state: 'cancelled', cancelledByUser: true, dismissedHandout: true, error: UNCONFIRMED_SEND } : entry));
+    offered.delete(id);
+    return 'dismissed';
   });
 }
 

@@ -6612,7 +6612,7 @@ is the message id, as for the composer's New chat, so a retry of an id whose row
 before the first send is proven (#2247, #2248); an optional `model` and `reasoningEffort`, always
 together, must resolve in the saved catalog to an entry offering that effort and are filed under its
 id, else 409 `models_unknown`, `model_unknown` or `effort_unavailable`; without them the row keeps
-null and ChatGPT its own selection), `POST /v1/inputs/{id}/cancel`, and
+null and ChatGPT its own selection), `POST /v1/inputs/{id}/cancel` (an unconfirmed tool message is refused as `not_cancellable`; `{ "dismissUnconfirmed": true }` retires its record for a person who decided it did not arrive: `dismissUnconfirmedInput` ends it as cancelled with the "will not be resent" outcome, `delivery` stays `unconfirmed` and the reply says `dismissed: true`; refused while a tool call of that chat still runs), and
 `POST /v1/sessions/{id}/stop` with `{ "turnId" }` from `live.activeTurnId`, which calls
 `stopSessionTurn` exactly as the Stop button does (Goal/Loop off, a 202 with the chat's `live`,
 409 `turn_not_running` when that answer is no longer running; the recorded `turn_end` is the proof
