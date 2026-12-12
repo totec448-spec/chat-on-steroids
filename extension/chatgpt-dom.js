@@ -3424,20 +3424,38 @@ var CLF_DOM = (() => {
   function pluginManagementIdle() {
     return safe(() => ![...document.querySelectorAll('textarea,input:not([type="hidden"]),[contenteditable="true"]')].some(node => node.getClientRects().length > 0 && String(node.value || node.textContent || '').trim()), false);
   }
-  function renamedPngPreview(host, button, file) {
+  // The one preview of a lone new tile named `<stem>(YYYYMMDD-HHMMSS)<extension>`, or null.
+  function timestampedTilePreview(host, button, stem, extension) {
     const name = composerFileName(button);
-    const stem = file.name.slice(0, -4);
-    const extension = file.name.slice(-4);
     if (!name?.startsWith(stem) || !name.endsWith(extension) ||
-        !/^\(\d{8}-\d{6}\)$/.test(name.slice(stem.length, -4))) return null;
+        !/^\(\d{8}-\d{6}\)$/.test(name.slice(stem.length, name.length - extension.length))) return null;
     const tile = button.closest('[data-composer-attachments] [role="button"][aria-label]');
     const areas = host.querySelectorAll('[data-composer-attachments]');
     if (!tile || areas.length !== 1 || areas[0].querySelectorAll('button').length !== 1) return null;
     const previews = areas[0].querySelectorAll('img');
     if (previews.length !== 1 || !tile.contains(previews[0]) || previews[0].getAttribute('alt') !== name) return null;
-    const source = previews[0].getAttribute('src');
+    return previews[0];
+  }
+  function renamedPngPreview(host, button, file) {
+    const preview = timestampedTilePreview(host, button, file.name.slice(0, -4), file.name.slice(-4));
+    const source = preview?.getAttribute('src');
     const header = 'data:image/png;base64,';
     return source?.startsWith(header) && source.length === header.length + Math.ceil(file.size / 3) * 4 ? source : null;
+  }
+  // ChatGPT can re-encode a pasted PNG to WebP and name the tile `<stem>(YYYYMMDD-HHMMSS).webp` (#2474).
+  // The bytes are no longer the original's, so the proof is the one tile, the original's stem and
+  // exactly the original's pixel size, on a draft the person has not touched.
+  function reencodedPngPreview(host, button, file) {
+    const preview = timestampedTilePreview(host, button, file.name.slice(0, -4), '.webp');
+    return preview && /^data:image\/(?:webp|png);base64,/.test(preview.getAttribute('src') || '') ? preview : null;
+  }
+  // Width and height from a PNG's IHDR chunk (the first 24 bytes), or null if the bytes are not a PNG.
+  function pngSizeOf(buffer) {
+    if (Object.prototype.toString.call(buffer) !== '[object ArrayBuffer]' || buffer.byteLength < 24) return null;
+    const view = new DataView(buffer);
+    if (view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a || view.getUint32(12) !== 0x49484452) return null;
+    const width = view.getUint32(16), height = view.getUint32(20);
+    return width > 0 && height > 0 ? { width, height } : null;
   }
 
   async function uploadImages(images, stillCurrent = () => true, draft = null, files = [], onFailure = () => {}) {
@@ -3471,7 +3489,9 @@ var CLF_DOM = (() => {
       input.dispatchEvent(new Event('change', { bubbles: true }));
     } catch { return refuse('attachment-input-rejected'); }
     return new Promise((resolve) => {
-      let observer, timer, reader;
+      let observer, timer, reader, sizeReader;
+      let pngSize; // undefined until read; null when the original is not a readable PNG
+      let watchedPreview = null;
       let ownedTiles = null;
       let finished = false;
       let waitingFor = 'attachment-tile-unconfirmed';
@@ -3481,6 +3501,7 @@ var CLF_DOM = (() => {
         observer?.disconnect();
         clearTimeout(timer);
         if (reader?.readyState === FileReader.LOADING) reader.abort();
+        if (sizeReader?.readyState === FileReader.LOADING) sizeReader.abort();
         resolve(ok ? true : refuse(reason));
       };
       const check = () => {
@@ -3527,6 +3548,23 @@ var CLF_DOM = (() => {
             reader.readAsDataURL(png);
           }
           if (preview && preview === reader?.result) ownedTiles = tiles;
+        }
+        if (!ownedTiles && ready && draft?.untouched?.()) {
+          // A re-encoded copy has other bytes: accept it only at the original's exact pixel size.
+          const image = reencodedPngPreview(host, tiles[0], png);
+          if (image) {
+            if (pngSize === undefined && !sizeReader) {
+              sizeReader = new FileReader();
+              sizeReader.addEventListener('load', () => { pngSize = pngSizeOf(sizeReader.result); check(); }, { once: true });
+              sizeReader.addEventListener('error', () => { pngSize = null; }, { once: true });
+              sizeReader.readAsArrayBuffer(png.slice(0, 24));
+            }
+            // A data URL decodes after it is set, with no DOM change to wake this check.
+            if (!image.complete) {
+              if (watchedPreview !== image) { watchedPreview = image; image.addEventListener('load', check, { once: true }); }
+            }
+            else if (pngSize && image.naturalWidth === pngSize.width && image.naturalHeight === pngSize.height) ownedTiles = tiles;
+          }
         }
         if (!ownedTiles) return;
         // The provider can rename report.md to report(1).md during processing.
