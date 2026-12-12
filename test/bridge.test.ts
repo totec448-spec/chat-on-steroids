@@ -5729,6 +5729,36 @@ ${SAMPLE_BRIEF}`)
     expect(bound.body).toMatchObject({ bound: true, stored: true });
   });
 
+  it('queues one replacement when the previous question reports a late final during the handoff', async () => {
+    await pair();
+    const conversationId = randomUUID();
+    const post = (events: unknown[]) => request('POST', '/events', { body: { conversationId, events } });
+    await post([
+      { kind: 'user_message', time: Date.now(), messageId: 'old-question', text: 'Original task' },
+      { kind: 'turn_start', time: Date.now(), turnId: 'old-turn' }
+    ]);
+    const { token, sessionId, anchor } = await sentHandoff(conversationId);
+    const observations = generation('handoff-turn', 'assistant-final', SAMPLE_BRIEF);
+    expect((await post([
+      { kind: 'turn_end', time: Date.now(), turnId: 'old-turn', outcome: 'completed', continued: true },
+      observations[0],
+      { kind: 'assistant_message', time: Date.now(), turnId: 'old-turn', messageId: 'old-final',
+        text: 'Final answer to the original task.', state: 'final', final: true },
+      ...observations.slice(1)
+    ])).status).toBe(200);
+    // Upstream binds the authored source anchor through this native receipt.
+    // Recording the message alone is not authorization to capture the brief.
+    const bound = await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: anchor } });
+    expect(bound.status).toBe(200);
+    expect(bound.body).toMatchObject({ bound: true, stored: true });
+    const captured = continuationByToken(token);
+    expect(captured).toMatchObject({ state: 'awaiting-chat', sourceSend: { state: 'sent', messageId: anchor } });
+    expect(captured?.handoffId).toBeTruthy();
+    expect((await sessionStoreModule.readHandoff(sessionId, captured!.handoffId!))?.text).toBe(SAMPLE_BRIEF);
+    expect(pendingCommands().filter(entry => entry.what === `resume:${sessionId}`)).toHaveLength(1);
+    expect(getLog().filter(entry => entry.message.includes('compaction ' + token.slice(0, 8) + ' ignored 1 assistant message(s): exact earlier question and response ownership'))).toHaveLength(1);
+  });
+
   it('refuses a later Retry final that reused the same handoff user message', async () => {
     await pair();
     const conversationId = 'c0c0c0c0-7870-4000-8000-000000000002';

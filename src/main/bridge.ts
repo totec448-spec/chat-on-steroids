@@ -8465,6 +8465,8 @@ async function captureRecordedBrief(
   const session = await getSession(entry.sessionId);
   if (session?.conversationId !== conversationId || (entry.automatic && !automaticCompactionAllowed(session))) return null;
   const response = await readHandoffResponse(entry.sessionId, conversationId, anchor, token);
+  if (response.ignoredPriorMessages) noticeRefusal('handoff-prior-answers:' + token,
+    'bridge: compaction ' + token.slice(0, 8) + ' ignored ' + response.ignoredPriorMessages + ' assistant message(s): exact earlier question and response ownership');
   if (response.status === 'ambiguous') {
     noticeRefusal(`handoff-ambiguous:${token}`,
       `bridge: compaction ${token.slice(0, 8)} has more than one answer to its handoff request — not capturing either`);
