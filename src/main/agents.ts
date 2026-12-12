@@ -308,9 +308,16 @@ function canStageFinish(agent: Agent): boolean {
   );
 }
 
+export interface ExternalProjectBinding {
+  projectId: string;
+  workspaceSha256: string;
+}
+
 interface Agent {
   info: AgentInfo;
   queue: AgentMessage[];
+  /** null is a damaged explicit binding, never permission to guess a cwd. */
+  externalProject?: ExternalProjectBinding | null;
 }
 
 /**
@@ -1887,6 +1894,8 @@ export interface SpawnInput {
    */
   context?: string | null;
   caller: Caller;
+  /** Trusted local control API admission only. Not a model-facing spawn field. */
+  externalProject?: ExternalProjectBinding;
 }
 
 export interface SpawnResult {
@@ -2190,6 +2199,25 @@ export function managedWorkerAllocationIdentity(input: Caller): { runId: string;
   return { runId: allocation, agentId: member.info.id };
 }
 
+/** Only an exact published worker conversation may recover its admitted project. */
+export function externalProjectForCaller(input: Caller): ExternalProjectBinding | undefined {
+  const caller = exactCaller(input);
+  if (!caller.conversationId) return undefined;
+  const member = resolve({ ...caller, runId: undefined });
+  if (!member || member.info.role !== 'worker' || member.info.conversationId !== caller.conversationId ||
+      unpublishedAgents.has(member)) return undefined;
+  if (member.externalProject === null) throw new AgentError('PROJECT_BINDING_INVALID');
+  return member.externalProject;
+}
+
+/** Browser bootstrap has the exact run and worker before its conversation exists. */
+export function externalProjectForBootstrap(runId: string, agentId: string): ExternalProjectBinding | undefined {
+  workerBootstrapWorktreeIdentity(runId, agentId);
+  const binding = runs.get(runId)?.agents.get(agentId)?.externalProject;
+  if (binding === null) throw new AgentError('PROJECT_BINDING_INVALID');
+  return binding;
+}
+
 /**
  * The bridge redeems a worker's first browser message before that worker has a conversation
  * id. Its durable spawn command has the exact broker run + worker id instead. Never infer a
@@ -2262,6 +2290,19 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
   input = { ...input, caller: exactCaller(input.caller) };
   requireFamilySelection(input.caller);
   let run = runForCaller(input.caller, true);
+  const family = run ?? dormantRunForCaller(input.caller);
+  const members = family ? [...family.agents.values()].filter(agent => agent.info.role === 'worker') : [];
+  if (input.externalProject) {
+    const binding = input.externalProject;
+    if (!input.caller.localOwnerId || (family && (!run || input.caller.runId !== run.runId ||
+        !ownsPrime(input.caller, run) || members.length === 0 || members.some(agent =>
+          agent.externalProject?.projectId !== binding.projectId ||
+          agent.externalProject?.workspaceSha256 !== binding.workspaceSha256)))) {
+      throw new AgentError('PROJECT_BINDING_MISMATCH: an existing bound family requires its exact active run and project');
+    }
+  } else if (members.some(agent => agent.externalProject !== undefined)) {
+    throw new AgentError('PROJECT_BINDING_REQUIRED: additional workers require the admitted project binding');
+  }
   if (run && activeSpawnStages.has(run)) {
     throw new AgentError(
       'SPAWN_IN_PROGRESS: another worker spawn is still crossing its durable acceptance barrier. Retry this spawn after that call finishes.'
@@ -2433,6 +2474,7 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
   for (const [index, worker] of planned.entries()) {
     const id = ids[index] as string;
     const agent = makeWorker(id, worker.label || id, worker.task, worker.model, worker.reasoningEffort);
+    if (input.externalProject) agent.externalProject = { ...input.externalProject };
     agent.info.workerAllocationRunId = activeRun.runId;
     if (worker.reviewer) { agent.info.reviewer = true; agent.info.reviewAskedAt = Date.now(); }
     activeRun.agents.set(id, agent);
@@ -5376,6 +5418,7 @@ export function restoreRetiredWorkers(snapshot: RetiredWorkersSnapshot | null): 
 interface SerializedAgent {
   info: AgentInfo;
   queue: AgentMessage[];
+  externalProject?: ExternalProjectBinding | null;
 }
 
 interface DormantRunSnapshot {
@@ -5385,6 +5428,8 @@ interface DormantRunSnapshot {
   primeRequestId?: string;
   primeProviderSessionKey?: string;
   localOwnerId?: string;
+  /** Denial-only marker: dropping every worker binding must not downgrade a strict family. */
+  externalProjectRequired?: true;
   startedAt: number;
   parkedAt: number;
   agents: SerializedAgent[];
@@ -5400,7 +5445,7 @@ export interface SwarmSnapshot {
    * cannot honour.
    */
   version: 4 | 5 | 6 | 7 | 8;
-  activeRuns?: Array<{ runId: string; formerRunIds?: string[]; setupProfileId?: string; primeConversationId: string | null; primeRequestId?: string; primeProviderSessionKey?: string; localOwnerId?: string; startedAt: number; agents: SerializedAgent[] }>;
+  activeRuns?: Array<{ runId: string; formerRunIds?: string[]; setupProfileId?: string; primeConversationId: string | null; primeRequestId?: string; primeProviderSessionKey?: string; localOwnerId?: string; externalProjectRequired?: true; startedAt: number; agents: SerializedAgent[] }>;
   savedAt: number;
   /** Top-level fields are the active incarnation; all are null/empty while only history remains. */
   runId: string | null;
@@ -5408,6 +5453,7 @@ export interface SwarmSnapshot {
   primeConversationId: string | null;
   primeProviderSessionKey?: string;
   localOwnerId?: string;
+  externalProjectRequired?: true;
   startedAt: number | null;
   agents: SerializedAgent[];
   dormantRuns?: DormantRunSnapshot[];
@@ -5547,6 +5593,14 @@ function savedFormerRunIds(saved: unknown, current: string): string[] | undefine
   return bounded.length ? bounded : undefined;
 }
 
+function serializeFamilyProject(agents: Map<string, Agent>, includeUnpublished: boolean) {
+  const rows = serializeAgents(agents, includeUnpublished);
+  return {
+    agents: rows,
+    ...(rows.some(row => row.externalProject !== undefined) ? { externalProjectRequired: true as const } : {})
+  };
+}
+
 function buildSwarmSnapshot(includeUnpublished: boolean): SwarmSnapshot | null {
   const stageEligible = (run: Run): boolean => {
     const stage = activeSpawnStages.get(run);
@@ -5565,20 +5619,20 @@ function buildSwarmSnapshot(includeUnpublished: boolean): SwarmSnapshot | null {
     primeConversationId: sole?.primeConversationId ?? null,
     ...(sole?.primeProviderSessionKey ? { primeProviderSessionKey: sole.primeProviderSessionKey } : {}),
     startedAt: sole?.startedAt ?? null,
-    agents: sole ? serializeAgents(sole.agents, includeUnpublished) : [],
+    ...(sole ? serializeFamilyProject(sole.agents, includeUnpublished) : { agents: [] }),
     activeRuns: active.map(r => ({ runId: r.runId, ...(r.formerRunIds?.length ? { formerRunIds: r.formerRunIds } : {}),
       ...(r.setupProfileId ? { setupProfileId: r.setupProfileId } : {}), primeConversationId: r.primeConversationId,
       primeRequestId: r.primeRequestId,
       primeProviderSessionKey: r.primeProviderSessionKey,
       localOwnerId: r.localOwnerId,
-      startedAt: r.startedAt, agents: serializeAgents(r.agents, includeUnpublished) })),
+      startedAt: r.startedAt, ...serializeFamilyProject(r.agents, includeUnpublished) })),
     ...(retiredManagedWorkerConversations.size ? { managedRetiredConversations: [...retiredManagedWorkerConversations] } : {}),
     dormantRuns: dormant.map(h => ({ ...(h.formerRunIds?.length ? { formerRunIds: h.formerRunIds } : {}),
       ...(h.setupProfileId ? { setupProfileId: h.setupProfileId } : {}), primeConversationId: h.primeConversationId, startedAt: h.startedAt,
       primeRequestId: h.primeRequestId,
       primeProviderSessionKey: h.primeProviderSessionKey,
       localOwnerId: h.localOwnerId,
-      parkedAt: h.parkedAt, agents: serializeAgents(h.agents, includeUnpublished) })) };
+      parkedAt: h.parkedAt, ...serializeFamilyProject(h.agents, includeUnpublished) })) };
   const offers = collectManagedWorktreeCleanupOffers([
     ...(snapshot.activeRuns ?? []).map(run => run.agents),
     ...(snapshot.dormantRuns ?? []).map(run => run.agents)
@@ -5637,7 +5691,7 @@ function serializeAgents(agents: Map<string, Agent>, includeUnpublished: boolean
       if (includeUnpublished && agent.info.id === PRIME_ID) {
         queue.push(...stagedFinishes.map((stage) => ({ ...stage.report })));
       }
-      return { info, queue };
+      return { info, queue, ...(agent.externalProject !== undefined ? { externalProject: agent.externalProject } : {}) };
     });
 }
 
@@ -5750,7 +5804,7 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
         repaired = true;
         continue;
       }
-      const restored = deserializeAgents(saved.agents, snapshot.savedAt);
+      const restored = deserializeAgents(saved.agents, snapshot.savedAt, saved.localOwnerId, saved.externalProjectRequired);
       repaired ||= restored.repaired;
       // A dormant history can never contain a slot-holder. If disk says otherwise, choosing to
       // run it beside another owner or silently sleeping live work would both be guesses.
@@ -5812,7 +5866,7 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
       const primeRequestId = snapshot.version >= 7 && 'primeRequestId' in saved && validRequestOwner(saved.primeRequestId)
         ? saved.primeRequestId : undefined;
       const primeProviderSessionKey = snapshot.version >= 8 ? saved.primeProviderSessionKey : undefined;
-      const restored = deserializeAgents(saved.agents, snapshot.savedAt);
+      const restored = deserializeAgents(saved.agents, snapshot.savedAt, saved.localOwnerId, saved.externalProjectRequired);
       repaired ||= restored.repaired;
       if (runs.has(saved.runId!) || dormantRuns.has(saved.runId!) ||
           !acceptOwner(primeConversationId, restored.agents, primeRequestId, saved.localOwnerId, primeProviderSessionKey)) {
@@ -5882,7 +5936,8 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
   );
 }
 
-function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number): { agents: Map<string, Agent>; repaired: boolean } {
+function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number, localOwnerId: unknown,
+  externalProjectRequired: unknown): { agents: Map<string, Agent>; repaired: boolean } {
   const agents = new Map<string, Agent>();
   let repaired = false;
   for (const entry of entries) {
@@ -5896,6 +5951,11 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number)
       ? rawAllocation.toLowerCase() : undefined;
     if (rawAllocation !== undefined && !allocation) repaired = true;
     const agent: Agent = {
+      ...(entry.externalProject !== undefined ? { externalProject:
+        entry.externalProject && entry.info.role === 'worker' &&
+        typeof entry.externalProject.projectId === 'string' && managedAllocationRunPattern.test(entry.externalProject.projectId) &&
+        typeof entry.externalProject.workspaceSha256 === 'string' && /^[0-9a-f]{64}$/.test(entry.externalProject.workspaceSha256)
+          ? { projectId: entry.externalProject.projectId, workspaceSha256: entry.externalProject.workspaceSha256 } : null } : {}),
       info: {
         ...entry.info,
         workerAllocationRunId: allocation,
@@ -5963,6 +6023,29 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number)
     recount(agent);
     agents.set(entry.info.id, agent);
     if (agent.info.role === 'worker' && agent.info.managedWorktree) managedWorktreeHistoryPossible = true;
+  }
+  // Older snapshots have no family marker; an explicit binding on any saved
+  // row still proves that this is not an ordinary unbound family. The marker
+  // grants nothing and also detects loss of every per-worker binding.
+  if (externalProjectRequired !== undefined || entries.some(entry => entry?.externalProject !== undefined)) {
+    const workers = [...agents.values()].filter(agent => agent.info.role === 'worker');
+    const binding = workers[0]?.externalProject;
+    const consistent = (externalProjectRequired === undefined || externalProjectRequired === true) &&
+      validLocalOwner(localOwnerId) && !!binding &&
+      !entries.some(entry => entry?.externalProject !== undefined && entry.info?.role !== 'worker') &&
+      workers.every(agent => agent.externalProject?.projectId === binding.projectId &&
+        agent.externalProject?.workspaceSha256 === binding.workspaceSha256);
+    if (!consistent) {
+      // Keep ownership and report history, but never let damaged authority
+      // turn into an ordinary workspace lookup or a new unbound extension.
+      for (const worker of workers) {
+        if (worker.externalProject !== null) {
+          worker.externalProject = null;
+          repaired = true;
+        }
+      }
+      logWarn('multi-agent: refused inconsistent recovered worker project bindings');
+    }
   }
   return { agents, repaired };
 }

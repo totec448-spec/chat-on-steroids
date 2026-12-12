@@ -36,7 +36,7 @@ import { authorizedPluginRefreshPublications, hasRequestedPluginRefresh, pending
 import { attachBrowserWake, wakeActivityWork, wakeBrowserWork } from './browser-wake.js';
 import { noteRouteExistingChatSend, tunnelRouteSettling } from './tunnel/route-settle.js';
 import { noteChatgptProjects } from './chatgpt-project-catalog.js';
-import { armProjectCreate, bindChatToLinkedProject, claimProjectCreate, completeProjectCreate, failProjectCreate, getProject, markProjectGone, pendingProjectCreates } from './projects.js';
+import { armProjectCreate, bindChatToLinkedProject, boundLocalProjectWorkspace, claimProjectCreate, completeProjectCreate, failProjectCreate, getProject, markProjectGone, pendingProjectCreates } from './projects.js';
 import { wakeBrowserUrl } from './browser-startup.js';
 let browserWake: ReturnType<typeof attachBrowserWake> | null = null;
 import { browserWindowBounds, currentBrowserWorkArea } from './browser-window-layout.js';
@@ -209,6 +209,7 @@ import { ownCoreHint,
   primeConversationGone,
   primeConversation,
   workerBootstrapWorktreeIdentity,
+  externalProjectForBootstrap,
   requestWorkerRevivals,
   rollbackWorkerRevivalClaim,
   releaseQuiescentRun,
@@ -6131,12 +6132,15 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // Its allocation id survives a restart or a new active run incarnation, unlike the
       // current run id or the display-only worker slot name.
       let allocation: { runId: string; agentId: string } | null;
+      let workingDirectory: string | undefined;
       try {
         allocation = workerBootstrapWorktreeIdentity(command.spec.runId, command.spec.agent);
+        const binding = externalProjectForBootstrap(command.spec.runId, command.spec.agent);
+        if (binding) workingDirectory = (await boundLocalProjectWorkspace(binding)).virtual;
       } catch {
+        logWarn('bridge: refused worker bootstrap with unavailable identity or project binding');
         return json(res, 409, { error: 'worker_identity_changed' }, origin);
       }
-      let workingDirectory: string | undefined;
       if (allocation) {
         const lease = lookupWorkerWorkspace(allocation);
         if (!lease) return json(res, 409, { error: 'worker_worktree_unavailable' }, origin);
@@ -6156,7 +6160,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       } else if (workingDirectory) {
         // Revivals carry the prime's latest user-authored message, without repeating Core or
         // source AGENTS. Reassert the same checkout after a restart or worker reuse.
-        described.text += `\n\n(Chat On Steroids worker working directory: ${workingDirectory}. Keep worker task changes in this allocated Git worktree; the source project only supplies instructions.)`;
+        described.text += allocation
+          ? `\n\n(Chat On Steroids worker working directory: ${workingDirectory}. Keep worker task changes in this allocated Git worktree; the source project only supplies instructions.)`
+          : `\n\n(Chat On Steroids worker working directory: ${workingDirectory}.)`;
       }
     }
     if (!commands.includes(command) || command.owner !== client) return json(res, 409, { error: 'command_taken' }, origin);

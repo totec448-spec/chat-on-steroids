@@ -2,6 +2,7 @@ import http from 'node:http';
 import { spawnSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { makeTempDir, removeTempDir } from './helpers.js';
 import { faultGate } from './helpers.js';
@@ -20,8 +21,8 @@ const config = await import('../src/main/config.js');
 const api = await import('../src/main/control-api.js');
 const broker = await import('../src/main/agents.js');
 const durable = await import('../src/main/durable.js');
-const { addProject } = await import('../src/main/projects.js');
-const { resetWorkspaces } = await import('../src/main/workspace.js');
+const { addProject, removeProject } = await import('../src/main/projects.js');
+const { resetWorkspaces, setWorkspaceFor } = await import('../src/main/workspace.js');
 const { createRegistrar } = await import('../src/main/mcp/kernel.js');
 const { registerCoreTools } = await import('../src/main/mcp/tools-core.js');
 const { emptyEvidence, runInCallContext } = await import('../src/main/mcp/call-context.js');
@@ -106,14 +107,14 @@ async function streamEvents(sessionId: string, from: number, count: number) {
   });
 }
 
-async function workerRead(runId: string, conversationId: string) {
+async function workerRead(runId: string, conversationId: string, agent = 'worker-1') {
   const registrar = createRegistrar(null, { roots: config.getConfig().roots, caps: config.effectiveCapabilities(config.getConfig()),
     readOnly: false, agentTools: false, sessionTools: false, exposedFinishTool: false }, 'core');
   let read: ((args: { paths: string[] }) => Promise<ToolResult>) | undefined;
   registrar.register = ((name, _config, callback) => { if (name === 'read') read = callback as typeof read; }) as typeof registrar.register;
   registerCoreTools(registrar);
   if (!read) throw new Error('Read tool is missing');
-  return runInCallContext({ startedAt: Date.now(), transportKey: null, agent: 'worker-1', outcome: null, evidence: emptyEvidence(),
+  return runInCallContext({ startedAt: Date.now(), transportKey: null, agent, outcome: null, evidence: emptyEvidence(),
     caller: { transportKey: null, requestId: null, conversationId, sessionId: null, runId } }, () => read!({ paths: ['result.txt'] }));
 }
 
@@ -144,6 +145,243 @@ it.each([false, true])('keeps the selected project and a repeated worker assignm
   const result = await workerRead(spawn.body.runId, 'project-worker');
   expect(result.isError).not.toBe(true);
   expect(result.content).toContainEqual({ type: 'text', text: expect.stringContaining('Selected project content') });
+});
+
+it('binds a fresh external owner to the exact expected local project workspace', async () => {
+  const selectedFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'bound-project-')));
+  const otherFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'bound-other-')));
+  const current = config.getConfig();
+  await config.saveConfig({ ...current, roots: [{ name: 'approved', path: directory }],
+    multiAgent: { ...current.multiAgent, autoWorktrees: false } });
+  const project = await addProject(selectedFolder);
+  const assignment = { ownerId, workers: [{ task: 'Inspect this bound project.' }] };
+  const wrong = await worker('spawn', { ...assignment, projectId: project.id, expectedWorkspace: otherFolder });
+  expect(wrong.status).toBe(409);
+  expect((await worker('status', { ownerId })).body.workers).toEqual([]);
+  expect((await worker('spawn', { ...assignment, expectedWorkspace: '' })).status).toBe(400);
+  const accepted = await worker('spawn', { ...assignment, projectId: project.id, expectedWorkspace: selectedFolder });
+  expect(accepted.status, JSON.stringify(accepted.body)).toBe(202);
+  expect(accepted.body.projectBinding).toEqual({
+    projectId: project.id,
+    workspaceSha256: createHash('sha256').update(selectedFolder, 'utf8').digest('hex')
+  });
+  expect((await worker('spawn', { ...assignment, projectId: project.id, expectedWorkspace: selectedFolder })).status).toBe(409);
+  // An explicit exact run may replay its original assignment without minting
+  // a new worker. A new assignment is covered separately below.
+  const replay = await worker('spawn', { ...assignment, projectId: project.id, expectedWorkspace: selectedFolder, runId: accepted.body.runId });
+  expect(replay.status).toBe(202);
+  expect(replay.body.workers.map((row: any) => row.id)).toEqual(['worker-1']);
+  expect((await worker('status', { ownerId, runId: accepted.body.runId })).body.workers).toHaveLength(1);
+});
+
+it('extends only the exact active bound project family, including after restore', async () => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'extend-project-')));
+  const other = await fs.realpath(await fs.mkdtemp(path.join(directory, 'extend-other-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  const project = await addProject(selected);
+  const foreign = await addProject(other);
+  const first = await worker('spawn', { ownerId, expectedWorkspace: selected, workers: [{ task: 'First worker.' }] });
+  expect(first.status).toBe(202);
+  const runId = first.body.runId;
+  broker.bindConversation('worker-1', 'extend-bound-one', runId);
+  await broker.persistCriticalSwarmNow();
+  const snapshot = await durable.readDurable<NonNullable<ReturnType<typeof broker.snapshotSwarm>>>('swarm');
+  broker.resetAgentsForTests();
+  resetWorkspaces();
+  broker.restoreSwarm(snapshot);
+  broker.onSwarmPersistNow(state => durable.writeDurableNow('swarm', state));
+  const next = { ownerId, runId, workers: [{ task: 'Second worker.' }] };
+  expect((await worker('spawn', { ...next, projectId: foreign.id })).status).toBeGreaterThanOrEqual(400);
+  expect((await worker('spawn', { ...next, expectedWorkspace: other })).status).toBeGreaterThanOrEqual(400);
+  expect((await worker('status', { ownerId, runId })).body.workers).toHaveLength(1);
+  const second = await worker('spawn', { ...next, expectedWorkspace: selected, projectId: project.id });
+  expect(second.status, JSON.stringify(second.body)).toBe(202);
+  expect(second.body.runId).toBe(runId);
+  expect(second.body.projectBinding).toEqual(first.body.projectBinding);
+  expect(second.body.workers.map((row: any) => row.id)).toEqual(['worker-2']);
+  expect(broker.externalProjectForBootstrap(runId, 'worker-2')).toEqual(first.body.projectBinding);
+  const replay = await worker('spawn', { ...next, expectedWorkspace: selected });
+  expect(replay.status).toBe(202);
+  expect(replay.body.workers.map((row: any) => row.id)).toEqual(['worker-2']);
+  expect((await worker('status', { ownerId, runId })).body.workers).toHaveLength(2);
+});
+
+it('does not retrofit a strict project onto an existing legacy family', async () => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'legacy-project-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  await addProject(selected);
+  const first = await worker('spawn', { ownerId, workers: [{ task: 'Legacy worker.' }] });
+  expect(first.status).toBe(202);
+  const runId = first.body.runId;
+  const refused = await worker('spawn', { ownerId, runId, expectedWorkspace: selected, workers: [{ task: 'Must not retrofit.' }] });
+  expect(refused.status).toBeGreaterThanOrEqual(400);
+  expect((await worker('status', { ownerId, runId })).body.workers).toHaveLength(1);
+});
+
+it('resolves one approved local project by its exact path without exposing the catalog', async () => {
+  const selectedFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'path-project-')));
+  const unregisteredFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'path-unregistered-')));
+  const current = config.getConfig();
+  await config.saveConfig({ ...current, roots: [{ name: 'approved', path: directory }],
+    multiAgent: { ...current.multiAgent, autoWorktrees: false } });
+  await addProject(selectedFolder);
+  await fs.writeFile(path.join(selectedFolder, 'result.txt'), 'Exact local project content');
+  const assignment = { ownerId, workers: [{ task: 'Inspect this bound project.' }] };
+  expect((await worker('spawn', { ...assignment, expectedWorkspace: unregisteredFolder })).status).toBe(409);
+  expect((await worker('status', { ownerId })).body.workers).toEqual([]);
+  const accepted = await worker('spawn', { ...assignment, expectedWorkspace: selectedFolder });
+  expect(accepted.status, JSON.stringify(accepted.body)).toBe(202);
+  broker.bindConversation('worker-1', 'path-bound-worker', accepted.body.runId);
+  const result = await workerRead(accepted.body.runId, 'path-bound-worker');
+  expect(result.isError).not.toBe(true);
+  expect(result.content).toContainEqual({ type: 'text', text: expect.stringContaining('Exact local project content') });
+});
+
+it('restores the strict local project workspace from durable worker admission, not the cwd cache', async () => {
+  const selectedFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'restart-project-')));
+  const current = config.getConfig();
+  await config.saveConfig({ ...current, roots: [{ name: 'approved', path: directory }],
+    multiAgent: { ...current.multiAgent, autoWorktrees: false } });
+  const project = await addProject(selectedFolder);
+  await fs.writeFile(path.join(selectedFolder, 'result.txt'), 'Retained bound project');
+  const accepted = await worker('spawn', { ownerId, expectedWorkspace: selectedFolder, workers: [{ task: 'Inspect the bound project.' }] });
+  expect(accepted.status).toBe(202);
+  broker.bindConversation('worker-1', 'restart-bound-worker', accepted.body.runId);
+  await broker.persistCriticalSwarmNow();
+  const snapshot = await durable.readDurable<NonNullable<ReturnType<typeof broker.snapshotSwarm>>>('swarm');
+  broker.resetAgentsForTests();
+  resetWorkspaces();
+  broker.restoreSwarm(snapshot);
+  broker.onSwarmPersistNow(state => durable.writeDurableNow('swarm', state));
+  const result = await workerRead(accepted.body.runId, 'restart-bound-worker');
+  expect(result.isError).not.toBe(true);
+  expect(result.content).toContainEqual({ type: 'text', text: expect.stringContaining('Retained bound project') });
+  // A learned cwd still exists; revoking the project must not fall back to it.
+  await removeProject(project.id);
+  const revoked = await workerRead(accepted.body.runId, 'restart-bound-worker');
+  expect(revoked.isError).toBe(true);
+  expect(JSON.stringify(revoked.content)).not.toContain('Retained bound project');
+});
+
+it.each(['active', 'parked'] as const)('preserves a coherent legacy strict binding after %s restore', async state => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'legacy-strict-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  await addProject(selected);
+  await fs.writeFile(path.join(selected, 'result.txt'), 'Legacy strict sentinel');
+  const accepted = await worker('spawn', { ownerId, expectedWorkspace: selected, workers: [{ task: 'Inspect.' }] });
+  expect(accepted.status).toBe(202);
+  let runId = accepted.body.runId;
+  const chat = 'legacy-strict-worker';
+  broker.bindConversation('worker-1', chat, runId);
+  if (state === 'parked') {
+    broker.finishAgent({ conversationId: chat }, 'RESULT: parked');
+    broker.releaseQuiescentRun({ allowPendingReports: true }, runId);
+  }
+  const snapshot = broker.snapshotSwarm()!;
+  expect(snapshot.version).toBe(8);
+  snapshot.version = 7; // Exercise an actual pre-v8 strict-family record.
+  const saved = state === 'parked' ? snapshot.dormantRuns![0]! : snapshot.activeRuns![0]!;
+  delete saved.externalProjectRequired; // Pre-marker strict snapshot.
+  delete snapshot.externalProjectRequired;
+  broker.resetAgentsForTests();
+  resetWorkspaces();
+  broker.restoreSwarm(snapshot);
+  broker.onSwarmPersistNow(value => durable.writeDurableNow('swarm', value));
+  if (state === 'parked') {
+    const wake = await worker('message', { ownerId, runId, messages: [{ to: 'worker-1', text: 'Continue.' }] });
+    expect(wake.status).toBe(202);
+    runId = wake.body.runId;
+  }
+  expect(broker.externalProjectForCaller({ conversationId: chat })).toEqual(accepted.body.projectBinding);
+  expect(broker.externalProjectForBootstrap(runId, 'worker-1')).toEqual(accepted.body.projectBinding);
+  const result = await workerRead(runId, chat);
+  expect(result.isError).not.toBe(true);
+  expect(JSON.stringify(result.content)).toContain('Legacy strict sentinel');
+  expect(broker.snapshotSwarm()!.activeRuns![0]!.externalProjectRequired).toBe(true);
+});
+
+it.each((['active', 'parked'] as const).flatMap(state =>
+  (['missing', 'null', 'malformed', 'conflicting', 'all-missing', 'legacy-mixed'] as const)
+    .map(damage => ({ state, damage }))))(
+  'refuses $damage recovered project bindings in a $state family instead of falling back to a learned cwd', async ({ state, damage }) => {
+    const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'strict-recovery-')));
+    const other = await fs.realpath(await fs.mkdtemp(path.join(directory, 'other-recovery-')));
+    await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+    await addProject(selected);
+    const foreign = await addProject(other);
+    await fs.writeFile(path.join(other, 'result.txt'), 'Wrong project sentinel');
+    const accepted = await worker('spawn', { ownerId, expectedWorkspace: selected,
+      workers: [{ task: 'First worker.' }, { task: 'Second worker.' }] });
+    expect(accepted.status).toBe(202);
+    let runId = accepted.body.runId;
+    broker.bindConversation('worker-1', 'corrupt-bound-one', runId);
+    broker.bindConversation('worker-2', 'corrupt-bound-two', runId);
+    if (state === 'parked') {
+      broker.finishAgent({ conversationId: 'corrupt-bound-one' }, 'RESULT: first parked');
+      broker.finishAgent({ conversationId: 'corrupt-bound-two' }, 'RESULT: second parked');
+      broker.releaseQuiescentRun({ allowPendingReports: true }, runId);
+    }
+    const snapshot = broker.snapshotSwarm()!;
+    const saved = state === 'parked' ? snapshot.dormantRuns![0]! : snapshot.activeRuns![0]!;
+    const rows = saved.agents.filter(row => row.info.role === 'worker');
+    const second = rows[1]!;
+    if (damage === 'missing' || damage === 'legacy-mixed') delete second.externalProject;
+    if (damage === 'legacy-mixed') {
+      delete saved.externalProjectRequired;
+      delete snapshot.externalProjectRequired;
+    }
+    if (damage === 'null') second.externalProject = null;
+    if (damage === 'malformed') second.externalProject = { projectId: foreign.id, workspaceSha256: 'invalid' };
+    if (damage === 'conflicting') second.externalProject = {
+      projectId: foreign.id, workspaceSha256: createHash('sha256').update(other).digest('hex')
+    };
+    if (damage === 'all-missing') for (const row of rows) delete row.externalProject;
+    broker.resetAgentsForTests();
+    resetWorkspaces();
+    broker.restoreSwarm(snapshot);
+    broker.onSwarmPersistNow(value => durable.writeDurableNow('swarm', value));
+    if (state === 'parked') {
+      const wake = await worker('message', { ownerId, runId, messages: [
+        { to: 'worker-1', text: 'Continue.' }, { to: 'worker-2', text: 'Continue.' }] });
+      expect(wake.status).toBe(202);
+      runId = wake.body.runId;
+    }
+    for (const [id, chat] of [['worker-2', 'corrupt-bound-two'], ['worker-1', 'corrupt-bound-one']] as const) {
+      setWorkspaceFor('chat:' + chat, { real: other, virtual: '/approved/' + path.basename(other) });
+      const result = await workerRead(runId, chat, id);
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).not.toContain('Wrong project sentinel');
+      expect(() => broker.externalProjectForCaller({ conversationId: chat })).toThrow('PROJECT_BINDING_INVALID');
+      expect(() => broker.externalProjectForBootstrap(runId, id)).toThrow('PROJECT_BINDING_INVALID');
+    }
+    const repaired = broker.snapshotSwarm()!;
+    broker.resetAgentsForTests();
+    broker.restoreSwarm(repaired);
+    expect(() => broker.externalProjectForCaller({ conversationId: 'corrupt-bound-two' })).toThrow('PROJECT_BINDING_INVALID');
+  });
+
+it('does not accept two concurrent strict project bindings for one fresh owner', async () => {
+  const selectedFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'concurrent-project-')));
+  const otherFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'concurrent-other-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  await addProject(selectedFolder);
+  await addProject(otherFolder);
+  const barrier = faultGate();
+  let first = true;
+  broker.onSwarmPersistNow(async snapshot => {
+    if (first) { first = false; await barrier.hold(); }
+    await durable.writeDurableNow('swarm', snapshot);
+  });
+  const pending = worker('spawn', { ownerId, expectedWorkspace: selectedFolder, workers: [{ task: 'First project.' }] });
+  await barrier.entered;
+  // The second HTTP mutation can serialize behind the first one's durable
+  // barrier. Never await its response while holding that barrier.
+  const conflicting = worker('spawn', { ownerId, expectedWorkspace: otherFolder, workers: [{ task: 'Second project.' }] });
+  barrier.release();
+  const [accepted, refused] = await Promise.all([pending, conflicting]);
+  expect(accepted.status).toBe(202);
+  expect(refused.status).toBeGreaterThanOrEqual(400);
+  expect((await worker('status', { ownerId })).body.workers).toHaveLength(1);
 });
 
 it('withdraws a project worker if its approved root disappears before admission commits', async () => {
