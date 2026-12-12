@@ -6382,7 +6382,9 @@ Page side: fiber.js decides ownership once (`ownResult`, `ownRequestPath`, `ownS
 proven app id, then proven link, then the configured/proven name, except that a name match on a
 surface with a proven app but a different id is foreign. Rows carry `own`; content.js trusts it.
 Turns carry `sightings` for every connector's result rows, emitted once per request id as
-`app_sightings`. The Core @-mention, plugin refresh (`ownSnapshot`, native installed-link IDs) and the
+`app_sightings`. A live shell message whose request id conflicts with its cached counterpart
+invalidates the whole metadata observation, including any sightings collected earlier in that pass.
+The Core @-mention, plugin refresh (`ownSnapshot`, native installed-link IDs) and the
 Plugins catalog limit use proven ids first.
 Request-id traces (#1752, diagnostics only): usage.js also walks every frame of a chat's response
 stream (HTTP and socket) for id-named fields holding a request-id-shaped value that is neither the
