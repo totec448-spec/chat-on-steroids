@@ -4383,11 +4383,14 @@ The browser says writing only with current generation proof for the marked summa
 a sent checkpoint alone means waiting. Bootstrap folds require the app's exact recorded opening
 message id plus current route/epoch. Retired folds unwrap all native children and controls.
 
-Native ChatGPT Project destinations enter through the source chat's exact native Project-home
-link. The provider may move that control between top-level shells, so
-`chatgpt-dom.js::enterProject` identifies it by exact same-origin Project target rather than a
-header/banner wrapper, excludes transcript/extension/hidden-kept-page links and requires one
-visible candidate. The link alone is not readiness: the source editor must be mounted, empty,
+Native ChatGPT Project destinations enter through the source chat's exact native Project control.
+`chatgpt-dom.js::enterProject` prefers a unique same-origin Project-home link, independent of its
+header/banner wrapper. In the December shell without that link it finds the visible ChatGPT
+sidebar row by exact provider Project ID and requires its unique named non-menu new-chat action.
+The Project name only associates that action with its row, never identifies a Project.
+It excludes transcript/extension/hidden-kept-page controls, preserves ambiguity refusals and
+reveals a collapsed sidebar and Projects section once when needed within the same readiness
+budget. A control alone is not readiness: the source editor must be mounted, empty,
 idle and attachment-free before the one click. Source readiness has a bounded 60-second phase;
 the native transition then gets its own bounded 12-second phase. Destination proof requires the
 exact Project home, a connected ready editor and no displayed source turns. ChatGPT keeps the text of a
@@ -4434,7 +4437,7 @@ ticket owns nothing and the chat's next automatic ticket files as after any ende
 One exception, measured: a replacement tab opens the source at `/c/<id>` and ChatGPT rewrites that
 route twice (`/g/<project>/c/<id>`, then with the Project's name). A click between the two is
 taken and then dropped by the second rewrite (8 of 14 handoffs in a Project timed out on
-2026-10-10). The source route changing under the click is that drop, so the same single link is
+2026-10-10). The source route changing under the click is that drop, so the same exact Project's control is
 clicked again, at most twice (`PROJECT_RECLICKS`); a 250 ms watch sees `replaceState`, which
 mutates no DOM. On a failed entry the worker retires that source tab (`?clf=<id>&clf_project=1`)
 after the page proves it idle and empty (`retireFailedCommandTab`, `failedEntry` in content.js).

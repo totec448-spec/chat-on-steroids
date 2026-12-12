@@ -63,7 +63,7 @@
     "message": "la commande n’a pas autorisé l’accès au projet ; rien n’a été envoyé"
   },
   "content_bootstrap_project_open_failed": {
-    "message": "ChatGPT n’a pas pu ouvrir le projet source via son lien natif ; rien n’a été envoyé"
+    "message": "ChatGPT n’a pas pu ouvrir le projet source ; rien n’a été envoyé"
   },
   "content_bootstrap_project_source_changed": {
     "message": "l’entrée du projet ne correspond plus à la conversation source ; rien n’a été envoyé"

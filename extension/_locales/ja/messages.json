@@ -63,7 +63,7 @@
     "message": "コマンドでプロジェクトへの移動が許可されませんでした。何も送信されていません"
   },
   "content_bootstrap_project_open_failed": {
-    "message": "ChatGPT が元のプロジェクトを標準リンクから開けませんでした。何も送信されていません"
+    "message": "ChatGPT が元のプロジェクトを開けませんでした。何も送信されていません"
   },
   "content_bootstrap_project_source_changed": {
     "message": "プロジェクトの項目が元の会話と一致しなくなりました。何も送信されていません"
