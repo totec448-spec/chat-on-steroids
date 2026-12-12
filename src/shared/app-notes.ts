@@ -14,7 +14,8 @@ export const APP_NOTES = {
   goalPausedReview: 'Goal paused: the reviewer found a problem Goal cannot safely go past ("{0}"). Check it, then send a message or switch Goal back on.',
   goalPausedRepeat: 'Goal paused: ChatGPT gave the same answer three times in a row ("{0}"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.',
   workerProcessEnded: 'Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.',
-  recoveryGivenUp: 'Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.'
+  recoveryGivenUp: 'Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.',
+  recordGap: "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing)."
 } as const;
 
 const KEYS: ReadonlySet<string> = new Set(Object.values(APP_NOTES));

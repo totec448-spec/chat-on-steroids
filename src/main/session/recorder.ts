@@ -90,7 +90,7 @@ import { editReplacement, replacedQuestion } from './edits.js';
 import { takeAutomaticReply } from './automatic-replies.js';
 import { noteRouteRequestSighted } from '../tunnel/route-settle.js';
 import { isChatBlocked } from './blocked-chats.js';
-import { fillNote } from '../../shared/app-notes.js';
+import { APP_NOTES, fillNote } from '../../shared/app-notes.js';
 
 interface LiveConversation {
   /** Recording-only workflow continuity, advanced solely by explicit continued turn ends. */
@@ -2743,6 +2743,30 @@ async function recordSupersededMessages(
   return stored;
 }
 
+/** The questions the record holds before a batch is applied: their ids and the time of the newest one. */
+async function recordedQuestions(sessionId: string): Promise<{ known: Set<string>; lastTime: number }> {
+  const known = new Set<string>();
+  let lastTime = 0;
+  for (const event of await readEvents(sessionId, { kinds: ['user_message'] })) {
+    if (event.kind !== 'user_message') continue;
+    if (event.messageId) known.add(event.messageId);
+    lastTime = Math.max(lastTime, event.time);
+  }
+  return { known, lastTime };
+}
+
+/** One note per chat in ten minutes: a long history arrives in several batches, and each is the same gap. */
+const GAP_NOTE_COOLDOWN_MS = 10 * 60_000;
+const gapNotedAt = new Map<string, number>();
+async function noteRecordGap(sessionId: string, conversationId: string, evidence: { messageId: string; time: number }): Promise<void> {
+  const now = Date.now();
+  const last = gapNotedAt.get(conversationId);
+  if (last !== undefined && now - last < GAP_NOTE_COOLDOWN_MS) return;
+  gapNotedAt.set(conversationId, now);
+  logInfo(`recorder: session ${sessionId} adopted a page whose history holds a newer question the record never had (${evidence.messageId}); noting that the record may be incomplete`);
+  await recordAppNote(sessionId, APP_NOTES.recordGap);
+}
+
 async function recordChatObservationsNow(
   conversationId: string,
   observations: readonly ChatObservation[],
@@ -2796,6 +2820,11 @@ async function recordChatObservationsNow(
   // Only a turn already open before this batch qualifies; apply the end after all
   // observations so a newer turn or an explicit verdict cannot be overwritten.
   const recoverableTurns = new Set(live?.openTurns);
+  // #2436: a page adopted after a gap republishes the chat's history. A question from that history that the
+  // record has never held, and that is newer than every question it holds, is evidence the page was away.
+  const gapBefore = observations.some((item) => item.kind === 'user_message' && item.messageId && item.authoredTime === true && item.authoredNow !== true)
+    ? await recordedQuestions(sessionId) : null;
+  let gapEvidence: { messageId: string; time: number } | null = null;
   let recoveredFinal: { turnId: string; time: number; seq: number; origin: number; native: boolean } | undefined;
   let terminalFinalAt: number | undefined;
 
@@ -2860,6 +2889,10 @@ async function recordChatObservationsNow(
               }
             }
           }
+        }
+        if (written.changed && gapBefore && gapBefore.known.size > 0 && item.authoredTime === true && item.authoredNow !== true &&
+            !gapBefore.known.has(item.messageId) && written.event.time > gapBefore.lastTime && !gapEvidence) {
+          gapEvidence = { messageId: item.messageId, time: written.event.time };
         }
         if (!written.changed) continue;
         if (item.authoredNow === true) {
@@ -3287,6 +3320,7 @@ async function recordChatObservationsNow(
     stored++;
   }
   if (pageTitle) await promoteConversationTitle(sessionId, pageTitle.text, conversationId, true);
+  if (gapEvidence) await noteRecordGap(sessionId, conversationId, gapEvidence);
   // Completion and delivery readiness are separate: retain the exact native final
   // while a tool drains. The input owner keeps its in-flight fence until sending is safe.
   // Reload republishes historical request-owned finals as activeNow, including HTML-only
@@ -3596,6 +3630,7 @@ export function estimate(text: string): number {
 export function resetRecorderForTests(): void {
   resetCorrelationRegistryForTests();
   conversations.clear();
+  gapNotedAt.clear();
   observationChains.clear();
   sessionInitializations.clear();
   pendingOrigins.clear();
