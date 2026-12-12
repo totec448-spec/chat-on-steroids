@@ -1793,6 +1793,64 @@ describe('native image readiness', () => {
       read.mockRestore();
     }
   });
+  // #2474: ChatGPT can re-encode a pasted PNG to WebP and rename the tile with a timestamp.
+  const pngBytes = (width: number, height: number) => {
+    const bytes = new Uint8Array(33);
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+    const view = new DataView(bytes.buffer);
+    view.setUint32(16, width); view.setUint32(20, height);
+    return bytes;
+  };
+  it.each([
+    { scenario: 'a WebP copy at the original pixel size', expected: true },
+    { scenario: 'a WebP copy of another pixel size', height: 1080 },
+    { scenario: 'a different name', name: 'other(20261211-215426).webp' },
+    { scenario: 'a name without the timestamp', name: 'image.webp' },
+    { scenario: 'a timestamp in another extension', name: 'image(20261211-215426).gif' },
+    { scenario: 'an extra attachment', extra: true },
+    { scenario: 'a preview that is not decoded yet', decoded: false },
+    { scenario: 'a preview that is not an image data URL', src: 'https://example.invalid/a.webp' },
+    { scenario: 'an original that is not a PNG', notPng: true },
+    { scenario: 'disabled Send', disabled: true },
+  ])('checks the pixel size of a re-encoded timestamped attachment ($scenario)', async ({
+    name = 'image(20261211-215426).webp', height = 1079, extra = false, decoded = true, notPng = false, disabled = false,
+    src = 'data:image/webp;base64,YQ==', expected = false
+  }) => {
+    const input = upload();
+    input.accept = '';
+    const draft = api.captureComposerDraft('Exact app prompt');
+    const recordAttachments = vi.spyOn(draft, 'attachments');
+    const authorize = vi.fn(async () => true);
+    const click = vi.fn(() => user('Exact app prompt'));
+    button.addEventListener('click', click);
+    button.disabled = disabled;
+    input.addEventListener('change', () => {
+      const area = document.createElement('div');
+      area.setAttribute('data-composer-attachments', '');
+      area.innerHTML = `<div role="button" aria-label="${name}"><img alt="${name}" src="${src}"><button type="button" aria-label="Quitar ${name}"></button></div>`;
+      const image = area.querySelector('img')!;
+      Object.defineProperty(image, 'complete', { value: decoded });
+      Object.defineProperty(image, 'naturalWidth', { value: decoded ? 1919 : 0 });
+      Object.defineProperty(image, 'naturalHeight', { value: decoded ? height : 0 });
+      if (extra) area.insertAdjacentHTML('beforeend', '<button type="button" aria-label="Other attachment"></button>');
+      input.form!.append(area);
+    });
+    const file = new dom.window.File([notPng ? 'a' : pngBytes(1919, 1079)], 'image.png', { type: 'image/png' });
+    try {
+      const delivery = api.uploadImages([], () => true, draft, [file])
+        .then(ready => ready && draft.current() && api.send({ beforeSend: authorize }));
+      const settled = vi.fn();
+      void delivery.then(settled);
+      if (expected) await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+      else await vi.advanceTimersByTimeAsync(600_000);
+      await expect(delivery).resolves.toBe(expected);
+      expect(recordAttachments).toHaveBeenCalledTimes(expected ? 1 : 0);
+      expect(authorize).toHaveBeenCalledTimes(expected ? 1 : 0);
+      expect(click).toHaveBeenCalledTimes(expected ? 1 : 0);
+    } finally {
+      draft.dispose();
+    }
+  });
   it.each(['duplicate', 'disabled', 'foreign'])('does not dispatch an upload with %s native ownership', async reason => {
     const input = upload(); const changed = vi.fn(); input.addEventListener('change', changed);
     if (reason === 'duplicate') input.after(input.cloneNode());
