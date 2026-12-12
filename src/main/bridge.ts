@@ -6640,8 +6640,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         // regions). Nothing was sent and the brief is fine: an automatic Compact & Resume keeps it, and
         // the next opening pickup opens the replacement chat again, instead of writing a new brief later.
         logInfo(`bridge: ${specKey(command.spec)} — ChatGPT did not open the source Project in time (${projectEntryDetail}); the brief is kept and the new chat is opened again at the next pickup`);
-        retryingOpenings.add(command.spec.token);
-        if (retryingOpenings.size > 50) retryingOpenings.delete(retryingOpenings.values().next().value!);
+        markRetryingOpening(command.spec.token);
         logInfo(`bridge: ${specKey(command.spec)} — the job is reported as retrying until the next opening pickup`);
         receipt = {
           id,
@@ -7909,6 +7908,14 @@ export interface ResumeJobView {
 const RUNNING_STAGES = new Set<ResumeStage>(['handoff-pending', 'opening', 'retrying', 'waiting-for-browser']);
 /** Tokens of automatic tickets whose Project entry failed and that wait for their next opening pickup. */
 const retryingOpenings = new Set<string>();
+const RETRYING_OPENINGS_CAP = 50;
+function markRetryingOpening(token: string): void {
+  retryingOpenings.delete(token);
+  retryingOpenings.add(token);
+  while (retryingOpenings.size > RETRYING_OPENINGS_CAP) retryingOpenings.delete(retryingOpenings.values().next().value!);
+}
+export { markRetryingOpening as markRetryingOpeningForTests };
+export const retryingOpeningCountForTests = (): number => retryingOpenings.size;
 
 /**
  * The token of the last continuation opened for a session.
@@ -7933,6 +7940,22 @@ function resumeCommandFor(sessionId: string, token: string | undefined): Command
   return commands.find(({ spec }) => spec.type === 'resume' && spec.sessionId === sessionId && spec.token === token);
 }
 
+/**
+ * When the ticket next queues an opening pickup, or null when that is unknown or due. Only the opening
+ * phase's own watch counts: a watch left from an earlier phase says nothing about it. After the last quick
+ * pickup the sweep queues nothing at `nextAt` but moves the deadline to the hourly cadence (see
+ * inspectOwedCompactions), so the forecast is that later deadline.
+ */
+function nextOpeningTryAt(entry: ContinuationView): number | null {
+  const watch = compactionWatch.get(entry.from);
+  if (!watch || watch.token !== entry.token || watch.phase !== 'opening') return null;
+  const schedule = COMPACTION_PICKUPS.opening;
+  const at = entry.automatic && watch.attempts >= schedule.attempts
+    ? watch.nextAt + AUTOMATIC_OPENING_SLOW_MS - schedule.every
+    : watch.nextAt;
+  return at > Date.now() ? at : null;
+}
+
 /** The job for a session, if there is one worth telling the page about. */
 export function resumeJobFor(sessionId: string): ResumeJobView | null {
   const token = sessionTokens.get(sessionId);
@@ -7952,8 +7975,7 @@ export function resumeJobFor(sessionId: string): ResumeJobView | null {
               ? 'retrying'
               : 'opening';
   if (stage === 'done' || stage === 'failed') retryingOpenings.delete(entry.token);
-  const watch = stage === 'retrying' ? compactionWatch.get(entry.from) : undefined;
-  const nextTryAt = watch?.token === entry.token && watch.nextAt > Date.now() ? watch.nextAt : null;
+  const nextTryAt = stage === 'retrying' ? nextOpeningTryAt(entry) : null;
   return {
     sessionId,
     token: entry.token,
@@ -13896,6 +13918,7 @@ export function resetBridgeForTests(): void {
   refusalNoticedAt.clear();
   pickupWatch.clear();
   compactionWatch.clear();
+  retryingOpenings.clear();
   // Re-armed rather than cleared: the seam stands in for a process that has just started
   // serving, which is exactly what the fence measures. Clearing it would leave the watchdog
   // permanently off in every suite that starts the bridge once and resets between tests.

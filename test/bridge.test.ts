@@ -120,7 +120,8 @@ const {
   pickupNow,
   noteRecoverySweepTick,
   unpair,
-  workerBriefForTests, forgetPickupWatchesForTests, commandExpiryReasonForTests, expediteCompactionPickupForTests } = await import('../src/main/bridge.js');
+  workerBriefForTests, forgetPickupWatchesForTests, commandExpiryReasonForTests, expediteCompactionPickupForTests,
+  markRetryingOpeningForTests, retryingOpeningCountForTests } = await import('../src/main/bridge.js');
 const { flushDurable, initDurableStore, readDurable, writeDurableNow, writeDurableSoon } = await import('../src/main/durable.js');
 const { setStuckNotifier } = await import('../src/main/stuck-notice.js');
 const {
@@ -10479,6 +10480,121 @@ describe('targeted open', () => {
     const second = queueResume(sessionId, token)!;
     expect(resumeJobFor(sessionId)).toMatchObject({ stage: expect.stringMatching(/^(opening|waiting-for-browser)$/), nextTryAt: null });
     expect(second.id).not.toBe(first.id);
+  });
+
+  // The forecast is the next time a pickup is actually queued. After the third quick pickup the sweep queues
+  // nothing at the next quarter hour, it moves the deadline to the hourly cadence, so "15 minutes" was false.
+  it('forecasts the hourly pickup, not the quarter hour, after the last quick pickup failed', async () => {
+    vi.useFakeTimers();
+    try {
+      setBrowserOpener(async (url) => { opened.push(url); });
+      await pair();
+      const { sessionId, token } = await automaticCompactedSession('6aaaaaaa-7777-8888-9999-aaaaaaaaaaa2', 'the forecast brief');
+      const resumes = () => pendingCommands().filter(entry => entry.what.startsWith('resume:'));
+      const fail = async () => {
+        const [command] = resumes();
+        expect(command, 'a resume is offered').toBeTruthy();
+        await redeem(command!.id, `tab-${command!.id}`);
+        await request('POST', '/commands/ack', { body: { id: command!.id, client: `tab-${command!.id}`, status: 'failed',
+          error: 'nothing was sent', detail: 'project-entry:source-ready-timeout:last=candidate-count-0' } });
+      };
+      if (resumes().length) await fail();
+      await sweepStaleSwarm(Date.now());
+      const forecasts: Array<number | null> = [];
+      for (let quick = 0; quick < 3; quick++) {
+        await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000);
+        await sweepStaleSwarm(Date.now());
+        const failedAt = Date.now();
+        await fail();
+        const job = resumeJobFor(sessionId)!;
+        expect(job.stage).toBe('retrying');
+        forecasts.push(job.nextTryAt === null ? null : job.nextTryAt - failedAt);
+      }
+      // Pickups one and two: the next quick pickup is a quarter hour away.
+      expect(forecasts[0]).toBeGreaterThan(14 * 60_000);
+      expect(forecasts[0]).toBeLessThanOrEqual(15 * 60_000);
+      expect(forecasts[1]).toBeGreaterThan(14 * 60_000);
+      expect(forecasts[1]).toBeLessThanOrEqual(15 * 60_000);
+      // Pickup three was the last quick one: the next is an hour later.
+      expect(forecasts[2]).toBeGreaterThan(59 * 60_000);
+      expect(forecasts[2]).toBeLessThanOrEqual(60 * 60_000);
+      // And that is when it really happens: nothing at the quarter hour, one at the hour.
+      const forecast = resumeJobFor(sessionId)!.nextTryAt!;
+      await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000);
+      await sweepStaleSwarm(Date.now());
+      expect(resumes()).toHaveLength(0);
+      // The sweep moved the deadline to the hourly one, within a sweep of what was forecast.
+      const moved = resumeJobFor(sessionId)!.nextTryAt!;
+      expect(moved).toBeGreaterThanOrEqual(forecast);
+      expect(moved - forecast).toBeLessThanOrEqual(2 * 60_000);
+      void token;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives no forecast from a watch that belongs to an earlier phase of the ticket', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    const from = '6bbbbbbb-7777-8888-9999-aaaaaaaaaaa3';
+    const reply = await request('POST', '/events', { body: { conversationId: from,
+      events: [{ kind: 'user_message', time: Date.now(), text: 'do the work', messageId: `m-${from}` }] } });
+    const sessionId = reply.body.sessionId as string;
+    const ticket = await openContinuationNow(sessionId, from, true);
+    // This sweep files an 'asking' watch for the ticket that is still waiting for its brief.
+    await sweepStaleSwarm(Date.now());
+    expect(await attachSummary(ticket.token, `the stale watch brief\n\n${SAMPLE_BRIEF}`)).not.toBeNull();
+    const first = queueResume(sessionId, ticket.token)!;
+    await redeem(first.id, 'tab-1');
+    await request('POST', '/commands/ack', { body: { id: first.id, client: 'tab-1', status: 'failed',
+      error: 'nothing was sent', detail: 'project-entry:source-ready-timeout:last=candidate-count-0' } });
+    expect(resumeJobFor(sessionId)).toMatchObject({ stage: 'retrying', nextTryAt: null });
+  });
+
+  const failToRetrying = async (from: string, brief: string) => {
+    const made = await automaticCompactedSession(from, brief);
+    const command = queueResume(made.sessionId, made.token)!;
+    await redeem(command.id, `tab-${command.id}`);
+    await request('POST', '/commands/ack', { body: { id: command.id, client: `tab-${command.id}`, status: 'failed',
+      error: 'nothing was sent', detail: 'project-entry:source-ready-timeout:last=candidate-count-0' } });
+    expect(resumeJobFor(made.sessionId)?.stage).toBe('retrying');
+    return made;
+  };
+
+  it('keeps the retrying marker in memory only: a new process starts with none', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    await failToRetrying('6ccccccc-7777-8888-9999-aaaaaaaaaaa4', 'the marker brief');
+    expect(retryingOpeningCountForTests()).toBe(1);
+    // The reset stands in for a restart. The ticket comes back from its durable record without the marker, so
+    // its job reads 'opening' (the stage before the failure) until the next failure; nothing is persisted.
+    resetBridgeForTests();
+    expect(retryingOpeningCountForTests()).toBe(0);
+  });
+
+  it('bounds the retrying markers at 50', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    await failToRetrying('6ccccccc-7777-8888-9999-aaaaaaaaaaa6', 'the cap brief');
+    expect(retryingOpeningCountForTests()).toBe(1);
+    for (let index = 0; index < 60; index++) markRetryingOpeningForTests(`token-${index}`);
+    markRetryingOpeningForTests('token-59');
+    // The oldest marker (the real ticket's) was dropped with the rest beyond the cap.
+    expect(retryingOpeningCountForTests()).toBe(50);
+    for (let index = 10; index < 60; index++) markRetryingOpeningForTests(`token-${index}`);
+    expect(retryingOpeningCountForTests()).toBe(50);
+    resetBridgeForTests();
+    expect(retryingOpeningCountForTests()).toBe(0);
+  });
+
+  it('drops the retrying marker when the job ends', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    const made = await failToRetrying('6ccccccc-7777-8888-9999-aaaaaaaaaaa7', 'the cleanup brief');
+    expect(retryingOpeningCountForTests()).toBe(1);
+    await cancelResumeNow(made.sessionId);
+    expect(resumeJobFor(made.sessionId)?.stage).toBe('failed');
+    expect(retryingOpeningCountForTests()).toBe(0);
   });
 
   // #2159 (2026-11-25, 2.1.55): a Compact & Resume failed on the Project entry and the log said only "ChatGPT
