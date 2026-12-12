@@ -5544,6 +5544,31 @@ describe('releasing a handoff click ChatGPT never received', () => {
     }
   });
 
+  it('keeps both acknowledged source dispatches in the shared WAL across restart', async () => {
+    await pair();
+    const sources = [randomUUID(), randomUUID()];
+    const tickets = await Promise.all(sources.map(async conversationId => {
+      await request('POST', '/events', { body: { conversationId, events: [{ kind: 'user_message', time: Date.now(), text: 'continue work', messageId: `m-${conversationId}` }] } });
+      const filed = await request('POST', '/compact', { body: { conversationId, ticket: true, automatic: true } });
+      return { conversationId, token: filed.body.token as string };
+    }));
+    await Promise.all(tickets.map(async ticket => {
+      expect((await request('POST', '/compact', { body: { ...ticket, sourceAttempt: true } })).body.allowed).toBe(true);
+    }));
+    await Promise.all(tickets.map(async ticket => {
+      expect((await request('POST', '/compact', { body: { ...ticket, sourceDispatch: true, before: `m-${ticket.conversationId}` } })).body.armed).toBe(true);
+    }));
+    const snapshot = await readDurable<ContinuationSnapshot>(CONTINUATIONS_STATE);
+    expect(snapshot?.entries).toEqual(expect.arrayContaining(tickets.map(ticket => expect.objectContaining({ token: ticket.token, from: ticket.conversationId, askedAt: expect.any(Number), sourceSend: expect.objectContaining({ state: 'dispatched-unresolved' }) }))));
+    resetBridgeForTests();
+    await pair();
+    await restoreContinuations(snapshot!);
+    for (const ticket of tickets) {
+      expect(continuationByToken(ticket.token)?.sourceSend.state).toBe('dispatched-unresolved');
+      expect((await request('POST', '/compact', { body: { ...ticket, sourceDispatch: true } })).status).toBe(409);
+    }
+  });
+
   it('keeps a click armed without a recorded pre-click message (older pages) armed', async () => {
     vi.useFakeTimers();
     try {
