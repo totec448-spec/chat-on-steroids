@@ -1249,6 +1249,89 @@ describe('desktop input delivery and helper ownership', () => {
     expect(emitted(live.sent, 'turn_start')).toHaveLength(1);
   });
 
+  // ChatGPT redraws the previous question for a moment after a turn ends; the app's authorization
+  // sits between the start of a delivery and its click, so readability can change on either side.
+  it.each([
+    { previousQuestion: 'stays unreadable', atStart: false, atClick: false, later: false },
+    { previousQuestion: 'is readable again by the click', atStart: false, atClick: true, later: true },
+    { previousQuestion: 'is readable again after the click', atStart: false, atClick: false, later: true },
+    { previousQuestion: 'turns unreadable for the click', atStart: true, atClick: false, later: true }
+  ])('opens an acknowledged desktop follow-up when the previous question $previousQuestion', async ({ atStart, atClick, later }) => {
+    const submitted = 'Check [literal]';
+    const questionId = '6ac024bb-486c-83e8-bf8e-4be1147847d4';
+    let readable = (_on: boolean) => {};
+    live = await nonProHarness(`https://chatgpt.com/c/${chatA}`, {
+      desktop_input: message => {
+        if (message.authorize) readable(atClick);
+        return { ok: true, data: message.authorize || message.ack ? { ok: true } : { input: claimed({ text: submitted }) } };
+      }
+    });
+    const previous = userTurn(live.document, 'previous-question', 'First question');
+    startGenerating(live.document, { send: false });
+    live.hook.observe(); await settle();
+    prose(live.document, assistantTurn(live.document, 'previous-answer', []), 'previous-message', 'First answer');
+    await settleTurn(live);
+    await live.hook.flush();
+    const initialStarts = emitted(live.sent, 'turn_start');
+    expect(initialStarts).toHaveLength(1);
+    const firstTurnId = initialStarts[0]!.event.turnId;
+    expect(emitted(live.sent, 'turn_end').map(entry => entry.event)).toEqual([
+      expect.objectContaining({ turnId: firstTurnId, outcome: 'completed' })
+    ]);
+
+    live.advance(5_500);
+    readable = on => { previous.querySelector('.whitespace-pre-wrap')!.textContent = on ? 'First question' : ''; };
+    readable(atStart);
+    const sends = watchSend(live.document);
+    live.document.querySelector('[data-testid="send-button"]')!.addEventListener('click', () => {
+      live!.window.dispatchEvent(new live!.window.MessageEvent('message', {
+        source: live!.window as unknown as Window, origin: 'https://chatgpt.com',
+        data: { type: 'cos-send-request', messageIds: [questionId], observedAt: live!.window.Date.now() }
+      }));
+      live!.document.querySelector('#prompt-textarea')!.textContent = '';
+    });
+    expect(await live.runtimeMessage({ type: 'clf-desktop-input', id: inputId, conversationId: chatA })).toEqual({ ok: true });
+    expect(sends()).toBe(1);
+    expect(live.sent.filter(message => message.ack)).toEqual([
+      expect.objectContaining({ id: inputId, messageId: questionId, conversationId: chatA })
+    ]);
+    readable(later);
+
+    // The app already knows the native ID when the escaped user bubble becomes readable.
+    live.reply.set('activity', () => ({
+      ok: true,
+      data: { entries: [], stream: [], nextSince: 0, pendingTools: 0, activeTurnId: null,
+        userAnchors: [{ seq: 1, time: live!.window.Date.now(), messageId: questionId }] }
+    }));
+    await live.hook.pullActivity();
+    const question = userTurn(live.document, 'desktop-follow-up', 'Check \\[literal\\]', { sent: false });
+    question.querySelector('[data-message-id]')!.setAttribute('data-message-id', questionId);
+    startGenerating(live.document, { send: false });
+    live.hook.observe(); await settle();
+
+    const answer = assistantTurn(live.document, 'desktop-follow-up-answer', []);
+    const finalId = 'desktop-follow-up-final';
+    prose(live.document, answer, finalId, 'Second answer');
+    live.hook.observe(); await settle();
+    stopGenerating(live.document);
+    await bindFiberTurns([{ section: answer, turn: { turnId: 'desktop-follow-up-answer', endMessageId: finalId,
+      messages: [{ role: 'assistant', messageId: finalId, rawMessageId: finalId, rawText: 'Second answer' }] } }]);
+    live.hook.observe(); await settle();
+    await live.hook.flush();
+
+    const starts = emitted(live.sent, 'turn_start');
+    expect(starts).toHaveLength(2);
+    const followUpTurnId = starts[1]!.event.turnId;
+    expect(followUpTurnId).not.toBe(firstTurnId);
+    expect(emitted(live.sent, 'assistant_message').map(entry => entry.event)).toContainEqual(
+      expect.objectContaining({ messageId: finalId, turnId: followUpTurnId, final: true })
+    );
+    expect(emitted(live.sent, 'turn_end').map(entry => entry.event)).toEqual([
+      expect.objectContaining({ turnId: firstTurnId, outcome: 'completed' }),
+      expect.objectContaining({ turnId: followUpTurnId, outcome: 'completed' })
+    ]);
+  });
+
   it.each(['a fresh tab', 'an open chat'] as const)('confirms a hidden new chat\'s first Send when its address arrives after the request and nothing redraws (from %s)', async start => {
     // 2026-10-15, Firefox: an app-opened new chat waits in a minimized window, where ChatGPT
     // barely redraws. Its Send request named the question at once, but the address moved to
