@@ -9,10 +9,14 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import type { Handoff } from '../../shared/session.js';
+import type { Handoff, SessionEvent, ToolCallRecord } from '../../shared/session.js';
 import { continuationMarkerOf, unescapeMarkdown } from '../../shared/session.js';
-import { logInfo } from '../logger.js';
-import { getSession, readSessionPlan, readSessionUserRequests, saveHandoff } from './store.js';
+import { shortPath } from '../../shared/virtual-path.js';
+import { formatDelta } from '../diffstat.js';
+import { logInfo, logWarn } from '../logger.js';
+import { getSessionProject } from '../projects.js';
+import { workspaceForChat } from '../workspace.js';
+import { getSession, readRecentEvents, readSessionPlan, readSessionUserRequests, saveHandoff } from './store.js';
 import type { UserRequest } from '../../shared/user-requests.js';
 import { destinationContinuationMarker } from './handoff-prompt.js';
 import { MAX_CHATGPT_MESSAGE_CHARS, userPromptText } from '../../shared/user-prompt.js';
@@ -76,6 +80,179 @@ export function handoffUserRequestsNotice(requests: readonly UserRequest[]): str
     open.slice(0, 10).map(request => `- ${request.id}: ${request.purpose}\n  Command: ${request.command.length > 300 ? `${request.command.slice(0, 300)}…` : request.command}\n  Folder: ${request.folder}`).join('\n') +
     (open.length > 10 ? `\n- and ${open.length - 10} more` : '') +
     '\nDo not assume their results. Check them with user_request_status before relying on them.';
+}
+
+const MAX_SNAPSHOT_EVENTS = 400;
+const MAX_SNAPSHOT_READ_BYTES = 4 * 1024 * 1024;
+const MAX_SNAPSHOT_FILES = 30;
+const MAX_SNAPSHOT_COMMANDS = 12;
+const MAX_SNAPSHOT_CHARS = 4_000;
+
+export interface SnapshotProjectRoot {
+  virtual?: string | null;
+  real?: string | null;
+}
+
+function normalizeSlashes(value: string): string {
+  return value.replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
+function relativeToRoot(rawPath: string, root: string | null | undefined, caseInsensitive: boolean): string | null {
+  if (!root) return null;
+  const cleanPath = normalizeSlashes(rawPath);
+  const cleanRoot = normalizeSlashes(root);
+  if (!cleanRoot) return null;
+  const cmpPath = caseInsensitive ? cleanPath.toLowerCase() : cleanPath;
+  const cmpRoot = caseInsensitive ? cleanRoot.toLowerCase() : cleanRoot;
+  if (cmpPath === cmpRoot) return '.';
+  if (cmpPath.startsWith(`${cmpRoot}/`)) return cleanPath.slice(cleanRoot.length + 1);
+  return null;
+}
+
+/**
+ * Formats a recorded file change path for the handoff snapshot and returns a canonical key
+ * for deduplication:
+ * - Paths inside the session's project/workspace root become project-relative (`src/auth.ts`)
+ *   and share one identity across virtual and native spellings.
+ * - Virtual paths outside the known project keep their virtual root qualifier (`/other/src/index.ts`)
+ *   so edits in a second approved root never collide with project-relative paths.
+ * - Native OS home paths outside any known project collapse `C:\Users\<name>\…`, `/Users/<name>/…`,
+ *   and `/home/<name>/…` to `~/…` for display while keeping distinct canonical keys.
+ */
+function resolveSnapshotPath(
+  rawPath: string,
+  projectRoot?: SnapshotProjectRoot | null
+): { key: string; display: string } {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return { key: '', display: '' };
+  const normalized = normalizeSlashes(trimmed);
+  const isWindowsAbs = /^[a-z]:\//i.test(normalized);
+  const isWindowsRoot = /^[a-z]:\//i.test(normalizeSlashes(projectRoot?.real ?? ''));
+
+  const fromVirtual = relativeToRoot(normalized, projectRoot?.virtual, false);
+  if (fromVirtual !== null) {
+    return { key: `project:${isWindowsRoot ? fromVirtual.toLowerCase() : fromVirtual}`, display: fromVirtual };
+  }
+
+  const fromReal = relativeToRoot(normalized, projectRoot?.real, isWindowsAbs || isWindowsRoot);
+  if (fromReal !== null) {
+    return { key: `project:${isWindowsAbs || isWindowsRoot ? fromReal.toLowerCase() : fromReal}`, display: fromReal };
+  }
+
+  if (isWindowsAbs) {
+    const winHome = /^[a-z]:\/users\/[^/]+(?:\/(.*))?$/i.exec(normalized);
+    const display = winHome ? (winHome[1] ? `~/${winHome[1]}` : '~') : normalized;
+    return { key: `real:${normalized.toLowerCase()}`, display };
+  }
+  const posixHome = /^\/(?:Users|home)\/[^/]+(?:\/(.*))?$/.exec(normalized);
+  if (posixHome) {
+    return { key: `real:${normalized}`, display: posixHome[1] ? `~/${posixHome[1]}` : '~' };
+  }
+
+  if (normalized.startsWith('/')) {
+    // Keep the virtual root qualifier when a project root is known so files in another
+    // approved root stay distinct from project-relative paths.
+    const display = projectRoot?.virtual || projectRoot?.real ? normalized : shortPath(normalized);
+    return { key: `virtual:${normalized}`, display };
+  }
+  return { key: `rel:${normalized}`, display: normalized };
+}
+
+export function formatSnapshotPath(rawPath: string, projectRoot?: SnapshotProjectRoot | null): string {
+  return resolveSnapshotPath(rawPath, projectRoot).display;
+}
+
+/**
+ * Compact, machine-verified appendix built strictly from recorded tool calls in the current
+ * generation (after the previous handoff). Gives the replacement chat ground truth for edited
+ * files and recent command outcomes without relying on the model's fading memory.
+ */
+export function handoffVerifiedSnapshotNotice(
+  events: readonly SessionEvent[],
+  sourceConversationId: string | null,
+  projectRoot?: SnapshotProjectRoot | null
+): { text: string; files: number; commands: number } {
+  let startIndex = 0;
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (events[i]?.kind === 'handoff') {
+      startIndex = i + 1;
+      break;
+    }
+  }
+
+  // Deduplicate by callId keeping the latest revision (e.g. completed process exit codes)
+  // while preserving original invocation order.
+  const callsById = new Map<string, ToolCallRecord>();
+  const callOrder: string[] = [];
+  for (let i = startIndex; i < events.length; i++) {
+    const event = events[i];
+    if (!event || event.kind !== 'tool_call') continue;
+    const call = event.call;
+    if (sourceConversationId && call.conversationId && call.conversationId !== sourceConversationId) continue;
+    if (!callsById.has(call.callId)) callOrder.push(call.callId);
+    callsById.set(call.callId, call);
+  }
+
+  const fileMap = new Map<string, { display: string; added: number; removed: number; approximate: boolean; deleted: boolean; order: number }>();
+  const commands: string[] = [];
+  let order = 0;
+
+  for (const callId of callOrder) {
+    const call = callsById.get(callId)!;
+    if (call.outcome === 'ok' && call.changes?.length) {
+      const isDelete = call.summary.kind === 'delete';
+      for (const change of call.changes) {
+        const resolved = resolveSnapshotPath(change.path, projectRoot);
+        const prev = fileMap.get(resolved.key);
+        fileMap.set(resolved.key, {
+          display: resolved.display,
+          added: (prev?.added ?? 0) + change.added,
+          removed: (prev?.removed ?? 0) + change.removed,
+          approximate: (prev?.approximate ?? false) || change.approximate,
+          deleted: isDelete && change.added === 0 && change.removed > 0,
+          order: ++order
+        });
+      }
+    }
+    if (call.tool === 'exec_command' && (call.outcome === 'ok' || call.outcome === 'process_exit_nonzero')) {
+      const title = call.summary.title.trim();
+      const metric = call.summary.metric?.trim();
+      if (title) commands.push(metric ? `- ${title} (${metric})` : `- ${title}`);
+    }
+  }
+
+  if (fileMap.size === 0 && commands.length === 0) return { text: '', files: 0, commands: 0 };
+
+  const blocks: string[] = ['\n\nVerified tool evidence from this chat (recorded by the app, not model claims):'];
+
+  if (fileMap.size > 0) {
+    const sorted = [...fileMap.values()].sort((a, b) => b.order - a.order);
+    const shown = sorted.slice(0, MAX_SNAPSHOT_FILES).map((stat) => {
+      if (stat.deleted) return `- ${stat.display} (deleted)`;
+      const delta = formatDelta({ added: stat.added, removed: stat.removed });
+      const tag = delta ? ` (${stat.approximate ? '~' : ''}${delta})` : '';
+      return `- ${stat.display}${tag}`;
+    });
+    if (sorted.length > MAX_SNAPSHOT_FILES) {
+      shown.push(`- and ${sorted.length - MAX_SNAPSHOT_FILES} more`);
+    }
+    blocks.push(`Modified files (${fileMap.size}):\n${shown.join('\n')}`);
+  }
+
+  if (commands.length > 0) {
+    const recent = commands.slice(-MAX_SNAPSHOT_COMMANDS);
+    const hidden = commands.length - recent.length;
+    const header = hidden > 0 ? `Recent commands (latest ${recent.length} of ${commands.length}):` : `Recent commands (${recent.length}):`;
+    blocks.push(`${header}\n${recent.join('\n')}`);
+  }
+
+  blocks.push('Verify volatile workspace state before assuming nothing changed externally since compaction.');
+  let text = blocks.join('\n');
+  if (text.length > MAX_SNAPSHOT_CHARS) {
+    const cut = text.lastIndexOf('\n', MAX_SNAPSHOT_CHARS - 24);
+    text = `${text.slice(0, cut > 0 ? cut : MAX_SNAPSHOT_CHARS - 24)}\n[… snapshot capped …]`;
+  }
+  return { text, files: fileMap.size, commands: commands.length };
 }
 
 /**
@@ -410,10 +587,28 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
   if (!cleaned) throw new Error('A handoff cannot be empty');
   const summary = await getSession(input.sessionId);
   if (!summary) throw new Error('That session no longer exists');
-  // Freeze the actual saved plan with the brief. A pointer to the removed session
-  // tool cannot supply it to the replacement model. Budget this same snapshot once.
+  const sourceConversationId = input.sourceConversationId === undefined
+    ? summary.conversationId
+    : input.sourceConversationId;
+  // Freeze the actual saved plan, open user steps, and verified tool snapshot with the brief.
+  // A pointer to the removed session tool cannot supply them to the replacement model.
+  const recentToolEvents = await readRecentEvents(input.sessionId, MAX_SNAPSHOT_EVENTS, {
+    kinds: ['tool_call', 'handoff'],
+    maxBytes: MAX_SNAPSHOT_READ_BYTES,
+    orderByOrigin: true
+  }).catch((err) => {
+    logWarn(`handoff snapshot: skipped for ${input.sessionId} because reading recent events failed (${err instanceof Error ? err.message : String(err)})`);
+    return [];
+  });
+  const projectRoot = (await getSessionProject(input.sessionId).catch(() => null))
+    ?? workspaceForChat(sourceConversationId);
+  const snapshot = handoffVerifiedSnapshotNotice(recentToolEvents, sourceConversationId, projectRoot);
+  if (snapshot.text) {
+    logInfo(`handoff snapshot: attached ${snapshot.files} modified file(s) and ${snapshot.commands} command(s) for ${input.sessionId}`);
+  }
   const planNotice = handoffPlanNotice(await readSessionPlan(input.sessionId)) +
-    handoffUserRequestsNotice(await readSessionUserRequests(input.sessionId));
+    handoffUserRequestsNotice(await readSessionUserRequests(input.sessionId)) +
+    snapshot.text;
   const overhead = resumeBootstrapText('', input.continuationToken).length + planNotice.length;
   const maxBriefChars = MAX_CHATGPT_MESSAGE_CHARS - overhead;
   const bounded = boundBrief(cleaned, maxBriefChars);
@@ -430,9 +625,6 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
   // store is indistinguishable from a real brief for the rest of its life.
   const shortfall = briefShortfall(text, input.sourceTokens ?? summary.estimatedTokens);
   if (shortfall) throw new Error(shortfall);
-  const sourceConversationId = input.sourceConversationId === undefined
-    ? summary.conversationId
-    : input.sourceConversationId;
   const sourceIndex = sourceConversationId ? summary.chatIds.indexOf(sourceConversationId) : -1;
   const handoff: Handoff = {
     version: 1,
