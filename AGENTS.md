@@ -4231,7 +4231,10 @@ awaiting-summary -> awaiting-chat -> claimed -> committing -> committed
    `turn_end`, exactly one nonempty final. That outranks the mounted Fiber shape, which can
    lose the terminal when ChatGPT remounts a long answer under another assistant id. A second
    generation for the same user message (Retry/regenerate) fails closed; never pick the
-   newest final. After #1205 resolves the native GPT-6 `dil` reference to its
+   newest final. Interval boundaries use durable first-appearance order rather than presentation
+   grouping. A subsequent continuation marker is a question boundary even if shown as an
+   injected message. A known generation question id must name the handoff's exact anchor.
+   After #1205 resolves the native GPT-6 `dil` reference to its
    `fallbackMarkdown`, large stable finals can still have more than 120k of
    rendered HTML. The page attaches a bounded (256k), escaped visible-text
    rendering only with a unique, exact native/Fiber/selection message owner;

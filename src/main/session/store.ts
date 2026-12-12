@@ -2510,7 +2510,11 @@ export async function readHandoffResponse(sessionId: string, conversationId: str
   });
   if (entry.nextSeq !== revision || events.length >= MAX_EVENT_TAIL) return pending;
   const turns = entry.summary.timelineTurns;
-  const next = events.findIndex(event => event.kind === 'user_message' && !injectedUserMessage(event, turns));
+  // Presentation grouping can move a late final across a newer native question.
+  // Handoff intervals belong to durable first appearance, not display order.
+  events.sort((a, b) => positionOf(a) - positionOf(b) || a.seq - b.seq);
+  const next = events.findIndex(event => event.kind === 'user_message' &&
+    (continuationMarkerOf(event.message.text) !== null || !injectedUserMessage(event, turns)));
   // The source turn can end after the handoff was sent: an interrupted or stopped turn whose end
   // the page reports only on its next load. That end belongs to the turn before the request, so a
   // bare `turn_end` of a turn with no start and no answer in this interval is not a second answer.
@@ -2529,6 +2533,8 @@ export async function readHandoffResponse(sessionId: string, conversationId: str
   const [generation] = generations;
   const boundary = interval.filter(event => event.kind === 'turn_start' || event.kind === 'turn_end').at(-1);
   if (!generation || boundary?.kind !== 'turn_end' || boundary.outcome !== 'completed') return pending;
+  const question = turns?.[generation]?.questionId;
+  if (question !== undefined && question !== anchorMessageId) return ambiguous;
   const finals = interval.filter((event): event is Extract<SessionEvent, { kind: 'assistant_message' }> =>
     event.kind === 'assistant_message' && event.final === true && !!event.messageId && !!event.message.text.trim());
   if (finals.length > 1) return ambiguous;
