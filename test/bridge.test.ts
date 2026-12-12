@@ -5588,6 +5588,29 @@ describe('capturing a sent handoff from the recorder', () => {
     { kind: 'turn_end', time: Date.now(), turnId, outcome: 'completed' }
   ];
 
+  it('does not give two successive handoff tokens the same generation', async () => {
+    await pair();
+    const conversationId = randomUUID();
+    const { token: oldToken, sessionId, anchor: oldAnchor } = await sentHandoff(conversationId);
+    const compact = (body: Record<string, unknown>) => request('POST', '/compact', { body: { conversationId, ...body } });
+    expect((await compact({ cancel: true })).status).toBe(200);
+    const next = await compact({ ticket: true });
+    const token = next.body.token as string;
+    expect(token).not.toBe(oldToken);
+    expect((await compact({ token, sourceAttempt: true })).body.allowed).toBe(true);
+    expect((await compact({ token, sourceDispatch: true })).body.armed).toBe(true);
+    // The previous generation's start precedes the new marker, but its final
+    // arrives after it. The UI chronology used to group the final before it.
+    const events = generation('old-generation', 'old-final', SAMPLE_BRIEF);
+    await request('POST', '/events', { body: { conversationId, events: [events[0],
+      { kind: 'user_message', time: Date.now(), messageId: 'new-anchor', text: `[[CLF-HANDOFF:${token}]]\n\nwrite the brief` }, ...events.slice(1)] } });
+    expect((await sessionStoreModule.readHandoffResponse(sessionId, conversationId, oldAnchor, oldToken)).status).not.toBe('complete');
+    expect((await sessionStoreModule.readHandoffResponse(sessionId, conversationId, 'new-anchor', token)).status).not.toBe('complete');
+    expect(continuationByToken(token)).toMatchObject({ state: 'awaiting-summary', handoffId: null });
+    expect(continuationByToken(oldToken)?.state).toBe('aborted');
+    expect(pendingCommands().some(entry => entry.what === `resume:${sessionId}`)).toBe(false);
+  });
+
   it('captures a completed handoff whose streaming and final assistant ids differ after remount', async () => {
     await pair();
     const conversationId = 'c0c0c0c0-7870-4000-8000-000000000001';
