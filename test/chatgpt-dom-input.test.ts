@@ -61,6 +61,110 @@ function user(text: string) {
   section.append(message); document.body.append(section);
 }
 
+describe('DOM observation caches', () => {
+  beforeEach(() => {
+    vi.spyOn(dom.window.Date, 'now').mockImplementation(() => Date.now());
+  });
+
+  function pageWithTurn() {
+    const page = document.createElement('main');
+    page.setAttribute('data-app-shell-page-surface', '');
+    document.body.append(page);
+    user('Question');
+    const turn = document.body.lastElementChild!;
+    page.append(box.closest('form')!, turn);
+    return { page, turn };
+  }
+
+  it('reads each composer ancestor style once without DOM changes', () => {
+    const styles = vi.spyOn(dom.window, 'getComputedStyle');
+    for (let read = 0; read < 3; read++) expect(api.composer()).toBe(box);
+    for (let ancestor: HTMLElement | null = box; ancestor; ancestor = ancestor.parentElement) {
+      expect(styles.mock.calls.filter(([node]) => node === ancestor)).toHaveLength(1);
+    }
+  });
+
+  it('scans turns once without DOM changes and gives each caller its own copy', () => {
+    const { turn } = pageWithTurn();
+    const queries = vi.spyOn(document, 'querySelectorAll');
+    const first = api.turns();
+    first[0]!.id = 'changed';
+    first[0]!.nodes.length = 0;
+    first.length = 0;
+    const second = api.turns();
+    expect(second).toEqual([{ id: 'turn-one', role: 'user', node: turn, nodes: [turn] }]);
+    second[0]!.role = 'assistant';
+    second[0]!.nodes.push(box);
+    expect(api.turns()).toEqual([{ id: 'turn-one', role: 'user', node: turn, nodes: [turn] }]);
+    expect(queries.mock.calls.filter(([selector]) => selector.startsWith('section[data-testid^="conversation-turn"]'))).toHaveLength(1);
+  });
+
+  it('refreshes composer and turns after a child-list change in the same task', () => {
+    const { page, turn } = pageWithTurn();
+    const hidden = document.createElement('div');
+    hidden.style.display = 'none';
+    hidden.setAttribute('data-app-shell-page-surface', '');
+    document.body.append(hidden);
+    expect(api.composer()).toBe(box);
+    expect(api.turns()).toHaveLength(1);
+
+    hidden.append(page);
+    expect(api.composer()).toBeNull();
+    expect(api.turns()).toEqual([]);
+
+    document.body.append(page);
+    expect(api.composer()).toBe(box);
+    expect(api.turns().map(row => row.node)).toEqual([turn]);
+  });
+
+  it.each(['style', 'class', 'hidden'])('refreshes composer and turns after a %s change in the same task', attribute => {
+    const { page, turn } = pageWithTurn();
+    document.head.insertAdjacentHTML('beforeend', '<style>.fixture-hidden { display: none; }</style>');
+    expect(api.composer()).toBe(box);
+    expect(api.turns()).toHaveLength(1);
+
+    const values: Record<string, string> = { style: 'display: none', class: 'fixture-hidden', hidden: '' };
+    page.setAttribute(attribute, values[attribute]!);
+    expect(api.composer()).toBeNull();
+    expect(api.turns()).toEqual([]);
+
+    page.removeAttribute(attribute);
+    expect(api.composer()).toBe(box);
+    expect(api.turns().map(row => row.node)).toEqual([turn]);
+  });
+
+  it('refreshes composer and turns after 200 ms without a DOM mutation', () => {
+    const { page, turn } = pageWithTurn();
+    const computedStyle = dom.window.getComputedStyle.bind(dom.window);
+    let hidden = false;
+    vi.spyOn(dom.window, 'getComputedStyle').mockImplementation((node, pseudo) =>
+      node === page && hidden ? { display: 'none' } as CSSStyleDeclaration : computedStyle(node, pseudo));
+    expect(api.composer()).toBe(box);
+    expect(api.turns().map(row => row.node)).toEqual([turn]);
+
+    hidden = true;
+    vi.advanceTimersByTime(199);
+    expect(api.composer()).toBe(box);
+    expect(api.turns()).toHaveLength(1);
+
+    vi.advanceTimersByTime(1);
+    expect(api.composer()).toBeNull();
+    expect(api.turns()).toEqual([]);
+  });
+
+  it('refreshes turns when the document element is replaced', () => {
+    pageWithTurn();
+    expect(api.turns()).toHaveLength(1);
+    const replacement = document.createElement('html');
+    const body = document.createElement('body');
+    replacement.append(body);
+    document.documentElement.replaceWith(replacement);
+    expect(api.turns()).toEqual([]);
+
+    body.innerHTML = '<section data-testid="conversation-turn-1" data-turn-id="replacement" data-turn="assistant"></section>';
+    expect(api.turns().map(turn => turn.id)).toEqual(['replacement']);
+  });
+});
 it('confirms titles only from the exact visible conversation and sidebar row', () => {
   const previous = '11111111-1111-4111-8111-111111111111';
   const current = '22222222-2222-4222-8222-222222222222';

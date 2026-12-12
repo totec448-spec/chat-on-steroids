@@ -64,6 +64,11 @@ var CLF_DOM = (() => {
     const hash = href.lastIndexOf('#');
     return hash < 0 ? '' : href.slice(hash + 1).replace(/^codex-icon-/, '');
   };
+  // State of the computed-style and turn caches (cssFresh, turns); declared first so nothing can
+  // reach them before initialization.
+  const CSS_CACHE_MS = 200;
+  let cssCache = new WeakMap(), chainCache = new WeakMap(), cssCacheAt = 0, cssDirty = true, cssWatch = null, cssGeneration = 0;
+  let turnsCache = null, turnsGeneration = -1;
   const safe = (fn, fallback) => {
     try {
       const value = fn();
@@ -809,7 +814,22 @@ var CLF_DOM = (() => {
       return !!turn && stamp === turn;
     }, false);
   }
+  /**
+   * The page's turns, rescanned only after the DOM changed (see cssFresh): one observation asks
+   * several times, and each scan walks every turn with selector queries (measured 2026-12-05:
+   * up to ~1,000 querySelectorAll calls per second per tab from this function alone). Every
+   * input is a DOM attribute or a cached computed style, so a cached result is exact until the
+   * next mutation. Callers get their own copies and may change them.
+   */
+  function copyTurn(turn) { return { ...turn, nodes: [...turn.nodes] }; }
   function turns() {
+    cssFresh();
+    if (turnsCache && turnsGeneration === cssGeneration) return turnsCache.map(copyTurn);
+    const out = scanTurns();
+    turnsCache = out.map(copyTurn); turnsGeneration = cssGeneration;
+    return out;
+  }
+  function scanTurns() {
     return safe(() => {
       const out = [];
       let previous = null;
@@ -1078,11 +1098,7 @@ var CLF_DOM = (() => {
   /** A native control must belong to the rendered composer, never quoted history or a stale hidden tree. */
   function renderedComposerNode(node) {
     if (!node?.isConnected || node.closest(`${OWN_SURFACES}, ${TURN}, [data-message-author-role], [hidden], [aria-hidden="true"], [inert]`)) return false;
-    for (let parent = node; parent; parent = parent.parentElement) {
-      const style = getComputedStyle(parent);
-      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
-    }
-    return true;
+    return cssChainVisible(node);
   }
 
   function nativeComposerControls(selector) {
@@ -2084,20 +2100,70 @@ var CLF_DOM = (() => {
   function onKeptPage(node) {
     for (let page = node?.closest?.('[data-app-shell-page-surface]'); page;
       page = page.parentElement?.closest('[data-app-shell-page-surface]')) {
-      if (getComputedStyle(page).display === 'none') return true;
+      if (cssOf(page).display === 'none') return true;
     }
     return false;
+  }
+
+  /**
+   * Computed display/visibility, cached until the page's DOM changes.
+   *
+   * A style read forces a style recalculation whenever the page changed since the last one, and
+   * the composer and kept-page checks walk every ancestor several times per observation: measured
+   * on 2026-12-05 at 1,100–5,800 getComputedStyle calls per second per chat tab, most of the
+   * extension's CPU while a turn streams. Any childList or attribute mutation anywhere in the
+   * document drops the cache (pending records are drained synchronously, so a mutation made
+   * earlier in the same task is never missed), and so does age, for CSS-only changes such as a
+   * media query after a resize.
+   */
+  function cssFresh() {
+    if (!cssWatch && typeof MutationObserver === 'function') {
+      cssWatch = new MutationObserver(() => { cssDirty = true; });
+      cssWatch.observe(document, { subtree: true, childList: true, attributes: true });
+    }
+    if (!cssWatch || cssWatch.takeRecords().length) cssDirty = true;
+    const now = Date.now();
+    if (cssDirty || now - cssCacheAt >= CSS_CACHE_MS) {
+      cssCache = new WeakMap(); chainCache = new WeakMap(); cssCacheAt = now; cssDirty = false; cssGeneration++;
+    }
+  }
+  function cssOf(node) {
+    cssFresh();
+    let hit = cssCache.get(node);
+    if (!hit) {
+      const style = getComputedStyle(node);
+      hit = { display: style.display, visibility: style.visibility };
+      cssCache.set(node, hit);
+    }
+    return hit;
+  }
+  /** Neither the node nor any ancestor is display:none or visibility:hidden/collapse. */
+  function cssChainVisible(node) {
+    cssFresh();
+    const walked = [];
+    let visible = true;
+    for (let parent = node; parent; parent = parent.parentElement) {
+      const known = chainCache.get(parent);
+      if (known !== undefined) { visible = known; break; }
+      walked.push(parent);
+      let style = cssCache.get(parent);
+      if (!style) {
+        const live = getComputedStyle(parent);
+        style = { display: live.display, visibility: live.visibility };
+        cssCache.set(parent, style);
+      }
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') { visible = false; break; }
+    }
+    // Everything walked lies below the deciding node, so it shares its answer.
+    for (const seen of walked) chainCache.set(seen, visible);
+    return visible;
   }
 
   /** Reject stale transition editors that are hidden only by CSS. */
   function composerCssVisible(node) {
     return safe(() => {
       if (!node || onKeptPage(node)) return false;
-      for (let parent = node; parent; parent = parent.parentElement) {
-        const style = getComputedStyle(parent);
-        if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
-      }
-      return true;
+      return cssChainVisible(node);
     }, false);
   }
 
