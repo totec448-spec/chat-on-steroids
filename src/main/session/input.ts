@@ -156,6 +156,8 @@ const entrySchema = inputArgs.extend({
   pickupRecovery: z.object({ attempts: z.number().int().min(0).max(BROWSER_PICKUP_ATTEMPT_LIMIT),
     nextAt: z.number().int().positive().optional(), stoppedAt: z.number().int().positive().optional() }).optional(),
   cancelledByUser: z.literal(true).optional(),
+  /** A tool handout whose record a person retired (#2440): it keeps its history entry, never a receipt. */
+  dismissedHandout: z.literal(true).optional(),
   error: z.string().max(200).optional(),
   owner: z.string().nullable(),
   createdAt: z.number(),
@@ -477,7 +479,8 @@ function hasPendingUserInput(rows: InputEntry[], sessionId: string, now = Date.n
     (row.state === 'browser' || row.state === 'tool' || (row.state === 'queued' && row.dueAt <= now)));
 }
 const needsHistory = (row: InputEntry): boolean => row.purpose !== 'decision' && !row.historyRecorded &&
-  ((row.state === 'tool' && Number.isFinite(row.offeredAt)) || ((row.state === 'sent' || row.state === 'cancelled') && !!row.messageId));
+  (((row.state === 'tool' || (row.state === 'cancelled' && row.dismissedHandout === true)) && Number.isFinite(row.offeredAt)) ||
+    ((row.state === 'sent' || row.state === 'cancelled') && !!row.messageId));
 const pendingStages = (row: InputEntry): boolean => row.state === 'sent' && !!row.stages?.length && !row.stagesApplied;
 const ordered = (rows: InputEntry[]): InputEntry[] => [...rows].sort((a, b) =>
   (a.queueOrder ?? a.dueAt) - (b.queueOrder ?? b.dueAt) || a.createdAt - b.createdAt);
@@ -1540,7 +1543,7 @@ export function dismissUnconfirmedInput(id: string): Promise<DismissUnconfirmed>
         row.opening || row.companionInputId || current.some((other) => other.companionInputId === row.id) ||
         (row.conversationId && inFlightToolCalls(row.conversationId) > 0)) return 'refused';
     await commit(current.map((entry) => entry === row
-      ? { ...entry, state: 'cancelled', cancelledByUser: true, error: UNCONFIRMED_SEND } : entry));
+      ? { ...entry, state: 'cancelled', cancelledByUser: true, dismissedHandout: true, error: UNCONFIRMED_SEND } : entry));
     offered.delete(id);
     return 'dismissed';
   });

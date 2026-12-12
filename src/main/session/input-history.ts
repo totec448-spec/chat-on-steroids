@@ -10,7 +10,7 @@ import { notifyChanged } from './recorder.js';
 /** Project a tool handout or proven delivery into history, never the enqueue intent. */
 export async function recordDeliveredInput(entry: Readonly<InputEntry>, anchorCommitted?: (seq: number) => void): Promise<boolean> {
   const sessionId = entry.sessionId ?? entry.deliveredSessionId;
-  const offered = entry.state === 'tool' && !!entry.owner && Number.isFinite(entry.offeredAt);
+  const offered = (entry.state === 'tool' || (entry.state === 'cancelled' && entry.dismissedHandout === true)) && !!entry.owner && Number.isFinite(entry.offeredAt);
   const confirmed = ['sent', 'cancelled'].includes(entry.state) && !!entry.messageId && Number.isFinite(entry.deliveredAt);
   if ((!offered && !confirmed) || !sessionId || entry.purpose === 'decision') return false;
   const messageId = offered ? `input:${entry.id}` : entry.messageId!;
