@@ -115,7 +115,7 @@ import {
   DEFAULT_GOAL_SYSTEM_PROMPT,
   MAX_GOAL_SYSTEM_PROMPT_CHARS
 } from '../shared/goal.js';
-import { DEFAULT_HANDOFF_LENGTH, DEFAULT_HANDOFF_PROMPT, HANDOFF_LENGTHS, MAX_HANDOFF_PROMPT_CHARS, type HandoffLength } from '../shared/handoff.js';
+import { DEFAULT_HANDOFF_LENGTH, DEFAULT_HANDOFF_PROMPT, HANDOFF_LENGTHS, MAX_COMPACT_FOCUS_CHARS, MAX_HANDOFF_PROMPT_CHARS, type HandoffLength } from '../shared/handoff.js';
 import { browserExtensionRequired, type AppState, type Config } from '../shared/types.js';
 import { $, ago, clockTime, compactAgeText, compactNumber, disclosureChevron, el, elapsedDurationText, icon, rowTime, run, setIcon, toast } from './dom.js';
 import { APPROVAL_ANSWERED_TEXT, APPROVAL_PROGRESS_PREFIX, APPROVAL_REPAIR_DEFERRED_TEXT, APPROVAL_WAITING_TEXT, type ApprovalCardView } from '../shared/approval-wait.js';
@@ -1499,6 +1499,19 @@ const MODE_COMMANDS = new Set(['plan', 'goal', 'loop']);
 /** The draft a typed /image is being sent from (#1701): that one message asks for a picture. */
 let pictureRequestFor: string | null = null;
 
+async function triggerCompaction(focus?: string): Promise<boolean> {
+  const id = selectedId; if (!id) return false;
+  const button = $<HTMLButtonElement>('compactSession');
+  if (button.disabled) return false;
+  button.disabled = true;
+  try {
+    const result = await run(api.compactSession(id, focus));
+    return result !== null;
+  } finally {
+    if (selectedId === id) { button.disabled = false; void refreshSessionControls(); }
+  }
+}
+
 /** What a slash command does, picked from the composer menu or typed at the start of a message. */
 function runComposerCommand(name: string): void {
   if (name === 'plan') { $('createPlan').click(); return; }
@@ -1540,6 +1553,33 @@ async function sendTypedCommand(controlAction: boolean, delivery?: 'auto' | 'aft
     if (!rest.trim()) { input.value = '/image '; input.dispatchEvent(new Event('input', { bubbles: true })); return; }
     pictureRequestFor = draftKey();
     void sendComposer(delivery, undefined, undefined, controlAction);
+    return;
+  }
+  if (name === 'compact') {
+    const focus = rest.trim();
+    if (focus.length > MAX_COMPACT_FOCUS_CHARS) {
+      input.value = draft;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      toast(t('Compaction focus can be at most {0} characters.', [String(MAX_COMPACT_FOCUS_CHARS)]));
+      return;
+    }
+    if (focus) {
+      const button = $<HTMLButtonElement>('compactSession');
+      if (!selectedId || button.disabled) {
+        input.value = draft;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return;
+      }
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      const accepted = await triggerCompaction(focus);
+      if (!accepted && selection === selectionGeneration && input.value === '') {
+        input.value = draft;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return;
+    }
+    runComposerCommand(name);
     return;
   }
   if (name !== 'plan' || !taskPlans.has(draftKey())) runComposerCommand(name);
@@ -10556,9 +10596,10 @@ export function initChat(next: Deps): void {
   });
   for (const [buttonId, cancel] of [['compactSession', false], ['cancelCompaction', true]] as const) {
     $(buttonId).addEventListener('click', async () => {
+      if (!cancel) { await triggerCompaction(); return; }
       const id = selectedId; if (!id) return;
       const button = $<HTMLButtonElement>(buttonId); button.disabled = true;
-      try { await run(cancel ? api.cancelSessionCompaction(id) : api.compactSession(id)); }
+      try { await run(api.cancelSessionCompaction(id)); }
       finally { button.disabled = false; if (selectedId === id) void refreshSessionControls(); }
     });
   }

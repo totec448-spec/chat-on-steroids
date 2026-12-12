@@ -4067,5 +4067,6 @@
   "Goal reached. The reviewer's findings on the last step were not sent to ChatGPT: {0}": "目標已達成。審閱者對上一步的意見沒有傳送給 ChatGPT：{0}",
   "Goal paused: the reviewer found a problem Goal cannot safely go past (\"{0}\"). Check it, then send a message or switch Goal back on.": "目標已暫停：審閱者發現了一個目標無法安全越過的問題（\"{0}\"）。請檢查，然後傳送訊息或重新開啟目標。",
   "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "目標已暫停：ChatGPT 連續三次給出相同的回答（\"{0}\"）。目標看到的是回答而不是工具結果，所以再問一次只會重複。請檢查聊天，然後傳送訊息或重新開啟目標。",
-  "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "子代理 {0}：休眠超過 30 分鐘，已結束背景程序 {1}。該子代理的聊天與歷史記錄仍然可用。"
+  "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "子代理 {0}：休眠超過 30 分鐘，已結束背景程序 {1}。該子代理的聊天與歷史記錄仍然可用。",
+  "Compaction focus can be at most {0} characters.": "壓縮重點最多只能包含 {0} 個字元。"
 }

@@ -4067,5 +4067,6 @@
   "Goal reached. The reviewer's findings on the last step were not sent to ChatGPT: {0}": "Đã đạt Goal. Phát hiện của người rà soát về bước cuối chưa được gửi tới ChatGPT: {0}",
   "Goal paused: the reviewer found a problem Goal cannot safely go past (\"{0}\"). Check it, then send a message or switch Goal back on.": "Goal đã tạm dừng: người rà soát tìm thấy một vấn đề mà Goal không thể vượt qua an toàn (\"{0}\"). Hãy kiểm tra, rồi gửi một tin nhắn hoặc bật lại Goal.",
   "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "Goal đã tạm dừng: ChatGPT đã đưa ra cùng một câu trả lời ba lần liên tiếp (\"{0}\"). Goal chỉ thấy câu trả lời chứ không thấy kết quả công cụ, nên hỏi lại chỉ lặp lại. Hãy kiểm tra cuộc trò chuyện, rồi gửi một tin nhắn hoặc bật lại Goal.",
-  "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "Worker {0}: đã kết thúc tiến trình nền {1} sau hơn 30 phút ngủ. Cuộc trò chuyện và lịch sử của worker vẫn còn."
+  "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "Worker {0}: đã kết thúc tiến trình nền {1} sau hơn 30 phút ngủ. Cuộc trò chuyện và lịch sử của worker vẫn còn.",
+  "Compaction focus can be at most {0} characters.": "Trọng tâm nén có thể dài tối đa {0} ký tự."
 }
