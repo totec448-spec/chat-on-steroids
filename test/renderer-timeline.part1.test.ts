@@ -811,6 +811,27 @@ it('labels a scheduled run in the queue, with when it was due when it is late', 
   expect(w.document.querySelector('#finishQueue [data-input-id="scheduled-run"] .queue-label')?.textContent).toBe('Scheduled · Check the open issues');
 });
 
+// #2437: a message ChatGPT has not received is marked as such in its own row, not only by a line below it.
+it.each([
+  { scenario: 'queued', state: 'queued' as const, error: undefined, badge: 'Queued', undelivered: true, dismiss: false },
+  { scenario: 'waiting for the page', state: 'browser' as const, error: undefined, badge: 'Queued', undelivered: true, dismiss: false },
+  { scenario: 'failed', state: 'failed' as const, error: 'Delivery not confirmed', badge: 'Failed', undelivered: true, dismiss: true },
+  { scenario: 'cancelled with a reason', state: 'cancelled' as const, error: 'Not sent: ChatGPT did not accept the message.', badge: 'Failed', undelivered: true, dismiss: true },
+  { scenario: 'sent to the active turn', state: 'tool' as const, error: undefined, badge: null, undelivered: false, dismiss: false }
+])('marks an undelivered message in its own row ($scenario)', async ({ state, error, badge, undelivered, dismiss }) => {
+  const { w, live, append } = await boot([]);
+  const row: InputEntry = { id: 'undelivered-1', sessionId: summary([]).id, text: 'A message with a screenshot', mode: 'auto',
+    dueAt: 0, model: null, reasoningEffort: null, state, owner: null, createdAt: 0, conversationId: 'chat-b', ...(error ? { error } : {}) };
+  live.inputs.push(row);
+  await append([]);
+  const node = w.document.querySelector('#inputQueue [data-input-id="undelivered-1"]')!;
+  expect(node).not.toBeNull();
+  expect(node.querySelector('.pending-message-badge')?.textContent ?? null).toBe(badge);
+  expect(node.classList.contains('is-undelivered')).toBe(undelivered);
+  expect(!!node.querySelector('[aria-label="Dismiss delivery notice"]')).toBe(dismiss);
+  expect(!!node.querySelector('[aria-label="Retry delivery"]')).toBe(dismiss);
+});
+
 // #1826: a sent run keeps its label in the chat, on time or late, and a typed message has none.
 it('keeps the scheduled label on the sent message in the chat', async () => {
   const dueAt = new Date(2026, 9, 24, 9, 0).getTime();
