@@ -3066,13 +3066,25 @@
    * projected JSON at 300,000 characters.
    */
   const PLUGIN_SCHEMA_READ_BYTES = 900000;
+  // A dense numeric array can fit the 250,000-byte publication limit with
+  // many more than 20,000 nodes. Only external Plugins get this read budget;
+  // the downstream 300,000-character and 257-tool limits remain unchanged.
+  const pluginSchemaBudget = externalPlugins => ({
+    bytes: PLUGIN_SCHEMA_READ_BYTES,
+    nodes: externalPlugins ? 150000 : 20000,
+    externalPlugins
+  });
 
   function copySchema(value, budget, depth = 0) {
     if (depth > 32 || --budget.nodes < 0) throw new Error('schema_bound');
     const spend = bytes => { budget.bytes -= bytes; if (budget.bytes < 0) throw new Error('schema_bound'); };
     if (value === null) { spend(4); return null; }
     if (typeof value === 'string') { spend(value.length * 3 + 2); return value; }
-    if (typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) { spend(32); return value; }
+    if (typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) {
+      // Only a finite number or boolean reaches this branch. Its primitive
+      // string length is its JSON length, without serializing a page object.
+      spend(budget.externalPlugins ? String(value).length : 32); return value;
+    }
     if (!value || typeof value !== 'object') throw new Error('schema_shape');
     if (Array.isArray(value)) {
       if (value.length > budget.nodes) throw new Error('schema_bound');
@@ -3133,7 +3145,7 @@
     // (Windows Desktop 24 in 2.1.44, which the old bound of 16 refused, #1763); Plugins holds every
     // enabled external plugin's tools. A test keeps 64 above what Core and Desktop declare.
     if ((!connector.actions.length && !externalPlugins) || connector.actions.length > (externalPlugins ? 257 : 64)) return null;
-    const budget = { bytes: PLUGIN_SCHEMA_READ_BYTES, nodes: 20000 };
+    const budget = pluginSchemaBudget(externalPlugins);
     // Measured 2026-09-27: this page sends `description_model: ""` rather than null, so `??`
     // read every declaration as empty and no refresh could ever match the published schema.
     const tools = connector.actions.map(action => ({ name: action.name, description: copySchema(action.description_model || action.description, budget), inputSchema: copySchema(action.params, budget) }));
@@ -3179,7 +3191,7 @@
         observedActions = props.actions;
         const externalPlugins = pluginsConnectorApp(props.connector.name, props.connector.id);
         if ((!props.actions.length && !externalPlugins) || props.actions.length > (externalPlugins ? 257 : 64) || typeof props.connector.name !== 'string') return null;
-        const budget = { bytes: PLUGIN_SCHEMA_READ_BYTES, nodes: 20000 };
+        const budget = pluginSchemaBudget(externalPlugins);
         const tools = props.actions.map(action => ({ name: action.name, description: copySchema(action.description_model ?? action.description, budget), inputSchema: copySchema(action.params, budget) }));
         if (tools.some(tool => !NAME.test(tool.name) || typeof tool.description !== 'string' || !tool.inputSchema || tool.inputSchema.type !== 'object') ||
             new Set(tools.map(tool => tool.name)).size !== tools.length) return null;
@@ -3378,9 +3390,11 @@
       return;
     }
     if (data.source === 'clf-plugin-ask') {
-      let plugin = null;
-      try { plugin = pluginSnapshot(data.refresh); } catch { /* Unrecognized installed settings. */ }
-      post({ source: 'clf-plugin-reply', nonce, v: 1, plugin }, location.origin);
+      let plugin = null, diagnostic = null;
+      try { plugin = pluginSnapshot(data.refresh); } catch (error) {
+        if (['schema_bound', 'schema_shape', 'schema_accessor'].includes(error?.message)) diagnostic = error.message;
+      }
+      post({ source: 'clf-plugin-reply', nonce, v: 1, plugin, ...(diagnostic ? { diagnostic } : {}) }, location.origin);
       return;
     }
     if (data.source === 'clf-picker-ask') {

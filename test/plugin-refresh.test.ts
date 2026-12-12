@@ -8,6 +8,7 @@ import { initDurableStore, resetDurableForTests, readDurable, writeDurableNow } 
 import { PLUGIN_REFRESH_FAILURE_LIMIT, beginPluginToolCall, authorizedPluginRefreshPublications, consumeRequestedPluginRefreshStartup, hasRequestedPluginRefresh, requestPluginRefreshes, confirmedPluginSchemas, claimPluginRefresh, requireManualPluginRefresh, completePluginRefresh, failPluginRefresh, pendingPluginRefreshes, pluginRefreshPublications, pluginRefreshStatuses, pluginRefreshUnreadable, resetPluginRefreshLedger, publishPluginSurface, rearmPluginRefresh, resetPluginRefreshForTests, setPluginRefreshTunnelGraceForTests, PLUGIN_REFRESH_TUNNEL_GRACE_MS, unpublishPluginSurface } from '../src/main/plugin-refresh.js';
 import { makeTempDir, removeTempDir } from './helpers.js';
 import { APP_VERSION } from '../src/main/version.js';
+import { getLog } from '../src/main/logger.js';
 import { buildServer } from '../src/main/mcp/tools.js';
 import { defaultConfig } from '../src/main/config.js';
 import * as configOwner from '../src/main/config.js';
@@ -21,6 +22,18 @@ const publish = (version = '1', declarations = tools) => { publishPluginSurface(
 const publishPlugins = (declarations: PluginToolSchema[]) => { publishPluginSurface('plugins', 'Chat On Steroids Plugins', '1', 'Instructions', declarations); vi.advanceTimersByTime(20_000); };
 const claim = (request: { id: string }, declarations = [{ ...tools[0]!, description: 'Older declaration' }]) => claimPluginRefresh({ ...request, appId, connectorName: 'Chat On Steroids Core', tools: declarations });
 const consumeStartup = consumeRequestedPluginRefreshStartup;
+it('logs a closed schema diagnostic only after an accepted failure', async () => {
+  publish(); const request = (await pendingPluginRefreshes())[0]!;
+  const count = () => getLog().filter(entry => entry.message.includes('schema read refused')).length;
+  const before = count();
+  expect(await failPluginRefresh({ id: '00000000-0000-4000-8000-000000000000', error: 'unreadable', diagnostic: 'schema_bound' } as any)).toBe(false);
+  expect(count()).toBe(before);
+  expect(await failPluginRefresh({ id: request.id, error: 'unreadable', diagnostic: 'schema_bound' } as any)).toBe(true);
+  expect(count()).toBe(before + 1);
+  expect(getLog().at(-1)?.message).toContain('schema read refused (schema_bound)');
+  expect(await failPluginRefresh({ id: request.id, error: 'unreadable', diagnostic: 'private schema text' } as any)).toBe(true);
+  expect(count()).toBe(before + 1);
+});
 it.each(['claimed', 'manual', 'completed'] as const)('keeps the scoped enrolled App ID in an explicit %s observation without another Refresh claim', async state => {
   publish(); const first = (await pendingPluginRefreshes())[0]!;
   if (state === 'manual') await requireManualPluginRefresh({ ...first, appId, connectorName: first.connectorName,

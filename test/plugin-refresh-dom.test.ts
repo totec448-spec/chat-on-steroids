@@ -46,6 +46,25 @@ it('rejects oversized or cyclic schemas before projecting them to the isolated w
   (props.actions[0]!.params as any).properties.self = props.actions[0]!.params;
   expect(await api.pluginRefreshView('Chat On Steroids Core')).toBeNull();
 });
+it('reports only bounded schema refusal reasons and clears them on a good read', async () => {
+  const { api, props } = page();
+  const reasons: unknown[] = [];
+  const read = () => api.pluginRefreshView('Chat On Steroids Core', [], null, null, (reason: unknown) => reasons.push(reason));
+  props.actions[0]!.params = { type: 'object', description: 'x'.repeat(300000) } as any;
+  expect(await read()).toBeNull();
+  expect(reasons.at(-1)).toBe('schema_bound');
+  props.actions[0]!.params = { type: 'object', invalid: undefined } as any;
+  expect(await read()).toBeNull();
+  expect(reasons.at(-1)).toBe('schema_shape');
+  const accessor = { type: 'object' };
+  Object.defineProperty(accessor, 'secret', { enumerable: true, get() { throw new Error('must not execute'); } });
+  props.actions[0]!.params = accessor as any;
+  expect(await read()).toBeNull();
+  expect(reasons.at(-1)).toBe('schema_accessor');
+  props.actions[0]!.params = tool.inputSchema;
+  expect(await read()).not.toBeNull();
+  expect(reasons.at(-1)).toBeNull();
+});
 it.each([118, 257])('accepts %s declarations for the Plugins connector including its optional code-mode tool', async (count) => {
   const { api, props } = page();
   props.connector.name = 'Chat On Steroids Plugins';
@@ -107,6 +126,58 @@ it('reads a Plugins catalog that fits the publication budget even with long sche
   expect(JSON.stringify(props.actions).length).toBeLessThan(250_000);
   const view = await api.pluginRefreshView('Chat On Steroids Plugins');
   expect(view?.tools).toHaveLength(82);
+});
+it.each(['legacy', 'native'])('reads a published Plugins schema with a dense numeric default (%s)', async route => {
+  const { pluginExposure, PLUGIN_MAX_SCHEMA_BYTES } = await import('../src/main/plugins/exposure.js');
+  const published = {
+    name: 'numeric-default', description: 'A numeric array.',
+    inputSchema: { type: 'object' as const, properties: {
+      values: { type: 'array', items: { type: 'number' }, default: Array(30_000).fill(0) }
+    } }
+  };
+  const exposure = pluginExposure([{ id: 'fixture', name: 'Fixture', enabled: true, tools: [published], disabledTools: [] }]);
+  expect(Buffer.byteLength(JSON.stringify(published))).toBeLessThan(PLUGIN_MAX_SCHEMA_BYTES);
+  expect(exposure.tools).toEqual([published]);
+  const fixture = route === 'native' ? settingsPage() : page();
+  const connector = 'connector' in fixture ? fixture.connector : fixture.props.connector;
+  connector.name = 'Chat On Steroids Plugins';
+  const actions = exposure.tools.map(tool => ({ name: tool.name, description: tool.description, description_model: null, params: tool.inputSchema }));
+  if ('connector' in fixture) fixture.connector.actions = actions as any;
+  else fixture.props.actions = actions as any;
+  const view = await fixture.api.pluginRefreshView(connector.name);
+  expect(view).not.toBeNull();
+  expect(JSON.stringify(view.tools) === JSON.stringify([published])).toBe(true);
+});
+it.each(['legacy', 'native'])('reads a published dense boolean default without changing the declaration (%s)', async route => {
+  const { pluginExposure, PLUGIN_MAX_SCHEMA_BYTES } = await import('../src/main/plugins/exposure.js');
+  const published = {
+    name: 'boolean-default', description: 'A boolean array.',
+    inputSchema: { type: 'object' as const, properties: {
+      values: { type: 'array', items: { type: 'boolean' }, default: Array.from({ length: 30_000 }, (_, i) => i % 2 === 0) }
+    } }
+  };
+  expect(Buffer.byteLength(JSON.stringify(published))).toBeLessThan(PLUGIN_MAX_SCHEMA_BYTES);
+  const exposure = pluginExposure([{ id: 'fixture', name: 'Fixture', enabled: true, tools: [published], disabledTools: [] }]);
+  expect(exposure.tools).toEqual([published]);
+  const fixture = route === 'native' ? settingsPage() : page();
+  const connector = 'connector' in fixture ? fixture.connector : fixture.props.connector;
+  connector.name = 'Chat On Steroids Plugins';
+  const actions = exposure.tools.map(tool => ({ name: tool.name, description: tool.description, description_model: null, params: tool.inputSchema }));
+  if ('connector' in fixture) fixture.connector.actions = actions as any;
+  else fixture.props.actions = actions as any;
+  expect(JSON.stringify((await fixture.api.pluginRefreshView(connector.name))?.tools)).toBe(JSON.stringify([published]));
+});
+it('keeps the dense schema observation bounded and the Core node guard unchanged', async () => {
+  const { api, props } = page();
+  props.actions[0]!.params = { type: 'object', properties: {
+    values: { type: 'array', items: { type: 'number' }, default: Array(30_000).fill(0) }
+  } } as any;
+  expect(await api.pluginRefreshView(props.connector.name)).toBeNull();
+  props.connector.name = 'Chat On Steroids Plugins';
+  (props.actions[0]!.params as any).properties.values.default = Array(150_001).fill(0);
+  expect(await api.pluginRefreshView(props.connector.name)).toBeNull();
+  (props.actions[0]!.params as any).properties.values.default = Array(40_000).fill(12345678);
+  expect(await api.pluginRefreshView(props.connector.name)).toBeNull();
 });
 it.each([['Chat On Steroids Plugins', 258], ['Chat On Steroids Core', 65]] as const)('retains the %s observation count guard', async (connector, count) => {
   const { api, props } = page();
