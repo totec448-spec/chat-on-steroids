@@ -209,7 +209,7 @@ export function handoffVerifiedSnapshotNotice(
           added: (prev?.added ?? 0) + change.added,
           removed: (prev?.removed ?? 0) + change.removed,
           approximate: (prev?.approximate ?? false) || change.approximate,
-          deleted: isDelete,
+          deleted: isDelete && change.added === 0 && change.removed > 0,
           order: ++order
         });
       }

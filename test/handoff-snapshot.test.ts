@@ -282,4 +282,62 @@ describe('verified session snapshot in handoffs', () => {
       resetWorkspaces();
     }
   });
+
+  it('marks only non-additive deleted files as deleted when a call has both an update and a delete', async () => {
+    const session = await createSession({ conversationId: 'snap-mixed-delete' });
+    const now = Date.now();
+    await appendEvent(session.id, {
+      kind: 'tool_call',
+      source: 'mcp',
+      time: now,
+      call: makeCall({
+        callId: 'mix-1',
+        conversationId: 'snap-mixed-delete',
+        tool: 'apply_patch',
+        summary: { kind: 'delete', tone: 'warn', title: 'Deleted 2 files', metric: '+3 −13' },
+        changes: [
+          { path: 'src/updated.ts', added: 3, removed: 1, approximate: false },
+          { path: 'src/removed.ts', added: 0, removed: 12, approximate: false },
+          { path: 'src/empty-removed.ts', added: 0, removed: 0, approximate: false }
+        ]
+      })
+    });
+
+    const handoff = await prepareHandoff({ sessionId: session.id, text: BASE_BRIEF });
+    expect(handoff.text).toContain('- src/updated.ts (+3 −1)');
+    expect(handoff.text).not.toContain('src/updated.ts (deleted)');
+    expect(handoff.text).toContain('- src/removed.ts (deleted)');
+    expect(handoff.text).toContain('- src/empty-removed.ts');
+    expect(handoff.text).not.toContain('src/empty-removed.ts (deleted)');
+  });
+
+  it('caps the verified snapshot appendix at 4,000 characters when long command titles exceed the cap', async () => {
+    const session = await createSession({ conversationId: 'snap-char-cap' });
+    const now = Date.now();
+    for (let i = 1; i <= 12; i++) {
+      await appendEvent(session.id, {
+        kind: 'tool_call',
+        source: 'mcp',
+        time: now + i,
+        call: makeCall({
+          callId: `long-cmd-${i}`,
+          conversationId: 'snap-char-cap',
+          tool: 'exec_command',
+          summary: {
+            kind: 'run',
+            tone: 'good',
+            title: `Ran verification-step-${i} ${'arg-segment-'.repeat(32)}`,
+            metric: '✓ 0.4s'
+          }
+        })
+      });
+    }
+
+    const handoff = await prepareHandoff({ sessionId: session.id, text: BASE_BRIEF });
+    const markerIdx = handoff.text.indexOf('\n\nVerified tool evidence from this chat');
+    expect(markerIdx).toBeGreaterThan(0);
+    const appendix = handoff.text.slice(markerIdx);
+    expect(appendix.length).toBeLessThanOrEqual(4_000);
+    expect(appendix.endsWith('[… snapshot capped …]')).toBe(true);
+  });
 });
