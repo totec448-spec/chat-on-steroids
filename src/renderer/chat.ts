@@ -9295,6 +9295,8 @@ export function chatApply(state: AppState, previous?: Config): void {
   if (openChats.length !== chatsOpenInBrowser.size || openChats.some(id => !chatsOpenInBrowser.has(id))) {
     chatsOpenInBrowser = new Set(openChats);
     paintSessions();
+    // An open row menu says what its Open in browser item does now (no-op when none is open).
+    refreshRowMenu();
   }
   selectedTabFollow?.observe(sessions.find(row => row.id === selectedId));
   if (sendCheckConfigured !== !!config.ui.sendCheckUrl) { sendCheckConfigured = !!config.ui.sendCheckUrl; paintPendingInputs(); }

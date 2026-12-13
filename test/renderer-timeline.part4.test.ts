@@ -786,6 +786,39 @@ it('keeps the generic menu text while the CoS browser is selected, and shows the
   }
 });
 
+// Review of #2511: a menu that is open when the chat's tab goes away (or appears) follows the mark, in place.
+it('updates the label and tooltip of an open row menu when the chat leaves or enters the open tabs, keeping focus', async () => {
+  const first = summary([]);
+  const { w } = await boot([], false, [], [], { sessions: [first] });
+  const chat = await import('../src/renderer/chat.js');
+  const state = (await (w as any).api.getState()).data;
+  const row = w.document.querySelector<HTMLElement>(`#sessionList .sess[data-id="${first.id}"]`)!;
+  const open = (ids: string[]) => chat.chatApply({ ...state, bridge: { ...state.bridge, openChats: ids } });
+  const item = () => w.document.querySelector<HTMLButtonElement>('.row-menu [data-row-action="open"]')!;
+  const shown = () => `${item().textContent?.trim()} | ${item().title}`;
+  open([first.conversationId!]);
+  await settle();
+  row.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  const button = item();
+  button.focus();
+  expect(shown()).toBe("Show browser tab | Show this chat's browser tab");
+  // The tab closes while the menu is open: the same button says what the action now does, and keeps focus.
+  open([]);
+  await settle();
+  expect(item()).toBe(button);
+  expect(shown()).toBe('Open in browser | Open this chat in your browser');
+  expect(w.document.activeElement).toBe(button);
+  open([first.conversationId!]);
+  await settle();
+  expect(item()).toBe(button);
+  expect(shown()).toBe("Show browser tab | Show this chat's browser tab");
+  expect(w.document.activeElement).toBe(button);
+  // The label span itself carries the text.
+  open([]);
+  await settle();
+  expect(button.querySelector('.row-menu-label')!.textContent).toBe('Open in browser');
+});
+
 it('marks chats that hold an unsent draft, and gives drafts back after a restart', async () => {
   const first = summary([]), second = { ...first, id: 'second-chat', title: 'Second chat' };
   const sessions = [first, second];
