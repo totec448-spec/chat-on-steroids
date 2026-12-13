@@ -97,6 +97,9 @@ describe('durable state commit boundary', () => {
 
   it('logs once when a tolerant read finds a damaged file and treats it as empty, without its content', async () => {
     const dir = await tempStore();
+    // A file that is not there is the normal first run: still silent.
+    await expect(readDurable('probe')).resolves.toBeNull();
+    expect(getLog().map(entry => entry.message).filter(line => line.includes('probe state'))).toHaveLength(0);
     await writeDurableNow('probe', {});
     const file = path.join(dir, 'state', 'probe.json');
     const broken = '{"private-diagnostic":"fixture-only"';
