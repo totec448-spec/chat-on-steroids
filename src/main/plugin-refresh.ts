@@ -61,6 +61,12 @@ const requestedHere = (row: Row) => row.requestedVersion === APP_VERSION && (row
       currentPublication(row.surface)?.schemaId === row.requestedSchemaId));
 const unclaimedScopedRequest = (row: Row) => row.requestedSchemaId === row.schemaId &&
   !row.attempted && !row.observe && !row.readOnlyRound && !row.manual;
+type RefreshReceiptAction = 'claim' | 'manual' | 'complete' | 'fail';
+function retainsScopedRequest(row: Row, action: RefreshReceiptAction): boolean {
+  if (!unclaimedScopedRequest(row) || requestedHere(row)) return true;
+  logInfo(`plugin refresh receipt refused surface=${row.surface} action=${action} reason=publication-grant-revoked`);
+  return false;
+}
 const legacyCheckCurrent = (row: Row) => !row.requestedSchemaId ||
   (requestedHere(row) && row.requestedSchemaId === currentPublication(row.surface)?.schemaId);
 const requestPending = (row: Row) => row.requestedFromVersion !== APP_VERSION || row.observe ||
@@ -352,6 +358,7 @@ export function rearmPluginRefresh(surface: PluginSurface): Promise<boolean> {
     if (row.tunnelKey !== scope(surface)) return refuse('different-tunnel');
     if (row.manual || row.observe || row.completedSchemaId === row.schemaId) return refuse('consumed-or-manual-or-completed');
     if (publication && row.schemaId !== publication.schemaId) return refuse('new-schema-pending');
+    if (row.requestedSchemaId && !requestedHere(row)) return refuse('publication-grant-revoked');
     if (row.attempted || row.readOnlyRound) {
       // A timed-out provider update may become visible later. Restart may inspect
       // the same enrolled App ID again, but must never restore its spent click.
@@ -585,17 +592,17 @@ function provesOwnedNativeTunnel(row: Row, input: Enrollment): boolean {
 function provesLegacyTunnel(row: Row, input: Identity & Enrollment): boolean {
   return row.appId === input.appId && provesOwnedNativeTunnel(row, input);
 }
-function exact(current: Row[], identity: Identity, allowLegacy = false): Row | undefined {
+function exact(current: Row[], identity: Identity, action: RefreshReceiptAction, allowLegacy = false): Row | undefined {
   if (!app.safeParse(identity.appId).success) return;
   return current.find(row => row.id === identity.id && !!currentPublication(row.surface) &&
     ((allowLegacy && legacyIdentity(row) && legacyCheckCurrent(row)) || (row.tunnelKey === scope(row.surface) &&
-      currentPublication(row.surface)?.schemaId === row.schemaId && (!unclaimedScopedRequest(row) || requestedHere(row)))) &&
+      currentPublication(row.surface)?.schemaId === row.schemaId && retainsScopedRequest(row, action))) &&
     (settling.get(row.surface)?.readyAt ?? 0) <= Date.now());
 }
 /** Commit one attempted click before the browser acts. A crash never re-arms it. */
 export function claimPluginRefresh(input: Identity & Enrollment & { alreadyCurrent?: boolean }, automatic = true): Promise<boolean> {
   return serial(async () => {
-    const current = await rows(); const row = exact(current, input, true);
+    const current = await rows(); const row = exact(current, input, 'claim', true);
     if (!row || (!automatic && !requestedHere(row)) || !recognizable(input.tools, row.surface)) return false;
     if (!acceptsReportedTunnel(row.surface, input)) return false;
     const publication = publications.get(row.surface)!;
@@ -641,7 +648,7 @@ export function claimPluginRefresh(input: Identity & Enrollment & { alreadyCurre
  */
 export function requireManualPluginRefresh(input: Identity & Enrollment & { error: string }): Promise<boolean> {
   return serial(async () => {
-    const current = await rows(); const row = exact(current, input, true);
+    const current = await rows(); const row = exact(current, input, 'manual', true);
     if (!row || !recognizable(input.tools, row.surface)) return false;
     if (!acceptsReportedTunnel(row.surface, input)) return false;
     const publication = publications.get(row.surface)!;
@@ -663,7 +670,7 @@ export function requireManualPluginRefresh(input: Identity & Enrollment & { erro
 }
 export function completePluginRefresh(input: Identity & { tools: unknown; versionId?: string }): Promise<boolean> {
   return serial(async () => {
-    const current = await rows(); const row = exact(current, input);
+    const current = await rows(); const row = exact(current, input, 'complete');
     if (!row || row.manual || row.observe || row.readOnlyRound || row.failure === 'inspection' || !row.attempted || row.appId !== input.appId || !matches(input.tools, publications.get(row.surface)!.tools, row.surface)) return false;
     row.completedSchemaId = row.schemaId; row.verifiedRun = runId; row.observe = false; delete row.error; delete row.failure;
     if (input.versionId) row.versionId = input.versionId.slice(0, 200);
@@ -676,7 +683,7 @@ export function failPluginRefresh(input: { id: string; error: string; diagnostic
     const legacy = row && legacyIdentity(row);
     if (!row || !currentPublication(row.surface) || (legacy ? !legacyCheckCurrent(row) :
       row.tunnelKey !== scope(row.surface) || currentPublication(row.surface)?.schemaId !== row.schemaId ||
-      (unclaimedScopedRequest(row) && !requestedHere(row)) || (row.completedSchemaId === row.schemaId && !row.observe))) return false;
+      !retainsScopedRequest(row, 'fail') || (row.completedSchemaId === row.schemaId && !row.observe))) return false;
     // Only claimPluginRefresh records an attempted click. Pre-claim failures remain
     // diagnostic errors, distinct from an ambiguous post-click outcome. Existing
     // maintenance may reobserve the same owned page until a claim actually succeeds.

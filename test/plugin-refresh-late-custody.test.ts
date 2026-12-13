@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { initDurableStore, resetDurableForTests, readDurable } from '../src/main/durable.js';
-import { claimPluginRefresh, failPluginRefresh, pendingPluginRefreshes, publishPluginSurface, rearmPluginRefresh, requestPluginRefreshes, resetPluginRefreshForTests, setPluginRefreshTunnelGraceForTests } from '../src/main/plugin-refresh.js';
+import { claimPluginRefresh, completePluginRefresh, failPluginRefresh, pendingPluginRefreshes, publishPluginSurface, rearmPluginRefresh, requestPluginRefreshes, resetPluginRefreshForTests, setPluginRefreshTunnelGraceForTests, unpublishPluginSurface } from '../src/main/plugin-refresh.js';
 import { APP_VERSION } from '../src/main/version.js';
+import { getLog } from '../src/main/logger.js';
 import { makeTempDir, removeTempDir } from './helpers.js';
 const name = 'Chat On Steroids Plugins', appId = 'asdk_app_deferred_fixture';
 const a = [{ name: 'fixture', description: 'A', inputSchema: { type: 'object' } }];
@@ -58,6 +59,11 @@ it('revokes an explicit request after its carried publication goes away and retu
   expect(await claimPluginRefresh(lateClaim, false)).toBe(false);
   expect(await claimPluginRefresh(lateClaim)).toBe(false);
   expect(await failPluginRefresh({ id: carried.id, error: 'Late receipt' })).toBe(false);
+  expect(await completePluginRefresh({ ...carried, appId, tools: b })).toBe(false);
+  const refusals = getLog().filter(entry => entry.message.includes('publication-grant-revoked'));
+  for (const action of ['claim', 'fail', 'complete']) {
+    expect(refusals.some(entry => entry.message.includes('surface=plugins action=' + action))).toBe(true);
+  }
   const automatic = (await pendingPluginRefreshes())[0]!;
   expect(automatic.id).not.toBe(carried.id);
   expect(await claimPluginRefresh({ ...lateClaim, id: automatic.id })).toBe(true);
@@ -76,4 +82,22 @@ it('keeps a carried explicit grant bound when Retry replaces its receipt', async
   expect(retry).toMatchObject({ schemaId: first.schemaId });
   expect(retry.id).not.toBe(first.id);
   expect(await claimPluginRefresh({ ...retry, appId, connectorName: name, tools: a }, false)).toBe(true);
+});
+
+it('refuses Restart when its publication-specific inspection grant was revoked by unpublish', async () => {
+  publish(a);
+  await pendingPluginRefreshes();
+  publish(b);
+  await requestPluginRefreshes(APP_VERSION, ['plugins']);
+  vi.advanceTimersByTime(20_000);
+  const first = (await pendingPluginRefreshes(false))[0]!;
+  expect(await failPluginRefresh({ id: first.id, error: 'Unreadable fixture' })).toBe(true);
+  unpublishPluginSurface('plugins');
+  const saved = await readDurable('plugin-refresh');
+  expect(await rearmPluginRefresh('plugins')).toBe(false);
+  expect(await readDurable('plugin-refresh')).toEqual(saved);
+  expect(getLog().some(entry => entry.message.includes('retry not queued surface=plugins reason=publication-grant-revoked'))).toBe(true);
+  publish(b);
+  vi.advanceTimersByTime(20_000);
+  expect(await pendingPluginRefreshes(false)).toEqual([]);
 });
