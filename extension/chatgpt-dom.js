@@ -3717,16 +3717,76 @@ var CLF_DOM = (() => {
     };
   }
 
+  /**
+   * The model-picker drift canary (read-only). A picker read that comes back empty has a reason, a closed word
+   * from the MAIN-world reader. Only a structural reason seen on two reads at least five seconds apart, with no
+   * success between them, counts as drift: a page still loading, a Free account, the Work surface and a read
+   * that merely timed out look the same as a changed ChatGPT shape in one read, and are not drift.
+   */
+  const PICKER_READ_REASONS = ['no-trigger', 'no-owner', 'no-models-data', 'over-bounds', 'no-version', 'no-choice', 'no-current', 'selection-mismatch'];
+  const PICKER_STRUCTURAL_REASONS = ['no-owner', 'no-models-data', 'over-bounds', 'no-version', 'no-choice', 'selection-mismatch', 'invalid-reply'];
+  const PICKER_DRIFT_CONFIRM_MS = 5000;
+  let pickerLastRead = null, pickerWatch = null;
+  /** One drift episode is one watch: the page's own id and a count. The app logs an episode once; a tab that recovers and drifts again starts the next. */
+  let pickerPage = null, pickerEpisodes = 0;
+  /** Made when the first episode starts, not when the script loads: a bare sandbox that only loads the script has no `crypto`. */
+  const pickerPageId = () => pickerPage ??= crypto.randomUUID().slice(0, 8);
+  /** Counts page lifetimes: a read or a watch belongs to the one it started in (an SPA move to another chat is a new one). */
+  let pickerOwner = 0;
+  /** The page moved to another chat: what an earlier lifetime saw is not evidence about this one, and its late answers are dropped. */
+  function resetPickerWatch() { pickerOwner++; pickerWatch = null; pickerLastRead = null; }
+  /** The Work surface has its own picker; a read taken while it is selected says nothing about the Chat picker. */
+  const workSurfaceSelected = () => [...document.querySelectorAll('[role="radio"][data-tpp-toggle-value="work"]')]
+    .some(node => node.getAttribute('aria-checked') === 'true' && !node.closest(OWN_SURFACES));
+  function notePickerRead(reason, now = Date.now()) {
+    if (!reason) return;
+    if (workSurfaceSelected()) reason = 'no-trigger';
+    pickerLastRead = reason;
+    if (reason === 'ok' || reason === 'no-trigger') { pickerWatch = null; return; }
+    if (!PICKER_STRUCTURAL_REASONS.includes(reason)) return;
+    if (pickerWatch?.reason === reason) { if (now - pickerWatch.firstAt >= PICKER_DRIFT_CONFIRM_MS) pickerWatch.confirmed = true; }
+    else pickerWatch = { reason, firstAt: now, confirmed: false, id: `${pickerPageId()}.${++pickerEpisodes}` };
+  }
+  /** The id of the drift episode the last reads confirmed, or null. */
+  const pickerEpisode = () => pickerWatch?.confirmed ? pickerWatch.id : null;
+  /** `ok`, `not-shown`, `hydrating`, `unknown` or `drift:<reason>`: the picker as the last reads saw it. */
+  function pickerShapeNow() {
+    if (pickerWatch?.confirmed) return `drift:${pickerWatch.reason}`;
+    if (pickerLastRead === 'ok') return 'ok';
+    if (pickerLastRead === 'no-trigger') return 'not-shown';
+    return pickerLastRead ? 'hydrating' : 'unknown';
+  }
+  /** Reads the picker now; one structural miss is read again after five seconds before it is called drift. */
+  async function pickerShape(options = {}) {
+    const wait = options.wait || (ms => new Promise(resolve => setTimeout(resolve, ms)));
+    const owner = pickerOwner;
+    if (workSurfaceSelected()) return 'not-shown';
+    await readPickerState();
+    if (owner !== pickerOwner) return 'unknown';
+    if (pickerWatch && !pickerWatch.confirmed && pickerLastRead === pickerWatch.reason) {
+      await wait(PICKER_DRIFT_CONFIRM_MS + 100);
+      // The person may have gone to another chat, or to the Work surface, while this waited.
+      if (owner !== pickerOwner) return 'unknown';
+      if (workSurfaceSelected()) { resetPickerWatch(); notePickerRead('no-trigger'); return 'not-shown'; }
+      await readPickerState();
+      if (owner !== pickerOwner) return 'unknown';
+    }
+    return pickerShapeNow();
+  }
   const normalizeModelLabel = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}.]/gu, '');
   /** One bounded read through the existing MAIN-world helper; no provider API or setters. */
   function readPickerState() {
     return new Promise(resolve => {
       const nonce = crypto.randomUUID();
+      const owner = pickerOwner;
+      // A read that finishes after the page moved to another chat is not noted: it describes the old page.
+      const noteIfCurrent = reason => { if (owner === pickerOwner) notePickerRead(reason); };
       const finish = value => { clearTimeout(timer); window.removeEventListener('message', receive); resolve(value); };
       const receive = event => {
         const data = event.data;
         if (event.source !== window || event.origin !== location.origin || data?.source !== 'clf-picker-reply' || data.nonce !== nonce || data.v !== 1) return;
         const state = data.picker;
+        const reasonWord = typeof data.reason === 'string' && PICKER_READ_REASONS.includes(data.reason) ? data.reason : null;
         const groupId = value => typeof value === 'string' && value.length <= 80 && /^[\p{L}\p{N}._: -]+$/u.test(value) && value.trim() === value && value.trim();
         const valid = state && typeof state.version === 'string' && Number.isInteger(state.currentBucket) &&
           Array.isArray(state.versions) && state.versions.length > 0 && state.versions.length <= 48 &&
@@ -3740,9 +3800,11 @@ var CLF_DOM = (() => {
         // The slider's order is only a navigation aid: one that does not hold every readable lane is dropped, not trusted.
         if (valid && state.lanes !== undefined && !(Array.isArray(state.lanes) && state.lanes.length <= 48 && state.lanes.every(Number.isInteger) &&
           new Set(state.lanes).size === state.lanes.length && state.choices.every(c => state.lanes.includes(c.bucket)))) delete state.lanes;
+        // The drift canary: why the read came back empty, as one word of a closed set (never page text).
+        noteIfCurrent(valid ? 'ok' : state ? 'invalid-reply' : reasonWord);
         finish(valid ? state : null);
       };
-      const timer = setTimeout(() => finish(null), 1500);
+      const timer = setTimeout(() => { noteIfCurrent('timeout'); finish(null); }, 1500);
       window.addEventListener('message', receive);
       window.postMessage({ source: 'clf-picker-ask', nonce, apps: connectorNames(), appIds: connectorApps() }, location.origin);
     });
@@ -4696,6 +4758,9 @@ var CLF_DOM = (() => {
     composerText: (box = composer()) => editorText(box),
     composerLines: (box = composer()) => editorLines(box),
     pageChecks,
+    pickerShape,
+    pickerEpisode,
+    resetPickerWatch,
     userPromptText,
     userMessageReaction,
     presentUserPrompts,

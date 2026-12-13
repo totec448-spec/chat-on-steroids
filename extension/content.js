@@ -2924,6 +2924,8 @@
         void ask({ type: 'closed', conversationId });
         retireVisible(turnsNow());
         epoch++;
+        // What the model picker showed on the old page says nothing about this one (the drift canary).
+        try { CLF_DOM.resetPickerWatch?.(); } catch { /* diagnostics only */ }
         conversationId = id;
         // The worker identity belongs to the conversation the bootstrap created, not to this
         // tab. On 2026-09-02 the user pressed New chat in worker-3's tab and typed their own
@@ -15237,8 +15239,11 @@
       }
       // Diagnostics report: which of ChatGPT's controls this page still has. Booleans only.
       if (message.type === 'clf-page-checks') {
-        sendResponse(CLF_DOM.pageChecks());
-        return false;
+        // The model picker's shape is read now (a structural miss is read again after five seconds): one word of a closed set.
+        void CLF_DOM.pickerShape().catch(() => 'unknown').then(modelPicker => sendResponse({ ...CLF_DOM.pageChecks(), modelPicker,
+          // The episode lets the app log one drift once, and a relapse again, whichever tab reports it.
+          ...(String(modelPicker).startsWith('drift:') && CLF_DOM.pickerEpisode?.() ? { modelPickerEpisode: CLF_DOM.pickerEpisode() } : {}) }));
+        return true;
       }
       // Popup diagnostics. Ids and counters only — no prose, no transcript, no page text.
       if (message.type === 'clf-page-status') {

@@ -1526,3 +1526,131 @@ it('never clicks an owned control if Enter changed account-selected Fiber state 
   await vi.runAllTimersAsync(); expect(await result).toBe(false); expect(clicked).not.toHaveBeenCalled();
   expect(modelSelectionDiagnostic.parse(reports.at(-1))).toMatchObject({ outcome: 'failed', failedPhase: 'open', failure: 'changed' });
 });
+
+// The drift canary: why an empty read is empty, and when that counts as a changed ChatGPT shape.
+const askPicker = (win: any) => new Promise<any>(resolve => {
+  const receive = (event: MessageEvent) => {
+    if (event.data?.source !== 'clf-picker-reply') return;
+    win.removeEventListener('message', receive); resolve(event.data);
+  };
+  win.addEventListener('message', receive);
+  win.postMessage({ source: 'clf-picker-ask', nonce: 'canary' }, win.location.origin);
+});
+it('answers an empty picker read with one reason word from a closed set, and a good read with none', async () => {
+  fixture();
+  const ok = await askPicker(page.window);
+  expect(ok.picker).not.toBeNull();
+  expect(ok).not.toHaveProperty('reason');
+  type Fixture = ReturnType<typeof fixture>;
+  const cases: Array<[string, (f: Fixture) => void]> = [
+    ['no-models-data', f => { (f.props as any).modelsData = {}; }],
+    ['over-bounds', f => { (f.props as any).modelsData = { versions: Array.from({ length: 49 }, (_, i) => ({ id: `v${i}`, displayTextForIntelligence: `V${i}`, enabled: true })) }; }],
+    ['no-version', f => { for (const version of f.versions) (version as any).enabled = false; }],
+    ['no-choice', f => { for (const choice of f.selections[0]!) (choice as any).modelSlug = null; }],
+    ['no-current', f => { f.state.currentBucket = 99; }],
+    ['selection-mismatch', f => { f.state.currentSelection = f.selections[0]![0]!; }]
+  ];
+  for (const [reason, change] of cases) {
+    const f = fixture();
+    change(f);
+    const answer = await askPicker(page.window);
+    expect({ reason, picker: answer.picker, got: answer.reason }).toEqual({ reason, picker: null, got: reason });
+  }
+});
+it('says no-owner when nothing carries the picker state, and no-trigger when there is no picker button at all', async () => {
+  fixture();
+  ((page.window.document.querySelector('button') as any).__reactFiber$test).memoizedProps = {};
+  expect((await askPicker(page.window)).reason).toBe('no-owner');
+  fixture();
+  page.window.document.querySelector('button')!.remove();
+  expect((await askPicker(page.window)).reason).toBe('no-trigger');
+});
+function canaryClock(win: any) { let now = 1_000_000; win.Date.now = () => now; return { advance: (ms: number) => { now += ms; } }; }
+it('calls the picker drift only after the same structural reason is read twice, five seconds apart', async () => {
+  const f = fixture(); const clock = canaryClock(page.window);
+  expect(await f.api.pickerShape({ wait: async () => {} })).toBe('ok');
+  (f.props as any).modelsData = {};
+  // One structural miss is read again after the wait; the wait here is the five seconds.
+  expect(await f.api.pickerShape({ wait: async () => clock.advance(5_100) })).toBe('drift:no-models-data');
+  // The same miss is not read again unless it persists: a recovery clears it at once.
+  (f.props as any).modelsData = { versions: f.versions };
+  expect(await f.api.pickerShape({ wait: async () => {} })).toBe('ok');
+});
+it('does not call a structural miss drift when the two reads are less than five seconds apart', async () => {
+  const f = fixture(); const clock = canaryClock(page.window);
+  (f.props as any).modelsData = {};
+  expect(await f.api.pickerShape({ wait: async () => clock.advance(1_000) })).toBe('hydrating');
+});
+it('never calls a loading-looking read drift: no-current, a timeout and a recovered read stay hydrating or ok', async () => {
+  const f = fixture(); const clock = canaryClock(page.window);
+  f.state.currentBucket = 99;
+  expect(await f.api.pickerShape({ wait: async () => clock.advance(60_000) })).toBe('hydrating');
+  expect(await f.api.pickerShape({ wait: async () => clock.advance(60_000) })).toBe('hydrating');
+  // A miss that clears before the second read is a transient one.
+  const g = fixture(); const gclock = canaryClock(page.window);
+  (g.props as any).modelsData = {};
+  expect(await g.api.pickerShape({ wait: async () => { (g.props as any).modelsData = { versions: g.versions }; gclock.advance(5_100); } })).toBe('ok');
+});
+it('treats a page with no picker, and the Work surface, as not shown rather than drift', async () => {
+  const f = fixture(); const clock = canaryClock(page.window);
+  page.window.document.querySelector('button')!.remove();
+  expect(await f.api.pickerShape({ wait: async () => clock.advance(5_100) })).toBe('not-shown');
+  const g = fixture(); const gclock = canaryClock(page.window);
+  (g.props as any).modelsData = {};
+  page.window.document.body.insertAdjacentHTML('beforeend', '<button role="radio" data-tpp-toggle-value="work" aria-checked="true">Work</button>');
+  expect(await g.api.pickerShape({ wait: async () => gclock.advance(5_100) })).toBe('not-shown');
+});
+it('does not confirm drift when the person selects the Work surface during the five-second wait', async () => {
+  const f = fixture(); const clock = canaryClock(page.window);
+  (f.props as any).modelsData = {};
+  const shape = await f.api.pickerShape({ wait: async () => {
+    page.window.document.body.insertAdjacentHTML('beforeend', '<button role="radio" data-tpp-toggle-value="work" aria-checked="true">Work</button>');
+    clock.advance(5_100);
+  } });
+  expect(shape).toBe('not-shown');
+});
+it('does not confirm drift across a move to another chat, and drops a read that finishes after it', async () => {
+  const f = fixture(); const clock = canaryClock(page.window);
+  (f.props as any).modelsData = {};
+  // The page moves to another chat while the first miss waits for its confirmation read.
+  expect(await f.api.pickerShape({ wait: async () => { f.api.resetPickerWatch(); clock.advance(5_100); } })).toBe('unknown');
+  // A fresh page lifetime starts a new watch: one miss there is not drift either.
+  expect(await f.api.pickerShape({ wait: async () => clock.advance(1_000) })).toBe('hydrating');
+  // A read that was in flight when the page moved is not noted at all.
+  const g = fixture();
+  (g.props as any).modelsData = {};
+  const pending = g.api.pickerShape({ wait: async () => {} });
+  g.api.resetPickerWatch();
+  expect(await pending).toBe('unknown');
+});
+
+it('gives each confirmed drift its own episode id: the same while it lasts, a new one after the picker read again', async () => {
+  const f = fixture(); const clock = canaryClock(page.window);
+  expect(f.api.pickerEpisode()).toBeNull();
+  (f.props as any).modelsData = {};
+  expect(await f.api.pickerShape({ wait: async () => clock.advance(5_100) })).toBe('drift:no-models-data');
+  const first = f.api.pickerEpisode();
+  expect(first).toMatch(/^[0-9a-f]{8}\.[1-9][0-9]{0,5}$/);
+  // The same drift read again is the same episode.
+  expect(await f.api.pickerShape({ wait: async () => clock.advance(5_100) })).toBe('drift:no-models-data');
+  expect(f.api.pickerEpisode()).toBe(first);
+  // An ordinary read recovers it without anyone asking for the shape (a model discovery, a send)...
+  (f.props as any).modelsData = { versions: f.versions };
+  expect(await f.api.modelPickerReadable()).toBe(true);
+  expect(f.api.pickerEpisode()).toBeNull();
+  // ...so the same drift coming back is a new episode.
+  (f.props as any).modelsData = {};
+  expect(await f.api.pickerShape({ wait: async () => clock.advance(5_100) })).toBe('drift:no-models-data');
+  expect(f.api.pickerEpisode()).not.toBe(first);
+  expect(f.api.pickerEpisode()!.split('.')[0]).toBe(first!.split('.')[0]);
+});
+it('tells two pages apart in the episode id', async () => {
+  const episode = async () => {
+    const f = fixture(); const clock = canaryClock(page.window);
+    (f.props as any).modelsData = {};
+    await f.api.pickerShape({ wait: async () => clock.advance(5_100) });
+    return f.api.pickerEpisode() as string;
+  };
+  const a = await episode(), b = await episode();
+  expect(a.split('.')[0]).not.toBe(b.split('.')[0]);
+});

@@ -6820,6 +6820,23 @@ The snapshot's optional `environment` (`CompanionEnvironment`) feeds the diagnos
 the browser's name and version, ChatGPT tabs counted by state, and `clf-page-checks` booleans plus
 the page language from the most recently used awake ChatGPT tab, read at most once a minute.
 `sanitiseCompanionDiagnostics` keeps names, versions, counts and booleans and drops everything else.
+The page checks also carry the optional `modelPicker` (the drift canary, #2241/#2287): ChatGPT's model picker as the last
+reads saw it, one word of a closed set: `ok`, `not-shown` (no picker button or mounted picker, or the Work surface: a
+Free account or a page still mounting is not drift), `hydrating` (an empty read that is not confirmed), `unknown`, or
+`drift:<reason>`. The MAIN-world reader (`readPickerSnapshot`, `pickerSnapshot(why)` in `fiber.js`) answers an empty read
+with `reason` on `clf-picker-reply`: `no-trigger`, `no-owner`, `no-models-data`, `over-bounds`, `no-version`, `no-choice`,
+`no-current`, `selection-mismatch` (the isolated world adds `invalid-reply` and `timeout`). Only a structural reason
+(all but `no-trigger`, `no-current`, `timeout`) read twice at least five seconds apart with no good read between them is
+`drift`; the page re-reads once after five seconds before it answers, so the question gets a nine-second window. The word
+never carries page text: the extension and the app both match it against the closed set. The watch belongs to one
+page lifetime: a move to another chat (`epoch++` in `content.js`) calls `CLF_DOM.resetPickerWatch()`, and a read or a
+confirmation that finishes after it is dropped; a read taken while the Work surface is selected counts as `not-shown`,
+before and after the five-second wait. A report waits up to `COMPANION_DIAGNOSTICS_WAIT_MS` (10 s, longer than the
+extension's nine-second answer window) for the snapshot, so it holds the confirmation read, and still returns as soon as the snapshot arrives. The app logs
+"model picker drift suspected (<reason>)" once per drift episode and says it on a `Model picker:` line of the
+diagnostics report. A confirmed drift carries its episode as the optional `modelPickerEpisode` (`<8 hex page id>.<count>`,
+a new count whenever a page's watch starts again after a recovery; the app keeps the last eight per browser). So another
+tab reading fine does not end an episode, a recovery nobody reported does not hide the next one, and two tabs are two episodes. An older extension sends no field and the app says nothing.
 Its `errorPageReloads` (`{ count, lastAt }`, the extension's counter since its worker started) reports
 chat tabs reloaded off Chrome's error page: a chat tab that loaded while offline, where injection fails
 with "showing error page". The extension reloads such a tab only while `navigator.onLine`, backing off
