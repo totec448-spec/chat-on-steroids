@@ -383,6 +383,47 @@ it('prefers a verified stage to an unmarked legacy backup when the published tre
   await expect(fs.access(backup)).rejects.toBeDefined();
 });
 
+it('recovers a verified stage when legacy fingerprinting hits an unreadable entry', async () => {
+  base = await makeTempDir('clf-extension-unreadable-legacy-recovery-');
+  const resources = path.join(base, 'resources');
+  const bundled = path.join(resources, 'extension');
+  const userData = path.join(base, 'user-data');
+  const stable = path.join(userData, 'extension');
+  const stage = `${stable}.new`;
+  await fs.mkdir(bundled, { recursive: true });
+  await fs.writeFile(path.join(bundled, 'manifest.json'), JSON.stringify({ version: '2.0.5' }));
+  await fs.writeFile(path.join(bundled, 'background.js'), 'verified replacement worker');
+  mockPackagedExtension(resources, userData);
+  const initial = await import('../src/main/extension-path.js');
+  expect(initial.extensionDir()).toBe(stable);
+  await fs.rename(stable, stage);
+  await fs.mkdir(stable);
+  await fs.writeFile(path.join(stable, 'manifest.json'), JSON.stringify({ version: '1.0.0' }));
+  await fs.writeFile(path.join(stable, 'background.js'), 'unverified legacy worker');
+  const inode = (await fs.stat(stable)).ino;
+  await fs.rm(path.join(bundled, 'manifest.json'));
+
+  let unreadable = true;
+  vi.doMock('node:fs', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:fs')>();
+    return { ...actual, readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
+      if (unreadable && args[0] === path.join(stable, 'background.js')) {
+        unreadable = false;
+        throw new Error('injected unreadable legacy entry');
+      }
+      return actual.readFileSync(...args);
+    } };
+  });
+  vi.resetModules();
+  const recovered = await import('../src/main/extension-path.js');
+  expect(recovered.extensionDir()).toBe(stable);
+  expect(unreadable).toBe(false);
+  expect((await fs.stat(stable)).ino).toBe(inode);
+  expect(await fs.readFile(path.join(stable, 'background.js'), 'utf8')).toBe('verified replacement worker');
+  await expect(fs.access(stage)).rejects.toBeDefined();
+  await expect(fs.access(`${stable}.recovery-incomplete`)).rejects.toBeDefined();
+});
+
 it('repairs a same-version published extension whose files no longer match its marker', async () => {
   base = await makeTempDir('clf-extension-same-build-corruption-');
   const resources = path.join(base, 'resources');

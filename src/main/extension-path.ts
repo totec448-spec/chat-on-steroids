@@ -218,7 +218,11 @@ function restoreExtensionTree(source: string, stable: string, verified: boolean)
   const needsRefusal = publishedDirectory && (legacyExtension(stable) || !verified);
   // Write the guard before touching any published child. An unchanged legacy tree may
   // recover its old fallback if the first copy fails without changing its bytes.
-  const before = needsRefusal && !hadRefusal ? extensionFingerprint(stable) : null;
+  let before: string | null = null;
+  if (needsRefusal && !hadRefusal) {
+    try { before = extensionFingerprint(stable); }
+    catch { logWarn('extension recovery: unreadable legacy baseline; verifying recovery source under refusal guard'); }
+  }
   if (needsRefusal && !hadRefusal) {
     writeFileSync(refusal, 'incomplete', { encoding: 'utf8', mode: 0o600, flag: 'wx', flush: true });
   }
