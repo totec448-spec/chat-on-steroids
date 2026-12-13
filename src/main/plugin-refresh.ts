@@ -358,7 +358,6 @@ export function rearmPluginRefresh(surface: PluginSurface): Promise<boolean> {
     if (row.tunnelKey !== scope(surface)) return refuse('different-tunnel');
     if (row.manual || row.observe || row.completedSchemaId === row.schemaId) return refuse('consumed-or-manual-or-completed');
     if (publication && row.schemaId !== publication.schemaId) return refuse('new-schema-pending');
-    if (row.requestedSchemaId && !requestedHere(row)) return refuse('publication-grant-revoked');
     if (row.attempted || row.readOnlyRound) {
       // A timed-out provider update may become visible later. Restart may inspect
       // the same enrolled App ID again, but must never restore its spent click.
@@ -377,6 +376,7 @@ export function rearmPluginRefresh(surface: PluginSurface): Promise<boolean> {
       wakeBrowserWork();
       return true;
     }
+    if (row.requestedSchemaId && !requestedHere(row)) return refuse('publication-grant-revoked');
     // A Restart can finish while its tunnel is reconnecting. Preserve the exact
     // unclaimed inspection debt; a later publication still has to match scope/schema.
     if (!publication && !(row.parked || (row.error && row.failure === 'inspection'))) return refuse('no-publication');

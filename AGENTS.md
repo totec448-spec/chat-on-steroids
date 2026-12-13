@@ -6414,7 +6414,7 @@ click can only be reobserved with the same live scope and App ID. Optional durab
 limits automatic inspection recovery to one round per newly shipped companion build.
 Deferred explicit requests during debounce are bound to the exact live publication generation;
 transient schemas and process restarts cannot borrow an abandoned request. Restart refuses a
-revoked publication-bound grant. Ordinary same-schema inspection debt can still wait while its
+revoked publication-bound grant for an unclaimed click. Ordinary same-schema inspection debt can still wait while its
 publication is unavailable. Only explicit manual
 recreation may observe a replacement App ID, requiring full declaration equality and owned
 native tunnel proof. Manual tunnels may reobserve the bound App ID. No recreation or

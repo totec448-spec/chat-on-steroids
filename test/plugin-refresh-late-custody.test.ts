@@ -101,3 +101,24 @@ it('refuses Restart when its publication-specific inspection grant was revoked b
   vi.advanceTimersByTime(20_000);
   expect(await pendingPluginRefreshes(false)).toEqual([]);
 });
+
+it('reobserves a consumed explicit refresh after Restart without restoring its click', async () => {
+  publish(a);
+  await pendingPluginRefreshes();
+  publish(b);
+  await requestPluginRefreshes(APP_VERSION, ['plugins']);
+  vi.advanceTimersByTime(20_000);
+  const first = (await pendingPluginRefreshes(false))[0]!;
+  expect(await claimPluginRefresh({ ...first, appId, connectorName: name, tools: a }, false)).toBe(true);
+  expect(await failPluginRefresh({ id: first.id, error: 'Refresh confirmation timeout' })).toBe(true);
+
+  resetPluginRefreshForTests();
+  publish(b);
+  expect(await pendingPluginRefreshes(false)).toEqual([]);
+  expect(await rearmPluginRefresh('plugins')).toBe(true);
+  const retry = (await pendingPluginRefreshes(false))[0]!;
+  expect(retry).toMatchObject({ appId, observeOnly: true, schemaId: first.schemaId });
+  expect(retry.id).not.toBe(first.id);
+  expect(await claimPluginRefresh({ ...retry, appId, connectorName: name, tools: a }, false)).toBe(false);
+  expect(await claimPluginRefresh({ ...retry, appId, connectorName: name, tools: b, alreadyCurrent: true }, false)).toBe(true);
+});
