@@ -1,12 +1,14 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { expect, it } from 'vitest';
 // @ts-expect-error The helper is a plain Node script without type declarations.
-import { docsOnly as docsOnlyHelper, skippableDoc as skippableDocHelper } from '../scripts/ci-scope.mjs';
+import { changedFiles as changedFilesHelper, docsOnly as docsOnlyHelper, skippableDoc as skippableDocHelper } from '../scripts/ci-scope.mjs';
 
 const docsOnly = docsOnlyHelper as (files: string[]) => boolean;
 const skippableDoc = skippableDocHelper as (file: string) => boolean;
+const changedFiles = changedFilesHelper as (range: string, cwd?: string) => string[];
 const root = path.resolve(__dirname, '..');
 
 // A pull request may skip the test matrix only when every file it changes is a note no code or test reads.
@@ -57,4 +59,29 @@ it('gates every heavy CI job on the scope decision, and leaves the typecheck and
   expect(jobs['checks']).not.toContain('if:');
   // A push and a manual run are never narrowed: only a pull request reaches the classifier with a base.
   expect(workflow).toContain('EVENT_NAME: ${{ github.event_name }}');
+});
+
+// A rename shows only its new path unless renames are switched off: `docs/setup.md` (read by a test) renamed to a free
+// name must still count as a change to `docs/setup.md`.
+it('sees both paths of a rename, so moving a read document to a free name still runs everything', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'cos-ci-scope-'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' } });
+  try {
+    git('init', '-q', '-b', 'main');
+    mkdirSync(path.join(dir, 'docs'));
+    writeFileSync(path.join(dir, 'docs/setup.md'), '# Setup\n'.repeat(40));
+    writeFileSync(path.join(dir, 'docs/other.md'), 'other\n');
+    git('add', '.'); git('commit', '-q', '-m', 'base');
+    git('checkout', '-q', '-b', 'topic');
+    renameSync(path.join(dir, 'docs/setup.md'), path.join(dir, 'docs/audit.md'));
+    git('add', '-A'); git('commit', '-q', '-m', 'rename');
+    const files = changedFiles('main...HEAD', dir).sort();
+    expect(files).toEqual(['docs/audit.md', 'docs/setup.md']);
+    expect(docsOnly(files)).toBe(false);
+    // An ordinary edit of a free note still skips.
+    git('checkout', '-q', 'main'); git('checkout', '-q', '-b', 'edit');
+    writeFileSync(path.join(dir, 'docs/other.md'), 'other, edited\n');
+    git('add', '-A'); git('commit', '-q', '-m', 'edit');
+    expect(docsOnly(changedFiles('main...HEAD', dir))).toBe(true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
