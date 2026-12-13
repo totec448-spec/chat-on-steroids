@@ -1,4 +1,5 @@
 import { appBrand } from './app-brand.js';
+import { conversationIdFromChatUrl } from '../shared/chat-url.js';
 import { registerAgentOutputIpc } from './agent-output-ipc.js';
 import { onChatsAtOnceChange, resumeAutomaticSends } from './chats-at-once.js';
 import { MAX_CHAT_STYLE_CHARS } from '../shared/chat-style.js';
@@ -2559,7 +2560,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
 
   // Search chats by title and by what was said in them (#1107).
   handle('sessions:search', async (payload) => {
-    const { query } = z.object({ query: z.string().max(200) }).parse(payload);
+    // A word search stays at 200 characters; a pasted chat address may carry a longer query string, up to the
+    // parser's own bound (400), and only a text that is exactly one chat address gets that room.
+    const { query } = z.object({
+      query: z.string().max(400).refine(text => text.length <= 200 || conversationIdFromChatUrl(text) !== null)
+    }).parse(payload);
     return searchSessions(query);
   });
   // Where a text match is in its chat, so opening the result shows that message.

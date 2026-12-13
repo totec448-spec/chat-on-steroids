@@ -3262,8 +3262,10 @@ function normalizeSummary(id: string, raw: string): MetaCheckpoint | null {
             : null,
         agents: Array.isArray(publicSummary.agents) ? publicSummary.agents : [],
         origin: publicSummary.origin ?? null,
+        // Lineage entries are conversation ids: a damaged record's number or null is dropped here so no reader
+        // calls a string method on it.
         chatIds: Array.isArray(publicSummary.chatIds)
-          ? publicSummary.chatIds
+          ? publicSummary.chatIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
           : publicSummary.conversationId
             ? [publicSummary.conversationId]
             : [],
