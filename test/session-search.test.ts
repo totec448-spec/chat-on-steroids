@@ -7,6 +7,8 @@ import {
   createSession, deleteSession, flushSessions, initSessionStore, readEvents, renameSession, resetSessionStoreForTests, sessionSearchIndexPath, upsertMessageEvent, writeOverflowText
 } from '../src/main/session/store.js';
 import { findInSession, foldCase, locateMessage, locateSearchMatch, queryTerms, resetSessionSearchForTests, searchIndexingSettled, searchSessions, snippetFor } from '../src/main/session/search.js';
+import path from 'node:path';
+import { sessionsRoot } from '../src/main/session/store.js';
 import { positionOf } from '../src/shared/chronology.js';
 import { rebindSession } from '../src/main/session/store.js';
 import { faultGate, makeTempDir, removeTempDir } from './helpers.js';
@@ -502,4 +504,36 @@ it('does not offer a helper chat for its address, and still searches words that 
   expect((await searchSessions(`https://chatgpt.com/c/${helperChat}`)).results).toEqual([]);
   const titled = await chat('Address notes', [['user', 'keep chatgpt.com/c/ links short']]);
   expect((await search('address notes')).results.map(result => result.id)).toEqual([titled]);
+});
+
+/** Rewrites a saved session's metadata the way an older or damaged build left it, then loads the store again. */
+async function reloadWithMeta(id: string, edit: (meta: Record<string, unknown>) => void): Promise<void> {
+  await flushSessions();
+  for (const name of ['meta.json', 'meta.backup.json']) {
+    const file = path.join(sessionsRoot(), id, name);
+    let meta: Record<string, unknown>;
+    try { meta = JSON.parse(await fs.readFile(file, 'utf8')) as Record<string, unknown>; } catch { continue; }
+    edit(meta);
+    await fs.writeFile(file, JSON.stringify(meta));
+  }
+  resetSessionStoreForTests();
+  resetSessionSearchForTests();
+  initSessionStore(directory);
+}
+
+it('finds a chat saved before the lineage existed by the conversation it is in (#1989)', async () => {
+  const conversation = '55555555-aaaa-4bbb-8ccc-555555555555';
+  const id = (await createSession({ conversationId: conversation, title: 'Saved long ago' })).id;
+  await reloadWithMeta(id, meta => { delete meta['chatIds']; });
+  expect((await searchSessions(`https://chatgpt.com/c/${conversation}`)).results.map(result => result.id)).toEqual([id]);
+});
+
+it('still finds the intact chat when another saved chat has a damaged lineage entry (#1989)', async () => {
+  const good = '66666666-aaaa-4bbb-8ccc-666666666666', damaged = '77777777-aaaa-4bbb-8ccc-777777777777';
+  const goodId = (await createSession({ conversationId: good, title: 'Intact' })).id;
+  const damagedId = (await createSession({ conversationId: damaged, title: 'Damaged' })).id;
+  await reloadWithMeta(damagedId, meta => { meta['chatIds'] = [42, null, damaged]; });
+  const reply = await searchSessions(`https://chatgpt.com/c/${good}`);
+  expect(reply.results.map(result => result.id)).toEqual([goodId]);
+  expect((await searchSessions(`https://chatgpt.com/c/${damaged}`)).results.map(result => result.id)).toEqual([damagedId]);
 });

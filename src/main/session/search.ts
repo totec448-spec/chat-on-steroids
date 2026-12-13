@@ -262,7 +262,7 @@ export async function searchSessions(query: string, limit = MAX_SEARCH_RESULTS):
   // same session, instead of searching the address as words. An address of a chat never recorded finds nothing.
   const addressed = conversationIdFromChatUrl(query);
   if (addressed) {
-    const named = summaries.filter(summary => summary.conversationId?.toLowerCase() === addressed || summary.chatIds.some(id => id.toLowerCase() === addressed));
+    const named = summaries.filter(summary => (typeof summary.conversationId === 'string' && summary.conversationId.toLowerCase() === addressed) || summary.chatIds.some(id => id.toLowerCase() === addressed));
     return { results: named.slice(0, limit).map(summary => ({ id: summary.id, title: summary.title, projectId: summary.projectId ?? null })), indexed, total: summaries.length };
   }
   if (!terms.length) return { results: [], indexed, total: summaries.length };
