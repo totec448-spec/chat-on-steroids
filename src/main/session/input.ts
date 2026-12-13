@@ -1604,6 +1604,8 @@ export function recordQueuedPickupAttemptNow(inputId: string, sourceTurnId: stri
 }
 /** A sent receipt survives a recorder failure. Existing outbox reads retry publication,
  * never transport; the stable canonical key makes a lost recording ACK idempotent. */
+/** Messages whose pending history entry was already reported, so a store that keeps failing logs one line each. */
+const historyRetryLogged = new Set<string>();
 async function publishHistory(): Promise<void> {
   const current = await load();
   const recorded = new Set<string>();
@@ -1618,8 +1620,16 @@ async function publishHistory(): Promise<void> {
       recorded.add(row.id);
       if (row.companionInputId) recorded.add(row.companionInputId);
     } }
-    catch { /* delivered, retained, and still visible until canonical recording succeeds */ }
+    catch {
+      // Delivered, retained, and still visible until canonical recording succeeds. The retry is silent by
+      // design, so say once per message that it is waiting, never why (the error can hold paths).
+      if (!historyRetryLogged.has(row.id)) {
+        historyRetryLogged.add(row.id);
+        logWarn(`input ${row.id}: its history entry could not be recorded yet; it stays pending and is retried`);
+      }
+    }
   }
+  for (const id of recorded) historyRetryLogged.delete(id);
   if (recorded.size || current.some(row => anchored.has(row.id) && (!row.historyAnchored || row.historySeq !== anchored.get(row.id)))) {
     try { await commit(current.map(row => recorded.has(row.id) || anchored.has(row.id)
       ? { ...row, ...(recorded.has(row.id) ? { historyRecorded: true } : {}), ...(anchored.has(row.id) ? { historyAnchored: true, historySeq: anchored.get(row.id) } : {}) } : row)); }
@@ -3109,7 +3119,7 @@ export function offerToolInput(sessionId: string | null | undefined, conversatio
 
 export function resetInputForTests(): void {
   ownSentStore = null; ownSentLoad = null; ownSentChain = Promise.resolve(); ownSentUnsaved = [];
-  if (ownSentPruneTimer) { clearInterval(ownSentPruneTimer); ownSentPruneTimer = null; } entries = null; chain = Promise.resolve(); offered.clear(); decisionWaiters.clear(); declinedRotations.clear(); slotWaits.clear(); rotationAuthorities.clear(); unpublishedRotationSends.clear(); }
+  if (ownSentPruneTimer) { clearInterval(ownSentPruneTimer); ownSentPruneTimer = null; } entries = null; chain = Promise.resolve(); offered.clear(); historyRetryLogged.clear(); decisionWaiters.clear(); declinedRotations.clear(); slotWaits.clear(); rotationAuthorities.clear(); unpublishedRotationSends.clear(); }
 
 export async function pausedBrowserHelpers(): Promise<Array<{ id: string; sourceSessionId: string }>> {
   return (await listInputs()).filter(row => row.purpose === 'decision' && row.state === 'cancelled' && row.cancelledByUser === true && !row.conversationId && row.decisionSourceSessionId)
