@@ -4843,7 +4843,10 @@ describe('page checks for the diagnostics report', () => {
     live = await harness();
     live.document.documentElement.lang = 'es';
     const answer = await live.runtimeMessage({ type: 'clf-page-checks' }) as Record<string, unknown>;
-    expect(Object.keys(answer).sort()).toEqual(['composer', 'language', 'modelMenu', 'plusMenu', 'renameControl', 'sendArea']);
+    expect(Object.keys(answer).sort()).toEqual(['composer', 'language', 'modelMenu', 'modelPicker', 'plusMenu', 'renameControl', 'sendArea']);
+    // This harness has no MAIN-world reader, so the picker read times out. A timeout is never drift; the
+    // shape is one word of a closed set, never page text (#2241 drift canary).
+    expect(answer.modelPicker).toBe('hydrating');
     expect(answer.language).toBe('es');
     for (const key of ['composer', 'sendArea', 'modelMenu', 'plusMenu']) expect(typeof answer[key]).toBe('boolean');
     expect(answer.renameControl).toBe(false);

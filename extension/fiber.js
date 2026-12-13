@@ -2867,7 +2867,7 @@
 
   /** Picker data is account-evaluated state, never a scraped English announcement.
    * Copy only selection metadata; no conversation, account object or callbacks cross worlds. */
-  function pickerSnapshot() {
+  function pickerSnapshot(why) {
     // The closed native trigger retains the same picker owner. Passive recording
     // must not depend on discovery opening its portal first.
     const form = document.querySelector('#prompt-textarea, form[data-chatgpt-composer] [contenteditable="true"][role="textbox"]')?.closest('form');
@@ -2888,7 +2888,9 @@
     const fallback = native.length === 1 ? native[0] : triggers.length === 1 ? triggers[0] : null;
     const node = document.querySelector('[data-testid="composer-intelligence-picker-content"], [data-model-picker-view]') || identified?.node || fallback;
     let state = null;
-    try { state = identified?.picker || readPickerSnapshot(node); } catch { /* Unknown state invalidates prior proof. */ }
+    try { state = identified?.picker || readPickerSnapshot(node, why); } catch { if (why) why.reason = 'no-owner'; /* Unknown state invalidates prior proof. */ }
+    // No picker button and no mounted picker: a Free account, the Work surface or a page still mounting, not a changed shape.
+    if (!state && why && !triggers.length && !node) why.reason = 'no-trigger';
     const selected = state ? state.choices.find(choice => choice.bucket === state.currentBucket && choice.available)
       : (node && node === fallback ? closedPickerSelection(node) : null);
     const provenTrigger = identified?.node || (selected && node === fallback ? fallback : null);
@@ -2949,7 +2951,12 @@
   const PICKER_MAX_VERSIONS = 48, PICKER_MAX_CHOICES = 48;
   /** The slider's own lane order, unreadable lanes included (#1905): each one still takes an arrow key. */
   const nativeLanes = lanes => lanes.length <= PICKER_MAX_CHOICES && lanes.every(Number.isInteger) && new Set(lanes).size === lanes.length ? { lanes } : {};
-  function readPickerSnapshot(node) {
+  /** Why a picker read came back empty: a closed set, never a label or a value from the page (the drift canary). */
+  const PICKER_REASONS = ['no-trigger', 'no-owner', 'no-models-data', 'over-bounds', 'no-version', 'no-choice', 'no-current', 'selection-mismatch'];
+  function readPickerSnapshot(node, why) {
+    // `why` is optional: callers that only test for null keep working unchanged.
+    const miss = reason => { if (why) why.reason = reason; return null; };
+    let sawState = false;
     let fiber = node && fiberOf(node);
     for (let up = 0; fiber && up < MAX_CLIMB; up++, fiber = fiber.return) {
       // The September composer retains the unmounted menu as dropdownContent.
@@ -2957,8 +2964,8 @@
       const owner = fiber.memoizedProps;
       const props = owner?.composerIntelligencePickerState ? owner : owner?.dropdownContent?.props;
       const state = props?.composerIntelligencePickerState, data = props?.modelsData;
-      if (!state || !Array.isArray(data?.versions)) continue;
-      if (data.versions.length > PICKER_MAX_VERSIONS || !Array.isArray(state.bucketSelections) || state.bucketSelections.length > PICKER_MAX_CHOICES) return null;
+      if (!state || !Array.isArray(data?.versions)) { if (state) sawState = true; continue; }
+      if (data.versions.length > PICKER_MAX_VERSIONS || !Array.isArray(state.bucketSelections) || state.bucketSelections.length > PICKER_MAX_CHOICES) return miss('over-bounds');
       const id = value => typeof value === 'string' && /^[a-zA-Z0-9._-]{1,80}$/.test(value) ? value : null;
       // Native version groups may have spaces; execution slugs retain their strict contract.
       const groupId = value => typeof value === 'string' && value.length <= 80 && /^[\p{L}\p{N}._: -]+$/u.test(value) && value.trim() === value && value.trim() ? value : null;
@@ -2983,16 +2990,16 @@
         .filter(v => v.id && v.label);
       const readable = choices.filter(c => Number.isInteger(c.bucket) && c.id && c.label && c.effort);
       choices.splice(0, choices.length, ...readable);
-      if (!versions.length || !choices.length ||
-          new Set(versions.map(v => v.id)).size !== versions.length || new Set(choices.map(c => c.bucket)).size !== choices.length) return null;
+      if (!versions.length || new Set(versions.map(v => v.id)).size !== versions.length) return miss('no-version');
+      if (!choices.length || new Set(choices.map(c => c.bucket)).size !== choices.length) return miss('no-choice');
       const version = groupId(state.selectedVersionEntry?.id), currentBucket = state.currentBucket;
-      if (!versions.some(v => v.id === version) || !choices.some(c => c.bucket === currentBucket)) return null;
+      if (!versions.some(v => v.id === version) || !choices.some(c => c.bucket === currentBucket)) return miss('no-current');
       const selected = state.currentSelection;
       const chosen = choices.find(c => c.bucket === currentBucket);
-      if (selected?.modelSlug !== chosen.id || effortOf(selected) !== chosen.effort) return null;
+      if (selected?.modelSlug !== chosen.id || effortOf(selected) !== chosen.effort) return miss('selection-mismatch');
       return { version, currentBucket, versions, choices, ...lanes };
     }
-    return null;
+    return miss(sawState ? 'no-models-data' : 'no-owner');
   }
 
   /** @ehkogh/#318: the shell's evaluated powers normalize into the existing picker
@@ -3399,8 +3406,10 @@
     }
     if (data.source === 'clf-picker-ask') {
       let picker = null;
-      try { picker = pickerSnapshot(); } catch { /* Unknown provider shape fails closed. */ }
-      post({ source: 'clf-picker-reply', nonce, v: 1, picker }, location.origin);
+      const why = {};
+      try { picker = pickerSnapshot(why); } catch { /* Unknown provider shape fails closed. */ }
+      // The reason is one word of a closed set and travels only when the read came back empty.
+      post({ source: 'clf-picker-reply', nonce, v: 1, picker, ...(!picker && PICKER_REASONS.includes(why.reason) ? { reason: why.reason } : {}) }, location.origin);
       return;
     }
     try {

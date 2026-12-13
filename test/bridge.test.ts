@@ -1013,6 +1013,40 @@ describe('who is allowed to talk to it', () => {
     expect(browserPickupContext()).toMatch(/^wake channel (not )?connected; no tab report from the browser yet$/);
   });
 
+  // The drift canary (#2241, #2287): one closed word from the extension, one log line per change.
+  it('logs a suspected model picker change once, keeps only the closed picker words, and forgets it when the picker reads again', async () => {
+    await pair();
+    const send = async (modelPicker: unknown) => {
+      const pending = companionDiagnostics();
+      expect((await request('POST', '/diagnostics', { body: { capturedAt: Date.now(), status: { connected: true, paired: true },
+        preferences: { overwrite: true, durations: false }, tab: null, environment: {
+          browser: { name: 'Google Chrome', version: '154.0.7400.12' },
+          tabs: { open: 1, discarded: 0, frozen: 0, loading: 0, grouped: 0, inBackgroundWindow: 0 },
+          page: { composer: true, sendArea: true, modelMenu: true, plusMenu: true, language: 'en', modelPicker } } } })).status).toBe(200);
+      return (await pending)?.environment?.page as { modelPicker?: string } | undefined;
+    };
+    const drift = () => getLog().filter(entry => entry.message.includes('model picker drift suspected'));
+    const before = drift().length;
+    expect((await send('drift:no-owner'))?.modelPicker).toBe('drift:no-owner');
+    expect(drift()).toHaveLength(before + 1);
+    expect(drift().at(-1)!.message).toContain('(no-owner)');
+    // The same report again says nothing new; a different reason is a change.
+    await send('drift:no-owner');
+    expect(drift()).toHaveLength(before + 1);
+    await send('drift:no-choice');
+    expect(drift()).toHaveLength(before + 2);
+    // Anything outside the closed set is dropped and never reaches the log.
+    expect(await send('drift:Neues Modell Pro')).not.toHaveProperty('modelPicker');
+    expect(drift()).toHaveLength(before + 2);
+    // A hydrating page is not drift and does not log; a read that works forgets the last drift, so a return logs again.
+    expect((await send('hydrating'))?.modelPicker).toBe('hydrating');
+    await send('drift:no-choice');
+    expect(drift()).toHaveLength(before + 2);
+    await send('ok');
+    await send('drift:no-choice');
+    expect(drift()).toHaveLength(before + 3);
+  });
+
   it('keeps the extension preferences it stored and hands them and the app language back in /status', async () => {
     await pair();
     const diagnostics = (preferences: { overwrite: boolean; durations: boolean }, stored: boolean) => ({ capturedAt: Date.now(),

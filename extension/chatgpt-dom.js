@@ -3717,6 +3717,44 @@ var CLF_DOM = (() => {
     };
   }
 
+  /**
+   * The model-picker drift canary (read-only). A picker read that comes back empty has a reason, a closed word
+   * from the MAIN-world reader. Only a structural reason seen on two reads at least five seconds apart, with no
+   * success between them, counts as drift: a page still loading, a Free account, the Work surface and a read
+   * that merely timed out look the same as a changed ChatGPT shape in one read, and are not drift.
+   */
+  const PICKER_READ_REASONS = ['no-trigger', 'no-owner', 'no-models-data', 'over-bounds', 'no-version', 'no-choice', 'no-current', 'selection-mismatch'];
+  const PICKER_STRUCTURAL_REASONS = ['no-owner', 'no-models-data', 'over-bounds', 'no-version', 'no-choice', 'selection-mismatch', 'invalid-reply'];
+  const PICKER_DRIFT_CONFIRM_MS = 5000;
+  let pickerLastRead = null, pickerWatch = null;
+  function notePickerRead(reason, now = Date.now()) {
+    if (!reason) return;
+    pickerLastRead = reason;
+    if (reason === 'ok' || reason === 'no-trigger') { pickerWatch = null; return; }
+    if (!PICKER_STRUCTURAL_REASONS.includes(reason)) return;
+    if (pickerWatch?.reason === reason) { if (now - pickerWatch.firstAt >= PICKER_DRIFT_CONFIRM_MS) pickerWatch.confirmed = true; }
+    else pickerWatch = { reason, firstAt: now, confirmed: false };
+  }
+  /** `ok`, `not-shown`, `hydrating`, `unknown` or `drift:<reason>`: the picker as the last reads saw it. */
+  function pickerShapeNow() {
+    if (pickerWatch?.confirmed) return `drift:${pickerWatch.reason}`;
+    if (pickerLastRead === 'ok') return 'ok';
+    if (pickerLastRead === 'no-trigger') return 'not-shown';
+    return pickerLastRead ? 'hydrating' : 'unknown';
+  }
+  /** Reads the picker now; one structural miss is read again after five seconds before it is called drift. */
+  async function pickerShape(options = {}) {
+    const wait = options.wait || (ms => new Promise(resolve => setTimeout(resolve, ms)));
+    const worked = [...document.querySelectorAll('[role="radio"][data-tpp-toggle-value="work"]')]
+      .some(node => node.getAttribute('aria-checked') === 'true' && !node.closest(OWN_SURFACES));
+    if (worked) return 'not-shown';
+    await readPickerState();
+    if (pickerWatch && !pickerWatch.confirmed && pickerLastRead === pickerWatch.reason) {
+      await wait(PICKER_DRIFT_CONFIRM_MS + 100);
+      await readPickerState();
+    }
+    return pickerShapeNow();
+  }
   const normalizeModelLabel = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}.]/gu, '');
   /** One bounded read through the existing MAIN-world helper; no provider API or setters. */
   function readPickerState() {
@@ -3727,6 +3765,7 @@ var CLF_DOM = (() => {
         const data = event.data;
         if (event.source !== window || event.origin !== location.origin || data?.source !== 'clf-picker-reply' || data.nonce !== nonce || data.v !== 1) return;
         const state = data.picker;
+        const reasonWord = typeof data.reason === 'string' && PICKER_READ_REASONS.includes(data.reason) ? data.reason : null;
         const groupId = value => typeof value === 'string' && value.length <= 80 && /^[\p{L}\p{N}._: -]+$/u.test(value) && value.trim() === value && value.trim();
         const valid = state && typeof state.version === 'string' && Number.isInteger(state.currentBucket) &&
           Array.isArray(state.versions) && state.versions.length > 0 && state.versions.length <= 48 &&
@@ -3740,9 +3779,11 @@ var CLF_DOM = (() => {
         // The slider's order is only a navigation aid: one that does not hold every readable lane is dropped, not trusted.
         if (valid && state.lanes !== undefined && !(Array.isArray(state.lanes) && state.lanes.length <= 48 && state.lanes.every(Number.isInteger) &&
           new Set(state.lanes).size === state.lanes.length && state.choices.every(c => state.lanes.includes(c.bucket)))) delete state.lanes;
+        // The drift canary: why the read came back empty, as one word of a closed set (never page text).
+        notePickerRead(valid ? 'ok' : state ? 'invalid-reply' : reasonWord);
         finish(valid ? state : null);
       };
-      const timer = setTimeout(() => finish(null), 1500);
+      const timer = setTimeout(() => { notePickerRead('timeout'); finish(null); }, 1500);
       window.addEventListener('message', receive);
       window.postMessage({ source: 'clf-picker-ask', nonce, apps: connectorNames(), appIds: connectorApps() }, location.origin);
     });
@@ -4696,6 +4737,7 @@ var CLF_DOM = (() => {
     composerText: (box = composer()) => editorText(box),
     composerLines: (box = composer()) => editorLines(box),
     pageChecks,
+    pickerShape,
     userPromptText,
     userMessageReaction,
     presentUserPrompts,

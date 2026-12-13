@@ -226,9 +226,20 @@ function environmentLines(extension: unknown): string[] {
     `ChatGPT tabs: ${tabs.open} open, ${tabs.discarded} discarded, ${tabs.frozen} frozen, ${tabs.loading} loading, ${tabs.grouped} in a tab group, ${tabs.inBackgroundWindow} in the app's background window`,
     page
       ? `Page checks (most recently used ChatGPT tab): composer ${found(page.composer)}, send area ${found(page.sendArea)}, model menu ${found(page.modelMenu)}, + menu ${found(page.plusMenu)}, page language ${page.language ?? 'unknown'}` +
+        `\nModel picker: ${modelPickerLine(page.modelPicker)}` +
         `\nNative rename: chat row and options ${typeof page.renameControl === 'boolean' ? found(page.renameControl) : 'not checked'}. Menu item and editor are checked during an opted-in rename.`
       : 'Page checks: no awake ChatGPT tab answered'
   ];
+}
+
+/** The picker's shape as the extension read it (closed words only), for the report. */
+function modelPickerLine(shape: string | undefined): string {
+  if (!shape) return 'not checked';
+  if (shape === 'ok') return 'readable';
+  if (shape === 'not-shown') return 'not shown (no picker on this page: Free account, Work surface or no composer)';
+  if (shape === 'hydrating') return 'not readable yet (the page may still be loading; one read, not confirmed)';
+  if (shape.startsWith('drift:')) return `unreadable twice, 5 seconds apart (${shape.slice(6)}): ChatGPT's picker may look different from what this version understands`;
+  return 'unknown';
 }
 
 export function renderDiagnosticsReport(sources: DiagnosticsReportSources): string {

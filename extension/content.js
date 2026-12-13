@@ -15237,8 +15237,9 @@
       }
       // Diagnostics report: which of ChatGPT's controls this page still has. Booleans only.
       if (message.type === 'clf-page-checks') {
-        sendResponse(CLF_DOM.pageChecks());
-        return false;
+        // The model picker's shape is read now (a structural miss is read again after five seconds): one word of a closed set.
+        void CLF_DOM.pickerShape().catch(() => 'unknown').then(modelPicker => sendResponse({ ...CLF_DOM.pageChecks(), modelPicker }));
+        return true;
       }
       // Popup diagnostics. Ids and counters only — no prose, no transcript, no page text.
       if (message.type === 'clf-page-status') {

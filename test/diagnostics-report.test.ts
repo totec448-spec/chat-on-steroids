@@ -104,6 +104,21 @@ describe('the diagnostics report', () => {
     expect(none).toContain('Page checks: no awake ChatGPT tab answered');
   });
 
+  // The model picker's shape (#2241, #2287): one closed word from the extension, said plainly in the report.
+  it('says what the extension saw of the model picker, and never more than one closed word', () => {
+    const line = (modelPicker?: string) => renderDiagnosticsReport({ ...sources, extension: { status: {}, environment: {
+      browser: { name: 'Google Chrome', version: '154.0.7400.12' },
+      tabs: { open: 1, discarded: 0, frozen: 0, loading: 0, grouped: 0, inBackgroundWindow: 0 },
+      page: { composer: true, sendArea: true, modelMenu: true, plusMenu: true, language: 'en', ...(modelPicker ? { modelPicker } : {}) } } } })
+      .split('\n').find(row => row.startsWith('Model picker:'));
+    expect(line()).toBe('Model picker: not checked');
+    expect(line('ok')).toBe('Model picker: readable');
+    expect(line('not-shown')).toMatch(/^Model picker: not shown \(/);
+    expect(line('hydrating')).toMatch(/^Model picker: not readable yet .*not confirmed\)$/);
+    expect(line('drift:no-owner')).toBe("Model picker: unreadable twice, 5 seconds apart (no-owner): ChatGPT's picker may look different from what this version understands");
+    expect(line('anything else')).toBe('Model picker: unknown');
+  });
+
   it('says which language the extension stored and applied, and why not (2026-10-30)', () => {
     const report = renderDiagnosticsReport({ ...sources, extension: { status: {}, language: { applied: null, stored: null, error: 'storage read did not answer within 5 s' } } });
     expect(report).toContain("Extension language: stored none (uses the browser's), applied by this worker not yet, last attempt: storage read did not answer within 5 s");

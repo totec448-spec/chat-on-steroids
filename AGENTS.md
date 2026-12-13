@@ -6806,6 +6806,17 @@ The snapshot's optional `environment` (`CompanionEnvironment`) feeds the diagnos
 the browser's name and version, ChatGPT tabs counted by state, and `clf-page-checks` booleans plus
 the page language from the most recently used awake ChatGPT tab, read at most once a minute.
 `sanitiseCompanionDiagnostics` keeps names, versions, counts and booleans and drops everything else.
+The page checks also carry the optional `modelPicker` (the drift canary, #2241/#2287): ChatGPT's model picker as the last
+reads saw it, one word of a closed set: `ok`, `not-shown` (no picker button or mounted picker, or the Work surface: a
+Free account or a page still mounting is not drift), `hydrating` (an empty read that is not confirmed), `unknown`, or
+`drift:<reason>`. The MAIN-world reader (`readPickerSnapshot`, `pickerSnapshot(why)` in `fiber.js`) answers an empty read
+with `reason` on `clf-picker-reply`: `no-trigger`, `no-owner`, `no-models-data`, `over-bounds`, `no-version`, `no-choice`,
+`no-current`, `selection-mismatch` (the isolated world adds `invalid-reply` and `timeout`). Only a structural reason
+(all but `no-trigger`, `no-current`, `timeout`) read twice at least five seconds apart with no good read between them is
+`drift`; the page re-reads once after five seconds before it answers, so the question gets a nine-second window. The word
+never carries page text: the extension and the app both match it against the closed set. The app logs
+"model picker drift suspected (<reason>)" once per browser and change, forgets it on `ok`, and the diagnostics report says
+it on a `Model picker:` line. An older extension sends no field and the app says nothing.
 Its `errorPageReloads` (`{ count, lastAt }`, the extension's counter since its worker started) reports
 chat tabs reloaded off Chrome's error page: a chat tab that loaded while offline, where injection fails
 with "showing error page". The extension reloads such a tab only while `navigator.onLine`, backing off
