@@ -5,7 +5,7 @@ import vm from 'node:vm';
 const wake = vi.hoisted(() => vi.fn());
 vi.mock('../src/main/browser-wake.js', () => ({ wakeBrowserWork: wake }));
 import { initDurableStore, resetDurableForTests, readDurable, writeDurableNow } from '../src/main/durable.js';
-import { PLUGIN_REFRESH_FAILURE_LIMIT, beginPluginToolCall, authorizedPluginRefreshPublications, consumeRequestedPluginRefreshStartup, hasRequestedPluginRefresh, requestPluginRefreshes, confirmedPluginSchemas, claimPluginRefresh, requireManualPluginRefresh, completePluginRefresh, failPluginRefresh, pendingPluginRefreshes, pluginRefreshPublications, pluginRefreshStatuses, pluginRefreshUnreadable, resetPluginRefreshLedger, publishPluginSurface, rearmPluginRefresh, resetPluginRefreshForTests, setPluginRefreshTunnelGraceForTests, PLUGIN_REFRESH_TUNNEL_GRACE_MS, unpublishPluginSurface } from '../src/main/plugin-refresh.js';
+import { PLUGIN_REFRESH_FAILURE_LIMIT, beginPluginToolCall, authorizedPluginRefreshPublications, consumeRequestedPluginRefreshStartup, hasRequestedPluginRefresh, requestPluginRefreshes, onPluginRefreshChange, confirmedPluginSchemas, claimPluginRefresh, requireManualPluginRefresh, completePluginRefresh, failPluginRefresh, pendingPluginRefreshes, pluginRefreshPublications, pluginRefreshStatuses, pluginRefreshUnreadable, resetPluginRefreshLedger, publishPluginSurface, rearmPluginRefresh, resetPluginRefreshForTests, setPluginRefreshTunnelGraceForTests, PLUGIN_REFRESH_TUNNEL_GRACE_MS, unpublishPluginSurface } from '../src/main/plugin-refresh.js';
 import { makeTempDir, removeTempDir } from './helpers.js';
 import { APP_VERSION } from '../src/main/version.js';
 import { getLog } from '../src/main/logger.js';
@@ -728,6 +728,70 @@ it('parks a schema whose page keeps failing before any claim, until Restart', as
   request = (await pendingPluginRefreshes())[0]!;
   expect(request).toBeDefined();
   expect((await readDurable('plugin-refresh') as any[])[0].failures).toBeUndefined();
+});
+it('retains an explicit retry of parked inspection debt while its publication is temporarily absent', async () => {
+  publishPlugins(tools);
+  const first = (await pendingPluginRefreshes())[0]!;
+  for (let attempt = 0; attempt < PLUGIN_REFRESH_FAILURE_LIMIT; attempt++)
+    await failPluginRefresh({ id: first.id, error: 'Inspection failed' });
+  unpublishPluginSurface('plugins');
+  expect(await rearmPluginRefresh('plugins')).toBe(true);
+  expect(await pendingPluginRefreshes()).toEqual([]);
+  const saved = (await readDurable('plugin-refresh') as any[])[0];
+  expect(saved).toMatchObject({ schemaId: first.schemaId, attempted: false, manual: false });
+  expect(saved.id).not.toBe(first.id);
+  expect(saved).not.toHaveProperty('parked');
+  resetPluginRefreshForTests();
+  publishPlugins(tools);
+  expect((await pendingPluginRefreshes())[0]?.id).toBe(saved.id);
+  expect(await claimPluginRefresh({ ...first, appId, connectorName: first.connectorName,
+    tools: [{ ...tools[0]!, description: 'Old' }] })).toBe(false);
+});
+it('does not lose the old click fence when a publication disappears during Restart', async () => {
+  publishPlugins(tools);
+  const first = (await pendingPluginRefreshes())[0]!;
+  expect(await claimPluginRefresh({ ...first, appId, connectorName: first.connectorName,
+    tools: [{ ...tools[0]!, description: 'Old' }] })).toBe(true);
+  await failPluginRefresh({ id: first.id, error: 'Unconfirmed click' });
+  unpublishPluginSurface('plugins');
+  const before = await readDurable('plugin-refresh');
+  expect(await rearmPluginRefresh('plugins')).toBe(false);
+  expect(await readDurable('plugin-refresh')).toEqual(before);
+});
+it('retries a pre-claim park once for a new extension build of the same app version', async () => {
+  const older = '111111111111', newer = '222222222222';
+  publishPlugins(tools);
+  const first = (await pendingPluginRefreshes())[0]!;
+  for (let attempt = 0; attempt < PLUGIN_REFRESH_FAILURE_LIMIT; attempt++)
+    await failPluginRefresh({ id: first.id, error: 'Inspection failed', extensionBuild: older });
+  expect(await pendingPluginRefreshes(true, older)).toEqual([]);
+  expect(await pendingPluginRefreshes(true, null)).toEqual([]);
+  expect(await pendingPluginRefreshes(false, newer)).toEqual([]);
+  const listener = vi.fn();
+  const unsubscribe = onPluginRefreshChange(listener);
+  const next = await pendingPluginRefreshes(true, newer).then(rows => rows[0]!).finally(unsubscribe);
+  expect(listener).toHaveBeenCalledTimes(1);
+  expect(next.id).not.toBe(first.id);
+  expect(next.schemaId).toBe(first.schemaId);
+  for (let attempt = 0; attempt < PLUGIN_REFRESH_FAILURE_LIMIT; attempt++)
+    await failPluginRefresh({ id: next.id, error: 'Still unreadable', extensionBuild: newer });
+  expect(await pendingPluginRefreshes(true, newer)).toEqual([]);
+  expect((await readDurable('plugin-refresh') as any[])[0]).toMatchObject({ parked: true, parkedByBuild: newer });
+});
+it('migrates an unstamped same-version inspection park once without touching a consumed click', async () => {
+  publishPlugins(tools);
+  const first = (await pendingPluginRefreshes())[0]!;
+  for (let attempt = 0; attempt < PLUGIN_REFRESH_FAILURE_LIMIT; attempt++)
+    await failPluginRefresh({ id: first.id, error: 'Legacy inspection failure' });
+  const next = (await pendingPluginRefreshes(true, '222222222222'))[0]!;
+  expect(next.id).not.toBe(first.id);
+  expect(await claimPluginRefresh({ ...next, appId, connectorName: next.connectorName,
+    tools: [{ ...tools[0]!, description: 'Old' }] })).toBe(true);
+  for (let attempt = 0; attempt < PLUGIN_REFRESH_FAILURE_LIMIT; attempt++)
+    await failPluginRefresh({ id: next.id, error: 'Confirmation failed', extensionBuild: '222222222222' });
+  const before = await readDurable('plugin-refresh');
+  expect(await pendingPluginRefreshes(true, '333333333333')).toEqual([]);
+  expect(await readDurable('plugin-refresh')).toEqual(before);
 });
 it('tries a parked schema once more after an app update', async () => {
   // Parked by builds that could not read ChatGPT's new plugin page; only the update can.
