@@ -2495,7 +2495,7 @@ export async function readCompletedFinal(sessionId: string, conversationId: stri
  * Anything short of that is `pending`; nothing here picks the newest or the mounted answer.
  */
 export async function readHandoffResponse(sessionId: string, conversationId: string, anchorMessageId: string, token: string): Promise<
-  { status: 'complete'; text: string; messageId: string } | { status: 'pending' | 'ambiguous' }
+  ({ status: 'complete'; text: string; messageId: string } | { status: 'pending' | 'ambiguous' }) & { ignoredPriorMessages?: number }
 > {
   const pending = { status: 'pending' } as const, ambiguous = { status: 'ambiguous' } as const;
   const entry = await ensureOpen(sessionId);
@@ -2519,7 +2519,25 @@ export async function readHandoffResponse(sessionId: string, conversationId: str
   // the page reports only on its next load. That end belongs to the turn before the request, so a
   // bare `turn_end` of a turn with no start and no answer in this interval is not a second answer.
   // On 2026-10-12 such an end, recorded with the handoff, kept a finished brief from being captured.
-  const bounded = next < 0 ? events : events.slice(0, next);
+  let ignoredPriorMessages = 0;
+  const bounded = (next < 0 ? events : events.slice(0, next)).filter(event => {
+    if (event.kind !== 'assistant_message' || !event.turnId) return true;
+    const owner = turns?.[responseTurnId(turns, event.turnId)];
+    if (!owner?.questionId || owner.questionId === anchorMessageId || owner.origin >= positionOf(anchor)) return true;
+    const question = entry.messages.get(`user_message\u0000${owner.questionId}`);
+    // A late final can first appear after the handoff request even though both its response
+    // and its exact opening question precede it. Keep unknown owners and same-question retries
+    // in the ambiguity check.
+    // Legacy unscoped messages are provably from this conversation only when
+    // the session has never been attached to another native chat.
+    const onlyThisChat = entry.summary.chatIds.length === 1 && entry.summary.chatIds[0] === conversationId;
+    if (question?.kind !== 'user_message' ||
+        (question.conversationId === undefined ? !onlyThisChat : question.conversationId !== conversationId) ||
+        positionOf(question) >= positionOf(anchor)) return true;
+    ignoredPriorMessages++;
+    return false;
+  });
+  const decision = ignoredPriorMessages ? { ignoredPriorMessages } : {};
   const answering = new Set(bounded.filter(event => event.kind === 'turn_start' || event.kind === 'assistant_message')
     .flatMap(event => event.turnId ? [responseTurnId(turns, event.turnId)] : []));
   const interval = bounded.filter(event => event.kind !== 'turn_end' || !event.turnId || answering.has(responseTurnId(turns, event.turnId)));
@@ -2527,23 +2545,23 @@ export async function readHandoffResponse(sessionId: string, conversationId: str
   for (const event of interval) {
     if (event.kind === 'user_message') continue;
     if (event.turnId) generations.add(responseTurnId(turns, event.turnId));
-    else if (event.kind !== 'assistant_message' || event.final) return ambiguous;
+    else if (event.kind !== 'assistant_message' || event.final) return { ...ambiguous, ...decision };
   }
-  if (generations.size > 1) return ambiguous;
+  if (generations.size > 1) return { ...ambiguous, ...decision };
   const [generation] = generations;
   const boundary = interval.filter(event => event.kind === 'turn_start' || event.kind === 'turn_end').at(-1);
-  if (!generation || boundary?.kind !== 'turn_end' || boundary.outcome !== 'completed') return pending;
+  if (!generation || boundary?.kind !== 'turn_end' || boundary.outcome !== 'completed') return { ...pending, ...decision };
   const question = turns?.[generation]?.questionId;
-  if (question !== undefined && question !== anchorMessageId) return ambiguous;
+  if (question !== undefined && question !== anchorMessageId) return { ...ambiguous, ...decision };
   const finals = interval.filter((event): event is Extract<SessionEvent, { kind: 'assistant_message' }> =>
     event.kind === 'assistant_message' && event.final === true && !!event.messageId && !!event.message.text.trim());
-  if (finals.length > 1) return ambiguous;
+  if (finals.length > 1) return { ...ambiguous, ...decision };
   const final = finals[0];
-  if (!final) return pending;
+  if (!final) return { ...pending, ...decision };
   const text = final.message.truncated
     ? final.message.assetId ? await readOverflowText(sessionId, final.message.assetId) : null
     : final.message.text;
-  return text?.trim() ? { status: 'complete', text, messageId: final.messageId! } : pending;
+  return text?.trim() ? { status: 'complete', text, messageId: final.messageId!, ...decision } : { ...pending, ...decision };
 }
 
 /** Recorded local execution, not a native tool label or a request-id sighting alone. */
