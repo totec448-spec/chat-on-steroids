@@ -1325,26 +1325,43 @@ describe('who is allowed to talk to it', () => {
   // Review of #2511: a report still arriving when the bridge stops must not put its inventory back after the stop cleared it.
   it('drops an open-chat report that was still arriving when the bridge stopped', async () => {
     await pair();
-    const chat = randomUUID();
+    const logger = await import('../src/main/logger.js');
+    const info = vi.spyOn(logger, 'logInfo');
+    const chat = randomUUID(), browser = 'e5'.repeat(16);
     const payload = JSON.stringify({ openConversations: [chat] });
     const half = Math.floor(payload.length / 2);
-    const url = new URL('/status', base);
-    const done = new Promise<void>((resolve, reject) => {
-      const req = http.request({ hostname: url.hostname, port: url.port, path: url.pathname, method: 'POST', headers: {
-        'x-extension-version': APP_VERSION, 'x-extension-protocol': String(BRIDGE_PROTOCOL), 'x-extension-host': 'browser',
-        'x-extension-browser': 'e5'.repeat(16), origin: EXTENSION_ORIGIN, authorization: `Bearer ${token}`,
-        'content-type': 'application/json', 'content-length': String(Buffer.byteLength(payload)) } }, res => { res.resume(); res.on('end', resolve); });
-      req.on('error', reject);
+    // Server side: readBody starts by listening for the request's 'data'. Seeing that listener on this browser's
+    // request proves the handler is inside readBody and waiting for the rest of the body.
+    let reading!: () => void;
+    const started = new Promise<void>(resolve => { reading = resolve; });
+    const real = http.IncomingMessage.prototype.on;
+    const listen = vi.spyOn(http.IncomingMessage.prototype, 'on').mockImplementation(function (this: http.IncomingMessage, event: string, handler: never) {
+      if (event === 'data' && this.headers['x-extension-browser'] === browser && this.method === 'POST') reading();
+      return real.call(this, event, handler);
+    } as never);
+    try {
+      const url = new URL('/status', base);
+      let req!: http.ClientRequest;
+      const reply = new Promise<{ status: number }>((resolve, reject) => {
+        req = http.request({ hostname: url.hostname, port: url.port, path: url.pathname, method: 'POST', headers: {
+          'x-extension-version': APP_VERSION, 'x-extension-protocol': String(BRIDGE_PROTOCOL), 'x-extension-host': 'browser',
+          'x-extension-browser': browser, origin: EXTENSION_ORIGIN, authorization: `Bearer ${token}`,
+          'content-type': 'application/json', 'content-length': String(Buffer.byteLength(payload)) } },
+        res => { res.resume(); res.on('end', () => resolve({ status: res.statusCode ?? 0 })); });
+        req.on('error', reject);
+      });
       req.write(payload.slice(0, half));
-      // Once the server has the headers and waits for the rest of the body, the stop begins; the rest arrives later.
-      setTimeout(() => { void stopBridge(); setTimeout(() => req.end(payload.slice(half)), 100); }, 150);
-    });
-    await done.catch(() => undefined);
-    await stopBridge();
-    expect((await bridgeStatus()).openChats).toEqual([]);
-    await startBridge();
-    base = `http://127.0.0.1:${bridgePort()}`;
-    expect((await bridgeStatus()).openChats).toEqual([]);
+      await started;
+      const stopping = stopBridge();
+      req.end(payload.slice(half));
+      expect((await reply).status).toBe(200);
+      await stopping;
+      expect(info.mock.calls.some(call => /dropped a browser report of open chats/.test(String(call[0])))).toBe(true);
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      await startBridge();
+      base = `http://127.0.0.1:${bridgePort()}`;
+      expect((await bridgeStatus()).openChats).toEqual([]);
+    } finally { listen.mockRestore(); info.mockRestore(); }
   });
 
   // Review of #2511: only an inventory report keeps a browser's chats counted. A later GET /status (a repair receipt)
