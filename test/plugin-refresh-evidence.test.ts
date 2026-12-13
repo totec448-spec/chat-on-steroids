@@ -181,7 +181,11 @@ it('reobserves manual or already claimed refreshes without authorizing another c
   expect(await claim(manual)).toBe(false);
   const recheck = (await pendingPluginRefreshes(false))[0]!;
   expect(await claim(recheck)).toBe(false);
-  expect(await claimPluginRefresh({ ...recheck, appId: 'asdk_app_recreated', connectorName: 'Chat On Steroids Core', tools, alreadyCurrent: true }, false)).toBe(true);
+  const current = { ...recheck, connectorName: 'Chat On Steroids Core', tools, alreadyCurrent: true };
+  expect(await claimPluginRefresh({ ...current, appId: 'asdk_app_recreated' }, false)).toBe(false);
+  expect(recheck.manualRecreation).toBeUndefined();
+  expect((await readDurable('plugin-refresh') as any[])[0]).toMatchObject({ appId, manual: true });
+  expect(await claimPluginRefresh({ ...current, appId }, false)).toBe(true);
   expect((await pluginRefreshStatuses()).core?.state).toBe('current');
 });
 it('adopts a manually recreated native connector only on an explicit exact read with owned tunnel proof', async () => {

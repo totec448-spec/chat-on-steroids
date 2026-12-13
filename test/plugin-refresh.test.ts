@@ -5,7 +5,7 @@ import vm from 'node:vm';
 const wake = vi.hoisted(() => vi.fn());
 vi.mock('../src/main/browser-wake.js', () => ({ wakeBrowserWork: wake }));
 import { initDurableStore, resetDurableForTests, readDurable, writeDurableNow } from '../src/main/durable.js';
-import { PLUGIN_REFRESH_FAILURE_LIMIT, beginPluginToolCall, authorizedPluginRefreshPublications, consumeRequestedPluginRefreshStartup, hasRequestedPluginRefresh, requestPluginRefreshes, confirmedPluginSchemas, claimPluginRefresh, requireManualPluginRefresh, completePluginRefresh, failPluginRefresh, pendingPluginRefreshes, pluginRefreshPublications, pluginRefreshStatuses, pluginRefreshUnreadable, resetPluginRefreshLedger, publishPluginSurface, rearmPluginRefresh, resetPluginRefreshForTests, setPluginRefreshTunnelGraceForTests, PLUGIN_REFRESH_TUNNEL_GRACE_MS, unpublishPluginSurface } from '../src/main/plugin-refresh.js';
+import { PLUGIN_REFRESH_FAILURE_LIMIT, beginPluginToolCall, authorizedPluginRefreshPublications, consumeRequestedPluginRefreshStartup, hasRequestedPluginRefresh, requestPluginRefreshes, onPluginRefreshChange, confirmedPluginSchemas, claimPluginRefresh, requireManualPluginRefresh, completePluginRefresh, failPluginRefresh, pendingPluginRefreshes, pluginRefreshPublications, pluginRefreshStatuses, pluginRefreshUnreadable, resetPluginRefreshLedger, publishPluginSurface, rearmPluginRefresh, resetPluginRefreshForTests, setPluginRefreshTunnelGraceForTests, PLUGIN_REFRESH_TUNNEL_GRACE_MS, unpublishPluginSurface } from '../src/main/plugin-refresh.js';
 import { makeTempDir, removeTempDir } from './helpers.js';
 import { APP_VERSION } from '../src/main/version.js';
 import { getLog } from '../src/main/logger.js';
@@ -767,7 +767,10 @@ it('retries a pre-claim park once for a new extension build of the same app vers
   expect(await pendingPluginRefreshes(true, older)).toEqual([]);
   expect(await pendingPluginRefreshes(true, null)).toEqual([]);
   expect(await pendingPluginRefreshes(false, newer)).toEqual([]);
-  const next = (await pendingPluginRefreshes(true, newer))[0]!;
+  const listener = vi.fn();
+  const unsubscribe = onPluginRefreshChange(listener);
+  const next = await pendingPluginRefreshes(true, newer).then(rows => rows[0]!).finally(unsubscribe);
+  expect(listener).toHaveBeenCalledTimes(1);
   expect(next.id).not.toBe(first.id);
   expect(next.schemaId).toBe(first.schemaId);
   for (let attempt = 0; attempt < PLUGIN_REFRESH_FAILURE_LIMIT; attempt++)

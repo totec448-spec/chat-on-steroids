@@ -6415,7 +6415,8 @@ limits automatic inspection recovery to one round per newly shipped companion bu
 Deferred explicit requests during debounce are bound to the exact live publication generation;
 transient schemas and process restarts cannot borrow an abandoned request. Only explicit manual
 recreation may observe a replacement App ID, requiring full declaration equality and owned
-native tunnel proof where applicable. No recreation or observation grants a new click.
+native tunnel proof. Manual tunnels may reobserve the bound App ID. No recreation or
+observation grants a new click.
 
 | Receipt | Readiness evidence | Refresh authority |
 | --- | --- | --- |
