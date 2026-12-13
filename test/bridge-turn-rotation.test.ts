@@ -36,13 +36,14 @@ const { initSecretsPath, setSecret } = await import('../src/main/secrets.js');
 const { resetBridgeForTests, setRotationHoldForTests, shutdownBridge, startBridge, sessionInputActivity, stopSessionTurn } = await import('../src/main/bridge.js');
 const { resetBrowserStartupForTests } = await import('../src/main/browser-startup.js');
 const { getSession } = await import('../src/main/session/store.js');
-const { flushDurable, initDurableStore, writeDurableSoon } = await import('../src/main/durable.js');
+const durable = await import('../src/main/durable.js');
+const { flushDurable, initDurableStore, writeDurableSoon } = durable;
 const { getLog } = await import('../src/main/logger.js');
 const { findSessionByConversation, initSessionStore, resetSessionStoreForTests } = await import('../src/main/session/store.js');
 const { recordToolCall, resetRecorderForTests } = await import('../src/main/session/recorder.js');
 const { listInputs, resetInputForTests } = await import('../src/main/session/input.js');
 const { resetTurnRotationForTests } = await import('../src/main/turn-rotation.js');
-const { owedContinueFor, owedTimerPendingForTests, resetOwedContinuesForTests, setOwedQuietForTests } = await import('../src/main/owed-continue.js');
+const { clearOwedContinue, owedContinueFor, owedTimerPendingForTests, resetOwedContinuesForTests, setOwedQuietForTests } = await import('../src/main/owed-continue.js');
 const { openCallHold, resetCallHoldsForTests } = await import('../src/main/rotation-hold.js');
 const logger = await import('../src/main/logger.js');
 const { setGoalSwitchNow, resetGoalStateForTests } = await import('../src/main/goal.js');
@@ -464,6 +465,44 @@ describe('stop fallback for fresh turns', () => {
   });
   // #2131: the page refused the after-Stop continue before Send ("The composer changed; your draft was
   // preserved") and nothing filed it again, so the chat sat idle once the stopped request went quiet.
+  it('logs the actual revocation when the initial after-Stop filing loses its obligation', async () => {
+    const config = defaultConfig();
+    await saveConfig({ ...config, sessions: { ...config.sessions, record: true }, ui: { ...config.ui, rotateStopFallback: true } });
+    setRotationHoldForTests(5_000);
+    setOwedQuietForTests(60_000);
+    const clock = { now: Date.now() };
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => clock.now);
+    try {
+      const chat = 'f0f00003-1111-4111-8111-000000000494', turn = 'g-owed-revoked';
+      const sessionId = await turnFor(chat, turn, 31);
+      await declineTwice(chat, sessionId, clock);
+      await (await heldCall(chat))();
+      await vi.waitFor(async () => {
+        expect((await request('GET', '/status')).body.stopTurns).toEqual([expect.objectContaining({ conversationId: chat, turnId: turn })]);
+      }, { timeout: 10_000, interval: 50 });
+      const write = durable.writeDurableNow;
+      let revoked = false;
+      const writer = vi.spyOn(durable, 'writeDurableNow').mockImplementation(async (...args) => {
+        if (!revoked && args[0] === 'session-input' && Array.isArray(args[1]) &&
+            args[1].some(row => row.conversationId === chat && row.afterStop === true)) {
+          revoked = true;
+          clearOwedContinue(chat);
+        }
+        return write(...args);
+      });
+      try {
+        await events(chat, [{ kind: 'turn_end', time: clock.now, turnId: turn, outcome: 'stopped' }]);
+        await vi.waitFor(() => {
+          expect(revoked).toBe(true);
+          expect(getLog().some(entry => entry.message.includes('after-Stop Continue withdrawn during outbox save'))).toBe(true);
+        });
+        await listInputs();
+        expect(getLog().some(entry => entry.message.includes(chat) && entry.message.includes('a message was already waiting'))).toBe(false);
+        expect((await listInputs()).some(row => row.sessionId === sessionId && row.afterStop === true)).toBe(false);
+      } finally { writer.mockRestore(); }
+    } finally { spy.mockRestore(); setOwedQuietForTests(); setRotationHoldForTests(15_000); await saveConfig({ ...config, sessions: { ...config.sessions, record: true } }); }
+  });
+
   it('files the continue again when the page refused it before Send and the chat has gone quiet', async () => {
     const config = defaultConfig();
     await saveConfig({ ...config, sessions: { ...config.sessions, record: true }, ui: { ...config.ui, rotateStopFallback: true } });
@@ -481,6 +520,51 @@ describe('stop fallback for fresh turns', () => {
       }, { timeout: 10_000, interval: 50 });
       await events(chat, [{ kind: 'turn_end', time: clock.now, turnId: turn, outcome: 'stopped' }]);
       const afterStop = async () => (await listInputs()).filter(entry => entry.sessionId === sessionId && entry.purpose === 'rotation' && entry.afterStop === true);
+      await vi.waitFor(async () => { expect(await afterStop()).toHaveLength(1); }, { timeout: 10_000, interval: 50 });
+      // The page claims it and refuses before Send, as in the report.
+      const first = (await afterStop())[0]!;
+      const page = { id: first.id, owner: 'rotation-page', conversationId: chat };
+      expect((await request('POST', '/input/claim', { body: { ...page, requiresAuthorization: true } })).body.input).toMatchObject({ id: first.id });
+      await request('POST', '/input/fail', { body: { ...page, error: 'The composer changed; your draft was preserved', detail: 'draft-preserved' } });
+      // Nothing happens in the chat: the continue is owed and is filed again, as a new message.
+      await vi.waitFor(async () => {
+        const rows = await afterStop();
+        expect(rows).toHaveLength(2);
+        expect(rows.find(entry => entry.id !== first.id)).toMatchObject({ state: 'queued', text: rotationMessage() });
+      }, { timeout: 10_000, interval: 50 });
+      expect(getLog().some(entry => entry.message.includes('filing it again (try 2 of 4)'))).toBe(true);
+    } finally { spy.mockRestore(); setOwedQuietForTests(); setRotationHoldForTests(15_000); await saveConfig({ ...config, sessions: { ...config.sessions, record: true } }); }
+  });
+
+  it.each(['prior-chat', 'prior-turn'])('ignores an ambiguous receipt from %s when retrying the stopped turn', async (foreign) => {
+    const config = defaultConfig();
+    await saveConfig({ ...config, sessions: { ...config.sessions, record: true }, ui: { ...config.ui, rotateStopFallback: true } });
+    setRotationHoldForTests(5_000);
+    setOwedQuietForTests(250);
+    const clock = { now: Date.now() };
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => clock.now);
+    try {
+      const chat = foreign === 'prior-chat' ? 'f0f00003-1111-4111-8111-000000000491' : 'f0f00003-1111-4111-8111-000000000492', turn = 'g-owed-foreign';
+      const sessionId = await turnFor(chat, turn, 31);
+      await declineTwice(chat, sessionId, clock);
+      await (await heldCall(chat))();
+      await vi.waitFor(async () => {
+        expect((await request('GET', '/status')).body.stopTurns).toEqual([expect.objectContaining({ conversationId: chat, turnId: turn })]);
+      }, { timeout: 10_000, interval: 50 });
+      const otherChat = foreign === 'prior-chat' ? 'f0f00003-1111-4111-8111-000000000493' : chat;
+      const rows = await listInputs();
+      await writeDurableSoon('session-input', [...rows, {
+        id: randomUUID(), sessionId, conversationId: otherChat, text: rotationMessage(),
+        mode: 'auto', dueAt: clock.now, model: null, reasoningEffort: null,
+        authoredSource: 'none', purpose: 'rotation', afterStop: true, transportIntent: 'browser',
+        queuedTurn: { conversationId: otherChat, turnId: 'previous-turn' },
+        state: 'cancelled', owner: 'old-page', createdAt: clock.now, offeredAt: clock.now,
+        requiresAuthorization: true, sendAuthorizedAt: clock.now
+      }]);
+      await flushDurable();
+      resetInputForTests();
+      await events(chat, [{ kind: 'turn_end', time: clock.now, turnId: turn, outcome: 'stopped' }]);
+      const afterStop = async () => (await listInputs()).filter(entry => entry.sessionId === sessionId && entry.purpose === 'rotation' && entry.afterStop === true && entry.conversationId === chat && entry.queuedTurn?.turnId === turn);
       await vi.waitFor(async () => { expect(await afterStop()).toHaveLength(1); }, { timeout: 10_000, interval: 50 });
       // The page claims it and refuses before Send, as in the report.
       const first = (await afterStop())[0]!;

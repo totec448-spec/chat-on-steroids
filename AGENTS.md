@@ -4146,7 +4146,13 @@ a crash after the first filing or a failed compensation. A failed recovery write
 refuses offers until repair succeeds. This deliberately does not resume an unsent
 automatic rotation across restart; authored messages are unaffected. New after-Stop
 claims require the explicit Send authorization protocol. Claim and Send recheck the
-live obligation after asynchronous saves. If the current process has not published the
+live obligation and the native question boundary after asynchronous saves (an
+automatic echo does not revoke the obligation). Delivery receipts must match both
+the stopped conversation and turn. The fourth attempt retains its pickup window,
+but no fifth attempt is filed. Expiry and reads that can retire rows use the outbox
+queue; a Stop counts only a matching retirement performed during its withdrawal.
+A retired pre-Send browser claim preserves its offer time solely for identifying
+its own unsent draft, not for authorizing a Send. If the current process has not published the
 Send grant, it durably cancels and clears that authorization; a failed withdrawal is
 repaired before the next offer. A crash after the authorization write is ambiguous:
 cold load retires the row with the existing unconfirmed-delivery outcome, preserves

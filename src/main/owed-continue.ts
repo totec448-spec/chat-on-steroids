@@ -20,11 +20,11 @@ export const OWED_MAX_ATTEMPTS = 4;
 export const OWED_MAX_MS = 2 * 60 * 60_000;
 
 /** Where the owed Continue stands, read from the session and its inputs at the time of the check. */
-export type OwedState = 'delivered' | 'moved' | 'gone' | 'busy' | 'open';
+export type OwedState = 'delivered' | 'moved' | 'gone' | 'busy' | 'pending' | 'open';
 
 export interface OwedDeps {
   /** `delivered`: the Continue was sent. `moved`: a newer message of the person, or another chat. `busy`: a turn is running. */
-  state(sessionId: string, conversationId: string, since: number): Promise<OwedState>;
+  state(sessionId: string, conversationId: string, since: number, turnId: string): Promise<OwedState>;
   /** Files the Continue again; null when something else is waiting or the chat is busy or blocked. */
   file(sessionId: string, turnId: string, conversationId: string, stillOwed: () => boolean): Promise<unknown | null>;
   now(): number;
@@ -53,14 +53,15 @@ async function check(conversationId: string, entry: Owed): Promise<void> {
       logWarn(`turn rotation: ${conversationId} — the Continue after turn ${entry.turnId}'s Stop was never sent within 2 hours; giving up`);
       return;
     }
-    const state = await entry.deps.state(entry.sessionId, conversationId, entry.since);
+    const state = await entry.deps.state(entry.sessionId, conversationId, entry.since, entry.turnId);
     if (owed.get(conversationId) !== entry) return;
     if (state === 'delivered' || state === 'moved' || state === 'gone') {
       drop(conversationId, entry);
       if (state !== 'delivered') logInfo(`turn rotation: ${conversationId} — the Continue after turn ${entry.turnId}'s Stop is no longer owed (${state === 'moved' ? 'the chat moved on' : 'the chat is gone'})`);
       return;
     }
-    if (state === 'busy') { arm(conversationId, entry); return; }
+    // The attempt cap limits new filings, not the live pickup/authorization window of the last row.
+    if (state === 'busy' || state === 'pending') { arm(conversationId, entry); return; }
     if (entry.attempts >= OWED_MAX_ATTEMPTS) {
       drop(conversationId, entry);
       logWarn(`turn rotation: ${conversationId} — the Continue after turn ${entry.turnId}'s Stop was not sent after ${entry.attempts} tries; the chat needs a message or Continue`);

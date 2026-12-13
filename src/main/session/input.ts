@@ -5,6 +5,7 @@ import { REASONING_EFFORTS, workSequence } from '../../shared/session.js';
  */
 import { z } from 'zod';
 import { noteAutomaticReply } from './automatic-replies.js';
+import { clearOwedContinue } from '../owed-continue.js';
 import { authoredTextOf, browserInputModel, manualInput, queuedFollowup, MAX_INPUT_IMAGES, type InputImage } from '../../shared/input.js';
 import type { SessionSummary } from '../../shared/session.js';
 import { getConfig } from '../config.js';
@@ -374,7 +375,7 @@ async function browserInputAllowed(entry: InputEntry): Promise<boolean> {
   // Unlike authored messages, an after-Stop rotation belongs to its stopped chat and live obligation.
   if (afterStopRotation(entry) &&
       (!entry.conversationId || session?.conversationId !== entry.conversationId || isChatBlocked(entry.conversationId) ||
-       rotationAuthorities.get(entry.id)?.() !== true)) return false;
+       rotationAuthorities.get(entry.id)?.current() !== true)) return false;
   // Departure suspends already accepted delivery through the final Send check.
   // A new explicit immediate message remains a user action that may open the chat. The page
   // reports a close a moment after it happens, so a message typed within that moment counts as new
@@ -444,7 +445,7 @@ export function hasEligibleToolInput(sessionId: string, finishBoundary = false):
 }
 let entries: InputEntry[] | null = null;
 // A retry obligation belongs to this process, not just to a chat ID.
-const rotationAuthorities = new Map<string, () => boolean>();
+const rotationAuthorities = new Map<string, { current: () => boolean; questionOrigin: number }>();
 // A durable authorization write is not proof its response reached the page.
 // While this process still owns that response, it can prove no grant escaped.
 // Keep that proof across a failed compensating write, but never across a crash.
@@ -453,7 +454,8 @@ const afterStopRotation = (row: InputEntry): boolean => row.purpose === 'rotatio
 const unspentAfterStop = (row: InputEntry): boolean => afterStopRotation(row) &&
   (row.state === 'queued' || (row.state === 'browser' && row.requiresAuthorization === true && row.sendAuthorizedAt === undefined));
 function retireUnpublishedRotation(row: InputEntry): InputEntry {
-  return { ...row, state: 'cancelled', owner: null, offeredAt: undefined, sendAuthorizedAt: undefined };
+  return { ...row, state: 'cancelled', owner: null,
+    offeredAt: row.state === 'browser' && row.requiresAuthorization === true ? row.offeredAt : undefined, sendAuthorizedAt: undefined };
 }
 async function revokeUnpublishedRotation(id: string): Promise<void> {
   const current = entries ?? [];
@@ -463,9 +465,36 @@ async function revokeUnpublishedRotation(id: string): Promise<void> {
 async function afterStopCurrent(row: InputEntry): Promise<boolean> {
   if (!afterStopRotation(row)) return true;
   if (!row.sessionId || !row.conversationId) return false;
-  const session = await getSession(row.sessionId);
-  return session?.conversationId === row.conversationId && !isChatBlocked(row.conversationId) &&
-    rotationAuthorities.get(row.id)?.() === true;
+  const authority = rotationAuthorities.get(row.id);
+  const conversationId = row.conversationId;
+  const current = () => authority?.current() === true && rotationAuthorities.get(row.id) === authority && !isChatBlocked(conversationId);
+  if (!authority || !current()) return false;
+  // Recorder writes are independent of the outbox. Compare the exact native question
+  // boundary captured at filing, not just the watchdog's asynchronously checked obligation.
+  // Revisions of an old question retain its origin; the app's own echo is not a new question.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const session = await getSession(row.sessionId);
+    if (session?.conversationId !== conversationId || !current()) return false;
+    const origin = session.nativeQuestion?.origin ?? 0;
+    if (origin > authority.questionOrigin) {
+      const [newer] = await readRecentEvents(row.sessionId, 1, { kinds: ['user_message'], orderByOrigin: true,
+        acceptEvent: event => event.kind === 'user_message' && (event.origin ?? event.seq) > authority.questionOrigin &&
+          event.automatic !== true && (!event.conversationId || event.conversationId === conversationId) });
+      if (newer) {
+        if (current()) clearOwedContinue(conversationId);
+        logInfo(`input ${row.id}: after-Stop Continue withdrawn: a newer question was recorded`);
+        return false;
+      }
+    }
+    // A recorder write may have crossed the read above. Compare under its existing
+    // session queue; re-read on change (including an automatic echo), never guess.
+    const result = await withSessionMutationFence(row.sessionId, async live =>
+      live.conversationId !== conversationId || !current() ? 'revoked'
+        : (live.nativeQuestion?.origin ?? 0) === origin ? 'current' : 'changed');
+    if (result !== 'changed') return result === 'current' && current();
+  }
+  logInfo(`input ${row.id}: after-Stop Continue withdrawn: question ownership kept changing`);
+  return false;
 }
 let chain: Promise<unknown> = Promise.resolve();
 // A timestamp written before the claim commit cannot prove that its response was
@@ -777,7 +806,7 @@ async function expireQueued(current: InputEntry[]): Promise<InputEntry[]> {
       const session = row.sessionId ? await getSession(row.sessionId) : null;
       const reason = !row.conversationId || session?.conversationId !== row.conversationId ? 'its session left the stopped conversation'
         : isChatBlocked(row.conversationId) ? 'chat blocked'
-        : rotationAuthorities.get(row.id)?.() !== true ? 'live obligation withdrawn' : null;
+        : rotationAuthorities.get(row.id)?.current() !== true ? 'live obligation withdrawn' : null;
       if (reason) {
         retiredRotations.push({ id: row.id, reason });
         return retireUnpublishedRotation(row);
@@ -1230,7 +1259,10 @@ export function fileRotationContinueAfterStop(sessionId: string, turnId: string,
   stillOwed: () => boolean = () => true): Promise<InputEntry | null> {
   return serial(async () => {
     const current = await load();
-    if (current.some(row => row.sessionId === sessionId && !terminal(row))) return null;
+    if (current.some(row => row.sessionId === sessionId && !terminal(row))) {
+      logInfo('turn rotation: after-Stop Continue not filed: a message is already waiting');
+      return null;
+    }
     if (current.some(row => afterStopRotation(row) && row.sessionId === sessionId && row.conversationId === expectedConversationId &&
         row.queuedTurn?.turnId === turnId && ['sent', 'unconfirmed'].includes(deliveryProof(row)))) {
       logInfo(`turn rotation: after-Stop Continue not filed: previous Send for this stopped turn may have reached ChatGPT`);
@@ -1249,7 +1281,7 @@ export function fileRotationContinueAfterStop(sessionId: string, turnId: string,
         authoredSource: 'none', purpose: 'rotation', afterStop: true, transportIntent: 'browser',
         queuedTurn: { conversationId: expectedConversationId, turnId }, state: 'queued', owner: null, createdAt: now,
         conversationId: expectedConversationId };
-      rotationAuthorities.set(entry.id, stillOwed);
+      rotationAuthorities.set(entry.id, { current: stillOwed, questionOrigin: session.nativeQuestion?.origin ?? 0 });
       let published = false;
       try {
         if (!await commit(append(current, entry), { stillCurrent: () => stillOwed() && !isChatBlocked(expectedConversationId) })) {
@@ -1270,12 +1302,14 @@ export function fileRotationContinueAfterStop(sessionId: string, turnId: string,
  * Where a fresh-turn continue (#1402) stands, for the tool call held for it (#1662): not yet sent,
  * being sent (Send is authorized), or settled either way.
  */
-export async function rotationDelivery(id: string): Promise<'pending' | 'sending' | 'declined' | 'settled'> {
-  const row = (await load()).find(entry => entry.id === id);
-  if (!row || row.purpose !== 'rotation') return 'settled';
-  if (row.state === 'cancelled' && declinedRotations.has(id)) return 'declined';
-  if (row.state === 'queued' || (row.state === 'browser' && row.sendAuthorizedAt === undefined)) return 'pending';
-  return row.state === 'browser' ? 'sending' : 'settled';
+export function rotationDelivery(id: string): Promise<'pending' | 'sending' | 'declined' | 'settled'> {
+  return serial(async () => {
+    const row = (await load()).find(entry => entry.id === id);
+    if (!row || row.purpose !== 'rotation') return 'settled';
+    if (row.state === 'cancelled' && declinedRotations.has(id)) return 'declined';
+    if (row.state === 'queued' || (row.state === 'browser' && row.sendAuthorizedAt === undefined)) return 'pending';
+    return row.state === 'browser' ? 'sending' : 'settled';
+  });
 }
 
 /**
@@ -1955,9 +1989,11 @@ function queuedAfterTurn(row: InputEntry, session: SessionSummary): boolean {
   return !row.scheduled && row.sessionId === session.id && (queuedFollowup(row) || (manualInput(row) && row.offeredAt === undefined)) && row.state === 'queued' && row.dueAt <= Date.now() &&
     (row.mode !== 'finish' || row.afterTurn === true || !astra);
 }
-export async function hasQueuedAfterTurnInput(sessionId: string): Promise<boolean> {
-  const session = await getSession(sessionId);
-  return !!session && (await load()).some(row => queuedAfterTurn(row, session));
+export function hasQueuedAfterTurnInput(sessionId: string): Promise<boolean> {
+  return serial(async () => {
+    const session = await getSession(sessionId);
+    return !!session && (await load()).some(row => queuedAfterTurn(row, session));
+  });
 }
 
 /** Read the same visible head as claims, including its still-running listening window.
@@ -2244,8 +2280,12 @@ function withoutSilenceClaim(row: InputEntry, preserveBoundary = false): InputEn
  */
 export function withdrawOwnContinuesAfterStop(sessionId: string, turnId: string): Promise<number> {
   return serial(async () => {
+    // This load can itself durably retire the row whose obligation Stop just revoked.
+    // Count only a transition made in this operation, not an earlier terminal receipt.
+    const unspent = new Set((entries ?? []).filter(row => row.sessionId === sessionId &&
+      row.queuedTurn?.turnId === turnId && unspentAfterStop(row)).map(row => row.id));
     const current = await load();
-    let cancelled = 0;
+    let cancelled = current.filter(row => unspent.has(row.id) && row.state === 'cancelled' && deliveryProof(row) === 'not_sent').length;
     const next = current.map(row => {
       if (row.sessionId !== sessionId || !(row.state === 'queued' || (row.state === 'browser' && row.sendAuthorizedAt === undefined))) return row;
       if (row.silenceBoundary || row.completedTurnId) {
@@ -3308,13 +3348,15 @@ export function failInputsForDeletedConversation(conversationId: string): Promis
 // A timeout cancels authority; late answers cannot become messages in the source chat.
 const decisionWaiters = new Map<string, { resolve: (text: string) => void; reject: (reason: unknown) => void; publish?: (text: string) => void }>();
 /** Presentation only, fenced by the same exact decision claim as its eventual answer. */
-export async function publishBrowserDecision(id: string, owner: string, conversationId: string | null, text: string): Promise<boolean> {
-  if (text.length > 8000) return false;
-  const entry = (await load()).find(row => row.id === id && row.owner === owner && row.purpose === 'decision' &&
-    row.conversationId === conversationId && ['browser', 'decision'].includes(row.state));
-  const waiter = decisionWaiters.get(id);
-  if (!entry || !waiter) return false;
-  waiter.publish?.(text); return true;
+export function publishBrowserDecision(id: string, owner: string, conversationId: string | null, text: string): Promise<boolean> {
+  return serial(async () => {
+    if (text.length > 8000) return false;
+    const entry = (await load()).find(row => row.id === id && row.owner === owner && row.purpose === 'decision' &&
+      row.conversationId === conversationId && ['browser', 'decision'].includes(row.state));
+    const waiter = decisionWaiters.get(id);
+    if (!entry || !waiter) return false;
+    waiter.publish?.(text); return true;
+  });
 }
 export async function requestBrowserDecision(text: string, signal: AbortSignal, options: {
   lifetime?: 'temporary-planner';

@@ -1,9 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { createSession, initSessionStore, rebindSession, flushSessions } from '../src/main/session/store.js';
+import { createSession, initSessionStore, rebindSession, flushSessions, upsertMessageEvent } from '../src/main/session/store.js';
 import { initDurableStore, flushDurable } from '../src/main/durable.js';
 import * as durable from '../src/main/durable.js';
+import * as store from '../src/main/session/store.js';
 import { clearOwedContinue, noteOwedContinue, setOwedQuietForTests, resetOwedContinuesForTests } from '../src/main/owed-continue.js';
-import { acknowledgeBrowserInput, authorizeBrowserInput, claimBrowserInput, deliveryProof, enqueueInput, fileRotationContinueAfterStop, listInputs, pendingBrowserInputs, resetInputForTests } from '../src/main/session/input.js';
+import { acknowledgeBrowserInput, authorizeBrowserInput, claimBrowserInput, deliveryProof, enqueueInput, fileRotationContinueAfterStop, listInputs, pendingBrowserInputs, resetInputForTests, ownUnsentTexts, withdrawOwnContinuesAfterStop, rotationDelivery, hasQueuedAfterTurnInput, publishBrowserDecision } from '../src/main/session/input.js';
 import { makeTempDir, removeTempDir } from './helpers.js';
 
 afterEach(() => { resetOwedContinuesForTests(); resetInputForTests(); });
@@ -36,6 +37,7 @@ it('retires an already filed after-Stop Continue on rebind, including after rest
     const row = await fileRotationContinueAfterStop(session.id, 'turn-A', 'chat-A');
     expect(row).not.toBeNull();
     expect(await rebindSession(session.id, 'chat-A', 'chat-B')).toBe(true);
+    expect((await listInputs()).find(entry => entry.id === row!.id)?.state).toBe('cancelled');
     resetInputForTests();
     expect((await pendingBrowserInputs()).some(entry => entry.id === row!.id)).toBe(false);
     expect(await claimBrowserInput(row!.id, 'page-B', 'chat-B', true)).toBeNull();
@@ -302,4 +304,79 @@ it('after-Stop claims require separate authorization and refuse pre-grant ACK', 
     expect(await acknowledgeBrowserInput(row.id, 'page-A', nativeChat, nativeMessage)).toBe(true);
     expect(await fileRotationContinueAfterStop(session.id, 'turn-A', nativeChat)).toBeNull();
   } finally { await close(); }
+});
+
+
+it('counts only the current Stop retirement and retains the exact unsent draft after a composer remount', async () => {
+  const { session, close } = await fixture(nativeChat);
+  let owed = true;
+  try {
+    const row = (await fileRotationContinueAfterStop(session.id, 'turn-A', nativeChat, () => owed))!;
+    expect(await claimBrowserInput(row.id, 'page-A', nativeChat, true)).not.toBeNull();
+    owed = false;
+    expect(await withdrawOwnContinuesAfterStop(session.id, 'turn-A')).toBe(1);
+    expect(await withdrawOwnContinuesAfterStop(session.id, 'turn-A')).toBe(0);
+    const retired = (await listInputs()).find(item => item.id === row.id)!;
+    expect(retired).toMatchObject({ state: 'cancelled', owner: null, offeredAt: expect.any(Number), requiresAuthorization: true });
+    expect(deliveryProof(retired)).toBe('not_sent');
+    expect(await ownUnsentTexts(nativeChat, 'next-input')).toContain(row.text);
+    expect(await acknowledgeBrowserInput(row.id, 'page-A', nativeChat, nativeMessage)).toBe(false);
+  } finally { await close(); }
+});
+
+it.each([false, true])('after-Stop authorization checks a newly recorded question without mistaking an automatic echo for the person (%s)', async automatic => {
+  const { session, close } = await fixture(nativeChat);
+  try {
+    const row = (await fileRotationContinueAfterStop(session.id, 'turn-A', nativeChat))!;
+    expect(await claimBrowserInput(row.id, 'page-A', nativeChat, true)).not.toBeNull();
+    const write = durable.writeDurableNow;
+    const spy = vi.spyOn(durable, 'writeDurableNow').mockImplementationOnce(async (...args) => {
+      await write(...args);
+      await upsertMessageEvent(session.id, { kind: 'user_message', time: row.createdAt + 1, source: 'extension',
+        conversationId: nativeChat, messageId: nativeMessage,
+        message: { text: automatic ? row.text : 'My new question', chars: automatic ? row.text.length : 15, truncated: false },
+        ...(automatic ? { automatic: true as const } : {}) }, { work: true });
+    });
+    try { expect(await authorizeBrowserInput(row.id, 'page-A', nativeChat)).toBe(automatic); }
+    finally { spy.mockRestore(); }
+    const result = (await listInputs()).find(item => item.id === row.id)!;
+    if (!automatic) {
+      expect(deliveryProof(result)).toBe('not_sent');
+      expect(await acknowledgeBrowserInput(row.id, 'page-A', nativeChat, nativeMessage)).toBe(false);
+    } else {
+      expect(result.sendAuthorizedAt).toBeDefined();
+      expect(await acknowledgeBrowserInput(row.id, 'page-A', nativeChat, nativeMessage)).toBe(true);
+    }
+  } finally { await close(); }
+});
+
+it.each(['rotationDelivery', 'hasQueuedAfterTurnInput', 'publishBrowserDecision'] as const)('serializes retirement in %s with concurrent authored enqueue', async reader => {
+  const { dir, session, close } = await fixture(nativeChat);
+  let release!: () => void, entered!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const inRead = new Promise<void>(resolve => { entered = resolve; });
+  let owed = true;
+  try {
+    const row = (await fileRotationContinueAfterStop(session.id, 'turn-A', nativeChat, () => owed))!;
+    owed = false;
+    const get = store.getSession;
+    const spy = vi.spyOn(store, 'getSession').mockImplementationOnce(async id => {
+      entered(); await hold; return get(id);
+    });
+    const read = reader === 'rotationDelivery' ? rotationDelivery(row.id)
+      : reader === 'hasQueuedAfterTurnInput' ? hasQueuedAfterTurnInput(session.id)
+        : publishBrowserDecision('missing', 'page', nativeChat, 'partial');
+    let enqueue: ReturnType<typeof authored> | undefined;
+    try {
+      await inRead;
+      enqueue = authored(session.id);
+      // Give the ready outbox chain its turn; while the reader owns it, enqueue cannot enter load().
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally { release(); await read; if (enqueue) await enqueue; spy.mockRestore(); }
+    const user = await enqueue!;
+    expect((await listInputs()).find(item => item.id === user.id)?.text).toBe(user.text);
+    await cold(dir);
+    expect((await listInputs()).find(item => item.id === user.id)?.text).toBe(user.text);
+  } finally { release(); await close(); }
 });

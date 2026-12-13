@@ -10133,16 +10133,20 @@ function queueBrowserRecovery(
 const owedContinueDeps: OwedDeps = {
   now: () => Date.now(),
   file: (sessionId, turnId, conversationId, stillOwed) => fileRotationContinueAfterStop(sessionId, turnId, conversationId, stillOwed),
-  state: async (sessionId, conversationId, since) => {
+  state: async (sessionId, conversationId, since, turnId) => {
     const session = await getSession(sessionId);
     if (!session || session.conversationId !== conversationId) return 'gone';
     const rows = (await listInputs()).filter(row => row.sessionId === sessionId && row.createdAt >= since - 1_000);
-    if (rows.some(row => row.purpose === 'rotation' && row.afterStop === true &&
-        ['sent', 'unconfirmed'].includes(deliveryProof(row)))) return 'delivered';
+    const attempts = rows.filter(row => row.purpose === 'rotation' && row.afterStop === true &&
+      row.conversationId === conversationId && row.queuedTurn?.turnId === turnId);
+    if (attempts.some(row => ['sent', 'unconfirmed'].includes(deliveryProof(row)))) return 'delivered';
     // Anything the person wrote after the Stop (here or in ChatGPT) is the chat's next turn: the Continue is not owed any more.
     if (rows.some(row => !(row.purpose === 'rotation' && row.afterStop === true) && row.state !== 'cancelled' && row.state !== 'failed')) return 'moved';
-    const [lastQuestion] = await readRecentEvents(sessionId, 1, { kinds: ['user_message'] });
+    const [lastQuestion] = await readRecentEvents(sessionId, 1, { kinds: ['user_message'],
+      acceptEvent: event => event.kind === 'user_message' && event.automatic !== true &&
+        (!event.conversationId || event.conversationId === conversationId) });
     if (lastQuestion && lastQuestion.time > since) return 'moved';
+    if (attempts.some(row => deliveryProof(row) === 'pending')) return 'pending';
     return session.activeTurnId ? 'busy' : 'open';
   }
 };
@@ -10285,8 +10289,8 @@ async function noteRecoveryObservations(
     // working, no longer leaves the chat idle (#2131).
     const stillOwed = noteOwedContinue(conversationId, sessionId, fencedTurn, owedContinueDeps);
     void fileRotationContinueAfterStop(sessionId, fencedTurn, conversationId, stillOwed).then(row => {
-      logInfo(row ? `turn rotation: ${conversationId} — turn ${fencedTurn} stopped; continuing in a fresh turn`
-        : `turn rotation: ${conversationId} — turn ${fencedTurn} stopped; a message was already waiting, so it goes instead of the continue`);
+      // The outbox logs its precise refusal (including revoked filing), not a guessed waiting message.
+      if (row) logInfo(`turn rotation: ${conversationId} — turn ${fencedTurn} stopped; continuing in a fresh turn`);
       changed();
     }).catch(error => logWarn(`turn rotation: ${String(error)}`));
   }
