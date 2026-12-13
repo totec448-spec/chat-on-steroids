@@ -218,3 +218,29 @@ describe('readTextFile', () => {
     await expect(readTextFile(at('tree'))).rejects.toThrow(/Not a file/);
   });
 });
+
+it('reuses zero-byte sizes and bounds missing metadata reads without losing sorted entries', async () => {
+  let active = 0, peak = 0;
+  const getMetadata = vi.fn(async (name: string) => {
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    if (name.endsWith('02')) throw new Error('gone');
+    return { size: 12 };
+  });
+  const backend = {
+    path, getMetadata, readDirectory: async () => Array.from({ length: 20 }, (_, i) => ({
+      fileName: String(i).padStart(2, '0'), isFile: true, isDirectory: false,
+      ...(i === 0 ? { size: 0 } : {})
+    })).reverse()
+  } as unknown as NonNullable<Parameters<typeof listDirectoryLevel>[4]>;
+  const page = await listDirectoryLevel(dir, '/tree', 16, true, backend);
+  expect(page.entries.slice(0, 3).map(e => e.bytes)).toEqual([0, 12, null]);
+  expect(page.truncated).toBe(true);
+  expect(getMetadata).toHaveBeenCalledTimes(15);
+  expect(peak).toBeGreaterThan(1);
+  expect(peak).toBeLessThanOrEqual(8);
+  const hidden = await listDirectoryLevel(dir, '/tree', 16, false, backend);
+  expect(hidden.entries.every(e => e.bytes === null)).toBe(true);
+  expect(getMetadata).toHaveBeenCalledTimes(15);
+});

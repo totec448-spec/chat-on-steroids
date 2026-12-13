@@ -41,6 +41,8 @@ export class SftpError extends Error {
 
 export interface SftpStats {
   size: number;
+  /** Servers may omit ATTR_SIZE. Do not mistake its placeholder for an empty file. */
+  sizeMissing?: true;
   mode: number;
   isFile: boolean;
   isDirectory: boolean;
@@ -75,7 +77,7 @@ class Reader {
     if (flags & ATTR_ACMODTIME) { this.u32(); mtime = this.u32(); }
     if (flags & ATTR_EXTENDED) for (let count = this.u32(); count > 0; count--) { this.bytes(); this.bytes(); }
     const type = mode & S_IFMT;
-    return { size, mode, isFile: type === S_IFREG, isDirectory: type === S_IFDIR, isSymbolicLink: type === S_IFLNK, mtimeMs: mtime * 1000 };
+    return { size, ...(flags & ATTR_SIZE ? {} : { sizeMissing: true as const }), mode, isFile: type === S_IFREG, isDirectory: type === S_IFDIR, isSymbolicLink: type === S_IFLNK, mtimeMs: mtime * 1000 };
   }
 }
 
