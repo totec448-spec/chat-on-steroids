@@ -3608,10 +3608,13 @@ describe('desktop input delivery and helper ownership', () => {
     expect(selection.mock.calls[0]?.[4] !== undefined).toBe(fresh && kind !== 'unrequested');
   });
 
-  it('preserves an attachment-only user draft and fails its owned input promptly without sending', async () => {
+  // The attachment wins: a draft with text and a file is still reported as the file (#2391, #2409).
+  it.each([['no text', ''], ['unrelated draft text', 'A sentence I was still writing']] as const)(
+    'preserves an attachment user draft (%s) and fails its owned input promptly without sending', async (_name, draftText) => {
     live = await harness(`https://chatgpt.com/c/${chatA}`, {
       desktop_input: () => ({ ok: true, data: { input: claimed() } })
     });
+    if (draftText) live.document.querySelector('#prompt-textarea')!.textContent = draftText;
     const attachment = live.document.createElement('button');
     attachment.setAttribute('aria-label', 'Remove file: personal.webp');
     live.document.querySelector('#prompt-textarea')!.closest('form')!.append(attachment);
@@ -3621,6 +3624,7 @@ describe('desktop input delivery and helper ownership', () => {
       error: expect.stringContaining('already contains an unsent draft'), detail: 'draft-attachments' }));
     expect(sent).not.toHaveBeenCalled();
     expect(attachment.isConnected).toBe(true);
+    expect(live.document.querySelector('#prompt-textarea')!.textContent).toBe(draftText);
   });
 
   it.each([
