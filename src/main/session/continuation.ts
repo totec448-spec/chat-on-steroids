@@ -282,6 +282,9 @@ interface Continuation {
 const byToken = new Map<string, Continuation>();
 const openingBySession = new Map<string, Promise<ContinuationView>>();
 const commitLocks = new Map<string, { to: string; promise: Promise<ContinuationCommitResult> }>();
+// A successful projection is independent of which Goal rows were moved. Retain
+// that fact for this live transaction even if its completion WAL write fails.
+const acceptedProjections = new WeakSet<Continuation>();
 const checkpointLocks = new Map<string, Promise<unknown>>();
 export const CONTINUATIONS_STATE = 'continuations';
 const RESUME_SHADOW_COLLISION = 'the replacement chat already belongs to another local session';
@@ -750,7 +753,17 @@ export async function repairPrimeFromResumeShadow(conversationId: string): Promi
   const interrupted = goalObjectiveSavePending(fromConversationId);
   const stillOwned = () => agentForOwnedConversation(conversationId) === currentTargetOwner &&
     agentForOwnedConversation(fromConversationId) === currentSourceOwner;
-  let goalChanged = interrupted ? await moveInterruptedGoalForResumeNow(fromConversationId, conversationId, stillOwned) : false;
+  let goalChanged = false;
+  if (interrupted) {
+    try {
+      goalChanged = await moveInterruptedGoalForResumeNow(fromConversationId, conversationId, stillOwned);
+    } catch (err) {
+      // The proven shadow remains independent until the Goal ledger accepts its repair.
+      // Status/activity callers can still inspect their own chat and a later call can retry.
+      logWarn(`resume-shadow repair (${proof}) remains pending — ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  }
   if (!stillOwned()) return goalChanged;
 
   // The durable session rebind never landed in this legacy race, so normal
@@ -1473,7 +1486,9 @@ async function rollbackCommitting(
   }
 }
 
-async function finishCommittedRecord(entry: Continuation, toConversationId: string): Promise<void> {
+async function finishCommittedRecord(entry: Continuation, toConversationId: string): Promise<ContinuationCommitResult> {
+  const status = acceptedProjections.has(entry) ? 'already-committed' : 'committed';
+  acceptedProjections.add(entry);
   try {
     await transitionNow(entry, (current) => ({
       ...current,
@@ -1489,6 +1504,7 @@ async function finishCommittedRecord(entry: Continuation, toConversationId: stri
       `continuation ${entry.token.slice(0, 8)} moved its session but could not persist the completion record — ${err instanceof Error ? err.message : String(err)}`
     );
   }
+  return { status, conversationId: toConversationId };
 }
 
 async function reconcileCommitting(entry: Continuation, toConversationId: string): Promise<ContinuationCommitResult> {
@@ -1513,11 +1529,8 @@ async function reconcileCommitting(entry: Continuation, toConversationId: string
         };
       }
     }
-    const pendingGoal = goalObjectiveSavePending(entry.from) &&
-      ((!goalObjectiveFor(toConversationId) && Boolean(goalObjectiveFor(entry.from))) || !goalSwitchFor(toConversationId).own);
     if (!await publishCommittedProjection(entry, toConversationId, 'recovery')) return { status: 'retryable', reason: 'the interrupted Goal could not be safely moved' };
-    await finishCommittedRecord(entry, toConversationId);
-    return { status: pendingGoal ? 'committed' : 'already-committed', conversationId: toConversationId };
+    return finishCommittedRecord(entry, toConversationId);
   }
   if (session.conversationId !== entry.from) {
     const reason = 'the local session is attached to an unexpected chat, so recovery refused to guess';
@@ -1582,8 +1595,7 @@ async function reconcileCommitting(entry: Continuation, toConversationId: string
         }
       }
       if (!await publishCommittedProjection(entry, toConversationId, swarm === 'frozen' ? 'frozen' : 'absent')) return { status: 'retryable', reason: 'the interrupted Goal could not be safely moved' };
-      await finishCommittedRecord(entry, toConversationId);
-      return { status: 'committed', conversationId: toConversationId };
+      return finishCommittedRecord(entry, toConversationId);
     }
     if (swarm === 'frozen') thawPrimeTransfer(entry.from);
     if (after && after.conversationId !== entry.from) {
@@ -1605,11 +1617,11 @@ async function reconcileCommitting(entry: Continuation, toConversationId: string
   // --- publish after the authoritative durable attachment says B. Interrupted Goal text
   // additionally needs a durable target Off fence; a failed write leaves the WAL retryable.
   if (!await publishCommittedProjection(entry, toConversationId, swarm === 'frozen' ? 'frozen' : 'absent')) return { status: 'retryable', reason: 'the interrupted Goal could not be safely moved' };
-  await finishCommittedRecord(entry, toConversationId);
+  const result = await finishCommittedRecord(entry, toConversationId);
   logInfo(
     `continuation ${entry.token.slice(0, 8)} committed: session ${entry.sessionId} is now chat ${toConversationId}`
   );
-  return { status: 'committed', conversationId: toConversationId };
+  return result;
 }
 
 /**
@@ -1862,7 +1874,7 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
       !validStates.has(raw.state) ||
       !Number.isFinite(raw.openedAt) ||
       ((raw.state === 'committed' || raw.state === 'aborted') && now - lastTouchedAt >= retentionMs) ||
-      (raw.automatic !== true && now - lastTouchedAt >= retentionMs)
+      (raw.state !== 'committing' && raw.automatic !== true && now - lastTouchedAt >= retentionMs)
     ) {
       continue;
     }
@@ -1967,6 +1979,11 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
       } catch (err) {
         logWarn(`continuation ${entry.token.slice(0, 8)} session recovery failed: ${err instanceof Error ? err.message : String(err)}`);
       }
+      // An expired manual wait can be forgotten only after checking the durable
+      // attachment. A committing row already attached to B still owes projection
+      // repair, regardless of how long the disk was unavailable.
+      if (entry.state === 'committing' && !entry.automatic && now - lastTouchedAt >= retentionMs &&
+          session && (!entry.to || session.conversationId !== entry.to)) continue;
       if (session && entry.to && session.conversationId === entry.to) {
         if (entry.handoffId && !handoffProvenanceConflict) {
           try {
@@ -1980,6 +1997,9 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
           }
         }
         if (await publishCommittedProjection(entry, entry.to, 'recovery')) {
+          // A newly repaired commit has just completed. Its duplicate-ACK
+          // retention starts now, not at the stale pre-repair WAL timestamp.
+          if (entry.state === 'committing') entry.touchedAt = now;
           entry.state = 'committed';
           entry.error = null;
           logInfo(`continuation ${entry.token.slice(0, 8)} recovered after durable commit`);

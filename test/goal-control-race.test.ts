@@ -535,6 +535,7 @@ it.each([false, true])('keeps a stale resume source Off when its switch is clear
   // A destination-owned switch cannot authorize a partially accepted source objective.
   await goal.setGoalSwitchNow(TARGET, 'loop', true);
   await goal.moveInterruptedGoalForResumeNow(SOURCE, TARGET);
+  goal.clearGoalSwitch(SOURCE);
   expect(goal.goalArmedFor(SOURCE)).toBe(false);
   expect(goal.goalSwitchFor(TARGET)).toMatchObject({ enabled: false, mode: 'goal' });
   const disk = await storedControls();

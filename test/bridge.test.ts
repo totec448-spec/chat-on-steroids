@@ -18400,8 +18400,13 @@ describe('the goal loop over the bridge', () => {
       expect(goal.goalArmedFor(from)).toBe(false);
       expect((await request('POST', '/goal/objective', { body: { conversationId: from, text: 'old chat cannot save again', mode: 'goal' } })).body.error).toBe('conversation_superseded');
     } finally { fault.mockRestore(); }
-    // Actual continuation recovery from the authoritative committed session attachment.
-    await restoreContinuations(snapshotContinuations());
+    // The session has already moved. Even a manual WAL older than the waiting
+    // retention deadline must repair the interrupted Goal instead of losing its token.
+    const saved = snapshotContinuations();
+    const staleAt = Date.now() - 60 * 60_000;
+    await restoreContinuations({ ...saved, entries: saved.entries.map(entry => entry.token === continuation.token
+      ? { ...entry, openedAt: staleAt, touchedAt: staleAt } : entry) });
+    expect((await commitContinuationResult(continuation.token, to)).status).toBe('already-committed');
     expect((await getSession(source.id))?.conversationId).toBe(to);
     const feed = await request('GET', `/activity?conversationId=${to}`);
     expect(feed.body.goal).toMatchObject({ enabled: false, objectiveSavePending: true, objective: 'Partial task to move after retry' });
@@ -18414,6 +18419,66 @@ describe('the goal loop over the bridge', () => {
     expect(goal.goalObjectiveFor(to)).toBe('Partial task to move after retry');
     expect((await request('POST', '/goal/objective', { body: { conversationId: to, text: 'Partial task to move after retry', mode: 'goal' } })).status).toBe(200);
     expect(goal.goalArmedFor(to)).toBe(true);
+  });
+
+  it('leaves shadow repair pending without throwing or moving the prime when the Goal write fails', async () => {
+    const { from, to, goal } = await interruptedShadow(62);
+    const { repairPrimeFromResumeShadow } = await import('../src/main/session/continuation.js');
+    await flushDurable();
+    const fs = (await import('node:fs')).promises;
+    const rename = fs.rename.bind(fs);
+    let failed = false;
+    const fault = vi.spyOn(fs, 'rename').mockImplementation(async (source, target) => {
+      if (!failed && String(target).endsWith(`${GOAL_SWITCHES_STATE}.json`)) { failed = true; throw new Error('injected shadow Goal write failure'); }
+      return rename(source, target);
+    });
+    try {
+      await expect(repairPrimeFromResumeShadow(to)).resolves.toBe(false);
+      expect(failed).toBe(true);
+      expect(snapshotSwarm()?.primeConversationId).toBe(from);
+      expect(goal.goalObjectiveFor(from)).toBe('Partially accepted source objective');
+      expect(goal.goalObjectiveFor(to)).toBe('');
+      expect(getLog().some(entry => entry.message.includes('resume-shadow repair') && entry.message.includes('injected shadow Goal write failure'))).toBe(true);
+    } finally { fault.mockRestore(); }
+    expect(await repairPrimeFromResumeShadow(to)).toBe(true);
+    expect(snapshotSwarm()?.primeConversationId).toBe(to);
+  });
+
+  it('arms the first successful resume ACK after a retain-marker write failure without rearming duplicates', async () => {
+    await pair();
+    const chatA = 'cafe0052-0000-4000-8000-000000000126';
+    const chatB = 'cafe0052-0000-4000-8000-000000000127';
+    const goal = await import('../src/main/goal.js');
+    await goal.beginNamedGoalSave(chatA, 'goal');
+    await goal.setGoalSwitchNow(chatB, 'loop', true);
+    const { sessionId, token } = await compactedSession(chatA, 'the brief for the interrupted empty named save');
+    const command = queueResume(sessionId, token)!;
+    await redeem(command.id, 'retain-marker-tab');
+    expect((await request('POST', '/compact', { body: { token, commandId: command.id, client: 'retain-marker-tab', destinationAttempt: true } })).body.allowed).toBe(true);
+    expect((await request('POST', '/compact', { body: { token, commandId: command.id, client: 'retain-marker-tab', destinationDispatch: true } })).body.armed).toBe(true);
+    await flushDurable();
+    const ack = () => request('POST', '/commands/ack', { body: { id: command.id, client: 'retain-marker-tab', status: 'sent', conversationId: chatB } });
+    const armed = () => getLog().filter(entry => entry.message.includes(`resumed chat ${chatB} armed`));
+    const fs = (await import('node:fs')).promises;
+    const rename = fs.rename.bind(fs);
+    let failed = false;
+    const fault = vi.spyOn(fs, 'rename').mockImplementation(async (source, target) => {
+      if (!failed && String(target).endsWith(`${GOAL_SWITCHES_STATE}.json`)) { failed = true; throw new Error('injected retain-marker failure'); }
+      return rename(source, target);
+    });
+    try {
+      expect((await ack()).status).toBe(503);
+      expect(failed).toBe(true);
+      expect((await getSession(sessionId))?.conversationId).toBe(chatB);
+      expect(armed()).toHaveLength(0);
+    } finally { fault.mockRestore(); }
+    const accepted = await ack();
+    expect(accepted.status).toBe(200);
+    expect(accepted.body.committed).toBe(true);
+    expect(armed()).toHaveLength(1);
+    expect((await ack()).body).toEqual(accepted.body);
+    expect(armed()).toHaveLength(1);
+    expect(goal.goalSwitchFor(chatB)).toMatchObject({ enabled: true, mode: 'loop', own: true });
   });
 
   it('does not report the same no-Goal resume-shadow repair on every activity poll', async () => {
