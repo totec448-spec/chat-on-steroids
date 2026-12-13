@@ -836,9 +836,18 @@ async function dispatchTracked(
   // run successfully. Resolve the exact mate for every call while such worker conversations
   // exist, just as we do for short-lived retired worker leases.
   if (!context.caller.conversationId && hasDormantWorkerLeases() && requestId) {
+    // A headless caller cannot produce page evidence. With explicit opt-in, old
+    // parked history alone should not stall every call for the full worker window.
+    // Keep the full wait during transfers, active runs and the retirement grace.
+    const brief = allowUnattributed && !swarmRunning() && !hasRetiredWorkerLeases() &&
+      !hasDormantWorkerLeases(true) && !needsExactIdentity &&
+      name !== 'agents' && name !== 'update_plan' && name !== 'exec';
+    const wait = workerStarting() ? SPAWN_EVIDENCE_MS
+      : brief ? UNATTRIBUTED_DESKTOP_EVIDENCE_MS : IDENTITY_EVIDENCE_MS;
+    if (brief && wait === UNATTRIBUTED_DESKTOP_EVIDENCE_MS) logInfo('MCP identity: using brief wait for allowed unattributed call with only old parked workers');
     setCallerConversation(
       context,
-      await awaitFreshCallOrigin(name, startedAt, identityWindow(workerStarting() ? SPAWN_EVIDENCE_MS : IDENTITY_EVIDENCE_MS), { requestId })
+      await awaitFreshCallOrigin(name, startedAt, identityWindow(wait), { requestId })
     );
   }
   // And the user's own block, which needs identity resolved to the same depth as everything

@@ -4882,8 +4882,10 @@ export function hasActiveWorkers(): boolean {
 }
 
 /** Any dormant worker conversation remains an identity fence, reusable or terminal. */
-export function hasDormantWorkerLeases(): boolean {
+export function hasDormantWorkerLeases(recentOnly = false): boolean {
+  const cutoff = recentOnly ? Date.now() - RETIRED_WORKER_TTL_MS : -Infinity;
   for (const dormant of dormantRuns.values()) {
+    if (dormant.parkedAt < cutoff && !dormant.transfer) continue;
     if (
       [...dormant.agents.values()].some(
         (agent) => agent.info.role === 'worker' && Boolean(agent.info.conversationId)

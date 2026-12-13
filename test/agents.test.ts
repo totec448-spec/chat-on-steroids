@@ -4097,6 +4097,32 @@ describe('through the MCP endpoint', () => {
     } finally { execution.mockRestore(); allocation.mockRestore(); await setEnabled(true); }
   });
 
+  it.each([
+    { minutes: 60, allowed: true, brief: true },
+    { minutes: 1, allowed: true, brief: false },
+    { minutes: 60, allowed: false, brief: false }
+  ])('bounds dormant identity wait at $minutes minutes with unattributed=$allowed', async ({ minutes, allowed, brief }) => {
+    await setEnabled(true, 3, allowed);
+    startSwarm(1);
+    const worker = startWorker('worker-1');
+    finishAgent(worker.caller, 'parked history');
+    expect(releaseQuiescentRun()).toBe(true);
+    const saved = JSON.parse(JSON.stringify(snapshotSwarm()));
+    saved.dormantRuns[0].parkedAt = Date.now() - minutes * 60_000;
+    restoreSwarm(saved);
+    const recorder = await import('../src/main/session/recorder.js');
+    const wait = vi.spyOn(recorder, 'awaitFreshCallOrigin');
+    try {
+      const reply = await ordinaryWithRequestId('wfr_parked_probe_' + minutes + allowed, 'read', { paths: ['/anything'] });
+      expect(wait.mock.calls.map(call => call[2])).toEqual([recorder.evidenceWindow(brief ? 250 : 15_000)]);
+      expect(textOfReply(reply)).toMatch(allowed ? REFUSED_ON_ROOTS : /CALLER_IDENTITY_REQUIRED/);
+      expect(swarmRunning()).toBe(false);
+    } finally {
+      wait.mockRestore();
+      await setEnabled(true);
+    }
+  });
+
   it('waits for late exact identity while dormant worker histories exist, then revives that worker', async () => {
     startSwarm(1);
     const worker = startWorker('worker-1');
