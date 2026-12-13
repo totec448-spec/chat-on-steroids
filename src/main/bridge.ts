@@ -891,11 +891,18 @@ function announceOpenChats(): void {
     logInfo(`bridge: ${after} chat${after === 1 ? ' is' : 's are'} open in a browser tab (was ${before}); the chat list marks them`);
     changed();
   }
-  // Nothing tells the app that a browser has quit, so look again just after the longest it can have been quiet.
+  // Nothing tells the app that a browser has quit, so look again just after the earliest moment a still-counted
+  // browser goes quiet. A report from another browser moves that moment only if it was the earliest one.
   if (openChatsTimer) clearTimeout(openChatsTimer);
   openChatsTimer = null;
-  if (browserChats.size) {
-    openChatsTimer = setTimeout(() => { openChatsTimer = null; announceOpenChats(); }, OPENING_CUSTODY_MS + 500);
+  const at = Date.now();
+  let earliest: number | null = null;
+  for (const [browser, chats] of browserChats) {
+    const expires = (browserSeenAt.get(browser) ?? 0) + OPENING_CUSTODY_MS;
+    if (chats.size > 0 && expires > at && (earliest === null || expires < earliest)) earliest = expires;
+  }
+  if (earliest !== null) {
+    openChatsTimer = setTimeout(() => { openChatsTimer = null; announceOpenChats(); }, earliest - at + 100);
     openChatsTimer.unref?.();
   }
 }

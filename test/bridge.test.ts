@@ -1213,6 +1213,33 @@ describe('who is allowed to talk to it', () => {
     } finally { unsubscribe(); vi.useRealTimers(); }
   });
 
+  // Review of #2511: an unchanged report from browser B must not push back when browser A's chats expire.
+  it('lets browser A\'s chats go when A goes quiet, although browser B kept reporting the same chats', async () => {
+    await pair();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const unsubscribe = onBridgeChange(() => undefined);
+    const logger = await import('../src/main/logger.js');
+    const info = vi.spyOn(logger, 'logInfo');
+    const a = 'e'.repeat(32), b = 'f'.repeat(32);
+    const mine = randomUUID(), theirs = randomUUID();
+    const ask = (browser: string, openConversations: string[]) =>
+      request('POST', '/status', { host: 'browser', browser, extensionVersion: APP_VERSION, body: { openConversations } });
+    try {
+      await ask(a, [mine]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await ask(b, [theirs]);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await ask(b, [theirs]);
+      expect([...(await bridgeStatus()).openChats!].sort()).toEqual([mine, theirs].sort());
+      // 61 s after A's only report, with B still polling: A's chat is gone and the app was told, with nobody asking.
+      const said = () => info.mock.calls.filter(call => /open in a browser tab/.test(String(call[0]))).length;
+      const before = said();
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect((await bridgeStatus()).openChats).toEqual([theirs]);
+      expect(said()).toBe(before + 1);
+    } finally { unsubscribe(); info.mockRestore(); vi.useRealTimers(); }
+  });
+
   // 2.1.41 bug hunt: with Chrome current and Firefox still on the add-on it had not updated yet, the one
   // reported version followed whichever browser asked last, and the update notice came and went.
   it('reports the oldest extension among connected browsers, with its engine, until that browser goes quiet', async () => {
