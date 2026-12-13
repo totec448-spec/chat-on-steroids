@@ -440,3 +440,12 @@ describe('replaying a journal into the turn identity projection', () => {
     expect(Object.keys(held!)).toEqual(['a']);
   });
 });
+
+it('projects owned tool rows without enumerating every turn or reading message history', () => {
+  const turns = new Proxy({ b: { origin: 1, time: 10 } }, {
+    ownKeys() { throw new Error('unnecessary turn scan'); }
+  });
+  function* history(): Generator<Chronological> { throw new Error('unnecessary message scan'); }
+  const rows = [{ kind: 'tool_call', seq: 2, turnId: 'b', time: 20 }];
+  expect(projectTimeline(rows, turns, {}, history())[0]?.turnId).toBe('b');
+});
