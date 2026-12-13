@@ -18444,6 +18444,38 @@ describe('the goal loop over the bridge', () => {
     expect(snapshotSwarm()?.primeConversationId).toBe(to);
   });
 
+  it.each([[GOAL_SWITCHES_STATE, 64], [GOAL_OBJECTIVES_STATE, 65]] as const)('does not move a replacement prime run during resume-shadow %s write', async (state, index) => {
+    const { from, to, goal } = await interruptedShadow(index);
+    const { repairPrimeFromResumeShadow } = await import('../src/main/session/continuation.js');
+    const { clearAgent, currentRunId } = await import('../src/main/agents.js');
+    const oldRun = currentRunId(from)!;
+    expect(oldRun).toBeTruthy();
+    await flushDurable();
+    const fs = (await import('node:fs')).promises;
+    const rename = fs.rename.bind(fs);
+    let replacement: string | undefined;
+    const fault = vi.spyOn(fs, 'rename').mockImplementation(async (source, target) => {
+      if (!replacement && String(target).endsWith(`${state}.json`)) {
+        expect(clearAgent('prime', oldRun).cleared).toBe('run');
+        replacement = spawn({ workers: [{ task: 'independent replacement run' }], caller: { conversationId: from } }).runId;
+        expect(replacement).not.toBe(oldRun);
+      }
+      return rename(source, target);
+    });
+    try {
+      expect(await repairPrimeFromResumeShadow(to)).toBe(false);
+      expect(replacement).toBeTruthy();
+      expect(currentRunId(from)).toBe(replacement);
+      expect(currentRunId(to)).toBeNull();
+      expect(goal.goalObjectiveFor(from)).toBe('Partially accepted source objective');
+      expect(goal.goalObjectiveFor(to)).toBe('');
+      await flushDurable();
+      expect(await readDurable(GOAL_OBJECTIVES_STATE)).toMatchObject({ objectives: expect.arrayContaining([
+        { conversationId: from, objective: 'Partially accepted source objective' }
+      ]) });
+    } finally { fault.mockRestore(); }
+  });
+
   it('arms the first successful resume ACK after a retain-marker write failure without rearming duplicates', async () => {
     await pair();
     const chatA = 'cafe0052-0000-4000-8000-000000000126';

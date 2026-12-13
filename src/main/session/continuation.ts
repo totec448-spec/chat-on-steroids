@@ -58,6 +58,7 @@ import { logInfo, logWarn } from '../logger.js';
 import {
   PRIME_ID,
   agentForOwnedConversation,
+  primeOwnershipFence,
   beginPrimeTransfer,
   cancelPrimeTransfer,
   commitPrimeTransfer,
@@ -671,7 +672,8 @@ export async function repairPrimeFromResumeShadow(conversationId: string): Promi
   // A resume shadow is prime/solo history. Even otherwise convincing old provenance must never
   // move Goal/workspace into a conversation the broker knows belongs to a worker.
   const targetOwner = agentForOwnedConversation(conversationId);
-  if (targetOwner && targetOwner !== PRIME_ID) return false;
+  const targetFence = primeOwnershipFence(conversationId);
+  if (targetFence === null || (targetOwner && targetOwner !== PRIME_ID)) return false;
   let target;
   try {
     target = await findSessionByConversation(conversationId, { requireUnique: true });
@@ -688,7 +690,12 @@ export async function repairPrimeFromResumeShadow(conversationId: string): Promi
   if (!source?.conversationId) return false;
   const fromConversationId = source.conversationId;
   const sourceOwner = agentForOwnedConversation(fromConversationId);
-  if (sourceOwner && sourceOwner !== PRIME_ID) return false;
+  const sourceFence = primeOwnershipFence(fromConversationId);
+  if (sourceFence === null || (sourceOwner && sourceOwner !== PRIME_ID)) return false;
+  const stillOwned = () => agentForOwnedConversation(conversationId) === targetOwner &&
+    agentForOwnedConversation(fromConversationId) === sourceOwner &&
+    primeOwnershipFence(conversationId) === targetFence &&
+    primeOwnershipFence(fromConversationId) === sourceFence;
   // PRIME on both sides proves two separately retained/active owner records. In particular,
   // an old A run may have parked before the exact shadow/descendant C later started a fresh run
   // of its own. Do not merge A's history/projections into that independent C. When a prior
@@ -735,6 +742,7 @@ export async function repairPrimeFromResumeShadow(conversationId: string): Promi
   // the same repair while this one is reading it, so ownership captured before those awaits is
   // no longer authoritative. Re-read both sides immediately before the synchronous projection
   // mutations; no await follows until the decision has been made.
+  if (!stillOwned()) return false;
   const currentTargetOwner = agentForOwnedConversation(conversationId);
   const currentSourceOwner = agentForOwnedConversation(fromConversationId);
   if (currentTargetOwner && currentTargetOwner !== PRIME_ID) return false;
@@ -751,8 +759,6 @@ export async function repairPrimeFromResumeShadow(conversationId: string): Promi
   // An interrupted objective may travel only behind a durably accepted target Off fence.
   // Unlike ordinary projections this crosses a write boundary; recheck ownership on both sides.
   const interrupted = goalObjectiveSavePending(fromConversationId);
-  const stillOwned = () => agentForOwnedConversation(conversationId) === currentTargetOwner &&
-    agentForOwnedConversation(fromConversationId) === currentSourceOwner;
   let goalChanged = false;
   if (interrupted) {
     try {
