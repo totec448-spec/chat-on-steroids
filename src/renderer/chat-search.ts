@@ -240,7 +240,13 @@ export function initChatSearch(options: ChatSearchOptions): ChatSearch {
   ui(dialog, 'aria-label', () => t("Search chats"));
   ui(prime, 'title', () => t("Search only the chats you started. Worker and sub-agent chats are left out."));
   prime.replaceChildren(el('span', '', () => t("Prime chats")));
-  prime.addEventListener('click', () => { primeOnly = !primeOnly; showPrime(); field.focus(); void search(); });
+  prime.addEventListener('click', () => {
+    primeOnly = !primeOnly; showPrime();
+    // Results of the other filter must not stay on screen (or open with Enter) while the new ones load;
+    // `search` bumps the generation, so a late reply of the old request is still dropped.
+    last = null; paint();
+    field.focus(); void search();
+  });
   ui(clear, 'title', () => t("Clear search"));
   ui(clear, 'aria-label', () => t("Clear search"));
   ui(opener, 'title', () => `${t("Search chats")} (${primaryShortcut('K')})`);
