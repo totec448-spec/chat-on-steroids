@@ -17,6 +17,7 @@ Start with **[Setup and reference](setup.md)**. It covers installing, connecting
 
 - [Contributing](../CONTRIBUTING.md) and the [architecture notes](../AGENTS.md)
 - [Recovery inventory](recovery-inventory.md): every way a stuck chat is brought back, in one place
+- [Compact & Resume](compact-resume.md): the ticket's states, its clocks, the log line of each step and what the panel shows
 - [ChatGPT turn signals](chatgpt-turn-signals.md) and [usage attribution](usage-model-attribution.md)
 - [Linux desktop design](linux-desktop-design.md) and its [live acceptance notes](linux-desktop-gtk-live-acceptance.md)
 - [Pet acceptance checklist](pet/ACCEPTANCE.md) and the [feature parity matrix](parity/FEATURE_PARITY_MATRIX.md)
