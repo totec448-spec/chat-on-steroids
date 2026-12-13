@@ -28,7 +28,7 @@ afterEach(async () => {
 });
 
 let counter = 0;
-async function chat(title: string, said: Array<['user' | 'assistant', string, string?]>, origin?: 'helper'): Promise<string> {
+async function chat(title: string, said: Array<['user' | 'assistant', string, string?]>, origin?: 'helper' | 'worker'): Promise<string> {
   const session = await createSession({ conversationId: `search-chat-${++counter}`, title, ...(origin ? { origin: { kind: origin, fromSessionId: null, agentId: null, task: '' } } : {}) });
   for (const [role, text, authored] of said) {
     const messageId = `message-${++counter}`;
@@ -43,11 +43,29 @@ async function chat(title: string, said: Array<['user' | 'assistant', string, st
   await flushSessions();
   return session.id;
 }
-async function search(query: string) {
-  await searchSessions(query);
+async function search(query: string, primeOnly = false) {
+  await searchSessions(query, undefined, { primeOnly });
   await searchIndexingSettled();
-  return searchSessions(query);
+  return searchSessions(query, undefined, { primeOnly });
 }
+
+// #1985: a worker or sub-agent chat is found by default, and left out when only prime chats are asked for.
+it('leaves worker chats out of the results, and out of the count, when only prime chats are asked for', async () => {
+  const prime = await chat('Parser refactor', [['user', 'refactor the parser please']]);
+  const byTitle = await chat('Parser worker', [['user', 'unrelated words']], 'worker');
+  const byText = await chat('Task 7', [['user', 'the parser needs a rewrite']], 'worker');
+  await chat('Helper parser', [['user', 'parser']], 'helper');
+  const everything = await search('parser');
+  expect(everything.results.map(result => result.id).sort()).toEqual([prime, byTitle, byText].sort());
+  expect(everything).toMatchObject({ indexed: 3, total: 3 });
+  const primeOnly = await search('parser', true);
+  expect(primeOnly.results.map(result => result.id)).toEqual([prime]);
+  expect(primeOnly).toMatchObject({ indexed: 1, total: 1 });
+  // The same query without the flag is unchanged afterwards.
+  expect((await search('parser')).results).toHaveLength(3);
+  // An empty query still reports how many prime chats there are.
+  expect(await searchSessions('', undefined, { primeOnly: true })).toMatchObject({ results: [], total: 1 });
+});
 
 it('finds chats by title and by what was said, every word in any order, titles first', async () => {
   const bridge = await chat('Flaky bridge test', [['user', 'why does the bridge test fail on Windows?']]);
