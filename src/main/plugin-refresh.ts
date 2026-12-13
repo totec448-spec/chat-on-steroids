@@ -539,7 +539,7 @@ export function completePluginRefresh(input: Identity & { tools: unknown; versio
     await save(current); return true;
   });
 }
-export function failPluginRefresh(input: { id: string; error: string }): Promise<boolean> {
+export function failPluginRefresh(input: { id: string; error: string; diagnostic?: unknown }): Promise<boolean> {
   return serial(async () => {
     const current = await rows(); const row = current.find(row => row.id === input.id);
     const legacy = row && legacyIdentity(row);
@@ -557,7 +557,10 @@ export function failPluginRefresh(input: { id: string; error: string }): Promise
       row.parked = true; row.parkedBy = APP_VERSION;
       logWarn(`plugin refresh parked surface=${row.surface} after ${row.failures} failed attempts: ${row.error}`);
     }
-    await save(current); return true;
+    await save(current);
+    if (input.diagnostic === 'schema_bound' || input.diagnostic === 'schema_shape' || input.diagnostic === 'schema_accessor')
+      logInfo(`plugin refresh surface=${row.surface}: schema read refused (${input.diagnostic})`);
+    return true;
   });
 }
 /** Tests that are not about tunnel timing publish surfaces as if their tunnel were long live. */

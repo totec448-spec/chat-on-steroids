@@ -6236,6 +6236,10 @@ Enabled installations restore/connect in the background and remain available whi
 is no idle-eviction/restart loop. Disable/uninstall revokes exposure synchronously before slow
 shutdown. Accept bounded validated schemas (up to 256 upstream tools and 250,000 schema bytes), preserve
 upstream names, and fail closed on collisions, including retained disabled-name claims. A
+Plugins refresh snapshot permits up to 150,000 schema nodes to read dense published arrays,
+with numeric and boolean values charged by their JSON length. The 900,000 copy-budget units,
+depth 32, 257-tool and downstream 300,000-character bounds remain in place; Core and Desktop
+retain their 20,000-node budget and conservative primitive accounting. A
 cached unauthorized schema is not live exposure. External servers retain their own OS/account
 permissions; the app's approved-path wrapper is not an OS sandbox around a third-party process.
 Transient remote MCP connection failures retry only connection/discovery: the first retry waits
@@ -6306,6 +6310,7 @@ and completes only after observed declarations fully match. Automatic refresh is
 unsupported/manual-required stays visible instead of opening more helper tabs.
 Plugins inspection preserves external MCP tool names verbatim, including hyphens, periods
 and uppercase characters within MAIN's 64-character name bound; Core/Desktop keep their own naming contract.
+Dense numeric/boolean schemas remain subject to the 250,000-byte publication limit and bounded projection. An optional schema-read diagnostic on `clf-plugin-reply` and failed `plugin_refresh` requests is restricted to `schema_bound`, `schema_shape` or `schema_accessor`. It is logged only after accepted failure, carries no schema content, and cannot grant Refresh authority; older peers may omit it.
 
 Refresh custody uses strict durable reads. Malformed JSON, JSON null, invalid rows,
 duplicate surfaces and I/O failures leave the ledger intact and reject new work with
