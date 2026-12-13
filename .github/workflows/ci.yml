@@ -14,6 +14,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    # A pull request that changes only notes nothing reads (scripts/ci-scope.mjs) skips the test matrix and the
+    # UI checks; the typecheck and privacy job below always runs. Anything else, and every push, runs everything.
+    name: Decide what to run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Classify the changed files
+        id: scope
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: node scripts/ci-scope.mjs
+
   checks:
     # Checks that read the source, not the OS: once, on Linux, beside the test shards (CI speed-up
     # 2026-10-31; they used to run before the tests on every OS). The notices check reads each OS's own
@@ -46,6 +68,8 @@ jobs:
     # test/test-weights.json). Three shards on Windows, its slowest runner; two elsewhere. macOS keeps
     # to two because the account runs at most five macOS jobs at once, and its UI checks take two more.
     name: Verify ${{ matrix.name }} (${{ matrix.shard }})
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -117,6 +141,8 @@ jobs:
     # The real-Electron UI checks (scripts/verify-*.cjs) catch layout and interaction bugs the unit
     # tests cannot see. They take several minutes, so they run only when the interface can change.
     name: UI checks (macOS ${{ matrix.shard }})
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -200,6 +226,8 @@ jobs:
     # The same real-Electron UI checks on Windows, where hidden windows animate nothing and the
     # runner's screen is small by default: both broke checks that pass on macOS (VM 141, 2026-10-06).
     name: UI checks (Windows ${{ matrix.shard }})
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
     strategy:
       fail-fast: false
       matrix:

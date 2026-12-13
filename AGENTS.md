@@ -7177,6 +7177,12 @@ changes a lot. The pre-push hook typechecks (about two seconds) after the privac
 `extension/` the suite executes; the `coverage` job in `ci.yml` runs it on a push to main and on request only, never
 on a pull request, with `continue-on-error`, and writes the totals to the run summary and a 14-day artifact.
 It informs where tests are missing; no threshold gates anything. `test/coverage-config.test.ts` pins that.
+A `scope` job (`scripts/ci-scope.mjs`) runs first: a pull request whose every changed file is a Markdown note under
+`docs/` that no code, test or workflow reads (not `docs/licenses/`, `docs/release-notes/`, the few docs a test
+reads, nor any root document) skips the unit-test shards and both UI check jobs; the typecheck and privacy job
+always runs. A push to main and a manual run always run everything. The skipped matrix jobs show as one skipped check;
+a failure of `scope` itself skips them and fails CI. `test/ci-scope.test.ts` scans the repository and fails when a
+document that code reads is classified as skippable, and when a heavy job loses its `needs: scope` gate.
 The fail-first workflow selects Windows for changed `test/windows-*` and `test/computer*`
 suites through `scripts/pr-fail-first.mjs`; other changes keep the Linux runner. The selected
 job still runs changed tests against base code: platform-skipped native tests are not proof.
