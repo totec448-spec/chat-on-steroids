@@ -41,7 +41,7 @@ const { flushDurable, initDurableStore, writeDurableSoon } = durable;
 const { getLog } = await import('../src/main/logger.js');
 const { findSessionByConversation, initSessionStore, resetSessionStoreForTests } = await import('../src/main/session/store.js');
 const { recordToolCall, resetRecorderForTests } = await import('../src/main/session/recorder.js');
-const { listInputs, resetInputForTests } = await import('../src/main/session/input.js');
+const { listInputs, resetInputForTests, authorizeBrowserInput, deliveryProof } = await import('../src/main/session/input.js');
 const { resetTurnRotationForTests } = await import('../src/main/turn-rotation.js');
 const { clearOwedContinue, owedContinueFor, owedTimerPendingForTests, resetOwedContinuesForTests, setOwedQuietForTests } = await import('../src/main/owed-continue.js');
 const { openCallHold, resetCallHoldsForTests } = await import('../src/main/rotation-hold.js');
@@ -539,6 +539,65 @@ describe('stop fallback for fresh turns', () => {
         expect(rows.find(entry => entry.id !== first.id)).toMatchObject({ state: 'queued', text: rotationMessage() });
       }, { timeout: 10_000, interval: 50 });
       expect(getLog().some(entry => entry.message.includes('filing it again (try 2 of 4)'))).toBe(true);
+    } finally { spy.mockRestore(); setOwedQuietForTests(); setRotationHoldForTests(15_000); await saveConfig({ ...config, sessions: { ...config.sessions, record: true } }); }
+  });
+
+  it.each([{ phase: 'claim', newer: true }, { phase: 'authorize', newer: true }, { phase: 'authorize', newer: false }])('retains the original Stop boundary on retry ($phase, newer=$newer)', async ({ phase, newer }) => {
+    const config = defaultConfig();
+    await saveConfig({ ...config, sessions: { ...config.sessions, record: true }, ui: { ...config.ui, rotateStopFallback: true } });
+    setRotationHoldForTests(5_000);
+    setOwedQuietForTests(250);
+    const clock = { now: Date.now() };
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => clock.now);
+    try {
+      const chat = randomUUID(), turn = 'g-owed-retry-boundary';
+      const sessionId = await turnFor(chat, turn, 31);
+      await declineTwice(chat, sessionId, clock);
+      await (await heldCall(chat))();
+      await vi.waitFor(async () => {
+        expect((await request('GET', '/status')).body.stopTurns).toEqual([expect.objectContaining({ conversationId: chat, turnId: turn })]);
+      }, { timeout: 10_000, interval: 50 });
+      const stoppedAt = clock.now;
+      await events(chat, [{ kind: 'turn_end', time: stoppedAt, turnId: turn, outcome: 'stopped' }]);
+      const afterStop = async () => (await listInputs()).filter(entry => entry.sessionId === sessionId && entry.purpose === 'rotation' && entry.afterStop === true);
+      await vi.waitFor(async () => { expect(await afterStop()).toHaveLength(1); }, { timeout: 10_000, interval: 50 });
+      // The page claims it and refuses before Send, as in the report.
+      const first = (await afterStop())[0]!;
+      const page = { id: first.id, owner: 'rotation-page', conversationId: chat };
+      expect((await request('POST', '/input/claim', { body: { ...page, requiresAuthorization: true } })).body.input).toMatchObject({ id: first.id });
+      await request('POST', '/input/fail', { body: { ...page, error: 'The composer changed; your draft was preserved', detail: 'draft-preserved' } });
+
+      // A remote question was authored at T+30s but has not been seen by this app.
+      // The watchdog retries at T+45s, then the reloaded history reveals the question.
+      clock.now = stoppedAt + 45_000;
+      await vi.waitFor(async () => { expect(await afterStop()).toHaveLength(2); }, { timeout: 10_000, interval: 50 });
+      const retry = (await afterStop()).find(row => row.id !== first.id)!;
+      expect(retry.createdAt).toBe(stoppedAt + 45_000);
+      expect(owedContinueFor(chat)?.attempts).toBe(2);
+      const pickup = { ...page, id: retry.id };
+      if (phase === 'authorize') {
+        expect((await request('POST', '/input/claim', { body: { ...pickup, requiresAuthorization: true } })).body.input).toMatchObject({ id: retry.id });
+      }
+      setOwedQuietForTests(60_000);
+      clock.now = stoppedAt + 46_000;
+      const authoredAt = stoppedAt + (newer ? 30_000 : -30_000);
+      await events(chat, [{ kind: 'user_message', messageId: randomUUID(), time: authoredAt, authoredAt,
+        authoredTime: true, authoredNow: false, text: 'Question first seen in reloaded history' }]);
+      expect(owedContinueFor(chat)?.attempts).toBe(2);
+      if (phase === 'claim') {
+        const claimed = await request('POST', '/input/claim', { body: { ...pickup, requiresAuthorization: true } });
+        expect(claimed.body.input ?? null).toBeNull();
+      } else {
+        expect(await authorizeBrowserInput(retry.id, pickup.owner, chat)).toBe(!newer);
+      }
+      expect(owedContinueFor(chat) === null).toBe(newer);
+      const final = (await afterStop()).find(row => row.id === retry.id)!;
+      if (newer) {
+        expect(final.state).toBe('cancelled');
+        expect(deliveryProof(final)).toBe('not_sent');
+      } else {
+        expect(final.sendAuthorizedAt).toBeDefined();
+      }
     } finally { spy.mockRestore(); setOwedQuietForTests(); setRotationHoldForTests(15_000); await saveConfig({ ...config, sessions: { ...config.sessions, record: true } }); }
   });
 

@@ -117,3 +117,22 @@ it('does not revoke the fourth Continue while it still owns its pickup window, a
   expect(stillOwed()).toBe(false);
   expect(filed).toHaveLength(OWED_MAX_ATTEMPTS - 1);
 });
+
+it('carries the same original obligation time into each retry and replaces it only on a new Stop', async () => {
+  const starts: number[] = [];
+  deps = { ...deps, file: async (_session, _turn, _chat, authority) => {
+    starts.push(authority.since);
+    expect(authority()).toBe(true);
+    return { id: 'retry' };
+  }};
+  const first = noteOwedContinue('conv', 'session', 'turn-1', deps);
+  const since = clock;
+  expect(first.since).toBe(since);
+  await quiet(); await quiet();
+  expect(starts).toEqual([since, since]);
+  const second = noteOwedContinue('conv', 'session', 'turn-2', deps);
+  expect(first()).toBe(false);
+  expect(second.since).toBe(clock);
+  await quiet();
+  expect(starts).toEqual([since, since, second.since]);
+});

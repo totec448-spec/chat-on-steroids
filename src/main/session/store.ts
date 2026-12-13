@@ -2267,16 +2267,18 @@ export async function readRecentEvents(
 /** Check a post-Stop question boundary while recorder writes cannot cross the read.
  * New origins are identity evidence, not necessarily newly authored progress. */
 export function afterStopQuestionState(
-  sessionId: string, conversationId: string, questionOrigin: number, filedAt: number
+  sessionId: string, conversationId: string, questionOrigin: number, since: number
 ): Promise<'current' | 'moved' | 'newer'> {
   return withSessionMutationFence(sessionId, async session => {
     if (session.conversationId !== conversationId) return 'moved';
-    if ((session.nativeQuestion?.origin ?? 0) <= questionOrigin) return 'current';
+    // A question may also have been discovered between the watchdog's check and
+    // the retry's filing. Its proven authorship time still outranks that row's origin.
     const [newer] = await readRecentEventsFromDisk(sessionId, 1, {
       kinds: ['user_message'], orderByOrigin: true,
-      acceptEvent: event => event.kind === 'user_message' && (event.origin ?? event.seq) > questionOrigin && event.automatic !== true &&
+      acceptEvent: event => event.kind === 'user_message' && event.automatic !== true &&
         (!event.conversationId || event.conversationId === conversationId) &&
-        (!event.historyOnly || humanQuestionAuthoredAfter(event, filedAt))
+        (humanQuestionAuthoredAfter(event, since) ||
+          (!event.historyOnly && (event.origin ?? event.seq) > questionOrigin))
     });
     return newer ? 'newer' : 'current';
   });

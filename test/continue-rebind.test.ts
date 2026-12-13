@@ -396,6 +396,37 @@ it.each((['claim', 'authorize'] as const).flatMap(phase =>
   }
 );
 
+it.each([true, false])('uses the Stop time even when history was recorded before the retry was filed (newer=%s)', async newer => {
+  const { session, close } = await fixture(nativeChat);
+  const clock = { now: Date.now() };
+  const spy = vi.spyOn(Date, 'now').mockImplementation(() => clock.now);
+  try {
+    const stoppedAt = clock.now;
+    const owed = noteOwedContinue(nativeChat, session.id, 'turn-A', {
+      now: Date.now, state: async () => 'pending', file: async () => null
+    });
+    // The watchdog has checked the chat, but history lands before the filing
+    // takes the session fence. That question is already in the filing's origin.
+    clock.now = stoppedAt + 45_000;
+    const authoredAt = stoppedAt + (newer ? 30_000 : -30_000);
+    await upsertMessageEvent(session.id, {
+      kind: 'user_message', time: authoredAt, authoredAt, source: 'extension',
+      conversationId: nativeChat, messageId: nativeMessage,
+      message: { text: 'History before filing', chars: 21, truncated: false }
+    }, { work: false, preferTime: true });
+    const row = (await fileRotationContinueAfterStop(session.id, 'turn-A', nativeChat, owed))!;
+    expect(row.createdAt).toBe(stoppedAt + 45_000);
+    expect(!!await claimBrowserInput(row.id, 'page-A', nativeChat, true)).toBe(!newer);
+    expect(owedContinueFor(nativeChat) === null).toBe(newer);
+    if (newer) {
+      const retired = (await listInputs()).find(entry => entry.id === row.id)!;
+      expect(deliveryProof(retired)).toBe('not_sent');
+    } else {
+      expect(await authorizeBrowserInput(row.id, 'page-A', nativeChat)).toBe(true);
+    }
+  } finally { spy.mockRestore(); await close(); }
+});
+
 it.each(['rotationDelivery', 'hasQueuedAfterTurnInput', 'publishBrowserDecision'] as const)('serializes retirement in %s with concurrent authored enqueue', async reader => {
   const { dir, session, close } = await fixture(nativeChat);
   let release!: () => void, entered!: () => void;

@@ -5,7 +5,7 @@ import { REASONING_EFFORTS, workSequence } from '../../shared/session.js';
  */
 import { z } from 'zod';
 import { noteAutomaticReply } from './automatic-replies.js';
-import { clearOwedContinue } from '../owed-continue.js';
+import { clearOwedContinue, type OwedAuthority } from '../owed-continue.js';
 import { authoredTextOf, browserInputModel, manualInput, queuedFollowup, MAX_INPUT_IMAGES, type InputImage } from '../../shared/input.js';
 import type { SessionSummary } from '../../shared/session.js';
 import { getConfig } from '../config.js';
@@ -445,7 +445,7 @@ export function hasEligibleToolInput(sessionId: string, finishBoundary = false):
 }
 let entries: InputEntry[] | null = null;
 // A retry obligation belongs to this process, not just to a chat ID.
-const rotationAuthorities = new Map<string, { current: () => boolean; questionOrigin: number }>();
+const rotationAuthorities = new Map<string, { current: () => boolean; questionOrigin: number; since: number }>();
 // A durable authorization write is not proof its response reached the page.
 // While this process still owns that response, it can prove no grant escaped.
 // Keep that proof across a failed compensating write, but never across a crash.
@@ -471,7 +471,7 @@ async function afterStopCurrent(row: InputEntry): Promise<boolean> {
   if (!authority || !current()) return false;
   // Recheck the native boundary after the outbox write, under the recorder's queue.
   // A historical message can have a fresh origin without a fresh human Send.
-  const state = await afterStopQuestionState(row.sessionId, conversationId, authority.questionOrigin, row.createdAt);
+  const state = await afterStopQuestionState(row.sessionId, conversationId, authority.questionOrigin, authority.since);
   if (state === 'newer') {
     if (current()) clearOwedContinue(conversationId);
     logInfo(`input ${row.id}: after-Stop Continue withdrawn: a newer question was recorded`);
@@ -1238,7 +1238,8 @@ export function fileRotationInput(sessionId: string, turnId: string): Promise<In
  * sent once ChatGPT shows the stop and nothing runs. Nothing else of the person's may be waiting.
  */
 export function fileRotationContinueAfterStop(sessionId: string, turnId: string, expectedConversationId: string,
-  stillOwed: () => boolean = () => true): Promise<InputEntry | null> {
+  stillOwed: (() => boolean) & Partial<Pick<OwedAuthority, 'since'>> = () => true): Promise<InputEntry | null> {
+  const since = stillOwed.since ?? Date.now();
   return serial(async () => {
     const current = await load();
     if (current.some(row => row.sessionId === sessionId && !terminal(row))) {
@@ -1263,7 +1264,7 @@ export function fileRotationContinueAfterStop(sessionId: string, turnId: string,
         authoredSource: 'none', purpose: 'rotation', afterStop: true, transportIntent: 'browser',
         queuedTurn: { conversationId: expectedConversationId, turnId }, state: 'queued', owner: null, createdAt: now,
         conversationId: expectedConversationId };
-      rotationAuthorities.set(entry.id, { current: stillOwed, questionOrigin: session.nativeQuestion?.origin ?? 0 });
+      rotationAuthorities.set(entry.id, { current: stillOwed, questionOrigin: session.nativeQuestion?.origin ?? 0, since });
       let published = false;
       try {
         if (!await commit(append(current, entry), { stillCurrent: () => stillOwed() && !isChatBlocked(expectedConversationId) })) {

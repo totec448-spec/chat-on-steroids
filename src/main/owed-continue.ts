@@ -22,16 +22,23 @@ export const OWED_MAX_MS = 2 * 60 * 60_000;
 /** Where the owed Continue stands, read from the session and its inputs at the time of the check. */
 export type OwedState = 'delivered' | 'moved' | 'gone' | 'busy' | 'pending' | 'open';
 
+/** A process-owned obligation; retries carry its original start, not a new row's creation time. */
+export type OwedAuthority = (() => boolean) & { readonly since: number };
+
 export interface OwedDeps {
   /** `delivered`: the Continue was sent. `moved`: a newer message of the person, or another chat. `busy`: a turn is running. */
   state(sessionId: string, conversationId: string, since: number, turnId: string): Promise<OwedState>;
   /** Files the Continue again; null when something else is waiting or the chat is busy or blocked. */
-  file(sessionId: string, turnId: string, conversationId: string, stillOwed: () => boolean): Promise<unknown | null>;
+  file(sessionId: string, turnId: string, conversationId: string, stillOwed: OwedAuthority): Promise<unknown | null>;
   now(): number;
 }
 
 interface Owed { sessionId: string; turnId: string; since: number; attempts: number; timer: ReturnType<typeof setTimeout> | null; deps: OwedDeps }
 const owed = new Map<string, Owed>();
+
+function authority(conversationId: string, entry: Owed): OwedAuthority {
+  return Object.assign(() => owed.get(conversationId) === entry, { since: entry.since });
+}
 
 function arm(conversationId: string, entry: Owed): void {
   if (entry.timer) clearTimeout(entry.timer);
@@ -67,7 +74,7 @@ async function check(conversationId: string, entry: Owed): Promise<void> {
       logWarn(`turn rotation: ${conversationId} — the Continue after turn ${entry.turnId}'s Stop was not sent after ${entry.attempts} tries; the chat needs a message or Continue`);
       return;
     }
-    const row = await entry.deps.file(entry.sessionId, entry.turnId, conversationId, () => owed.get(conversationId) === entry);
+    const row = await entry.deps.file(entry.sessionId, entry.turnId, conversationId, authority(conversationId, entry));
     if (owed.get(conversationId) !== entry) return;
     if (row) {
       entry.attempts++;
@@ -81,13 +88,13 @@ async function check(conversationId: string, entry: Owed): Promise<void> {
 }
 
 /** The first Continue of a stopped turn was just filed: it stays owed until it is sent. */
-export function noteOwedContinue(conversationId: string, sessionId: string, turnId: string, deps: OwedDeps): () => boolean {
+export function noteOwedContinue(conversationId: string, sessionId: string, turnId: string, deps: OwedDeps): OwedAuthority {
   const previous = owed.get(conversationId);
   if (previous) drop(conversationId, previous);
   const entry: Owed = { sessionId, turnId, since: deps.now(), attempts: 1, timer: null, deps };
   owed.set(conversationId, entry);
   arm(conversationId, entry);
-  return () => owed.get(conversationId) === entry;
+  return authority(conversationId, entry);
 }
 
 /** The chat did something (a page report, a tool call): the quiet wait starts over. */

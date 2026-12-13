@@ -4148,7 +4148,8 @@ automatic rotation across restart; authored messages are unaffected. New after-S
 claims require the explicit Send authorization protocol. Claim and Send recheck the
 live obligation and the native question boundary after asynchronous saves (an
 automatic echo does not revoke the obligation). First-seen history is not a new
-Send: require newer provider-authored time, not a fresh local origin or sighting. Delivery receipts must match both
+Send: require provider-authored time after the original Stop obligation, not a
+retry's creation time or a fresh local origin or sighting. Delivery receipts must match both
 the stopped conversation and turn. The fourth attempt retains its pickup window,
 but no fifth attempt is filed. Expiry and reads that can retire rows use the outbox
 queue; a Stop counts only a matching retirement performed during its withdrawal.
