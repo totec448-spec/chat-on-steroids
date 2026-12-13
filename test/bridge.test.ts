@@ -1030,6 +1030,10 @@ describe('who is allowed to talk to it', () => {
     expect((await send('drift:no-owner'))?.modelPicker).toBe('drift:no-owner');
     expect(drift()).toHaveLength(before + 1);
     expect(drift().at(-1)!.message).toContain('(no-owner)');
+    // What the person can expect (AGENTS.md, #2241): a send that names a model fails as model-unconfirmed; only a
+    // worker wake or a resume goes on with the current model. The line must not claim a send "goes out without" it.
+    expect(drift().at(-1)!.message).toContain('may fail as model-unconfirmed');
+    expect(drift().at(-1)!.message).not.toContain('go out without');
     // The same report again says nothing new; a different reason is a change.
     await send('drift:no-owner');
     expect(drift()).toHaveLength(before + 1);

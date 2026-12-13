@@ -1248,7 +1248,7 @@ function recordCompanionDiagnostics(value: unknown, browser = ''): void {
   const picker = next.environment?.page?.modelPicker;
   if (picker?.startsWith('drift:')) {
     if (modelPickerDriftLogged.get(browser) !== picker) {
-      logWarn(`bridge: model picker drift suspected (${picker.slice(6)}) on ${browser}; messages that name a model may go out without it`);
+      logWarn(`bridge: model picker drift suspected (${picker.slice(6)}) on ${browser}; a send that names a model may fail as model-unconfirmed, and a worker wake or a resume goes on with ChatGPT's current model`);
       modelPickerDriftLogged.set(browser, picker);
       if (modelPickerDriftLogged.size > 16) modelPickerDriftLogged.delete(modelPickerDriftLogged.keys().next().value!);
     }
