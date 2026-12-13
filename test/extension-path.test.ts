@@ -436,6 +436,8 @@ it('does not undo a fully verified publication if backup cleanup fails afterward
   expect(await fs.readFile(path.join(stable, 'background.js'), 'utf8')).toBe('new worker');
   // The stale verified .old must not win on the next browser lookup, even while
   // the same cleanup failure persists (publication B already became authoritative).
+  expect(await fs.readFile(path.join(backup, 'background.js'), 'utf8')).toBe('previous worker');
+  await fs.rm(path.join(bundled, 'manifest.json'));
   expect(extensionDir()).toBe(stable);
   expect((await fs.stat(stable)).ino).toBe(inode);
   expect(await fs.readFile(path.join(stable, 'background.js'), 'utf8')).toBe('new worker');
@@ -603,6 +605,82 @@ it('reports update not ready when the shipped build stamp remains but publicatio
   denyCopy = true;
   expect(prepareExtensionUpdate('aaaaaaaaaaaa')).toEqual({ build: 'bbbbbbbbbbbb', ready: false });
 });
+
+it('never upgrades an incomplete legacy backup into a trusted ready-to-reload build', async () => {
+  base = await makeTempDir('clf-extension-legacy-unverified-backup-');
+  const resources = path.join(base, 'resources');
+  const bundled = path.join(resources, 'extension');
+  const userData = path.join(base, 'user-data');
+  const stable = path.join(userData, 'extension');
+  const stage = `${stable}.new`;
+  await fs.mkdir(bundled, { recursive: true });
+  await fs.writeFile(path.join(bundled, 'manifest.json'), JSON.stringify({ version: '2.0.5' }));
+  await fs.writeFile(path.join(bundled, 'background.js'), 'complete worker');
+  await fs.writeFile(path.join(bundled, 'build-stamp.txt'), 'bbbbbbbbbbbb\n');
+  mockPackagedExtension(resources, userData);
+  let denyPublication = false;
+  vi.doMock('node:fs', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:fs')>();
+    return { ...actual, copyFileSync: (from: string, to: string, mode?: number) => {
+      if (denyPublication && from === path.join(stage, 'background.js') && to.includes('.cos-next-'))
+        throw new Error('injected publication failure after backup staging');
+      return actual.copyFileSync(from, to, mode);
+    } };
+  });
+  const { extensionDir, prepareExtensionUpdate, setShippedExtensionBuildForTest } = await import('../src/main/extension-path.js');
+  expect(extensionDir()).toBe(stable);
+  setShippedExtensionBuildForTest('bbbbbbbbbbbb');
+  // An old unmarked folder has the right manifest and build stamp but no worker.
+  await fs.rm(path.join(stable, '.chat-on-steroids-source'));
+  await fs.rm(path.join(stable, 'background.js'));
+  denyPublication = true;
+  expect(prepareExtensionUpdate('aaaaaaaaaaaa')).toEqual({ build: 'bbbbbbbbbbbb', ready: false });
+  expect(extensionDir()).toBe(stable);
+  await expect(fs.access(path.join(stable, '.chat-on-steroids-source'))).rejects.toBeDefined();
+  await expect(fs.access(path.join(stable, 'background.js'))).rejects.toBeDefined();
+});
+
+for (const failingFile of ['background.js', 'worker.js'] as const) {
+  it(`does not expose a partially restored legacy tree when ${failingFile} copy fails`, async () => {
+    base = await makeTempDir('clf-extension-recover-legacy-failure-');
+    const resources = path.join(base, 'resources');
+    const bundled = path.join(resources, 'extension');
+    const userData = path.join(base, 'user-data');
+    const stable = path.join(userData, 'extension');
+    const stage = `${stable}.new`;
+    await fs.mkdir(bundled, { recursive: true });
+    await fs.writeFile(path.join(bundled, 'manifest.json'), JSON.stringify({ version: '2.0.5' }));
+    await fs.writeFile(path.join(bundled, 'background.js'), 'fresh background');
+    await fs.writeFile(path.join(bundled, 'worker.js'), 'fresh worker');
+    mockPackagedExtension(resources, userData);
+    const initial = await import('../src/main/extension-path.js');
+    expect(initial.extensionDir()).toBe(stable);
+    await fs.cp(stable, stage, { recursive: true });
+    await fs.rm(path.join(stable, '.chat-on-steroids-source'));
+    await fs.writeFile(path.join(stable, 'background.js'), 'legacy background');
+    await fs.rm(path.join(bundled, 'manifest.json'));
+    let interrupted = true;
+    vi.doMock('node:fs', async importOriginal => {
+      const actual = await importOriginal<typeof import('node:fs')>();
+      return { ...actual, copyFileSync: (from: string, to: string, mode?: number) => {
+        if (interrupted && from === path.join(stage, failingFile) && to.includes('.cos-next-'))
+          throw new Error('injected in-place restore interruption');
+        return actual.copyFileSync(from, to, mode);
+      } };
+    });
+    vi.resetModules();
+    const recovered = await import('../src/main/extension-path.js');
+    // The first file failing has not changed legacy; the second has already
+    // replaced background.js, and must fail closed instead of opening a mixed tree.
+    expect(recovered.extensionDir()).toBe(failingFile === 'background.js' ? stable : null);
+    expect(await fs.readFile(path.join(stable, 'background.js'), 'utf8'))
+      .toBe(failingFile === 'background.js' ? 'legacy background' : 'fresh background');
+    expect(await fs.readFile(path.join(stage, 'background.js'), 'utf8')).toBe('fresh background');
+    interrupted = false;
+    expect(recovered.extensionDir()).toBe(stable);
+    expect(await fs.readFile(path.join(stable, 'worker.js'), 'utf8')).toBe('fresh worker');
+  });
+}
 
 it('offers a newer extension build without touching the folder until an idle extension asks', async () => {
   base = await makeTempDir('clf-extension-offer-');

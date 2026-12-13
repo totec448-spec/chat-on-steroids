@@ -279,12 +279,32 @@ function recoverInterruptedMaterialization(stable: string, stage: string, backup
  * grant can otherwise keep pointing at the renamed/deleted old directory even though the visible
  * pathname is unchanged.
  */
-function materializePackagedExtension(bundled: string, stable: string): string | null {
+function materializePackagedExtension(bundled: string, stable: string, recoveryDamagedLegacy: () => void): string | null {
   const stage = `${stable}.new`;
   const backup = `${stable}.old`;
   const backupTemporary = `${backup}.tmp`;
   mkdirSync(path.dirname(stable), { recursive: true });
-  recoverInterruptedMaterialization(stable, stage, backup);
+  // An interrupted in-place recovery can leave a partly rewritten *unmarked* folder.
+  // Only deny the legacy fallback when its bytes actually changed during the failed
+  // recovery; an error before the first write must not hide an untouched old install.
+  const legacyBefore = legacyExtension(stable);
+  let legacyFingerprint: string | null = null;
+  if (legacyBefore) {
+    try { legacyFingerprint = extensionFingerprint(stable); } catch { /* not proven unchanged */ }
+  }
+  try {
+    recoverInterruptedMaterialization(stable, stage, backup);
+  } catch (error) {
+    if (legacyBefore) {
+      let unchanged = false;
+      try {
+        unchanged = legacyFingerprint !== null && legacyExtension(stable) &&
+          extensionFingerprint(stable) === legacyFingerprint;
+      } catch { /* an unreadable result is not proof of an intact legacy tree */ }
+      if (!unchanged) recoveryDamagedLegacy();
+    }
+    throw error;
+  }
 
   // The package is the update source, not the only usable copy. If an installed resource is
   // damaged after a successful earlier materialization, keep exposing the last-known-good stable
@@ -310,16 +330,16 @@ function materializePackagedExtension(bundled: string, stable: string): string |
     rmSync(backup, { recursive: true, force: true });
     if (usablePublishedExtension(stable)) {
       const before = extensionFingerprint(stable);
+      const verifiedBefore = completeMaterializedExtension(stable);
       cpSync(stable, backupTemporary, { recursive: true, force: true });
       if (extensionFingerprint(backupTemporary) !== before) throw new Error('Incomplete extension backup copy');
-      if (legacyExtension(backupTemporary)) {
-        // A newly written backup always carries proof, even when its source is older and
-        // unmarked. This keeps a crash during copying distinct from legacy .old recovery.
-        writeFileSync(path.join(backupTemporary, MATERIALIZED_FINGERPRINT), before, { encoding: 'utf8', mode: 0o600 });
-      }
-      if (!completeMaterializedExtension(backupTemporary)) throw new Error('Unverified extension backup copy');
+      // Copy equality is not a completeness proof: a legacy installation may be
+      // missing scripts already. Never manufacture a trusted marker for its backup.
+      if (verifiedBefore ? !completeMaterializedExtension(backupTemporary) : !legacyExtension(backupTemporary))
+        throw new Error('Extension backup lost its source integrity classification');
       renameSync(backupTemporary, backup);
-      if (!completeMaterializedExtension(backup)) throw new Error('Unverified published extension backup');
+      if (verifiedBefore ? !completeMaterializedExtension(backup) : !legacyExtension(backup))
+        throw new Error('Published extension backup lost its source integrity classification');
     }
 
     publishing = true;
@@ -339,11 +359,13 @@ function materializePackagedExtension(bundled: string, stable: string): string |
       logWarn('extension materialization: staging or backup failed before publication; retained previous copy');
       return usablePublishedExtension(stable) ? stable : null;
     }
-    // After publication only a fully verified backup may restore old bytes. Retain the
-    // stage/backup if rollback fails so that the next launch can recover a proven source.
-    if (completeMaterializedExtension(backup)) {
+    // A verified backup is trusted. A legacy backup is still a byte-identical
+    // rollback of the old installation, but remains unmarked and cannot confer
+    // update readiness on an incomplete legacy tree.
+    const verifiedBackup = completeMaterializedExtension(backup);
+    if (verifiedBackup || legacyExtension(backup)) {
       try {
-        restoreExtensionTree(backup, stable, true);
+        restoreExtensionTree(backup, stable, verifiedBackup);
       } catch {
         logWarn('extension materialization: rollback incomplete; verified recovery copy retained');
         return null;
@@ -381,13 +403,15 @@ export function extensionDir(): string | null {
   if (app.isPackaged) {
     const bundled = path.join(process.resourcesPath, 'extension');
     const stable = path.join(app.getPath('userData'), 'extension');
+    let damagedLegacyDuringRecovery = false;
     try {
-      return materializePackagedExtension(bundled, stable);
+      return materializePackagedExtension(bundled, stable, () => { damagedLegacyDuringRecovery = true; });
     } catch {
       // Fingerprinting itself can fail if the packaged resource is damaged. A previously
       // materialized extension remains useful and must not be hidden merely because the update
       // source is unreadable.
-      return usablePublishedExtension(stable) ? stable : null;
+      return (damagedLegacyDuringRecovery ? completeMaterializedExtension(stable) : usablePublishedExtension(stable))
+        ? stable : null;
     }
   }
 
