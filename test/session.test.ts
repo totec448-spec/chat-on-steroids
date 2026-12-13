@@ -155,6 +155,11 @@ describe('session store', () => {
     const good = await fs.readFile(file, 'utf8');
     const warnings = () => getLog().filter(entry => entry.message.includes(`session ${session.id}: skipped`) &&
       /unreadable (recent )?event line\(s\)/.test(entry.message));
+    await fs.appendFile(file, ' \t \r\n');
+    expect(await readRecentEvents(session.id, 10)).toHaveLength(1);
+    expect(await readEvents(session.id)).toHaveLength(1);
+    expect(await readRecentEvents(session.id, 10)).toHaveLength(1);
+    expect(warnings()).toHaveLength(0);
     await fs.appendFile(file, '\0'.repeat(3294) + '\n');
     expect(await readEvents(session.id)).toHaveLength(1);
     expect(await readEvents(session.id)).toHaveLength(1);

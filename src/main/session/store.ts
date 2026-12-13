@@ -2790,9 +2790,11 @@ async function readRecentEventsFromDisk(
       damaged += 1;
       return;
     }
+    const text = line.toString('utf8');
+    if (!text.trim()) return;
     let parsed: SessionEvent;
     try {
-      parsed = JSON.parse(line.toString('utf8')) as SessionEvent;
+      parsed = JSON.parse(text) as SessionEvent;
     } catch {
       damaged += 1;
       return;
