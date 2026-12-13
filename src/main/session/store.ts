@@ -24,7 +24,7 @@
 import { modelFacingText } from '../../shared/content-reference.js';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { isProModel } from '../../shared/chat-models.js';
-import { constants as fsConstants, promises as fs } from 'node:fs';
+import { constants as fsConstants, promises as fs, type BigIntStats } from 'node:fs';
 import path from 'node:path';
 import type {
   AssetRef,
@@ -96,23 +96,47 @@ let root = '';
 const missingCurrentConversations = new Set<string>();
 /** The journal reader can revisit the same malformed row on every timeline refresh.
  * Keep warnings informative without presenting unchanged damage as a fresh incident. */
-const recentUnreadableWarned = new Map<string, number>();
+type JournalWarning = { count: number; pending: number };
+type JournalSnapshotStatus = 'current' | 'grew' | 'stale';
+const recentUnreadableWarned = new Map<string, { full?: JournalWarning; recent?: JournalWarning }>();
 const MAX_RECENT_UNREADABLE_WARNED = 1024;
 
-function reportUnreadableRecentEvents(sessionId: string, damaged: number, fullyScanned: boolean): void {
+function reportUnreadableRecentEvents(
+  sessionId: string, damaged: number, fullyScanned: boolean, status: JournalSnapshotStatus, recent = true
+): void {
+  if (status === 'stale') return;
   if (damaged === 0) {
-    // A bounded page that never reached the beginning does not prove recovery.
-    if (fullyScanned) recentUnreadableWarned.delete(sessionId);
+    // A partial or changing journal scan does not prove recovery.
+    if (fullyScanned && status === 'current') recentUnreadableWarned.delete(sessionId);
     return;
   }
-  if (damaged <= (recentUnreadableWarned.get(sessionId) ?? 0)) return;
+  // A bounded tail count cannot be compared with a count for the entire journal.
+  const scope = fullyScanned ? 'full' : 'recent';
+  const state = recentUnreadableWarned.get(sessionId) ?? {};
+  const previous = state[scope] ?? { count: 0, pending: 0 };
+  const newDamage = damaged > previous.count;
+  if (status === 'grew') {
+    if (!newDamage || damaged <= previous.pending) return;
+    // Report the observed prefix, but leave the confirmed count to a stable scan.
+    state[scope] = { count: previous.count, pending: damaged };
+  } else {
+    const count = fullyScanned ? damaged : Math.max(previous.count, damaged);
+    const bounded = state.recent;
+    const disprovedBoundedCount = fullyScanned && bounded && Math.max(bounded.count, bounded.pending) > count;
+    if (count === previous.count && previous.pending === 0 && !disprovedBoundedCount) return;
+    if (disprovedBoundedCount) state.recent = { count: Math.min(bounded.count, count), pending: 0 };
+    state[scope] = { count, pending: 0 };
+  }
   recentUnreadableWarned.delete(sessionId);
-  recentUnreadableWarned.set(sessionId, damaged);
+  recentUnreadableWarned.set(sessionId, state);
   if (recentUnreadableWarned.size > MAX_RECENT_UNREADABLE_WARNED) {
     const oldest = recentUnreadableWarned.keys().next().value;
     if (oldest) recentUnreadableWarned.delete(oldest);
   }
-  logWarn(`session ${sessionId}: skipped ${damaged} unreadable recent event line(s)`);
+  if (newDamage) {
+    const note = status === 'grew' ? '; journal grew during the scan, count awaits a stable read' : '';
+    logWarn(`session ${sessionId}: skipped ${damaged} unreadable ${recent ? 'recent ' : ''}event line(s)${note}`);
+  }
 }
 
 interface AttachmentCatalog {
@@ -2151,7 +2175,8 @@ export async function readEvents(sessionId: string, options: ReadOptions = {}): 
   }
   const journal: SessionEvent[] = [];
   let damaged = 0;
-  const oversized = await scanJournalLines(sessionId, line => {
+  const file = path.join(sessionDir(sessionId), 'events.jsonl');
+  const { oversized, snapshot } = await scanJournalLines(file, line => {
     if (!line.trim()) return;
     let parsed: SessionEvent;
     try {
@@ -2189,7 +2214,9 @@ export async function readEvents(sessionId: string, options: ReadOptions = {}): 
     if (options.agent && message.agent !== options.agent) continue;
     out.push(message);
   }
-  if (damaged > 0) logWarn(`session ${sessionId}: skipped ${damaged} unreadable event line(s)`);
+  if (damaged > 0 || recentUnreadableWarned.has(sessionId)) {
+    reportUnreadableRecentEvents(sessionId, damaged, true, await journalSnapshotStatus(file, snapshot), false);
+  }
   // `seq` is the immutable cursor domain; logical chronology is only allowed to reorder a
   // bounded turn whose `turn_start` is present in this read window. Global time sorting used
   // to move unrelated/replayed page history across turn boundaries and disagreed with the
@@ -2203,15 +2230,21 @@ export async function readEvents(sessionId: string, options: ReadOptions = {}): 
 }
 
 /** A bounded line scan, including torn/oversized legacy lines and UTF-8 split across blocks. */
-async function scanJournalLines(sessionId: string, accept: (line: string) => void): Promise<number> {
+async function scanJournalLines(file: string, accept: (line: string) => void): Promise<{
+  oversized: number; snapshot: BigIntStats | null;
+}> {
   let handle: Awaited<ReturnType<typeof fs.open>>;
-  try { handle = await fs.open(path.join(sessionDir(sessionId), 'events.jsonl'), 'r'); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0; throw error; }
+  try { handle = await fs.open(file, 'r'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { oversized: 0, snapshot: null };
+    throw error;
+  }
   const block = Buffer.alloc(256 * 1024);
   const empty = Buffer.alloc(0);
   let carry = empty, skipping = false, damaged = 0, position = 0;
   try {
-    const { size } = await handle.stat();
+    const snapshot = await handle.stat({ bigint: true });
+    const size = Number(snapshot.size);
     // A live recorder may append during the scan. Read the captured journal extent once,
     // rather than chasing a moving EOF or borrowing a later generation's events.
     while (position < size) {
@@ -2236,8 +2269,20 @@ async function scanJournalLines(sessionId: string, accept: (line: string) => voi
     }
     if (skipping) damaged++;
     else if (carry.length) accept(carry.toString('utf8'));
-    return damaged;
+    return { oversized: damaged, snapshot };
   } finally { await handle.close(); }
+}
+
+async function journalSnapshotStatus(file: string, scanned: BigIntStats | null): Promise<JournalSnapshotStatus> {
+  try {
+    const current = await fs.stat(file, { bigint: true });
+    if (!scanned || current.dev !== scanned.dev || current.ino !== scanned.ino) return 'stale';
+    if (current.size > scanned.size) return 'grew';
+    return current.size === scanned.size && current.mtimeNs === scanned.mtimeNs && current.ctimeNs === scanned.ctimeNs
+      ? 'current' : 'stale';
+  } catch (error) {
+    return scanned === null && (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'current' : 'stale';
+  }
 }
 
 /**
@@ -2768,9 +2813,11 @@ async function readRecentEventsFromDisk(
       damaged += 1;
       return;
     }
+    const text = line.toString('utf8');
+    if (!text.trim()) return;
     let parsed: SessionEvent;
     try {
-      parsed = JSON.parse(line.toString('utf8')) as SessionEvent;
+      parsed = JSON.parse(text) as SessionEvent;
     } catch {
       damaged += 1;
       return;
@@ -2807,9 +2854,11 @@ async function readRecentEventsFromDisk(
   const file = path.join(sessionDir(sessionId), 'events.jsonl');
   let handle: Awaited<ReturnType<typeof fs.open>> | null = null;
   let cursor = 0;
+  let snapshot: BigIntStats | null = null;
   try {
     handle = await fs.open(file, 'r');
-    cursor = (await handle.stat()).size;
+    snapshot = await handle.stat({ bigint: true });
+    cursor = Number(snapshot.size);
     let bytes = 0;
     let carry = Buffer.alloc(0);
     while (cursor > 0 && scanning() && bytes < readBudget) {
@@ -2824,11 +2873,10 @@ async function readRecentEventsFromDisk(
       if (firstNewline < 0) {
         // A corrupt/no-newline tail used to repeatedly copy the complete 8 MiB budget:
         // 64 KiB + 128 KiB + ... . Retain only one maximum event while seeking a boundary.
-        if (joined.length > MAX_LINE_BYTES + 1) damaged += 1;
         carry = joined.subarray(0, Math.min(joined.length, MAX_LINE_BYTES + 1));
         continue;
       }
-      carry = joined.subarray(0, firstNewline);
+      carry = joined.subarray(0, Math.min(firstNewline, MAX_LINE_BYTES + 1));
       const complete = joined.subarray(firstNewline + 1);
       let endAt = complete.length;
       for (let at = complete.length - 1; at >= 0 && scanning(); at--) {
@@ -2839,7 +2887,7 @@ async function readRecentEventsFromDisk(
       }
       if (scanning() && endAt > 0) accept(complete.subarray(0, endAt));
     }
-    if (cursor === 0 && scanning() && carry.length > 0) accept(carry);
+    if (scanning() && (cursor === 0 || carry.length > MAX_LINE_BYTES)) accept(carry);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   } finally {
@@ -2858,7 +2906,9 @@ async function readRecentEventsFromDisk(
   }
   candidates.sort((left, right) => sequence(left) - sequence(right));
   const selected = forward ? candidates.slice(0, cap) : candidates.slice(Math.max(0, candidates.length - cap));
-  reportUnreadableRecentEvents(sessionId, damaged, cursor === 0 && scanning());
+  if (damaged > 0 || recentUnreadableWarned.has(sessionId)) {
+    reportUnreadableRecentEvents(sessionId, damaged, cursor === 0 && scanning(), await journalSnapshotStatus(file, snapshot));
+  }
   const timeline = active?.summary ?? (await readDurableSnapshot(sessionId))?.summary;
   return chronological(projectTimeline(selected, timeline?.timelineTurns, timeline?.requestTurns, messages.values()));
 }

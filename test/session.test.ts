@@ -147,6 +147,148 @@ describe('session store', () => {
     expect(warnings()).toHaveLength(3);
   });
 
+  it('does not repeatedly warn about the same NUL-filled journal row across full and recent reads', async () => {
+    const session = await createSession({ title: 'damaged full journal', conversationId: 'full-warning-test' });
+    await appendEvent(session.id, { time: 100, source: 'extension', kind: 'turn_start', turnId: 'known-good' });
+    await flushSessions();
+    const file = path.join(sessionsRoot(), session.id, 'events.jsonl');
+    const good = await fs.readFile(file, 'utf8');
+    const warnings = () => getLog().filter(entry => entry.message.includes(`session ${session.id}: skipped`) &&
+      /unreadable (recent )?event line\(s\)/.test(entry.message));
+    await fs.appendFile(file, ' \t \r\n');
+    expect(await readRecentEvents(session.id, 10)).toHaveLength(1);
+    expect(await readEvents(session.id)).toHaveLength(1);
+    expect(await readRecentEvents(session.id, 10)).toHaveLength(1);
+    expect(warnings()).toHaveLength(0);
+    await fs.appendFile(file, '\0'.repeat(3294) + '\n');
+    expect(await readEvents(session.id)).toHaveLength(1);
+    expect(await readEvents(session.id)).toHaveLength(1);
+    expect(await readRecentEvents(session.id, 10)).toHaveLength(1);
+    expect(warnings()).toHaveLength(1);
+    await fs.appendFile(file, '\0'.repeat(123) + '\n');
+    expect(await readEvents(session.id)).toHaveLength(1);
+    expect(warnings()).toHaveLength(2);
+    await fs.writeFile(file, good);
+    expect(await readEvents(session.id)).toHaveLength(1);
+    await fs.appendFile(file, '\0'.repeat(123) + '\n');
+    expect(await readEvents(session.id)).toHaveLength(1);
+    expect(warnings()).toHaveLength(3);
+  });
+
+  it('counts an oversized journal row once and reports renewed damage after a partial repair', async () => {
+    const session = await createSession({ title: 'partially repaired journal', conversationId: 'partial-warning-test' });
+    await appendEvent(session.id, { time: 100, source: 'extension', kind: 'turn_start', turnId: 'known-good' });
+    await flushSessions();
+    const file = path.join(sessionsRoot(), session.id, 'events.jsonl');
+    const good = await fs.readFile(file, 'utf8');
+    const warnings = () => getLog().filter(entry => entry.message.includes('session ' + session.id + ': skipped'));
+    const oversized = 'x'.repeat(1024 * 1024) + '\n';
+    await fs.appendFile(file, oversized);
+    await readRecentEvents(session.id, 10);
+    expect(warnings().map(entry => entry.message)).toEqual([
+      'session ' + session.id + ': skipped 1 unreadable recent event line(s)'
+    ]);
+    await fs.appendFile(file, '{broken}\n');
+    await readEvents(session.id);
+    await fs.writeFile(file, good + oversized);
+    await readEvents(session.id);
+    expect(warnings()).toHaveLength(2);
+    await fs.appendFile(file, '{broken again}\n');
+    await readEvents(session.id);
+    expect(warnings()).toHaveLength(3);
+  });
+
+  it('reports damage in a bounded tail even after a full scan counted damage outside that tail', async () => {
+    const session = await createSession({ title: 'bounded journal warning', conversationId: 'bounded-warning-test' });
+    await appendEvent(session.id, { time: 100, source: 'extension', kind: 'turn_start', turnId: 'known-good' });
+    await flushSessions();
+    const file = path.join(sessionsRoot(), session.id, 'events.jsonl');
+    const good = await fs.readFile(file, 'utf8');
+    const warnings = () => getLog().filter(entry => entry.message.includes('session ' + session.id + ': skipped'));
+    try {
+      const padding = ' '.repeat(96 * 1024) + '\n';
+      await fs.appendFile(file, '{old damage}\n' + padding);
+      await readEvents(session.id);
+      expect(warnings()).toHaveLength(1);
+      await fs.appendFile(file, '{tail damage}\n');
+      await readRecentEvents(session.id, 10, { maxBytes: 64 * 1024 });
+      await readRecentEvents(session.id, 10, { maxBytes: 64 * 1024 });
+      expect(warnings()).toHaveLength(2);
+      await fs.appendFile(file, '{second tail damage}\n');
+      await readRecentEvents(session.id, 10, { maxBytes: 64 * 1024 });
+      await readEvents(session.id);
+      expect(warnings()).toHaveLength(4);
+      await fs.writeFile(file, good + padding + '{tail after repair}\n');
+      await readEvents(session.id);
+      expect(warnings()).toHaveLength(4);
+      await fs.appendFile(file, '{tail damage after repair}\n');
+      await readRecentEvents(session.id, 10, { maxBytes: 64 * 1024 });
+      expect(warnings()).toHaveLength(5);
+    } finally {
+      await fs.writeFile(file, good);
+    }
+  });
+
+  it.each(['repair', 'append'] as const)('reports only verified journal damage across a concurrent %s', async (change) => {
+    const session = await createSession({ title: 'repaired journal', conversationId: 'stale-warning-test' });
+    await appendEvent(session.id, { time: 100, source: 'extension', kind: 'turn_start', turnId: 'known-good' });
+    await flushSessions();
+    const file = path.join(sessionsRoot(), session.id, 'events.jsonl');
+    const good = await fs.readFile(file, 'utf8');
+    await fs.appendFile(file, '{old one}\n{old two}\n');
+    if (change === 'repair') await readEvents(session.id);
+    const warnings = () => getLog().filter(entry => entry.message.includes('session ' + session.id + ': skipped'));
+    expect(warnings()).toHaveLength(change === 'repair' ? 1 : 0);
+
+    let readCaptured!: () => void;
+    let releaseRead!: () => void;
+    const captured = new Promise<void>(resolve => { readCaptured = resolve; });
+    const release = new Promise<void>(resolve => { releaseRead = resolve; });
+    const realOpen = fs.open.bind(fs);
+    let intercepted = false;
+    const open = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      const handle = await realOpen(...args);
+      if (args[0] === file && !intercepted) {
+        intercepted = true;
+        const read = handle.read.bind(handle);
+        vi.spyOn(handle, 'read').mockImplementationOnce(async (...readArgs) => {
+          const response = await Reflect.apply(read, handle, readArgs);
+          readCaptured();
+          await release;
+          return response;
+        });
+      }
+      return handle;
+    });
+    const olderRead = readEvents(session.id);
+    try {
+      await Promise.race([captured, olderRead.then(() => { throw new Error('Journal read was not intercepted'); })]);
+      if (change === 'repair') {
+        await fs.writeFile(file, good);
+        await readEvents(session.id);
+      } else {
+        await fs.appendFile(file, '\n');
+      }
+    } finally {
+      releaseRead();
+      open.mockRestore();
+      await olderRead;
+    }
+    expect(warnings()).toHaveLength(1);
+    if (change === 'append') {
+      expect(warnings()[0]?.message).toContain('journal grew');
+      await readEvents(session.id);
+      expect(warnings()).toHaveLength(2);
+      expect(warnings()[1]?.message).not.toContain('journal grew');
+      await readEvents(session.id);
+      expect(warnings()).toHaveLength(2);
+      return;
+    }
+    await fs.appendFile(file, '{new damage}\n');
+    await readEvents(session.id);
+    expect(warnings()).toHaveLength(2);
+  });
+
   it('keeps an exact tool edit review after later edits, but never invents one for failed or oversized calls', async () => {
     const conversationId = 'conv-exact-edit-review';
     const sessionId = await sessionForConversation(conversationId);
