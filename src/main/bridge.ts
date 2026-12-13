@@ -3846,6 +3846,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   }
 
   if (route === '/status') {
+    // The bridge this request began under: a stop or restart while the body is still arriving ends its say over the inventory.
+    const lifecycle = bridgeLifecycleEpoch;
     const live = liveConversations();
     let openConversations: string[] = [];
     let stalledConversations: string[] = [];
@@ -3907,7 +3909,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const inputRows = await listInputs();
     const browser = browserOf(req);
     if (browser) browserSeenAt.set(browser, Date.now());
-    if (browser && req.method === 'POST') { browserChats.set(browser, openSet); announceOpenChats(); }
+    if (browser && req.method === 'POST') {
+      if (lifecycle === bridgeLifecycleEpoch && !bridgeShutdownRequested) { browserChats.set(browser, openSet); announceOpenChats(); }
+      else logInfo('bridge: dropped a browser report of open chats that arrived across a bridge stop or restart');
+    }
     const canReveal = req.method === 'POST' && revealRequested;
     if (canReveal) revealBrowsers.set(browser ?? '', Date.now());
     const follow = canReveal ? takeFollow(browser) : null;

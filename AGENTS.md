@@ -1209,7 +1209,7 @@ action opens the chat in CoS and cannot raise another browser's tab, so the item
 `refreshRowMenu` also re-reads every item's label and tooltip, in place (the same button nodes, so keyboard focus stays),
 so an open chat menu follows the mark when the open-tab set changes. The expiry check for a browser that went quiet is
 scheduled from the earliest counted browser's deadline, not from the last report, and membership and deadline use one clock
-sample. Stopping the bridge forgets every browser's report (and tells the app), so a restart never brings a stale inventory back. The action is unchanged: `openSessionChat` shows the chat's open tab through the extension and
+sample. Stopping the bridge forgets every browser's report (and tells the app), so a restart never brings a stale inventory back; a `/status` report that began before a stop or restart (its body still arriving) is dropped, by the bridge lifecycle epoch captured at its start. The action is unchanged: `openSessionChat` shows the chat's open tab through the extension and
 opens the chat when there is none, in the CoS browser or in the chosen external one. The mark's source is
 `BridgeStatus.openChats`: the conversation ids that browsers still polling (seen within `OPENING_CUSTODY_MS`) reported
 open on their last maintenance pass (`browserChats`, the same report the repair and custody rules read), sorted and capped at

@@ -1322,6 +1322,31 @@ describe('who is allowed to talk to it', () => {
     } finally { clock.mockRestore(); info.mockRestore(); vi.useRealTimers(); }
   });
 
+  // Review of #2511: a report still arriving when the bridge stops must not put its inventory back after the stop cleared it.
+  it('drops an open-chat report that was still arriving when the bridge stopped', async () => {
+    await pair();
+    const chat = randomUUID();
+    const payload = JSON.stringify({ openConversations: [chat] });
+    const half = Math.floor(payload.length / 2);
+    const url = new URL('/status', base);
+    const done = new Promise<void>((resolve, reject) => {
+      const req = http.request({ hostname: url.hostname, port: url.port, path: url.pathname, method: 'POST', headers: {
+        'x-extension-version': APP_VERSION, 'x-extension-protocol': String(BRIDGE_PROTOCOL), 'x-extension-host': 'browser',
+        'x-extension-browser': 'e5'.repeat(16), origin: EXTENSION_ORIGIN, authorization: `Bearer ${token}`,
+        'content-type': 'application/json', 'content-length': String(Buffer.byteLength(payload)) } }, res => { res.resume(); res.on('end', resolve); });
+      req.on('error', reject);
+      req.write(payload.slice(0, half));
+      // Once the server has the headers and waits for the rest of the body, the stop begins; the rest arrives later.
+      setTimeout(() => { void stopBridge(); setTimeout(() => req.end(payload.slice(half)), 100); }, 150);
+    });
+    await done.catch(() => undefined);
+    await stopBridge();
+    expect((await bridgeStatus()).openChats).toEqual([]);
+    await startBridge();
+    base = `http://127.0.0.1:${bridgePort()}`;
+    expect((await bridgeStatus()).openChats).toEqual([]);
+  });
+
   // Review of #2511: what is published is sorted and capped, whatever the browser reported.
   it('publishes at most 2,000 chats, the first 2,000 in sorted order', async () => {
     await pair();
