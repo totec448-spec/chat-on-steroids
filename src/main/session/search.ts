@@ -62,6 +62,11 @@ function searchable(summary: SessionSummary): boolean {
   return summary.origin?.kind !== 'helper';
 }
 
+/** #1985: a prime chat is one the person started; workers and sub-agents belong to a run. */
+function primeChat(summary: SessionSummary): boolean {
+  return summary.origin?.kind !== 'worker';
+}
+
 /** The chat's words, one message per paragraph, from the recording. */
 async function* transcriptText(id: string): AsyncGenerator<string> {
   const events = await readEvents(id, { kinds: ['user_message', 'assistant_message'] });
@@ -251,11 +256,14 @@ async function matchIndex(id: string, stamp: string, title: string, terms: strin
 /**
  * Chats matching every word of the query: by title first, then by what was said, newest first.
  * Starts (or continues) indexing in the background; until it is done, text matches cover only the
- * chats indexed so far, and the reply says how far that is.
+ * chats indexed so far, and the reply says how far that is. `primeOnly` leaves worker and sub-agent chats out.
  */
-export async function searchSessions(query: string, limit = MAX_SEARCH_RESULTS): Promise<SessionSearchReply> {
+export async function searchSessions(query: string, limit = MAX_SEARCH_RESULTS, options: { primeOnly?: boolean } = {}): Promise<SessionSearchReply> {
   const terms = queryTerms(query);
-  const summaries = (await indexedSessions()).filter(searchable).sort((a, b) => b.updatedAt - a.updatedAt);
+  // With `primeOnly` the worker chats are neither matched nor counted, so the "n of m chats" progress
+  // is about the chats this search covers. Indexing itself still covers every chat (below).
+  const summaries = (await indexedSessions()).filter(searchable).filter(summary => !options.primeOnly || primeChat(summary))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
   startIndexing();
   const indexed = summaries.filter(summary => current.get(summary.id) === stampOf(summary)).length;
   // #1989: a pasted ChatGPT address names one chat. Find it by its conversation id, today's or an earlier one of the

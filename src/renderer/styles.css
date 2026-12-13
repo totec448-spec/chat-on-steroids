@@ -797,6 +797,11 @@ code {
   font-size: calc(15px * var(--text-scale, 1)); outline: none; }
 .search-dialog-field input::placeholder { color: var(--faint); }
 .search-dialog-field input::-webkit-search-cancel-button { display: none; }
+/* #1985: a pill toggle. `.btn` comes later in this file, so the selectors carry two classes. */
+.btn.search-dialog-prime { flex: none; box-sizing: border-box; height: 26px; padding: 0 10px; border: 1px solid var(--faint); border-radius: 999px; background: transparent; color: var(--soft); font-size: calc(12px * var(--text-scale, 1)); }
+.btn.search-dialog-prime:hover:not(:disabled) { color: var(--ink); background: var(--hover); }
+.btn.search-dialog-prime[aria-pressed="true"] { color: var(--ink); border-color: var(--ink); background: var(--hover); }
+.btn.search-dialog-prime:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .search-dialog-clear { display: grid; place-items: center; flex: none; box-sizing: border-box; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--faint); }
 .search-dialog-clear[hidden] { display: grid; visibility: hidden; }
 .search-dialog-clear:hover { color: var(--ink); background: var(--hover); }
