@@ -1973,6 +1973,12 @@ var CLF_DOM = (() => {
       if (!/^start new chat$/i.test((button.textContent || '').replace(/\s+/g, ' ').trim())) return null;
       if (!displayed(button) || onKeptPage(button) || button.getClientRects().length === 0 ||
           button.closest(`${OWN_SURFACES}, .markdown, [data-message-author-role], [hidden], [inert], [aria-hidden="true"]`)) return null;
+      // A box size does not show that CSS hides the card: visibility is inherited, and display:none
+      // on an ancestor leaves no box in a browser but keeps one in a test page. Read every ancestor.
+      for (let parent = button; parent; parent = parent.parentElement) {
+        const style = getComputedStyle(parent);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return null;
+      }
       const label = (button.innerText || button.textContent || '').replace(/\s+/g, ' ').trim();
       let node = button.parentElement;
       for (let up = 0; node && up < 6 && node !== document.body; up++, node = node.parentElement) {
@@ -2043,7 +2049,7 @@ var CLF_DOM = (() => {
         const full = maximumLengthNotice(button);
         if (!full || noticeCards.has(full.node)) continue;
         noticeCards.add(full.node);
-        out.push({ ...full, turnId: null, recoverable: false });
+        out.push({ ...full, turnId: null, recoverable: false, fullConversation: true });
       }
       for (const turn of turns()) {
         if (turn.role !== 'assistant') continue;

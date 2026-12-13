@@ -13404,6 +13404,152 @@ describe('how a turn is recorded as having ended', () => {
       expect.objectContaining({ turnId: id, outcome: 'failed', reason: 'thinking_failed' })]);
     expect(emitted(live.sent, 'assistant_message').some(row => row.event.final)).toBe(false);
   });
+  // ChatGPT's notice for a conversation at its maximum length (#2284): a full-width card with a
+  // "Start new chat" button, outside any turn. The chat takes no more messages, so a question sent
+  // into it can never be answered.
+  const FULL_NOTICE = 'You’ve reached the maximum length for this conversation, but you can keep talking by starting a new chat.';
+  function maximumLengthCard(): HTMLElement {
+    const card = live!.document.createElement('div');
+    const copy = live!.document.createElement('p');
+    copy.textContent = FULL_NOTICE;
+    const button = live!.document.createElement('button');
+    button.textContent = 'Start new chat';
+    card.append(copy, button);
+    for (const element of [card, copy, button]) {
+      Object.defineProperty(element, 'getClientRects', { value: () => [{ width: 300, height: 40 }] });
+    }
+    live!.document.body.append(card);
+    return card;
+  }
+  it.each([['already on the page when the question is sent', true], ['shown after the question is sent', false]])(
+    'ends a question sent into a full conversation as failed with the notice, once (#2284): notice %s', async (_name, before) => {
+      live = await harness();
+      let clock = live.window.Date.now();
+      live.window.Date.now = () => clock;
+      live.advance = ms => { clock += ms; };
+      if (before) { maximumLengthCard(); live.hook.observe(); await settle(); }
+      userTurn(live.document, 'full-chat-question', 'one more thing');
+      if (!before) maximumLengthCard();
+      live.hook.observe(); await settle();
+      const [started] = emitted(live.sent, 'turn_start').map(row => row.event);
+      expect(started).toBeDefined();
+      live.advance(live.hook.TURN_SETTLE_MS + 1000); live.hook.observe(); await settle();
+      expect(emitted(live.sent, 'turn_end').map(row => row.event)).toEqual([
+        expect.objectContaining({ turnId: started.turnId, outcome: 'failed', detail: FULL_NOTICE })]);
+      live.advance(330_000); live.hook.observe(); await settle();
+      expect(emitted(live.sent, 'turn_end')).toHaveLength(1);
+    });
+  it('does not fail a question on a maximum-length card that CSS hides (#2284)', async () => {
+    live = await harness();
+    let clock = live.window.Date.now();
+    live.window.Date.now = () => clock;
+    live.advance = ms => { clock += ms; };
+    maximumLengthCard().style.visibility = 'hidden';
+    live.hook.observe(); await settle();
+    userTurn(live.document, 'hidden-card-question', 'one more thing');
+    live.hook.observe(); await settle();
+    live.advance(live.hook.TURN_SETTLE_MS + 1000); live.hook.observe(); await settle();
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
+    expect(emitted(live.sent, 'turn_end').filter(row => row.event.outcome === 'failed')).toHaveLength(0);
+  });
+  it('lets an answer that appears while a full-conversation turn settles end it as completed (#2284)', async () => {
+    live = await harness();
+    (live.window as any).CLF_DOM.visibleModelSelection = () => ({ model: 'GPT-5.6 Sol', reasoningEffort: 'high' });
+    let clock = live.window.Date.now();
+    live.window.Date.now = () => clock;
+    live.advance = ms => { clock += ms; };
+    maximumLengthCard();
+    live.hook.observe(); await settle();
+    userTurn(live.document, 'answered-full-question', 'one more thing');
+    live.hook.observe(); await settle();
+    live.advance(1000); live.hook.observe(); await settle();
+    const section = assistantTurn(live.document, 'answered-after-notice', []);
+    prose(live.document, section, 'answered-final', 'Here is the answer.');
+    live.advance(1000); live.hook.observe(); await settle();
+    live.advance(live.hook.TURN_SETTLE_MS * 2); live.hook.observe(); await settle();
+    expect(emitted(live.sent, 'turn_end').map(row => row.event.outcome)).toEqual(['completed']);
+  });
+  it('does not fail the question of the next chat on a maximum-length card left mounted by the chat before (#2284)', async () => {
+    live = await harness();
+    let clock = live.window.Date.now();
+    live.window.Date.now = () => clock;
+    live.advance = ms => { clock += ms; };
+    live.window.history.pushState({}, '', '/c/aaaaaaaa-1111-2222-3333-444444444444');
+    live.hook.observe(); await settle();
+    maximumLengthCard();
+    live.hook.observe(); await settle();
+    live.window.history.pushState({}, '', '/c/bbbbbbbb-1111-2222-3333-444444444444');
+    live.hook.observe(); await settle();
+    userTurn(live.document, 'next-chat-question', 'hello');
+    live.hook.observe(); await settle();
+    live.advance(live.hook.TURN_SETTLE_MS + 1000); live.hook.observe(); await settle();
+    expect(emitted(live.sent, 'turn_end').filter(row => row.event.outcome === 'failed')).toHaveLength(0);
+  });
+  it('does not turn a steering message sent while ChatGPT still runs into a failure on a standing notice (#2284)', async () => {
+    live = await harness();
+    maximumLengthCard();
+    live.hook.observe(); await settle();
+    startGenerating(live.document);
+    assistantTurn(live.document, 'steered-full', []);
+    live.hook.observe(); await settle();
+    userTurn(live.document, 'steering-message', 'and also this');
+    live.hook.observe(); await settle();
+    const ends = emitted(live.sent, 'turn_end').map(row => row.event);
+    expect(ends.filter(end => end.outcome === 'failed')).toHaveLength(0);
+  });
+  it('reads the answer in a sibling section that lands after an empty one when a full-conversation turn settles (#2284)', async () => {
+    live = await harness();
+    (live.window as any).CLF_DOM.visibleModelSelection = () => ({ model: 'GPT-5.6 Sol', reasoningEffort: 'high' });
+    let clock = live.window.Date.now();
+    live.window.Date.now = () => clock;
+    live.advance = ms => { clock += ms; };
+    maximumLengthCard();
+    live.hook.observe(); await settle();
+    userTurn(live.document, 'sibling-question', 'one more thing');
+    assistantTurn(live.document, 'sibling-turn', []);
+    live.hook.observe(); await settle();
+    const second = assistantTurn(live.document, 'sibling-turn', []);
+    prose(live.document, second, 'sibling-final', 'Here is the answer.');
+    live.advance(1000); live.hook.observe(); await settle();
+    live.advance(live.hook.TURN_SETTLE_MS * 2); live.hook.observe(); await settle();
+    expect(emitted(live.sent, 'turn_end').map(row => row.event.outcome)).toEqual(['completed']);
+  });
+  it('completes a full-conversation turn whose sibling answer first appears on the settle deadline (#2284)', async () => {
+    live = await harness();
+    (live.window as any).CLF_DOM.visibleModelSelection = () => ({ model: 'GPT-5.6 Sol', reasoningEffort: 'high' });
+    let clock = live.window.Date.now();
+    live.window.Date.now = () => clock;
+    live.advance = ms => { clock += ms; };
+    maximumLengthCard();
+    live.hook.observe(); await settle();
+    userTurn(live.document, 'deadline-question', 'one more thing');
+    assistantTurn(live.document, 'deadline-turn', []);
+    live.hook.observe(); await settle();
+    const second = assistantTurn(live.document, 'deadline-turn', []);
+    prose(live.document, second, 'deadline-final', 'Here is the answer.');
+    live.advance(live.hook.TURN_SETTLE_MS); live.hook.observe(); await settle();
+    expect(emitted(live.sent, 'turn_end').map(row => row.event.outcome)).toEqual(['completed']);
+  });
+  it('does not fail a full-conversation turn whose native final is cached without text when it settles (#2284)', async () => {
+    live = await harness();
+    (live.window as any).CLF_DOM.visibleModelSelection = () => ({ model: 'GPT-5.6 Sol', reasoningEffort: 'high' });
+    let clock = live.window.Date.now();
+    live.window.Date.now = () => clock;
+    live.advance = ms => { clock += ms; };
+    maximumLengthCard();
+    live.hook.observe(); await settle();
+    userTurn(live.document, 'native-final-question', 'draw it');
+    const section = assistantTurn(live.document, 'native-final-turn', []);
+    live.hook.observe(); await settle();
+    section.setAttribute('data-clf-fiber-turn', '0');
+    await replyFiber([], [{ index: 0, conversationId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', calls: [], activities: [],
+      turnId: 'native-final-turn', endMessageId: 'native-image-final',
+      messages: [{ role: 'assistant', stable: true, messageId: 'native-image-final', rawMessageId: 'native-image-final', rawText: '' }] }],
+    null, true, null, false, new Set(), true);
+    await settle();
+    live.advance(live.hook.TURN_SETTLE_MS); live.hook.observe(); await settle();
+    expect(emitted(live.sent, 'turn_end').filter(row => row.event.outcome === 'failed')).toHaveLength(0);
+  });
   it('does not publish HTML-only interim hydration as fresh work after Thinking failed', async () => {
     live = await harness();
     startGenerating(live.document);
