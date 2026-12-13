@@ -2772,6 +2772,7 @@
   "atlas.png is empty or too large.": "atlas.png пуст или слишком велик.",
   "atlas.png could not be decoded.": "Не удалось декодировать atlas.png.",
   "Invalid pet id.": "Недопустимый ID питомца.",
+  "Invalid pet position.": "Недопустимая позиция питомца.",
   "Pet package escapes the library.": "Пакет питомца выходит за пределы библиотеки.",
   "Pet is not installed.": "Этот питомец не установлен.",
   "Bundled pets cannot be deleted. Turn them off instead.": "Встроенных питомцев нельзя удалить. Вместо этого отключите их.",

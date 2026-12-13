@@ -2732,6 +2732,7 @@
   "atlas.png is empty or too large.": "atlas.png está vacío o es demasiado grande.",
   "atlas.png could not be decoded.": "No se pudo decodificar atlas.png.",
   "Invalid pet id.": "ID de mascota no válido.",
+  "Invalid pet position.": "Posición de mascota no válida.",
   "Pet package escapes the library.": "El paquete de mascota sale de la biblioteca.",
   "Pet is not installed.": "La mascota no está instalada.",
   "Bundled pets cannot be deleted. Turn them off instead.": "Las mascotas incluidas no se pueden eliminar. Desactívalas en su lugar.",

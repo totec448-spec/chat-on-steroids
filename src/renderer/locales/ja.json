@@ -2658,6 +2658,7 @@
   "atlas.png is empty or too large.": "atlas.png が空か、大きすぎます。",
   "atlas.png could not be decoded.": "atlas.png をデコードできませんでした。",
   "Invalid pet id.": "ペット ID が無効です。",
+  "Invalid pet position.": "ペットの位置が無効です。",
   "Pet package escapes the library.": "ペットパッケージがライブラリの外を指しています。",
   "Pet is not installed.": "このペットはインストールされていません。",
   "Bundled pets cannot be deleted. Turn them off instead.": "同梱のペットは削除できません。代わりにオフにしてください。",

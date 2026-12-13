@@ -2658,6 +2658,7 @@
   "atlas.png is empty or too large.": "atlas.png 為空或過大。",
   "atlas.png could not be decoded.": "無法解碼 atlas.png。",
   "Invalid pet id.": "寵物 ID 無效。",
+  "Invalid pet position.": "寵物位置無效。",
   "Pet package escapes the library.": "寵物套件超出了寵物庫。",
   "Pet is not installed.": "此寵物未安裝。",
   "Bundled pets cannot be deleted. Turn them off instead.": "內建寵物無法刪除。請改為關閉它們。",
