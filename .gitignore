@@ -46,6 +46,7 @@ proof-*.txt
 
 # Private local evidence and extracted conversation attachments are never release inputs.
 /outputs/
+/coverage/
 /.codex-remote-attachments/
 /docs/audit-user-requests-20260905-06.md
 
