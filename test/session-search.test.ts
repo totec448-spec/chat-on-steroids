@@ -8,6 +8,7 @@ import {
 } from '../src/main/session/store.js';
 import { findInSession, foldCase, locateMessage, locateSearchMatch, queryTerms, resetSessionSearchForTests, searchIndexingSettled, searchSessions, snippetFor } from '../src/main/session/search.js';
 import { positionOf } from '../src/shared/chronology.js';
+import { rebindSession } from '../src/main/session/store.js';
 import { faultGate, makeTempDir, removeTempDir } from './helpers.js';
 
 let directory: string;
@@ -471,4 +472,34 @@ it('tries a changed chat immediately during failure cooldown without blocking ot
   publish.mockRestore();
   expect(await search('replacement')).toMatchObject({ results: [{ id }], indexed: 2, total: 2 });
   expect((await search('needle')).results).toEqual([]);
+});
+
+// #1989: a pasted ChatGPT address finds the chat it names, by conversation id, not by words.
+it('finds the one chat a pasted ChatGPT address names, also after the chat moved on', async () => {
+  const first = '11111111-aaaa-4bbb-8ccc-111111111111', second = '22222222-aaaa-4bbb-8ccc-222222222222', other = '33333333-aaaa-4bbb-8ccc-333333333333';
+  const moved = (await createSession({ conversationId: first, title: 'Release planning' })).id;
+  await createSession({ conversationId: other, title: 'Release planning' });
+  expect(await rebindSession(moved, first, second)).toBe(true);
+  await flushSessions();
+  // The current address and an earlier one of the same session both find it; a same-titled chat is not offered.
+  for (const id of [second, first]) {
+    const reply = await searchSessions(`https://chatgpt.com/c/${id}`);
+    expect(reply.results.map(result => result.id)).toEqual([moved]);
+    expect(reply.results[0]).toMatchObject({ title: 'Release planning', projectId: null });
+    expect(reply.results[0]!.snippet).toBeUndefined();
+  }
+  expect((await searchSessions(`https://chatgpt.com/g/g-p-0123456789abcdef0123456789abcdef-x/c/${second}/`)).results.map(result => result.id)).toEqual([moved]);
+  // An address of a chat this app never recorded finds nothing, and does not fall back to searching its words.
+  const unknown = await searchSessions('https://chatgpt.com/c/99999999-aaaa-4bbb-8ccc-999999999999');
+  expect(unknown.results).toEqual([]);
+  // A shared snapshot is not a chat: its words are searched as words, as before.
+  expect((await searchSessions(`https://chatgpt.com/share/c/${second}`)).results).toEqual([]);
+});
+
+it('does not offer a helper chat for its address, and still searches words that contain no address', async () => {
+  const helperChat = '44444444-aaaa-4bbb-8ccc-444444444444';
+  await createSession({ conversationId: helperChat, title: 'Goal helper', origin: { kind: 'helper', fromSessionId: null, agentId: null, task: '' } });
+  expect((await searchSessions(`https://chatgpt.com/c/${helperChat}`)).results).toEqual([]);
+  const titled = await chat('Address notes', [['user', 'keep chatgpt.com/c/ links short']]);
+  expect((await search('address notes')).results.map(result => result.id)).toEqual([titled]);
 });

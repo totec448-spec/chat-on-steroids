@@ -17,6 +17,7 @@ import { indexedSessions, readEvents, readOverflowText, sessionSearchIndexPath }
 import { providerEntitiesAsMarkdown } from '../../shared/content-reference.js';
 import { markdownVisibleText } from '../../shared/markdown-text.js';
 import { foldCase } from '../../shared/fold-case.js';
+import { conversationIdFromChatUrl } from '../../shared/chat-url.js';
 
 export { foldCase };
 import { logWarn } from '../logger.js';
@@ -257,6 +258,13 @@ export async function searchSessions(query: string, limit = MAX_SEARCH_RESULTS):
   const summaries = (await indexedSessions()).filter(searchable).sort((a, b) => b.updatedAt - a.updatedAt);
   startIndexing();
   const indexed = summaries.filter(summary => current.get(summary.id) === stampOf(summary)).length;
+  // #1989: a pasted ChatGPT address names one chat. Find it by its conversation id, today's or an earlier one of the
+  // same session, instead of searching the address as words. An address of a chat never recorded finds nothing.
+  const addressed = conversationIdFromChatUrl(query);
+  if (addressed) {
+    const named = summaries.filter(summary => summary.conversationId?.toLowerCase() === addressed || summary.chatIds.some(id => id.toLowerCase() === addressed));
+    return { results: named.slice(0, limit).map(summary => ({ id: summary.id, title: summary.title, projectId: summary.projectId ?? null })), indexed, total: summaries.length };
+  }
   if (!terms.length) return { results: [], indexed, total: summaries.length };
   const results: SessionSearchResult[] = [];
   const textCandidates: Array<{ summary: SessionSummary; title: string }> = [];
