@@ -13530,6 +13530,26 @@ describe('how a turn is recorded as having ended', () => {
     live.advance(live.hook.TURN_SETTLE_MS); live.hook.observe(); await settle();
     expect(emitted(live.sent, 'turn_end').map(row => row.event.outcome)).toEqual(['completed']);
   });
+  it('does not fail a full-conversation turn whose native final is cached without text when it settles (#2284)', async () => {
+    live = await harness();
+    (live.window as any).CLF_DOM.visibleModelSelection = () => ({ model: 'GPT-5.6 Sol', reasoningEffort: 'high' });
+    let clock = live.window.Date.now();
+    live.window.Date.now = () => clock;
+    live.advance = ms => { clock += ms; };
+    maximumLengthCard();
+    live.hook.observe(); await settle();
+    userTurn(live.document, 'native-final-question', 'draw it');
+    const section = assistantTurn(live.document, 'native-final-turn', []);
+    live.hook.observe(); await settle();
+    section.setAttribute('data-clf-fiber-turn', '0');
+    await replyFiber([], [{ index: 0, conversationId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', calls: [], activities: [],
+      turnId: 'native-final-turn', endMessageId: 'native-image-final',
+      messages: [{ role: 'assistant', stable: true, messageId: 'native-image-final', rawMessageId: 'native-image-final', rawText: '' }] }],
+    null, true, null, false, new Set(), true);
+    await settle();
+    live.advance(live.hook.TURN_SETTLE_MS); live.hook.observe(); await settle();
+    expect(emitted(live.sent, 'turn_end').filter(row => row.event.outcome === 'failed')).toHaveLength(0);
+  });
   it('does not publish HTML-only interim hydration as fresh work after Thinking failed', async () => {
     live = await harness();
     startGenerating(live.document);

@@ -2541,7 +2541,7 @@
     // A card left mounted by the chat before is not this chat's (it is bound to the epoch it was
     // first seen in), and a running or approval-held generation is not over, so a steering message
     // sent into it is not failed by a card.
-    const fullNotice = nativeFinal || answerText(turn).length > 0 || CLF_DOM.generating() || CLF_DOM.approvalWaiting() ? null :
+    const fullNotice = nativeFinal || Boolean(fiberTurnFor(turn)?.endMessageId) || answerText(turn).length > 0 || CLF_DOM.generating() || CLF_DOM.approvalWaiting() ? null :
       CLF_DOM.errors().find((error) => error.fullConversation === true && !isStale(error.node) &&
         noticeSeenInEpoch.get(error.node) === epoch);
     if (fullNotice) {
