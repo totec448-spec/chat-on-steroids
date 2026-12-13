@@ -816,7 +816,7 @@ const repairBuckets = new Map<string, { toolCalls: number; updatedAt: number; re
  * journal for it (20 such chats of 113 MB: 133 MB read per pass). A pass triggered by other request ids skips a chat
  * whose revision is unchanged and whose unproved ids it does not name.
  */
-const provisionalScans = new Map<string, { revision: string; requestIds: Set<string> }>();
+const provisionalScans = new Map<string, { revision: string; requestIds: Set<string>; skipLogged?: boolean }>();
 const MAX_REPAIR_BUCKETS = 128;
 const MAX_REPAIR_REQUEST_IDS = 50_000;
 let attributionRepairChain: Promise<void> = Promise.resolve();
@@ -1050,8 +1050,10 @@ async function repairAttributionNow(affected?: ReadonlySet<string>): Promise<{ s
       const revision = `${summary.toolCalls}:${summary.updatedAt}:${summary.provisionalToolCalls ?? 0}:${summary.providerSessionToolCalls ?? 0}`;
       const scanned = provisionalScans.get(summary.id);
       if (affected && scanned?.revision === revision && ![...affected].some(id => scanned.requestIds.has(id))) {
-        // An unchanged negative-read cache hit is not an incident. Log actual repairs
-        // and failures below, not every historical chat skipped by every evidence burst.
+        if (!scanned.skipLogged) {
+          scanned.skipLogged = true;
+          logInfo(`request attribution: not rereading ${summary.id} for its provisional call(s): unchanged since the last pass and none of its request ids has new evidence`);
+        }
       } else {
       provisionalScans.delete(summary.id);
       const events = await readEvents(summary.id, { kinds: ['tool_call'] });

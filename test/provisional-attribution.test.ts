@@ -247,8 +247,8 @@ it('does not reread a chat\'s journal on every repair pass while its provisional
   await repairDeterministicAttribution(new Set(['evidence-2']));
   await repairDeterministicAttribution(new Set(['evidence-3']));
   expect(opens()).toBe(first);
-  // An ordinary cache hit is not a fresh event for each old chat on every repair pass.
-  expect(skipped().length).toBe(before);
+  // Report the skip once per cached revision, rather than on each unrelated evidence burst.
+  expect(skipped()).toHaveLength(before + 1);
 });
 it('still repairs a cached provisional call when the proof for its own request id arrives', async () => {
   const sessionId = await begin();

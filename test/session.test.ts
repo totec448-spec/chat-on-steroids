@@ -170,6 +170,76 @@ describe('session store', () => {
     expect(warnings()).toHaveLength(3);
   });
 
+  it('counts an oversized journal row once and reports renewed damage after a partial repair', async () => {
+    const session = await createSession({ title: 'partially repaired journal', conversationId: 'partial-warning-test' });
+    await appendEvent(session.id, { time: 100, source: 'extension', kind: 'turn_start', turnId: 'known-good' });
+    await flushSessions();
+    const file = path.join(sessionsRoot(), session.id, 'events.jsonl');
+    const good = await fs.readFile(file, 'utf8');
+    const warnings = () => getLog().filter(entry => entry.message.includes('session ' + session.id + ': skipped'));
+    const oversized = 'x'.repeat(1024 * 1024) + '\n';
+    await fs.appendFile(file, oversized);
+    await readRecentEvents(session.id, 10);
+    expect(warnings().map(entry => entry.message)).toEqual([
+      'session ' + session.id + ': skipped 1 unreadable recent event line(s)'
+    ]);
+    await fs.appendFile(file, '{broken}\n');
+    await readEvents(session.id);
+    await fs.writeFile(file, good + oversized);
+    await readEvents(session.id);
+    expect(warnings()).toHaveLength(2);
+    await fs.appendFile(file, '{broken again}\n');
+    await readEvents(session.id);
+    expect(warnings()).toHaveLength(3);
+  });
+
+  it('does not let an older journal scan re-arm a warning after a clean scan', async () => {
+    const session = await createSession({ title: 'repaired journal', conversationId: 'stale-warning-test' });
+    await appendEvent(session.id, { time: 100, source: 'extension', kind: 'turn_start', turnId: 'known-good' });
+    await flushSessions();
+    const file = path.join(sessionsRoot(), session.id, 'events.jsonl');
+    const good = await fs.readFile(file, 'utf8');
+    await fs.appendFile(file, '{old one}\n{old two}\n');
+    await readEvents(session.id);
+    const warnings = () => getLog().filter(entry => entry.message.includes('session ' + session.id + ': skipped'));
+    expect(warnings()).toHaveLength(1);
+
+    let readCaptured!: () => void;
+    let releaseRead!: () => void;
+    const captured = new Promise<void>(resolve => { readCaptured = resolve; });
+    const release = new Promise<void>(resolve => { releaseRead = resolve; });
+    const realOpen = fs.open.bind(fs);
+    let intercepted = false;
+    const open = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      const handle = await realOpen(...args);
+      if (args[0] === file && !intercepted) {
+        intercepted = true;
+        const read = handle.read.bind(handle);
+        vi.spyOn(handle, 'read').mockImplementationOnce(async (...readArgs) => {
+          const response = await Reflect.apply(read, handle, readArgs);
+          readCaptured();
+          await release;
+          return response;
+        });
+      }
+      return handle;
+    });
+    const olderRead = readEvents(session.id);
+    try {
+      await Promise.race([captured, olderRead.then(() => { throw new Error('Journal read was not intercepted'); })]);
+      await fs.writeFile(file, good);
+      await readEvents(session.id);
+    } finally {
+      releaseRead();
+      open.mockRestore();
+      await olderRead;
+    }
+    expect(warnings()).toHaveLength(1);
+    await fs.appendFile(file, '{new damage}\n');
+    await readEvents(session.id);
+    expect(warnings()).toHaveLength(2);
+  });
+
   it('keeps an exact tool edit review after later edits, but never invents one for failed or oversized calls', async () => {
     const conversationId = 'conv-exact-edit-review';
     const sessionId = await sessionForConversation(conversationId);
