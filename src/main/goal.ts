@@ -216,6 +216,13 @@ export const MODEL_PAGE_SIZE = 20;
 const NO_REPLY = /^no[\s_-]?reply[\s.!]*$/i;
 /** Standalone protocol sentinel anywhere in legacy output means stop, never "type this". */
 const NO_REPLY_TOKEN = /(?:^|[^\p{L}\p{N}])no[\s_-]?reply[\s.!]*(?=$|[^\p{L}\p{N}])/iu;
+/**
+ * The sentinel as the protocol spells it, for a structured `continue`: capitals (`NO_REPLY`, `NO REPLY`)
+ * or the bracketed `[no reply]`. A structured continue is words to type, so ordinary prose that says
+ * "no reply" ("the API gives no reply on retry", `no-reply@example.com`) is a real instruction, not
+ * "the goal is met" (#2387 audit). Legacy plain text keeps the broader, fail-closed rule above.
+ */
+const NO_REPLY_PROTOCOL = /(?:^|[^\p{L}\p{N}])(?:NO[\s_-]?REPLY|\[no[\s_-]?reply\])[\s.!]*(?=$|[^\p{L}\p{N}])/u;
 /** Common raw tokenizer/control markers that must never be submitted to ChatGPT. */
 const MODEL_CONTROL_TOKEN = /<\|[^|\r\n]{1,100}\|>|<\/?s>|\[\/?INST\]|<<\/?SYS>>/giu;
 /** Reasoning wrappers are not formatting; their contents are never a user message. */
@@ -2852,8 +2859,9 @@ function normalizeGoalDecision(raw: string, legacy: boolean): GoalDecision {
   }
   if (object.action === 'stop') return { action: 'stop' };
   // A continue decision that leaks the stop protocol is ambiguous. Stopping is the only safe
-  // interpretation: it spends no prompt and cannot make ChatGPT act on internal machinery.
-  if (NO_REPLY_TOKEN.test(object.reply) || NO_REPLY.test(object.reply)) return { action: 'stop' };
+  // interpretation: it spends no prompt and cannot make ChatGPT act on internal machinery. Only the
+  // protocol spelling counts here; prose that merely says "no reply" is a real instruction.
+  if (NO_REPLY_PROTOCOL.test(object.reply) || NO_REPLY.test(object.reply)) return { action: 'stop' };
   const cleaned = cleanGoalReply(object.reply);
   if (!cleaned.text) return { action: 'invalid', error: cleaned.hadControl ? 'control_tokens_only' : 'empty_reply' };
   if (cleaned.text.includes('<|') || cleaned.text.includes('|>') || UNSAFE_REASONING_TAG.test(cleaned.text)) {
