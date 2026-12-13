@@ -80,3 +80,25 @@ it('says in the log why it refused, without the request itself', async () => {
   expect(lines).toEqual(['agent output: refused a request: it was not a valid request', 'agent output: refused to open a view: the command is no longer running']);
   expect(lines.join('\n')).not.toContain('secret-session-name');
 });
+
+it('releases the idle timer and both navigation listeners when a view reloads', async () => {
+  vi.useFakeTimers();
+  try {
+    webContents.emit('did-start-loading');
+    const before = webContents.listenerCount('destroyed');
+    for (let i = 0; i < 2; i++) {
+      expect(await open(1)).toMatchObject({ ok: true });
+      expect(vi.getTimerCount()).toBe(0);
+      watched.chunk!(Buffer.from('next line\n'));
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(1000);
+      expect(vi.getTimerCount()).toBe(0);
+      webContents.emit('did-start-loading');
+      expect(webContents.listenerCount('destroyed')).toBe(before);
+      const count = sent.length;
+      watched.exit!({ exitCode: 0, durationMs: 200 });
+      expect(sent).toHaveLength(count);
+    }
+    expect(watched.unsubscribed).toBe(2);
+  } finally { vi.useRealTimers(); }
+});
