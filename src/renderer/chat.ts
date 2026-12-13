@@ -9505,7 +9505,8 @@ function inputMessageRow(entry: InputEntry, notice: boolean): HTMLElement {
   const held = routeHeld(entry);
   row.classList.toggle('is-route-held', held);
   // #2437: a message ChatGPT has not taken must not read as part of the conversation: its own row says so.
-  const undelivered = ['queued', 'browser', 'failed', 'cancelled'].includes(entry.state);
+  // A receipt (deliveredAt) is proof of delivery, even on a row that was cancelled before it arrived.
+  const undelivered = ['queued', 'browser', 'failed', 'cancelled'].includes(entry.state) && entry.deliveredAt === undefined;
   // One flag drives the badge word and every red part of the look, so they cannot disagree.
   const notTaken = entry.state === 'failed' || entry.state === 'cancelled';
   row.classList.toggle('is-undelivered', undelivered);

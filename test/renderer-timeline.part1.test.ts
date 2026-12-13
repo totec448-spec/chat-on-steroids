@@ -841,6 +841,23 @@ it.each([
   expect(!!node.querySelector('[aria-label="Retry delivery"]')).toBe(dismiss);
 });
 
+// #2437: a cancelled message whose delivery was confirmed late (a receipt after the timeout) is delivered, not undelivered.
+it.each([
+  { scenario: 'cancelled with a late receipt', deliveredAt: 5, undelivered: false },
+  { scenario: 'cancelled without a receipt', deliveredAt: undefined, undelivered: true }
+])('classifies a cancelled message by its receipt ($scenario)', async ({ deliveredAt, undelivered }) => {
+  const { w, live, append } = await boot([]);
+  live.inputs.push({ id: 'late-receipt', sessionId: summary([]).id, text: 'Delivered after the timeout', mode: 'auto', dueAt: 0, model: null,
+    reasoningEffort: null, state: 'cancelled', owner: null, createdAt: 0, conversationId: 'chat-b',
+    error: 'Cancelled locally; delivery was later confirmed in ChatGPT.', ...(deliveredAt === undefined ? {} : { deliveredAt, messageId: 'late-message' }) });
+  await append([]);
+  const node = w.document.querySelector('#timelineContent [data-input-id="late-receipt"]');
+  expect(node).not.toBeNull();
+  expect(node!.classList.contains('is-undelivered')).toBe(undelivered);
+  expect(node!.classList.contains('is-not-taken')).toBe(undelivered);
+  expect(node!.querySelector('.pending-message-badge')?.textContent ?? null).toBe(undelivered ? 'Failed' : null);
+});
+
 // #2437: the look also covers attachments, and a row that has attachments and no text.
 it.each([
   { scenario: 'with text', text: 'See the screenshot' },
