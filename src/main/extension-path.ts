@@ -28,16 +28,21 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
+import { logWarn } from './logger.js';
 
 const MATERIALIZED_FINGERPRINT = '.chat-on-steroids-source';
 const PUBLISH_LAST = new Set(['manifest.json', MATERIALIZED_FINGERPRINT]);
 
-function extensionFingerprint(root: string): string {
+function extensionFingerprint(root: string, ignorePublishedMarker = false): string {
   const hash = createHash('sha256');
   const visit = (dir: string, relativeDir = ''): void => {
     const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       const relative = relativeDir ? path.posix.join(relativeDir, entry.name) : entry.name;
+      if (ignorePublishedMarker && relative === MATERIALIZED_FINGERPRINT) {
+        if (!entry.isFile()) throw new Error('Invalid published extension marker');
+        continue;
+      }
       const absolute = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         hash.update(`d\0${relative}\0`);
@@ -73,6 +78,21 @@ function materializedFingerprint(dir: string): string | null {
   }
 }
 
+/** A manifest and the marker can both survive a partial recursive copy. Verify that every
+ * published byte matches the marker before treating a recovery tree as complete. */
+function completeMaterializedExtension(dir: string): boolean {
+  const expected = materializedFingerprint(dir);
+  if (!expected || !/^[a-f0-9]{64}$/.test(expected)) return false;
+  try {
+    return entryKind(dir) === 'directory' &&
+      entryKind(path.join(dir, 'manifest.json')) === 'file' &&
+      entryKind(path.join(dir, MATERIALIZED_FINGERPRINT)) === 'file' &&
+      extensionFingerprint(dir, true) === expected;
+  } catch {
+    return false;
+  }
+}
+
 type EntryKind = 'directory' | 'file' | 'other' | 'missing';
 
 function entryKind(target: string): EntryKind {
@@ -84,6 +104,22 @@ function entryKind(target: string): EntryKind {
   } catch {
     return 'missing';
   }
+}
+
+/** Old installations have no fingerprint marker. An unreadable or malformed marker is not
+ * legacy data: only a genuinely absent marker permits the historical best-effort fallback. */
+function legacyExtension(dir: string): boolean {
+  if (entryKind(dir) !== 'directory' || entryKind(path.join(dir, 'manifest.json')) !== 'file') return false;
+  try {
+    lstatSync(path.join(dir, MATERIALIZED_FINGERPRINT));
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+}
+
+function usablePublishedExtension(dir: string): boolean {
+  return completeMaterializedExtension(dir) || legacyExtension(dir);
 }
 
 function ensureDirectory(target: string): void {
@@ -148,43 +184,55 @@ function syncTreeInPlace(source: string, target: string, root = true): void {
   for (const entry of final) publish(entry);
 }
 
+/** Recover a whole candidate, then compare actual bytes before discarding the only backup.
+ * Keep the published root inode when it exists (Chrome's Linux portal grant owns that inode). */
+function restoreExtensionTree(source: string, stable: string, verified: boolean): void {
+  const expected = extensionFingerprint(source);
+  if (entryKind(stable) === 'directory') syncTreeInPlace(source, stable);
+  else {
+    rmSync(stable, { recursive: true, force: true });
+    cpSync(source, stable, { recursive: true, force: true });
+  }
+  if (!validExtension(stable) || extensionFingerprint(stable) !== expected ||
+      (verified && !completeMaterializedExtension(stable))) {
+    throw new Error('Extension recovery copy did not match its verified source');
+  }
+}
+
 function recoverInterruptedMaterialization(stable: string, stage: string, backup: string): void {
-  // The backup is authoritative over staging: it is the previously published Chrome tree.
-  // Restore its *contents* into the extant root so a document-portal grant to that directory
-  // survives recovery too. Older releases may have moved the directory itself to `.old`; if no
-  // stable directory remains there is no inode left to preserve, so recreating it is unavoidable.
-  if (validExtension(backup)) {
-    if (entryKind(stable) === 'directory') syncTreeInPlace(backup, stable);
-    else {
-      rmSync(stable, { recursive: true, force: true });
-      cpSync(backup, stable, { recursive: true, force: true });
-    }
-    if (validExtension(stable)) {
-      rmSync(backup, { recursive: true, force: true });
-      rmSync(stage, { recursive: true, force: true });
+  // An interrupted backup copy only writes to .old.tmp, which is never recovery authority.
+  rmSync(`${backup}.tmp`, { recursive: true, force: true });
+  const oldVerified = completeMaterializedExtension(backup);
+  const stableVerified = completeMaterializedExtension(stable);
+  const stageVerified = completeMaterializedExtension(stage);
+
+  // An intact committed backup still has priority over the staged update.
+  if (oldVerified) {
+    restoreExtensionTree(backup, stable, true);
+    logWarn('extension recovery: restored verified .old after interrupted publication');
+  } else if (stableVerified) {
+    if (validExtension(backup)) logWarn('extension recovery: ignored incomplete .old copy; verified published tree retained');
+    if (validExtension(stage) && !stageVerified) logWarn('extension recovery: ignored incomplete .new copy; verified published tree retained');
+  } else if (stageVerified) {
+    restoreExtensionTree(stage, stable, true);
+    logWarn('extension recovery: completed verified .new after interrupted publication');
+  } else if (legacyExtension(backup)) {
+    // An unmarked .old may originate from the old rename-based updater. Preserve that recovery
+    // path, but never classify a present-invalid marker as an old-format backup.
+    restoreExtensionTree(backup, stable, false);
+    logWarn('extension recovery: restored legacy .old after interrupted publication');
+  } else if (!legacyExtension(stable)) {
+    // All candidates are unproved. Keep them intact for a retry with a valid shipped package.
+    if (validExtension(backup) || validExtension(stage)) {
+      logWarn('extension recovery: no verified published, staged or backup copy; waiting for package');
     }
     return;
   }
 
-  // A staged tree is recoverable only after its fingerprint marker was written, which happens
-  // after the recursive copy and manifest validation complete. If a root already exists, keep
-  // its inode and finish publishing into it; a first install has no root/portal grant yet and can
-  // promote the staged directory directly.
-  if (validExtension(stage) && materializedFingerprint(stage) !== null) {
-    if (entryKind(stable) === 'directory') {
-      syncTreeInPlace(stage, stable);
-      if (validExtension(stable)) rmSync(stage, { recursive: true, force: true });
-    } else {
-      rmSync(stable, { recursive: true, force: true });
-      renameSync(stage, stable);
-    }
-    return;
-  }
-
-  if (validExtension(stable)) {
-    rmSync(stage, { recursive: true, force: true });
-    rmSync(backup, { recursive: true, force: true });
-  }
+  // Successful recovery/retention. Neither candidate is now needed and both may have been
+  // incomplete. Cleanup is last, after publication was proved or a legacy copy was restored.
+  rmSync(backup, { recursive: true, force: true });
+  rmSync(stage, { recursive: true, force: true });
 }
 
 /**
@@ -201,61 +249,90 @@ function recoverInterruptedMaterialization(stable: string, stage: string, backup
 function materializePackagedExtension(bundled: string, stable: string): string | null {
   const stage = `${stable}.new`;
   const backup = `${stable}.old`;
+  const backupTemporary = `${backup}.tmp`;
   mkdirSync(path.dirname(stable), { recursive: true });
   recoverInterruptedMaterialization(stable, stage, backup);
 
   // The package is the update source, not the only usable copy. If an installed resource is
   // damaged after a successful earlier materialization, keep exposing the last-known-good stable
   // folder so Chrome and Finder do not lose a working extension merely because refresh is broken.
-  if (!validExtension(bundled)) return validExtension(stable) ? stable : null;
+  if (!validExtension(bundled)) return usablePublishedExtension(stable) ? stable : null;
   const fingerprint = extensionFingerprint(bundled);
-  if (validExtension(stable) && materializedFingerprint(stable) === fingerprint) return stable;
+  if (materializedFingerprint(stable) === fingerprint && completeMaterializedExtension(stable)) return stable;
   rmSync(stage, { recursive: true, force: true });
 
+  let publishing = false;
   try {
     cpSync(bundled, stage, { recursive: true, force: true });
-    if (!validExtension(stage)) throw new Error('Staged extension is missing manifest.json');
+    if (!validExtension(stage) || extensionFingerprint(stage) !== fingerprint)
+      throw new Error('Staged extension did not match its shipped source');
     writeFileSync(path.join(stage, MATERIALIZED_FINGERPRINT), fingerprint, { encoding: 'utf8', mode: 0o600 });
+    if (!completeMaterializedExtension(stage)) throw new Error('Staged extension failed integrity check');
 
     // Only now is the replacement complete. A valid published copy becomes the rollback
     // authority before any of its children change. Copying rather than renaming is deliberate:
     // Chrome's document-portal grant must keep referring to the published root inode.
-    rmSync(backup, { recursive: true, force: true });
     const hadPublishedDirectory = entryKind(stable) === 'directory';
-    const hadValidPublishedCopy = validExtension(stable);
-    if (hadValidPublishedCopy) cpSync(stable, backup, { recursive: true, force: true });
+    rmSync(backupTemporary, { recursive: true, force: true });
+    rmSync(backup, { recursive: true, force: true });
+    if (usablePublishedExtension(stable)) {
+      const before = extensionFingerprint(stable);
+      cpSync(stable, backupTemporary, { recursive: true, force: true });
+      if (extensionFingerprint(backupTemporary) !== before) throw new Error('Incomplete extension backup copy');
+      if (legacyExtension(backupTemporary)) {
+        // A newly written backup always carries proof, even when its source is older and
+        // unmarked. This keeps a crash during copying distinct from legacy .old recovery.
+        writeFileSync(path.join(backupTemporary, MATERIALIZED_FINGERPRINT), before, { encoding: 'utf8', mode: 0o600 });
+      }
+      if (!completeMaterializedExtension(backupTemporary)) throw new Error('Unverified extension backup copy');
+      renameSync(backupTemporary, backup);
+      if (!completeMaterializedExtension(backup)) throw new Error('Unverified published extension backup');
+    }
 
+    publishing = true;
     if (hadPublishedDirectory) {
       syncTreeInPlace(stage, stable);
-      if (!validExtension(stable) || materializedFingerprint(stable) !== fingerprint)
+      if (materializedFingerprint(stable) !== fingerprint || !completeMaterializedExtension(stable))
         throw new Error('Published extension did not match staged source');
-      rmSync(stage, { recursive: true, force: true });
     } else {
       rmSync(stable, { recursive: true, force: true });
       renameSync(stage, stable);
+      if (materializedFingerprint(stable) !== fingerprint || !completeMaterializedExtension(stable))
+        throw new Error('New extension root did not match staged source');
     }
-    rmSync(backup, { recursive: true, force: true });
-    return stable;
   } catch {
-    // Restore a known-good old copy in place when possible. If rollback itself cannot complete,
-    // keep both backup and staged trees for recoverInterruptedMaterialization() on the next start.
-    if (validExtension(backup)) {
+    // Before publication no child of stable was changed. A partial backup is never authority.
+    if (!publishing) {
+      logWarn('extension materialization: staging or backup failed before publication; retained previous copy');
+      return usablePublishedExtension(stable) ? stable : null;
+    }
+    // After publication only a fully verified backup may restore old bytes. Retain the
+    // stage/backup if rollback fails so that the next launch can recover a proven source.
+    if (completeMaterializedExtension(backup)) {
       try {
-        if (entryKind(stable) === 'directory') syncTreeInPlace(backup, stable);
-        else {
-          rmSync(stable, { recursive: true, force: true });
-          cpSync(backup, stable, { recursive: true, force: true });
-        }
+        restoreExtensionTree(backup, stable, true);
+        rmSync(stage, { recursive: true, force: true });
+        rmSync(backup, { recursive: true, force: true });
+        logWarn('extension materialization: failed publication restored verified previous copy');
+        return stable;
       } catch {
-        return validExtension(stable) ? stable : null;
+        logWarn('extension materialization: rollback incomplete; verified recovery copy retained');
+        return null;
       }
     }
-    if (validExtension(stable)) {
-      rmSync(stage, { recursive: true, force: true });
-      rmSync(backup, { recursive: true, force: true });
-    }
-    return validExtension(stable) ? stable : null;
+    if (completeMaterializedExtension(stable)) return stable;
+    logWarn('extension materialization: no verified rollback; staged recovery copy retained');
+    return null;
   }
+  // The new published tree has been verified. Cleanup errors must not enter the rollback
+  // branch and undo an otherwise successful installation.
+  try {
+    rmSync(backup, { recursive: true, force: true });
+    rmSync(stage, { recursive: true, force: true });
+  } catch {
+    logWarn('extension materialization: verified publication retained despite cleanup failure');
+  }
+  return stable;
 }
 
 /**
@@ -275,7 +352,7 @@ export function extensionDir(): string | null {
       // Fingerprinting itself can fail if the packaged resource is damaged. A previously
       // materialized extension remains useful and must not be hidden merely because the update
       // source is unreadable.
-      return validExtension(stable) ? stable : null;
+      return usablePublishedExtension(stable) ? stable : null;
     }
   }
 
@@ -377,6 +454,11 @@ export function extensionUpdateOffer(running: string | null): { build: string } 
 export function prepareExtensionUpdate(running: string | null): { build: string; ready: boolean } | null {
   const offer = extensionUpdateOffer(running);
   if (!offer) return null;
-  try { extensionDir(); } catch { /* reported as not ready below */ }
-  return { build: offer.build, ready: materializedExtensionBuild() === offer.build };
+  let ready = false;
+  try {
+    const stable = path.join(app.getPath('userData'), 'extension');
+    ready = extensionDir() === stable && materializedExtensionBuild() === offer.build &&
+      completeMaterializedExtension(stable);
+  } catch { /* reported as not ready below */ }
+  return { build: offer.build, ready };
 }
