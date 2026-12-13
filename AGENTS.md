@@ -7176,6 +7176,10 @@ changes a lot. The pre-push hook typechecks (about two seconds) after the privac
 The fail-first workflow selects Windows for changed `test/windows-*` and `test/computer*`
 suites through `scripts/pr-fail-first.mjs`; other changes keep the Linux runner. The selected
 job still runs changed tests against base code: platform-skipped native tests are not proof.
+`scripts/ci-flakes.mjs` lists the CI jobs that failed, timed out or lost their runner in one attempt of a run and passed in a
+later attempt of the same run (read-only through the GitHub API; `node scripts/ci-flakes.mjs [days]` by hand with
+`GH_TOKEN` and `GITHUB_REPOSITORY`). The weekly digest prints it as one more section (its job has `actions: read`); a failure to
+read it only skips that section. `flaky-reporter.mjs` names tests that needed a retry; this names whole jobs.
 
 When delegation is authorized, reuse a suitable worker. Give each assignment the project,
 concrete task, evidence, allowed files, ownership boundaries, checks and expected handoff.
