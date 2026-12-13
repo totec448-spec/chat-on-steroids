@@ -242,9 +242,13 @@ it('does not reread a chat\'s journal on every repair pass while its provisional
   await repairDeterministicAttribution(new Set(['evidence-1']));
   const first = opens();
   expect(first).toBeGreaterThan(0);
+  const skipped = () => getLog().filter(row => row.message.includes(`not rereading ${sessionId} for its provisional call(s)`));
+  const before = skipped().length;
   await repairDeterministicAttribution(new Set(['evidence-2']));
   await repairDeterministicAttribution(new Set(['evidence-3']));
   expect(opens()).toBe(first);
+  // An ordinary cache hit is not a fresh event for each old chat on every repair pass.
+  expect(skipped().length).toBe(before);
 });
 it('still repairs a cached provisional call when the proof for its own request id arrives', async () => {
   const sessionId = await begin();

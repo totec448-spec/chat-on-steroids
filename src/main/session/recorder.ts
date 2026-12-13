@@ -1050,7 +1050,8 @@ async function repairAttributionNow(affected?: ReadonlySet<string>): Promise<{ s
       const revision = `${summary.toolCalls}:${summary.updatedAt}:${summary.provisionalToolCalls ?? 0}:${summary.providerSessionToolCalls ?? 0}`;
       const scanned = provisionalScans.get(summary.id);
       if (affected && scanned?.revision === revision && ![...affected].some(id => scanned.requestIds.has(id))) {
-        logInfo(`request attribution: not rereading ${summary.id} for its provisional call(s): unchanged since the last pass and none of its request ids has new evidence`);
+        // An unchanged negative-read cache hit is not an incident. Log actual repairs
+        // and failures below, not every historical chat skipped by every evidence burst.
       } else {
       provisionalScans.delete(summary.id);
       const events = await readEvents(summary.id, { kinds: ['tool_call'] });

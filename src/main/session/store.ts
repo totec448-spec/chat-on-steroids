@@ -99,7 +99,7 @@ const missingCurrentConversations = new Set<string>();
 const recentUnreadableWarned = new Map<string, number>();
 const MAX_RECENT_UNREADABLE_WARNED = 1024;
 
-function reportUnreadableRecentEvents(sessionId: string, damaged: number, fullyScanned: boolean): void {
+function reportUnreadableRecentEvents(sessionId: string, damaged: number, fullyScanned: boolean, recent = true): void {
   if (damaged === 0) {
     // A bounded page that never reached the beginning does not prove recovery.
     if (fullyScanned) recentUnreadableWarned.delete(sessionId);
@@ -112,7 +112,7 @@ function reportUnreadableRecentEvents(sessionId: string, damaged: number, fullyS
     const oldest = recentUnreadableWarned.keys().next().value;
     if (oldest) recentUnreadableWarned.delete(oldest);
   }
-  logWarn(`session ${sessionId}: skipped ${damaged} unreadable recent event line(s)`);
+  logWarn(`session ${sessionId}: skipped ${damaged} unreadable ${recent ? 'recent ' : ''}event line(s)`);
 }
 
 interface AttachmentCatalog {
@@ -2189,7 +2189,7 @@ export async function readEvents(sessionId: string, options: ReadOptions = {}): 
     if (options.agent && message.agent !== options.agent) continue;
     out.push(message);
   }
-  if (damaged > 0) logWarn(`session ${sessionId}: skipped ${damaged} unreadable event line(s)`);
+  reportUnreadableRecentEvents(sessionId, damaged, true, false);
   // `seq` is the immutable cursor domain; logical chronology is only allowed to reorder a
   // bounded turn whose `turn_start` is present in this read window. Global time sorting used
   // to move unrelated/replayed page history across turn boundaries and disagreed with the
