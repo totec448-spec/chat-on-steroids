@@ -1345,6 +1345,37 @@ describe('the reply', () => {
     expect(view.reply).toBe('');
   });
 
+  it.each([
+    ['an identifier that starts with the sentinel', 'Inspect NO_REPLY_TIMEOUT and fix it.'],
+    ['an identifier that continues it', 'Rename NO_REPLY_X to something clearer.'],
+    ['an identifier that ends with it', 'Check the SEND_NO_REPLY flag.']
+  ])('keeps a structured continuation that mentions %s', async (name, reply) => {
+    const id = `c-structured-ident-${name.replace(/\W/g, '-')}`;
+    const sessionId = await seed(id);
+    globalThis.fetch = (async () => decision('continue', reply)) as never;
+
+    goal.startGoalDraft({ sessionId, conversationId: id, turnId: 'g-1' });
+    const view = await settled(id);
+    expect(view.stage).toBe('ready');
+    expect(view.reply).toBe(goal.humanReply(reply));
+  });
+
+  it.each([
+    ['leading spaces', '  no reply'],
+    ['a trailing full stop', 'no reply.'],
+    ['leading spaces and a line break', '\n  No Reply!\n'],
+    ['a control marker inside the word', 'NO_<|x|>REPLY']
+  ])('still stops a structured continuation that is only the sentinel with %s', async (name, reply) => {
+    const id = `c-structured-bare-${name.replace(/\W/g, '-')}`;
+    const sessionId = await seed(id);
+    globalThis.fetch = (async () => decision('continue', reply)) as never;
+
+    goal.startGoalDraft({ sessionId, conversationId: id, turnId: 'g-1' });
+    const view = await settled(id);
+    expect(view.stage).toBe('no-reply');
+    expect(view.reply).toBe('');
+  });
+
   it('still fails closed on legacy plain text that mentions "no reply" in prose', async () => {
     const sessionId = await seed('c-legacy-prose');
     globalThis.fetch = (async () =>

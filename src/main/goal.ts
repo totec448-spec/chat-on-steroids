@@ -220,9 +220,10 @@ const NO_REPLY_TOKEN = /(?:^|[^\p{L}\p{N}])no[\s_-]?reply[\s.!]*(?=$|[^\p{L}\p{N
  * The sentinel as the protocol spells it, for a structured `continue`: capitals (`NO_REPLY`, `NO REPLY`)
  * or the bracketed `[no reply]`. A structured continue is words to type, so ordinary prose that says
  * "no reply" ("the API gives no reply on retry", `no-reply@example.com`) is a real instruction, not
- * "the goal is met" (#2387 audit). Legacy plain text keeps the broader, fail-closed rule above.
+ * "the goal is met" (#2387 audit). An underscore belongs to the word here, so an identifier such as
+ * `NO_REPLY_TIMEOUT` is prose too. Legacy plain text keeps the broader, fail-closed rule above.
  */
-const NO_REPLY_PROTOCOL = /(?:^|[^\p{L}\p{N}])(?:NO[\s_-]?REPLY|\[no[\s_-]?reply\])[\s.!]*(?=$|[^\p{L}\p{N}])/u;
+const NO_REPLY_PROTOCOL = /(?<![\p{L}\p{N}_])(?:NO[\s_-]?REPLY|\[no[\s_-]?reply\])[\s.!]*(?![\p{L}\p{N}_])/u;
 /** Common raw tokenizer/control markers that must never be submitted to ChatGPT. */
 const MODEL_CONTROL_TOKEN = /<\|[^|\r\n]{1,100}\|>|<\/?s>|\[\/?INST\]|<<\/?SYS>>/giu;
 /** Reasoning wrappers are not formatting; their contents are never a user message. */
@@ -2864,6 +2865,9 @@ function normalizeGoalDecision(raw: string, legacy: boolean): GoalDecision {
   if (NO_REPLY_PROTOCOL.test(object.reply) || NO_REPLY.test(object.reply)) return { action: 'stop' };
   const cleaned = cleanGoalReply(object.reply);
   if (!cleaned.text) return { action: 'invalid', error: cleaned.hadControl ? 'control_tokens_only' : 'empty_reply' };
+  // Cleaning trims spaces and removes control markers, which can leave exactly the sentinel
+  // ("  no reply", "NO_<|x|>REPLY"): that is still a stop, never a message to type.
+  if (NO_REPLY_PROTOCOL.test(cleaned.text) || NO_REPLY.test(cleaned.text)) return { action: 'stop' };
   if (cleaned.text.includes('<|') || cleaned.text.includes('|>') || UNSAFE_REASONING_TAG.test(cleaned.text)) {
     return { action: 'invalid', error: 'unsafe_control_tokens' };
   }
