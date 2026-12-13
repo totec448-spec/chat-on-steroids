@@ -434,8 +434,147 @@ it('does not undo a fully verified publication if backup cleanup fails afterward
   expect(extensionDir()).toBe(stable);
   expect((await fs.stat(stable)).ino).toBe(inode);
   expect(await fs.readFile(path.join(stable, 'background.js'), 'utf8')).toBe('new worker');
+  // The stale verified .old must not win on the next browser lookup, even while
+  // the same cleanup failure persists (publication B already became authoritative).
+  expect(extensionDir()).toBe(stable);
+  expect((await fs.stat(stable)).ino).toBe(inode);
+  expect(await fs.readFile(path.join(stable, 'background.js'), 'utf8')).toBe('new worker');
   const { getLog } = await import('../src/main/logger.js');
   expect(getLog().some((entry) => entry.message.includes('verified publication retained despite cleanup failure'))).toBe(true);
+});
+
+it('rejects an oversized recovery marker without reading it as unbounded text', async () => {
+  base = await makeTempDir('clf-extension-huge-marker-');
+  const resources = path.join(base, 'resources');
+  const bundled = path.join(resources, 'extension');
+  const userData = path.join(base, 'user-data');
+  const stable = path.join(userData, 'extension');
+  await fs.mkdir(bundled, { recursive: true });
+  await fs.writeFile(path.join(bundled, 'manifest.json'), '{}');
+  await fs.writeFile(path.join(bundled, 'background.js'), 'verified published worker');
+  mockPackagedExtension(resources, userData);
+  const { extensionDir } = await import('../src/main/extension-path.js');
+  expect(extensionDir()).toBe(stable);
+  await fs.cp(stable, `${stable}.old`, { recursive: true });
+  await fs.writeFile(path.join(`${stable}.old`, '.chat-on-steroids-source'), 'a'.repeat(1024 * 1024));
+  await fs.rm(path.join(bundled, 'manifest.json'));
+  let unboundedRead = false;
+  vi.doMock('node:fs', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:fs')>();
+    return { ...actual, readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
+      if (args[0] === path.join(`${stable}.old`, '.chat-on-steroids-source')) unboundedRead = true;
+      return actual.readFileSync(...args);
+    } };
+  });
+  vi.resetModules();
+  const recovered = await import('../src/main/extension-path.js');
+  expect(recovered.extensionDir()).toBe(stable);
+  expect(unboundedRead).toBe(false);
+  expect(await fs.readFile(path.join(stable, 'background.js'), 'utf8')).toBe('verified published worker');
+});
+
+it('promotes a verified stage by rename when stable is absent, never copying a partial tree', async () => {
+  base = await makeTempDir('clf-extension-rename-stage-');
+  const resources = path.join(base, 'resources');
+  const bundled = path.join(resources, 'extension');
+  const userData = path.join(base, 'user-data');
+  const stable = path.join(userData, 'extension');
+  const stage = `${stable}.new`;
+  await fs.mkdir(bundled, { recursive: true });
+  await fs.writeFile(path.join(bundled, 'manifest.json'), '{}');
+  await fs.writeFile(path.join(bundled, 'background.js'), 'verified worker');
+  mockPackagedExtension(resources, userData);
+  const { extensionDir } = await import('../src/main/extension-path.js');
+  expect(extensionDir()).toBe(stable);
+  await fs.rename(stable, stage);
+  const stagedInode = (await fs.stat(stage)).ino;
+  await fs.rm(path.join(bundled, 'manifest.json'));
+  let copyingIntoMissingStable = false;
+  vi.doMock('node:fs', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:fs')>();
+    return { ...actual, cpSync: (from: string, to: string, options: Parameters<typeof actual.cpSync>[2]) => {
+      if (from === stage && to === stable) {
+        copyingIntoMissingStable = true;
+        throw new Error('injected partial recursive copy');
+      }
+      return actual.cpSync(from, to, options);
+    } };
+  });
+  vi.resetModules();
+  const recovered = await import('../src/main/extension-path.js');
+  expect(recovered.extensionDir()).toBe(stable);
+  expect(copyingIntoMissingStable).toBe(false);
+  expect((await fs.stat(stable)).ino).toBe(stagedInode);
+  expect(await fs.readFile(path.join(stable, 'background.js'), 'utf8')).toBe('verified worker');
+});
+
+it('recovers verified stage when abandoned .old.tmp cleanup fails', async () => {
+  base = await makeTempDir('clf-extension-tmp-cleanup-failure-');
+  const resources = path.join(base, 'resources');
+  const bundled = path.join(resources, 'extension');
+  const userData = path.join(base, 'user-data');
+  const stable = path.join(userData, 'extension');
+  const stage = `${stable}.new`;
+  const tmp = `${stable}.old.tmp`;
+  await fs.mkdir(bundled, { recursive: true });
+  await fs.writeFile(path.join(bundled, 'manifest.json'), '{}');
+  await fs.writeFile(path.join(bundled, 'background.js'), 'verified staged worker');
+  mockPackagedExtension(resources, userData);
+  const { extensionDir } = await import('../src/main/extension-path.js');
+  expect(extensionDir()).toBe(stable);
+  await fs.cp(stable, stage, { recursive: true });
+  await fs.rm(path.join(stable, 'background.js'));
+  await fs.mkdir(tmp);
+  await fs.rm(path.join(bundled, 'manifest.json'));
+  vi.doMock('node:fs', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:fs')>();
+    return { ...actual, rmSync: (target: string, options: Parameters<typeof actual.rmSync>[1]) => {
+      if (target === tmp) throw new Error('injected .old.tmp cleanup failure');
+      return actual.rmSync(target, options);
+    } };
+  });
+  vi.resetModules();
+  const recovered = await import('../src/main/extension-path.js');
+  expect(recovered.extensionDir()).toBe(stable);
+  expect(await fs.readFile(path.join(stable, 'background.js'), 'utf8')).toBe('verified staged worker');
+});
+
+it('returns a verified rollback even if cleaning its stage and backup fails', async () => {
+  base = await makeTempDir('clf-extension-rollback-cleanup-failure-');
+  const resources = path.join(base, 'resources');
+  const bundled = path.join(resources, 'extension');
+  const userData = path.join(base, 'user-data');
+  const stable = path.join(userData, 'extension');
+  const stage = `${stable}.new`;
+  const backup = `${stable}.old`;
+  await fs.mkdir(bundled, { recursive: true });
+  await fs.writeFile(path.join(bundled, 'manifest.json'), '{}');
+  await fs.writeFile(path.join(bundled, 'background.js'), 'previous worker');
+  mockPackagedExtension(resources, userData);
+  const { extensionDir } = await import('../src/main/extension-path.js');
+  expect(extensionDir()).toBe(stable);
+  await fs.writeFile(path.join(bundled, 'background.js'), 'new worker');
+  let interrupt = true;
+  vi.doMock('node:fs', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:fs')>();
+    return { ...actual,
+      copyFileSync: (from: string, to: string, mode?: number) => {
+        if (interrupt && from === path.join(stage, 'background.js') && to.includes('.cos-next-')) {
+          interrupt = false;
+          throw new Error('injected publication copy failure');
+        }
+        return actual.copyFileSync(from, to, mode);
+      },
+      rmSync: (target: string, options: Parameters<typeof actual.rmSync>[1]) => {
+        if ((target === stage || target === backup) && actual.existsSync(backup)) throw new Error('injected rollback cleanup failure');
+        return actual.rmSync(target, options);
+      }
+    };
+  });
+  vi.resetModules();
+  const recovered = await import('../src/main/extension-path.js');
+  expect(recovered.extensionDir()).toBe(stable);
+  expect(await fs.readFile(path.join(stable, 'background.js'), 'utf8')).toBe('previous worker');
 });
 
 it('reports update not ready when the shipped build stamp remains but publication is unverified', async () => {

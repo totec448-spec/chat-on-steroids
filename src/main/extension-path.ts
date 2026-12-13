@@ -14,12 +14,16 @@
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  closeSync,
   copyFileSync,
   cpSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -71,10 +75,27 @@ function validExtension(dir: string): boolean {
 }
 
 function materializedFingerprint(dir: string): string | null {
+  const marker = path.join(dir, MATERIALIZED_FINGERPRINT);
+  if (entryKind(marker) !== 'file') return null;
+  let descriptor: number | null = null;
   try {
-    return readFileSync(path.join(dir, MATERIALIZED_FINGERPRINT), 'utf8').trim() || null;
+    descriptor = openSync(marker, 'r');
+    const stat = fstatSync(descriptor);
+    // A corrupted marker must never make the main process read unbounded bytes.
+    if (!stat.isFile() || stat.size > 128) return null;
+    const bytes = Buffer.alloc(129);
+    let length = 0;
+    while (length < bytes.length) {
+      const read = readSync(descriptor, bytes, length, bytes.length - length, length);
+      if (!read) break;
+      length += read;
+    }
+    if (length > 128) return null;
+    return bytes.toString('utf8', 0, length).trim() || null;
   } catch {
     return null;
+  } finally {
+    if (descriptor !== null) closeSync(descriptor);
   }
 }
 
@@ -201,20 +222,30 @@ function restoreExtensionTree(source: string, stable: string, verified: boolean)
 
 function recoverInterruptedMaterialization(stable: string, stage: string, backup: string): void {
   // An interrupted backup copy only writes to .old.tmp, which is never recovery authority.
-  rmSync(`${backup}.tmp`, { recursive: true, force: true });
+  try {
+    rmSync(`${backup}.tmp`, { recursive: true, force: true });
+  } catch {
+    logWarn('extension recovery: incomplete .old.tmp cleanup failed; checking verified copies');
+  }
   const oldVerified = completeMaterializedExtension(backup);
   const stableVerified = completeMaterializedExtension(stable);
   const stageVerified = completeMaterializedExtension(stage);
 
-  // An intact committed backup still has priority over the staged update.
-  if (oldVerified) {
-    restoreExtensionTree(backup, stable, true);
-    logWarn('extension recovery: restored verified .old after interrupted publication');
-  } else if (stableVerified) {
+  // The committed publication is authoritative. A leftover backup can be older when
+  // cleanup failed after successful publication; never replace verified stable with it.
+  if (stableVerified) {
     if (validExtension(backup)) logWarn('extension recovery: ignored incomplete .old copy; verified published tree retained');
     if (validExtension(stage) && !stageVerified) logWarn('extension recovery: ignored incomplete .new copy; verified published tree retained');
+  } else if (oldVerified) {
+    restoreExtensionTree(backup, stable, true);
+    logWarn('extension recovery: restored verified .old after interrupted publication');
   } else if (stageVerified) {
-    restoreExtensionTree(stage, stable, true);
+    if (entryKind(stable) === 'directory') restoreExtensionTree(stage, stable, true);
+    else {
+      rmSync(stable, { recursive: true, force: true });
+      renameSync(stage, stable);
+      if (!completeMaterializedExtension(stable)) throw new Error('Promoted extension did not match its verified stage');
+    }
     logWarn('extension recovery: completed verified .new after interrupted publication');
   } else if (legacyExtension(backup)) {
     // An unmarked .old may originate from the old rename-based updater. Preserve that recovery
@@ -231,8 +262,10 @@ function recoverInterruptedMaterialization(stable: string, stage: string, backup
 
   // Successful recovery/retention. Neither candidate is now needed and both may have been
   // incomplete. Cleanup is last, after publication was proved or a legacy copy was restored.
-  rmSync(backup, { recursive: true, force: true });
-  rmSync(stage, { recursive: true, force: true });
+  for (const candidate of [backup, stage]) {
+    try { rmSync(candidate, { recursive: true, force: true }); }
+    catch { logWarn('extension recovery: verified publication retained despite cleanup failure'); }
+  }
 }
 
 /**
@@ -311,14 +344,16 @@ function materializePackagedExtension(bundled: string, stable: string): string |
     if (completeMaterializedExtension(backup)) {
       try {
         restoreExtensionTree(backup, stable, true);
-        rmSync(stage, { recursive: true, force: true });
-        rmSync(backup, { recursive: true, force: true });
-        logWarn('extension materialization: failed publication restored verified previous copy');
-        return stable;
       } catch {
         logWarn('extension materialization: rollback incomplete; verified recovery copy retained');
         return null;
       }
+      for (const candidate of [stage, backup]) {
+        try { rmSync(candidate, { recursive: true, force: true }); }
+        catch { logWarn('extension materialization: restored verified previous copy despite cleanup failure'); }
+      }
+      logWarn('extension materialization: failed publication restored verified previous copy');
+      return stable;
     }
     if (completeMaterializedExtension(stable)) return stable;
     logWarn('extension materialization: no verified rollback; staged recovery copy retained');
