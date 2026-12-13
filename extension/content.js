@@ -1293,6 +1293,7 @@
   /** Set while a specific goal is being saved or its opening message written. */
   let objectiveBusy = false;
   let objectiveStopTask = null;
+  let objectiveSaveOwner = null;
   /** The last specific-goal failure, in the app's words, until the next attempt replaces it. */
   let objectiveError = '';
   /**
@@ -2101,6 +2102,7 @@
     pendingObjectiveSend = null;
     objectiveBusy = false;
     objectiveStopTask = null;
+    objectiveSaveOwner = null;
     objectiveError = '';
     removeStagePanel();
     generating = false;
@@ -8741,6 +8743,8 @@
     const saveEpoch = epoch;
     const which = mode === 'loop' ? 'loop' : 'goal';
     const goal = String(text || '').trim();
+    const owner = {};
+    objectiveSaveOwner = owner;
     objectiveBusy = true;
     objectiveStopTask = null;
     objectiveError = '';
@@ -8766,7 +8770,8 @@
         await openWithObjective(goal, which);
         return;
       }
-      const current = () => alive && epoch === saveEpoch && conversationId === where.id && CLF_DOM.conversationId() === where.id;
+      const current = () => alive && objectiveSaveOwner === owner && epoch === saveEpoch &&
+        conversationId === where.id && CLF_DOM.conversationId() === where.id;
       const reply = await ask({ type: 'goal_objective', conversationId: where.id, text: goal, mode: which }, current);
       if (!current()) return;
       if (!reply || reply.ok !== true) {
@@ -8823,11 +8828,14 @@
         }
       }
     } finally {
-      if (epoch === saveEpoch) {
+      if (objectiveSaveOwner === owner) {
+        objectiveSaveOwner = null;
         objectiveBusy = false;
-        renderMenu();
-        renderControl();
-        injectStage();
+        if (alive && epoch === saveEpoch) {
+          renderMenu();
+          renderControl();
+          injectStage();
+        }
       }
     }
   }
