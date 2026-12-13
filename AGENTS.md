@@ -6412,6 +6412,17 @@ use for one publication; the caller may confirm it only after a successful provi
 Explicit request primitives bind `requestedVersion`, `requestedFromVersion`, requested tunnel
 and optional first schema, retain claimed/manual custody, and reserve at most one durable startup
 attempt per accepted round. These primitives do not change automatic preferences or install apps.
+Restart can renew failed inspection custody while a publication is absent; a consumed
+click can only be reobserved with the same live scope and App ID. Optional durable
+`readOnlyRound` preserves the inspection phase after observation ends; `parkedByBuild`
+limits automatic inspection recovery to one round per newly shipped companion build.
+Deferred explicit requests during debounce are bound to the exact live publication generation;
+transient schemas and process restarts cannot borrow an abandoned request. Restart refuses a
+revoked publication-bound grant for an unclaimed click. Ordinary same-schema inspection debt can still wait while its
+publication is unavailable. Only explicit manual
+recreation may observe a replacement App ID, requiring full declaration equality and owned
+native tunnel proof. Manual tunnels may reobserve the bound App ID. No recreation or
+observation grants a new click.
 
 | Receipt | Readiness evidence | Refresh authority |
 | --- | --- | --- |
