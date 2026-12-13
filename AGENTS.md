@@ -7173,6 +7173,10 @@ macOS jobs per pull request in all) and three on Windows
 `scripts/ui-check-weights.json`. A file or check missing from them weighs the median, so new files
 run normally; refresh both with `node scripts/update-ci-weights.mjs [run id]` when the suite's shape
 changes a lot. The pre-push hook typechecks (about two seconds) after the privacy check.
+`npm run coverage` (opt-in: `@vitest/coverage-v8`, a dev dependency, v8 provider, `test.coverage.enabled: false`) reports how much of `src/` and
+`extension/` the suite executes; the `coverage` job in `ci.yml` runs it on a push to main and on request only, never
+on a pull request, with `continue-on-error`, and writes the totals to the run summary and a 14-day artifact.
+It informs where tests are missing; no threshold gates anything. `test/coverage-config.test.ts` pins that.
 The fail-first workflow selects Windows for changed `test/windows-*` and `test/computer*`
 suites through `scripts/pr-fail-first.mjs`; other changes keep the Linux runner. The selected
 job still runs changed tests against base code: platform-skipped native tests are not proof.
