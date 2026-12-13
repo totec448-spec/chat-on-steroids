@@ -265,3 +265,16 @@ describe('a renderer that never answers', () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+it('writes the first tab snapshot and skips only identical successful saves', async () => {
+  const { control, chrome, data } = setup([{ id: -1 }]);
+  await control.set('policy', [A]);
+  const save = chrome.storage.session.set;
+  expect(save).toHaveBeenCalled();
+  save.mockClear();
+  await control.set('policy', [A]);
+  expect(save).not.toHaveBeenCalled();
+  await control.set('policy', []);
+  expect(data.cosActiveTabs).toEqual([]);
+  expect(save).toHaveBeenCalled();
+});
