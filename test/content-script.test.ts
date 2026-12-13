@@ -13514,6 +13514,22 @@ describe('how a turn is recorded as having ended', () => {
     live.advance(live.hook.TURN_SETTLE_MS * 2); live.hook.observe(); await settle();
     expect(emitted(live.sent, 'turn_end').map(row => row.event.outcome)).toEqual(['completed']);
   });
+  it('completes a full-conversation turn whose sibling answer first appears on the settle deadline (#2284)', async () => {
+    live = await harness();
+    (live.window as any).CLF_DOM.visibleModelSelection = () => ({ model: 'GPT-5.6 Sol', reasoningEffort: 'high' });
+    let clock = live.window.Date.now();
+    live.window.Date.now = () => clock;
+    live.advance = ms => { clock += ms; };
+    maximumLengthCard();
+    live.hook.observe(); await settle();
+    userTurn(live.document, 'deadline-question', 'one more thing');
+    assistantTurn(live.document, 'deadline-turn', []);
+    live.hook.observe(); await settle();
+    const second = assistantTurn(live.document, 'deadline-turn', []);
+    prose(live.document, second, 'deadline-final', 'Here is the answer.');
+    live.advance(live.hook.TURN_SETTLE_MS); live.hook.observe(); await settle();
+    expect(emitted(live.sent, 'turn_end').map(row => row.event.outcome)).toEqual(['completed']);
+  });
   it('does not publish HTML-only interim hydration as fresh work after Thinking failed', async () => {
     live = await harness();
     startGenerating(live.document);

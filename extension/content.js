@@ -3392,7 +3392,6 @@
         quietTurn = turn || null;
         quietOutcome = endOutcome(turn);
       }
-      const freshOutcome = endOutcome(quietTurn || turn);
       // The full-conversation notice was only the best reading of a turn with no answer. Read again.
       // Read the turn this generation owns now: an answer can land in a sibling section of the same
       // page turn that the section captured at the first quiet observation does not hold.
@@ -3404,6 +3403,9 @@
           quietTurn = current;
         }
       }
+      // Read after the reread above, so a notice-only failure computed from the old section cannot
+      // be restored over an answer that has just landed.
+      const freshOutcome = endOutcome(quietTurn || turn);
       // An error discovered after an earlier quiet/unknown observation starts its
       // own grace. All subsequent real progress uses the existing lastChangeAt.
       if (freshOutcome.reason === 'thinking_failed' && quietOutcome?.reason !== 'thinking_failed') {
