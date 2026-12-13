@@ -79,6 +79,7 @@ const {
   sessionControlsFor,
   cancelAssistantRecovery,
   onBridgeChange,
+  announceOpenChats,
   compactSession,
   resumeFromSavedSummary,
   setSessionAutomation,
@@ -1293,6 +1294,62 @@ describe('who is allowed to talk to it', () => {
       expect(await calls(() => vi.advanceTimersByTimeAsync(61_000))).toBeGreaterThan(0);
       expect((await bridgeStatus()).openChats).toEqual([]);
     } finally { unsubscribe(); vi.useRealTimers(); }
+  });
+
+  // Review of #2511: the window of one browser can end between the membership read and the deadline read. Both now
+  // use one clock sample, so the browser whose window is about to end still gets its expiry check.
+  it('keeps an expiry check for a browser whose window ends right after the clock was sampled', async () => {
+    await pair();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const logger = await import('../src/main/logger.js');
+    const info = vi.spyOn(logger, 'logInfo');
+    const browser = 'a1'.repeat(16), chat = randomUUID();
+    const base = Date.now();
+    let reads = 0;
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(base);
+      await request('POST', '/status', { host: 'browser', browser, extensionVersion: APP_VERSION, body: { openConversations: [chat] } });
+      expect((await bridgeStatus()).openChats).toEqual([chat]);
+      const said = () => info.mock.calls.filter(call => /open in a browser tab/.test(String(call[0]))).length;
+      const before = said();
+      // The first sample is 50 ms inside the window; any later one is 50 ms past it.
+      clock.mockImplementation(() => base + (reads++ === 0 ? 59_950 : 60_050));
+      announceOpenChats();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(said()).toBe(before + 1);
+      expect((await bridgeStatus()).openChats).toEqual([]);
+    } finally { clock.mockRestore(); info.mockRestore(); vi.useRealTimers(); }
+  });
+
+  // Review of #2511: what is published is sorted and capped, whatever the browser reported.
+  it('publishes at most 2,000 chats, the first 2,000 in sorted order', async () => {
+    await pair();
+    const ids = Array.from({ length: 2_300 }, () => randomUUID());
+    await request('POST', '/status', { host: 'browser', browser: 'b2'.repeat(16), extensionVersion: APP_VERSION, body: { openConversations: ids } });
+    const published = (await bridgeStatus()).openChats!;
+    expect(published).toHaveLength(2_000);
+    expect(published).toEqual([...ids].sort().slice(0, 2_000));
+  });
+
+  // Review of #2511: a bridge restart forgets what browsers reported; nothing stale comes back, and the app is told.
+  it('forgets the open chats when the bridge restarts, and a stale report does not return', async () => {
+    await pair();
+    const changed = vi.fn(); const unsubscribe = onBridgeChange(changed);
+    const chat = randomUUID();
+    try {
+      await request('POST', '/status', { host: 'browser', browser: 'c3'.repeat(16), extensionVersion: APP_VERSION, body: { openConversations: [chat] } });
+      expect((await bridgeStatus()).openChats).toEqual([chat]);
+      const before = changed.mock.calls.length;
+      await stopBridge(); await startBridge();
+      base = `http://127.0.0.1:${bridgePort()}`;
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      expect(changed.mock.calls.length).toBeGreaterThan(before);
+      await pair();
+      // Another browser reporting nothing does not bring the old inventory back.
+      await request('POST', '/status', { host: 'browser', browser: 'd4'.repeat(16), extensionVersion: APP_VERSION, body: { openConversations: [] } });
+      expect((await bridgeStatus()).openChats).toEqual([]);
+    } finally { unsubscribe(); }
   });
 
   // Review of #2511: an unchanged report from browser B must not push back when browser A's chats expire.

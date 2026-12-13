@@ -871,8 +871,7 @@ const browserChats = new Map<string, ReadonlySet<string>>();
  * so a very large browser cannot make every state push large.
  */
 const OPEN_CHATS_SHOWN_MAX = 2_000;
-export function openChatIds(): string[] {
-  const now = Date.now();
+export function openChatIds(now = Date.now()): string[] {
   const ids = new Set<string>();
   for (const [browser, chats] of browserChats) {
     if (now - (browserSeenAt.get(browser) ?? 0) >= OPENING_CUSTODY_MS) continue;
@@ -883,8 +882,11 @@ export function openChatIds(): string[] {
 /** What the app was last told, so it hears only of a change; and the timer that notices a browser going quiet. */
 let openChatsAnnounced = '';
 let openChatsTimer: ReturnType<typeof setTimeout> | null = null;
-function announceOpenChats(): void {
-  const now = openChatIds().join(',');
+export function announceOpenChats(): void {
+  // One clock sample for membership and for the deadline: a window that ends between two reads would otherwise be
+  // counted by the first and skipped by the second, leaving no timer for that browser.
+  const at = Date.now();
+  const now = openChatIds(at).join(',');
   if (now !== openChatsAnnounced) {
     const before = openChatsAnnounced ? openChatsAnnounced.split(',').length : 0, after = now ? now.split(',').length : 0;
     openChatsAnnounced = now;
@@ -895,7 +897,6 @@ function announceOpenChats(): void {
   // browser goes quiet. A report from another browser moves that moment only if it was the earliest one.
   if (openChatsTimer) clearTimeout(openChatsTimer);
   openChatsTimer = null;
-  const at = Date.now();
   let earliest: number | null = null;
   for (const [browser, chats] of browserChats) {
     const expires = (browserSeenAt.get(browser) ?? 0) + OPENING_CUSTODY_MS;
@@ -7530,6 +7531,9 @@ export async function stopBridge(): Promise<void> {
     lastSeenAt = null;
     if (externalExtension) externalExtension.seenAt = null;
     cosExtensionSeenAt = null;
+    // What browsers reported open belongs to the bridge that heard it; a restart starts without it (and says so).
+    browserChats.clear();
+    announceOpenChats();
     clearCompanionDiagnostics();
     for (const command of commands) {
       if (command.timer) clearTimeout(command.timer);
