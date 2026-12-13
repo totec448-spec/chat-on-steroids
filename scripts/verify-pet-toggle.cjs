@@ -24,6 +24,8 @@ fs.writeFileSync(path.join(userData, 'config.json'), JSON.stringify(merge(defaul
   readOnly: true, ui: { minimizeToTray: false, autoConnect: false },
   multiAgent: { enabled: false, recoverAgentTabs: false }, goal: { enabled: false }
 })));
+// Test runs never touch the real macOS Keychain, even if a future change adds a saved-data session.
+app.commandLine.appendSwitch('use-mock-keychain');
 app.setName('CoS Pet Toggle Probe');
 app.setPath('userData', userData);
 app.setAppPath(root);

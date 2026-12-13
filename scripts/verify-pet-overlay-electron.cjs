@@ -26,6 +26,8 @@ if (!reusing) {
     goal: { enabled: false }
   })));
 }
+// Test runs never touch the real macOS Keychain, even if a future change adds a saved-data session.
+app.commandLine.appendSwitch('use-mock-keychain');
 app.setName('CoS Pets Render Probe');
 app.setPath('userData', userData);
 app.setAppPath(root);
