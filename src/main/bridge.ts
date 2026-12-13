@@ -258,6 +258,7 @@ import {
   reopenWithHandoffNow,
   savedSummaryUsable,
   releaseContinuationDestinationSendNow,
+  AUTOMATIC_HANDOVER_TTL_MS,
   recoverContinuationFromRecordedBootstrap,
   repairPrimeFromResumeShadow,
   resetContinuationsForTests,
@@ -7953,6 +7954,8 @@ function nextOpeningTryAt(entry: ContinuationView): number | null {
   const at = entry.automatic && watch.attempts >= schedule.attempts
     ? watch.nextAt + AUTOMATIC_OPENING_SLOW_MS - schedule.every
     : watch.nextAt;
+  // An automatic ticket expires six hours after its source was dispatched; a pickup at or after that never happens.
+  if (entry.askedAt !== null && at >= entry.askedAt + AUTOMATIC_HANDOVER_TTL_MS) return null;
   return at > Date.now() ? at : null;
 }
 

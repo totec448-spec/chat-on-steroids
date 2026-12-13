@@ -154,7 +154,9 @@ const {
   abortContinuation,
   attachSummary,
   beginContinuationDestinationSendNow,
+  beginContinuationSourceSendNow,
   claimContinuationNow,
+  dispatchContinuationSourceSendNow,
   commitContinuation,
   continuationByToken,
   continuationForSession,
@@ -10528,6 +10530,56 @@ describe('targeted open', () => {
       expect(moved).toBeGreaterThanOrEqual(forecast);
       expect(moved - forecast).toBeLessThanOrEqual(2 * 60_000);
       void token;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // An automatic ticket expires six hours after its source was dispatched. A pickup forecast past that moment
+  // cannot happen: the ticket is gone by then, so the panel must not promise it.
+  it('forecasts no pickup that falls after the ticket expires', async () => {
+    vi.useFakeTimers();
+    try {
+      setBrowserOpener(async (url) => { opened.push(url); });
+      await pair();
+      const from = '6ddddddd-7777-8888-9999-aaaaaaaaaaa8';
+      const reply = await request('POST', '/events', { body: { conversationId: from,
+        events: [{ kind: 'user_message', time: Date.now(), text: 'do the work', messageId: `m-${from}` }] } });
+      const sessionId = reply.body.sessionId as string;
+      const ticket = await openContinuationNow(sessionId, from, true);
+      expect((await beginContinuationSourceSendNow(ticket.token))?.allowed).toBe(true);
+      expect(await dispatchContinuationSourceSendNow(ticket.token)).toBe(true);
+      const dispatchedAt = Date.now();
+      await vi.advanceTimersByTimeAsync(5 * 60 * 60_000);
+      expect(await attachSummary(ticket.token, `the late brief\n\n${SAMPLE_BRIEF}`)).not.toBeNull();
+      const resumes = () => pendingCommands().filter(entry => entry.what.startsWith('resume:'));
+      const fail = async () => {
+        const [command] = resumes();
+        expect(command, 'a resume is offered').toBeTruthy();
+        await redeem(command!.id, `tab-${command!.id}`);
+        await request('POST', '/commands/ack', { body: { id: command!.id, client: `tab-${command!.id}`, status: 'failed',
+          error: 'nothing was sent', detail: 'project-entry:source-ready-timeout:last=candidate-count-0' } });
+      };
+      if (resumes().length) await fail();
+      await sweepStaleSwarm(Date.now());
+      const expiresAt = dispatchedAt + 6 * 60 * 60_000;
+      const forecasts: Array<number | null> = [];
+      for (let quick = 0; quick < 3; quick++) {
+        await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000);
+        await sweepStaleSwarm(Date.now());
+        await fail();
+        const job = resumeJobFor(sessionId)!;
+        expect(job.stage).toBe('retrying');
+        forecasts.push(job.nextTryAt);
+      }
+      // The first two forecasts are quarter-hour pickups inside the ticket's life: unchanged.
+      for (const forecast of forecasts.slice(0, 2)) {
+        expect(forecast).not.toBeNull();
+        expect(forecast!).toBeLessThan(expiresAt);
+      }
+      // The third would be an hour later, after the ticket has expired: no promise.
+      expect(Date.now()).toBeLessThan(expiresAt);
+      expect(forecasts[2]).toBeNull();
     } finally {
       vi.useRealTimers();
     }
