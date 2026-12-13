@@ -1225,5 +1225,14 @@
   },
   "content_revival_draft_appeared": {
     "message": "작업자 깨우기를 준비하는 동안 채팅에 무언가가 입력되어, 깨우기가 그것을 바꾸지 않았습니다."
+  },
+  "content_stage_retrying_open": {
+    "message": "새 채팅 열기를 다시 시도하는 중"
+  },
+  "content_retry_open_at": {
+    "message": "ChatGPT가 프로젝트를 제때 열지 못했습니다. 인수인계는 저장되어 있으며 앱이 $1에 다시 시도합니다."
+  },
+  "content_retry_open_soon": {
+    "message": "ChatGPT가 프로젝트를 제때 열지 못했습니다. 인수인계는 저장되어 있으며 앱이 곧 다시 시도합니다."
   }
 }

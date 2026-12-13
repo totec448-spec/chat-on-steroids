@@ -7762,6 +7762,14 @@
           action: 'cancel'
         };
       }
+      if (job.stage === 'retrying') {
+        return {
+          mode: 'waiting',
+          label: t('content_waiting', 'Waiting…'),
+          hint: retryingNote(job),
+          action: 'cancel'
+        };
+      }
       if (job.stage === 'waiting-for-browser') {
         return {
           mode: 'waiting',
@@ -9543,13 +9551,24 @@
     return { state: 'waiting', detail: '' };
   }
 
+  /** Why a saved handoff waits instead of opening, and when the app tries again (stage `retrying`). */
+  function retryingNote(job) {
+    const at = Number.isFinite(job.nextTryAt) ? new Date(job.nextTryAt) : null;
+    return at
+      ? t('content_retry_open_at', 'ChatGPT did not open the project in time. The handoff is saved; the app tries again at $1.',
+        at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))
+      : t('content_retry_open_soon', 'ChatGPT did not open the project in time. The handoff is saved; the app tries again soon.');
+  }
+
   function stageView(input) {
     const { job, goal, phase = nativePhase, summary } = input;
     if (job && job.busy) {
       const stage =
         job.stage === 'opening'
           ? t('content_stage_opening_fresh_chat', 'Opening a fresh chat')
-          : job.stage === 'waiting-for-browser'
+          : job.stage === 'retrying'
+            ? t('content_stage_retrying_open', 'Trying again to open the fresh chat')
+            : job.stage === 'waiting-for-browser'
             ? t('content_stage_waiting_for_chrome', 'Waiting for Chrome')
             : phase === 'delivering'
               ? t('content_stage_saving_handoff', 'Saving the handoff')
@@ -9569,14 +9588,14 @@
         job.sourceSend &&
         (job.sourceSend.state === 'dispatched-unresolved' || job.sourceSend.state === 'sent');
       const at =
-        job.stage === 'opening' || job.stage === 'waiting-for-browser'
+        job.stage === 'opening' || job.stage === 'retrying' || job.stage === 'waiting-for-browser'
           ? 3
           : phase === 'delivering'
             ? 2
             : phase === 'prompting' || phase === 'waiting' || asked
               ? 1
               : 0;
-      return { stage, detail: summary?.detail || '', body: '', kind: 'compact', steps: COMPACT_STEPS, at, done: false };
+      return { stage, detail: job.stage === 'retrying' ? retryingNote(job) : summary?.detail || '', body: '', kind: 'compact', steps: COMPACT_STEPS, at, done: false };
     }
     const goalView = goalStageView(goal);
     if (goalView) return goalView;

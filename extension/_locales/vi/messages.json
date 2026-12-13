@@ -1225,5 +1225,14 @@
   },
   "content_revival_draft_appeared": {
     "message": "Có nội dung được nhập vào cuộc trò chuyện trong lúc chuẩn bị đánh thức worker, nên lệnh đánh thức không thay thế nó."
+  },
+  "content_stage_retrying_open": {
+    "message": "Đang thử mở lại cuộc trò chuyện mới"
+  },
+  "content_retry_open_at": {
+    "message": "ChatGPT không mở dự án kịp thời. Bản bàn giao đã được lưu; ứng dụng sẽ thử lại lúc $1."
+  },
+  "content_retry_open_soon": {
+    "message": "ChatGPT không mở dự án kịp thời. Bản bàn giao đã được lưu; ứng dụng sẽ sớm thử lại."
   }
 }

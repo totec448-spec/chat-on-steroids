@@ -1327,5 +1327,14 @@
   },
   "content_revival_draft_appeared": {
     "message": "Se escribió algo en el chat mientras se preparaba el aviso del worker, así que el aviso no lo reemplazó."
+  },
+  "content_stage_retrying_open": {
+    "message": "Reintentando abrir el chat nuevo"
+  },
+  "content_retry_open_at": {
+    "message": "ChatGPT no abrió el proyecto a tiempo. El traspaso está guardado; la app lo intentará de nuevo a las $1."
+  },
+  "content_retry_open_soon": {
+    "message": "ChatGPT no abrió el proyecto a tiempo. El traspaso está guardado; la app lo intentará de nuevo en breve."
   }
 }

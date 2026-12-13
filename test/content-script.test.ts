@@ -16244,6 +16244,12 @@ describe('the Compact & resume control', () => {
     expect(
       state({ job: { stage: 'waiting-for-browser', busy: true, error: 'could not open your browser', handoffId: 'h1' } })
     ).toMatchObject({ mode: 'waiting', label: 'Waiting…', action: 'cancel' });
+    expect(state({ job: { stage: 'retrying', busy: true, error: null, handoffId: 'h1', nextTryAt: null } })).toMatchObject({
+      mode: 'waiting',
+      label: 'Waiting…',
+      hint: 'ChatGPT did not open the project in time. The handoff is saved; the app tries again soon.',
+      action: 'cancel'
+    });
     expect(state({ job: { stage: 'done', busy: false, error: null, handoffId: 'h1' } })).toMatchObject({
       mode: 'done',
       label: 'Opened'
@@ -17696,6 +17702,11 @@ describe('the field above the composer', () => {
     });
     expect(view({ job: { stage: 'opening', busy: true } })).toMatchObject({ stage: 'Opening a fresh chat' });
     expect(view({ job: { stage: 'waiting-for-browser', busy: true } })).toMatchObject({ stage: 'Waiting for Chrome' });
+    expect(view({ job: { stage: 'retrying', busy: true, nextTryAt: null } })).toMatchObject({
+      stage: 'Trying again to open the fresh chat',
+      detail: 'ChatGPT did not open the project in time. The handoff is saved; the app tries again soon.'
+    });
+    expect(view({ job: { stage: 'retrying', busy: true, nextTryAt: Date.now() + 600_000 } })?.detail).toMatch(/the app tries again at \S+/);
   });
 
   it('stacks above the composer rather than inside it, and leaves when it is done', async () => {

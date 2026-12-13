@@ -1225,5 +1225,14 @@
   },
   "content_revival_draft_appeared": {
     "message": "ワーカーの起動を準備している間にチャットに入力があったため、起動メッセージはそれを置き換えませんでした。"
+  },
+  "content_stage_retrying_open": {
+    "message": "新しいチャットを開く操作を再試行しています"
+  },
+  "content_retry_open_at": {
+    "message": "ChatGPT がプロジェクトを時間内に開きませんでした。引き継ぎは保存済みです。アプリは $1 に再試行します。"
+  },
+  "content_retry_open_soon": {
+    "message": "ChatGPT がプロジェクトを時間内に開きませんでした。引き継ぎは保存済みです。アプリはまもなく再試行します。"
   }
 }
