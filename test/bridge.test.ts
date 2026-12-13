@@ -72,6 +72,7 @@ const { initSecretsPath, resetSecretsCacheForTests, setSecret } = await import('
 const {
   bridgePort,
   bridgeStatus,
+  COMPANION_DIAGNOSTICS_WAIT_MS,
   companionDiagnostics,
   browserPickupContext,
   recoveryStoppedChats,
@@ -1011,6 +1012,87 @@ describe('who is allowed to talk to it', () => {
     expect(browserPickupContext()).toMatch(/^wake channel (not )?connected; ChatGPT tabs 5 open, 1 discarded, 1 frozen, 0 loading, 0 in the background window, reported \d+ s ago$/);
     resetBridgeForTests();
     expect(browserPickupContext()).toMatch(/^wake channel (not )?connected; no tab report from the browser yet$/);
+  });
+
+  // The page re-reads a missing model picker after five seconds before it calls it changed, so the report must
+  // wait for that answer instead of saving the older snapshot at 2.5 s (the report of the picker's own state).
+  it('keeps waiting for the extension snapshot past 2.5 seconds, and ends as soon as it arrives', async () => {
+    await pair();
+    // Fake timers only while the wait is armed: the app's own timer is the one under test, the HTTP request after it is real.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let settled = false;
+    let pending: ReturnType<typeof companionDiagnostics>;
+    try {
+      pending = companionDiagnostics().then(value => { settled = true; return value; });
+      // The page's worst case on a cache miss: a read (1.5 s limit), the 5.1 s delay, a second read (1.5 s limit).
+      await vi.advanceTimersByTimeAsync(1500 + 5100 + 1500);
+      // The old limits (2.5 s, then 7 s) are long past and nothing came back, so the report is still waiting.
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(COMPANION_DIAGNOSTICS_WAIT_MS - (1500 + 5100 + 1500) - 1);
+      expect(settled).toBe(false);
+    } finally { vi.useRealTimers(); }
+    expect((await request('POST', '/diagnostics', { body: { capturedAt: Date.now(), status: { connected: true, paired: true },
+      preferences: { overwrite: true, durations: false }, tab: null, environment: {
+        browser: { name: 'Google Chrome', version: '154.0.7400.12' },
+        tabs: { open: 1, discarded: 0, frozen: 0, loading: 0, grouped: 0, inBackgroundWindow: 0 },
+        page: { composer: true, sendArea: true, modelMenu: true, plusMenu: true, language: 'en', modelPicker: 'drift:no-owner' } } } })).status).toBe(200);
+    expect((await pending)?.environment?.page?.modelPicker).toBe('drift:no-owner');
+  });
+
+  it('gives up waiting for the extension snapshot once the report-side limit has passed', async () => {
+    await pair();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pending = companionDiagnostics();
+      await vi.advanceTimersByTimeAsync(COMPANION_DIAGNOSTICS_WAIT_MS);
+      expect(await pending).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  // The drift canary (#2241, #2287): one closed word from the extension, one log line per drift episode.
+  it('logs a suspected model picker change once per episode and keeps only the closed picker words', async () => {
+    await pair();
+    const send = async (modelPicker: unknown, modelPickerEpisode?: unknown) => {
+      const pending = companionDiagnostics();
+      expect((await request('POST', '/diagnostics', { body: { capturedAt: Date.now(), status: { connected: true, paired: true },
+        preferences: { overwrite: true, durations: false }, tab: null, environment: {
+          browser: { name: 'Google Chrome', version: '154.0.7400.12' },
+          tabs: { open: 1, discarded: 0, frozen: 0, loading: 0, grouped: 0, inBackgroundWindow: 0 },
+          page: { composer: true, sendArea: true, modelMenu: true, plusMenu: true, language: 'en', modelPicker,
+            ...(modelPickerEpisode === undefined ? {} : { modelPickerEpisode }) } } } })).status).toBe(200);
+      return (await pending)?.environment?.page as { modelPicker?: string; modelPickerEpisode?: string } | undefined;
+    };
+    const drift = () => getLog().filter(entry => entry.message.includes('model picker drift suspected'));
+    const before = drift().length;
+    expect((await send('drift:no-owner', 'a1b2c3d4.1'))).toMatchObject({ modelPicker: 'drift:no-owner', modelPickerEpisode: 'a1b2c3d4.1' });
+    expect(drift()).toHaveLength(before + 1);
+    expect(drift().at(-1)!.message).toContain('(no-owner)');
+    // What the person can expect (AGENTS.md, #2241): a send that names a model fails as model-unconfirmed; only a
+    // worker wake or a resume goes on with the current model. The line must not claim a send "goes out without" it.
+    expect(drift().at(-1)!.message).toContain('may fail as model-unconfirmed');
+    expect(drift().at(-1)!.message).not.toContain('go out without');
+    // The same episode reported again says nothing new.
+    await send('drift:no-owner', 'a1b2c3d4.1');
+    expect(drift()).toHaveLength(before + 1);
+    // Another tab reads fine, and the first tab's unchanged drift is still the same episode (CodeRabbit on #2499).
+    await send('ok');
+    await send('drift:no-owner', 'a1b2c3d4.1');
+    expect(drift()).toHaveLength(before + 1);
+    // The page recovered through an ordinary read nobody reported, and the drift came back: a new episode logs again.
+    await send('drift:no-owner', 'a1b2c3d4.2');
+    expect(drift()).toHaveLength(before + 2);
+    // Another page with the same count is another episode.
+    await send('drift:no-owner', 'e5f6a7b8.2');
+    expect(drift()).toHaveLength(before + 3);
+    // Without an episode (nothing sends that today) the reason itself is the key: a different reason is a change.
+    await send('drift:no-choice');
+    expect(drift()).toHaveLength(before + 4);
+    await send('drift:no-choice');
+    expect(drift()).toHaveLength(before + 4);
+    // Anything outside the closed set is dropped and never reaches the log.
+    expect(await send('drift:Neues Modell Pro', 'Neues Modell')).not.toHaveProperty('modelPicker');
+    expect(await send('hydrating', 'Neues Modell')).not.toHaveProperty('modelPickerEpisode');
+    expect(drift()).toHaveLength(before + 4);
   });
 
   it('keeps the extension preferences it stored and hands them and the app language back in /status', async () => {

@@ -4803,6 +4803,32 @@ describe('page-native tool presentation and archived row evidence', () => {
     ]);
   });
 
+  // The drift canary names the episode of a confirmed drift, so the app logs one episode once (and a relapse again).
+  it('adds the picker episode to the page checks only while the picker is drifting', async () => {
+    live = await harness();
+    const dom = (live.window as any).CLF_DOM;
+    dom.pickerShape = async () => 'drift:no-owner'; dom.pickerEpisode = () => 'a1b2c3d4.2';
+    expect(await live.runtimeMessage({ type: 'clf-page-checks' })).toMatchObject({ modelPicker: 'drift:no-owner', modelPickerEpisode: 'a1b2c3d4.2' });
+    dom.pickerShape = async () => 'ok';
+    expect(await live.runtimeMessage({ type: 'clf-page-checks' })).not.toHaveProperty('modelPickerEpisode');
+  });
+
+  // The model picker drift canary keeps its watch per page lifetime: a move to another chat starts a new one.
+  it('tells the picker watch when a different concrete chat replaces the old one, and not otherwise', async () => {
+    const first = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const second = '11111111-2222-3333-4444-555555555555';
+    live = await harness(`https://chatgpt.com/c/${first}`);
+    const reset = vi.fn();
+    (live.window as any).CLF_DOM.resetPickerWatch = reset;
+    live.hook.observe();
+    await settle();
+    expect(reset).not.toHaveBeenCalled();
+    live.window.history.replaceState({}, '', `/c/${second}`);
+    live.hook.observe();
+    await settle();
+    expect(reset).toHaveBeenCalledTimes(1);
+  });
+
   /**
    * The turn that began and ended between two ticks.
    *
@@ -4843,7 +4869,10 @@ describe('page checks for the diagnostics report', () => {
     live = await harness();
     live.document.documentElement.lang = 'es';
     const answer = await live.runtimeMessage({ type: 'clf-page-checks' }) as Record<string, unknown>;
-    expect(Object.keys(answer).sort()).toEqual(['composer', 'language', 'modelMenu', 'plusMenu', 'renameControl', 'sendArea']);
+    expect(Object.keys(answer).sort()).toEqual(['composer', 'language', 'modelMenu', 'modelPicker', 'plusMenu', 'renameControl', 'sendArea']);
+    // This harness has no MAIN-world reader, so the picker read times out. A timeout is never drift; the
+    // shape is one word of a closed set, never page text (#2241 drift canary).
+    expect(answer.modelPicker).toBe('hydrating');
     expect(answer.language).toBe('es');
     for (const key of ['composer', 'sendArea', 'modelMenu', 'plusMenu']) expect(typeof answer[key]).toBe('boolean');
     expect(answer.renameControl).toBe(false);
