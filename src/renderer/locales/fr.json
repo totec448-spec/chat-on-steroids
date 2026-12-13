@@ -4241,5 +4241,6 @@
   "Compaction focus can be at most {0} characters.": "L’objectif de compactage peut contenir au maximum {0} caractères.",
   "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "La page de ce chat est restée déconnectée un moment. Les tours de cette période ont été ajoutés depuis l'historique de la page, donc leur enregistrement peut être incomplet (appels d'outils et horaires peuvent manquer).",
   "Open in a browser tab": "Ouvert dans un onglet du navigateur",
-  "Show this chat's browser tab": "Afficher l'onglet du navigateur de ce chat"
+  "Show this chat's browser tab": "Afficher l'onglet du navigateur de ce chat",
+  "Show browser tab": "Afficher l'onglet du navigateur"
 }

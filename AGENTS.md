@@ -1202,8 +1202,8 @@ shows off and disabled while Settings turns the shield off everywhere) and Remov
 menu: Rename and Open in browser, Block/Release and, in strict mode, Trust/Untrust, then Remove;
 the Unattributed row offers only its app-wide Block/Allow (never in strict mode) and Remove.
 A chat that a browser has open in a tab carries a quiet globe mark on its row (`sess-tab-mark`, an image with the label
-"Open in a browser tab", also in the row's tooltip), and its Open in browser item says "Show this chat's browser tab"
-(#1975, #1973). The item itself is unchanged: `openSessionChat` shows the chat's open tab through the extension and
+"Open in a browser tab", also in the row's tooltip), and its menu item is labelled "Show browser tab" (tooltip "Show this chat's browser tab") instead of
+"Open in browser", whose tooltip an unmarked row keeps (#1975, #1973). The action is unchanged: `openSessionChat` shows the chat's open tab through the extension and
 opens the chat when there is none, in the CoS browser or in the chosen external one. The mark's source is
 `BridgeStatus.openChats`: the conversation ids that browsers still polling (seen within `OPENING_CUSTODY_MS`) reported
 open on their last maintenance pass (`browserChats`, the same report the repair and custody rules read), sorted and capped at

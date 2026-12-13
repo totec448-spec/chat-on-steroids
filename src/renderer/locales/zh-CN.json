@@ -4071,5 +4071,6 @@
   "Compaction focus can be at most {0} characters.": "压缩重点最多只能包含 {0} 个字符。",
   "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "此聊天的页面曾断开一段时间。这段时间的对话是从页面历史中补充的，因此其记录可能不完整（可能缺少工具调用和时间信息）。",
   "Open in a browser tab": "已在浏览器标签页中打开",
-  "Show this chat's browser tab": "显示此聊天的浏览器标签页"
+  "Show this chat's browser tab": "显示此聊天的浏览器标签页",
+  "Show browser tab": "显示浏览器标签页"
 }

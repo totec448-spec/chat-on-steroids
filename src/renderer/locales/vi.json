@@ -4071,5 +4071,6 @@
   "Compaction focus can be at most {0} characters.": "Trọng tâm nén có thể dài tối đa {0} ký tự.",
   "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "Trang của cuộc trò chuyện này đã bị ngắt kết nối một lúc. Các lượt trong thời gian đó được bổ sung từ lịch sử của trang, nên bản ghi của chúng có thể chưa đầy đủ (có thể thiếu lệnh gọi công cụ và thời gian).",
   "Open in a browser tab": "Đang mở trong một tab trình duyệt",
-  "Show this chat's browser tab": "Hiện tab trình duyệt của cuộc trò chuyện này"
+  "Show this chat's browser tab": "Hiện tab trình duyệt của cuộc trò chuyện này",
+  "Show browser tab": "Hiện tab trình duyệt"
 }

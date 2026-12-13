@@ -4241,5 +4241,6 @@
   "Compaction focus can be at most {0} characters.": "O foco de compactação pode ter no máximo {0} caracteres.",
   "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "A página deste chat esteve desligada durante algum tempo. Os turnos desse período foram acrescentados a partir do histórico da página, pelo que o registo deles pode estar incompleto (podem faltar chamadas de ferramentas e horas).",
   "Open in a browser tab": "Aberto num separador do navegador",
-  "Show this chat's browser tab": "Mostrar o separador do navegador deste chat"
+  "Show this chat's browser tab": "Mostrar o separador do navegador deste chat",
+  "Show browser tab": "Mostrar separador do navegador"
 }

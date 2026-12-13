@@ -4156,5 +4156,6 @@
   "Compaction focus can be at most {0} characters.": "Sıkıştırma odağı en fazla {0} karakter olabilir.",
   "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "Bu sohbetin sayfası bir süre bağlı değildi. O süredeki turlar sayfanın geçmişinden eklendi, bu yüzden kayıtları eksik olabilir (araç çağrıları ve zamanlama eksik olabilir).",
   "Open in a browser tab": "Bir tarayıcı sekmesinde açık",
-  "Show this chat's browser tab": "Bu sohbetin tarayıcı sekmesini göster"
+  "Show this chat's browser tab": "Bu sohbetin tarayıcı sekmesini göster",
+  "Show browser tab": "Tarayıcı sekmesini göster"
 }

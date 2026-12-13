@@ -733,16 +733,17 @@ it('marks chats that are open in a browser tab, and lets the mark go when the ta
   open([first.conversationId!]);
   await settle();
   expect(row(first.id).querySelectorAll('.sess-tab-mark')).toHaveLength(1);
-  // The row's menu item that already shows an open tab (else opens the chat) says so only for an open chat.
+  // The row's menu item that already shows an open tab (else opens the chat) is labelled for what it does: "Show
+  // browser tab" for an open chat, "Open in browser" otherwise. Same action either way.
   const openItem = (id: string) => {
     row(id).dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     const item = w.document.querySelector<HTMLElement>('.row-menu [data-row-action="open"]')!;
-    const title = item.title || item.getAttribute('aria-label') || '';
+    const shown = { label: item.textContent?.trim() ?? '', title: item.title || item.getAttribute('aria-label') || '' };
     w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    return title;
+    return shown;
   };
-  expect(openItem(first.id)).toBe("Show this chat's browser tab");
-  expect(openItem(second.id)).toBe('Open this chat in your browser');
+  expect(openItem(first.id)).toEqual({ label: 'Show browser tab', title: "Show this chat's browser tab" });
+  expect(openItem(second.id)).toEqual({ label: 'Open in browser', title: 'Open this chat in your browser' });
   // Both chats, then none; an older main process that sends no list marks nothing.
   open([first.conversationId!, 'chat-other']);
   await settle();
@@ -755,6 +756,7 @@ it('marks chats that are open in a browser tab, and lets the mark go when the ta
   open(undefined);
   await settle();
   expect(w.document.querySelectorAll('#sessionList .sess-tab-mark')).toHaveLength(0);
+  expect(openItem(first.id).label).toBe('Open in browser');
 });
 
 it('marks chats that hold an unsent draft, and gives drafts back after a restart', async () => {

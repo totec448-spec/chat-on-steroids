@@ -4071,5 +4071,6 @@
   "Compaction focus can be at most {0} characters.": "압축 포커스는 최대 {0}자까지 입력할 수 있습니다.",
   "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "이 채팅의 페이지가 한동안 연결되어 있지 않았습니다. 그 시간의 대화는 페이지 기록에서 추가되었으므로 기록이 불완전할 수 있습니다(도구 호출과 시간 정보가 없을 수 있습니다).",
   "Open in a browser tab": "브라우저 탭에서 열려 있음",
-  "Show this chat's browser tab": "이 채팅의 브라우저 탭 표시"
+  "Show this chat's browser tab": "이 채팅의 브라우저 탭 표시",
+  "Show browser tab": "브라우저 탭 표시"
 }

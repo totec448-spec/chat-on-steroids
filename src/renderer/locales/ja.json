@@ -4071,5 +4071,6 @@
   "Compaction focus can be at most {0} characters.": "圧縮フォーカスは最大 {0} 文字までです。",
   "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "このチャットのページはしばらく切断されていました。その間のやり取りはページの履歴から追加されたため、記録が不完全な場合があります（ツール呼び出しや時刻が欠けている可能性があります）。",
   "Open in a browser tab": "ブラウザーのタブで開いています",
-  "Show this chat's browser tab": "このチャットのブラウザータブを表示"
+  "Show this chat's browser tab": "このチャットのブラウザータブを表示",
+  "Show browser tab": "ブラウザータブを表示"
 }
