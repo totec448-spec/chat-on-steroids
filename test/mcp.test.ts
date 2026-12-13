@@ -2810,6 +2810,11 @@ describe('bounded output', () => {
     expect(text).toContain('lines 1-1 of 2');
   });
 
+  const GLOB_SCAN_TEST_TIMEOUT_MS = 120_000;
+  // Creating 5,000 files and removing them again takes 3 to 7 seconds on the hosted Windows runner (38 passing CI runs on
+  // 2026-12-12 and 13; one took 21 s). In one run the file system stalled for over 30 s twice in a row, so the default 30 s
+  // limit and its one retry both timed out while the rerun passed in 4.9 s. The scan itself is not slow: the limit is for
+  // the setup and cleanup, so this one test gets more room than the default.
   it('reports an exhausted glob scan instead of claiming there were no matches', async () => {
     const broad = path.join(approved, 'glob-scan-cap');
     await fs.mkdir(broad, { recursive: true });
@@ -2836,7 +2841,7 @@ describe('bounded output', () => {
     } finally {
       await fs.rm(broad, { recursive: true, force: true });
     }
-  });
+  }, GLOB_SCAN_TEST_TIMEOUT_MS);
 
   it('does not call an exactly-full glob result truncated until a 21st match actually exists', async () => {
     const folder = path.join(approved, 'exact-glob-cap');
