@@ -4514,3 +4514,14 @@ it('checks a group assignment against the project after a queued chat move compl
     expect((await groups.chatGroupsState()).members[chat.id]).toBe(newGroup.id);
   } finally { release(); await moving; await assigning; pause.mockRestore(); }
 });
+
+it('admits a pasted ChatGPT chat address longer than a word search may be, and still refuses a long word search (#1989)', async () => {
+  const conversation = '88888888-aaaa-4bbb-8ccc-888888888888';
+  const session = await createSession({ conversationId: conversation, title: 'Addressed chat' });
+  const search = (query: string) => handlers.get('sessions:search')!(null, { query }) as Promise<any>;
+  const address = `https://chatgpt.com/c/${conversation}?x=${'a'.repeat(150)}`;
+  expect(address.length).toBeGreaterThan(200);
+  expect((await search(address)).data.results.map((result: { id: string }) => result.id)).toEqual([session.id]);
+  expect(await search('word '.repeat(41))).toMatchObject({ ok: false });
+  expect(await search(`${address}${'a'.repeat(300)}`)).toMatchObject({ ok: false });
+});

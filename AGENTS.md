@@ -5729,7 +5729,11 @@ accent-folded with `foldCase`, which keeps UTF-16 lengths so ranges index the or
 first, then text matches, each newest first. `titleMatches` and `snippet.matches` are UTF-16
 `[start, end)` ranges into `title` and `snippet.text`. While `indexed < total`, text results
 cover only indexed chats and the renderer asks again. `limited: true` means more chats matched than
-`results` holds; the dialog then asks for another word. Search is a dialog (`#searchDialog`, #1117/#1120),
+`results` holds; the dialog then asks for another word. A query that is exactly one ChatGPT chat address
+(`https://chatgpt.com/c/<id>`, optional `/g/<slug>/` before `c`, also `chat.openai.com`, scheme optional; #1989) is not searched
+as words: `conversationIdFromChatUrl` (`src/shared/chat-url.ts`, the same rule as the page's `conversationFromPath`; never
+`/share/c/<id>`, never an address inside a sentence) names the chat, and the search returns the one non-helper session whose
+`conversationId` or any earlier `chatIds` entry is that id, or nothing, without a snippet. Search is a dialog (`#searchDialog`, #1117/#1120),
 not a sidebar field: the magnifier at the end of the app name's row, ⌘K (macOS) / Ctrl+K (except
 inside the terminal) and View → Search Chats open it. Empty, it lists up to 30 recent chats (helpers,
 sub-agents and diagnostics rows left out); it keeps one size while typing and fades in and out.
