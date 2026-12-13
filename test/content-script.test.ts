@@ -4803,6 +4803,22 @@ describe('page-native tool presentation and archived row evidence', () => {
     ]);
   });
 
+  // The model picker drift canary keeps its watch per page lifetime: a move to another chat starts a new one.
+  it('tells the picker watch when a different concrete chat replaces the old one, and not otherwise', async () => {
+    const first = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const second = '11111111-2222-3333-4444-555555555555';
+    live = await harness(`https://chatgpt.com/c/${first}`);
+    const reset = vi.fn();
+    (live.window as any).CLF_DOM.resetPickerWatch = reset;
+    live.hook.observe();
+    await settle();
+    expect(reset).not.toHaveBeenCalled();
+    live.window.history.replaceState({}, '', `/c/${second}`);
+    live.hook.observe();
+    await settle();
+    expect(reset).toHaveBeenCalledTimes(1);
+  });
+
   /**
    * The turn that began and ended between two ticks.
    *

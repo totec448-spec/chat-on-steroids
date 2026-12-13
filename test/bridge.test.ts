@@ -1013,6 +1013,22 @@ describe('who is allowed to talk to it', () => {
     expect(browserPickupContext()).toMatch(/^wake channel (not )?connected; no tab report from the browser yet$/);
   });
 
+  // The page re-reads a missing model picker after five seconds before it calls it changed, so the report must
+  // wait for that answer instead of saving the older snapshot at 2.5 s (the report of the picker's own state).
+  it('keeps waiting for the extension snapshot past 2.5 seconds, and ends as soon as it arrives', async () => {
+    await pair();
+    let settled = false;
+    const pending = companionDiagnostics().then(value => { settled = true; return value; });
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    expect(settled).toBe(false);
+    expect((await request('POST', '/diagnostics', { body: { capturedAt: Date.now(), status: { connected: true, paired: true },
+      preferences: { overwrite: true, durations: false }, tab: null, environment: {
+        browser: { name: 'Google Chrome', version: '154.0.7400.12' },
+        tabs: { open: 1, discarded: 0, frozen: 0, loading: 0, grouped: 0, inBackgroundWindow: 0 },
+        page: { composer: true, sendArea: true, modelMenu: true, plusMenu: true, language: 'en', modelPicker: 'drift:no-owner' } } } })).status).toBe(200);
+    expect((await pending)?.environment?.page?.modelPicker).toBe('drift:no-owner');
+  });
+
   // The drift canary (#2241, #2287): one closed word from the extension, one log line per change.
   it('logs a suspected model picker change once, keeps only the closed picker words, and forgets it when the picker reads again', async () => {
     await pair();

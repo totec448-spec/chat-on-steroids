@@ -2924,6 +2924,8 @@
         void ask({ type: 'closed', conversationId });
         retireVisible(turnsNow());
         epoch++;
+        // What the model picker showed on the old page says nothing about this one (the drift canary).
+        try { CLF_DOM.resetPickerWatch?.(); } catch { /* diagnostics only */ }
         conversationId = id;
         // The worker identity belongs to the conversation the bootstrap created, not to this
         // tab. On 2026-09-02 the user pressed New chat in worker-3's tab and typed their own

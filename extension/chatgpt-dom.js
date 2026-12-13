@@ -3727,8 +3727,16 @@ var CLF_DOM = (() => {
   const PICKER_STRUCTURAL_REASONS = ['no-owner', 'no-models-data', 'over-bounds', 'no-version', 'no-choice', 'selection-mismatch', 'invalid-reply'];
   const PICKER_DRIFT_CONFIRM_MS = 5000;
   let pickerLastRead = null, pickerWatch = null;
+  /** Counts page lifetimes: a read or a watch belongs to the one it started in (an SPA move to another chat is a new one). */
+  let pickerOwner = 0;
+  /** The page moved to another chat: what an earlier lifetime saw is not evidence about this one, and its late answers are dropped. */
+  function resetPickerWatch() { pickerOwner++; pickerWatch = null; pickerLastRead = null; }
+  /** The Work surface has its own picker; a read taken while it is selected says nothing about the Chat picker. */
+  const workSurfaceSelected = () => [...document.querySelectorAll('[role="radio"][data-tpp-toggle-value="work"]')]
+    .some(node => node.getAttribute('aria-checked') === 'true' && !node.closest(OWN_SURFACES));
   function notePickerRead(reason, now = Date.now()) {
     if (!reason) return;
+    if (workSurfaceSelected()) reason = 'no-trigger';
     pickerLastRead = reason;
     if (reason === 'ok' || reason === 'no-trigger') { pickerWatch = null; return; }
     if (!PICKER_STRUCTURAL_REASONS.includes(reason)) return;
@@ -3745,13 +3753,17 @@ var CLF_DOM = (() => {
   /** Reads the picker now; one structural miss is read again after five seconds before it is called drift. */
   async function pickerShape(options = {}) {
     const wait = options.wait || (ms => new Promise(resolve => setTimeout(resolve, ms)));
-    const worked = [...document.querySelectorAll('[role="radio"][data-tpp-toggle-value="work"]')]
-      .some(node => node.getAttribute('aria-checked') === 'true' && !node.closest(OWN_SURFACES));
-    if (worked) return 'not-shown';
+    const owner = pickerOwner;
+    if (workSurfaceSelected()) return 'not-shown';
     await readPickerState();
+    if (owner !== pickerOwner) return 'unknown';
     if (pickerWatch && !pickerWatch.confirmed && pickerLastRead === pickerWatch.reason) {
       await wait(PICKER_DRIFT_CONFIRM_MS + 100);
+      // The person may have gone to another chat, or to the Work surface, while this waited.
+      if (owner !== pickerOwner) return 'unknown';
+      if (workSurfaceSelected()) { resetPickerWatch(); notePickerRead('no-trigger'); return 'not-shown'; }
       await readPickerState();
+      if (owner !== pickerOwner) return 'unknown';
     }
     return pickerShapeNow();
   }
@@ -3760,6 +3772,9 @@ var CLF_DOM = (() => {
   function readPickerState() {
     return new Promise(resolve => {
       const nonce = crypto.randomUUID();
+      const owner = pickerOwner;
+      // A read that finishes after the page moved to another chat is not noted: it describes the old page.
+      const noteIfCurrent = reason => { if (owner === pickerOwner) notePickerRead(reason); };
       const finish = value => { clearTimeout(timer); window.removeEventListener('message', receive); resolve(value); };
       const receive = event => {
         const data = event.data;
@@ -3780,10 +3795,10 @@ var CLF_DOM = (() => {
         if (valid && state.lanes !== undefined && !(Array.isArray(state.lanes) && state.lanes.length <= 48 && state.lanes.every(Number.isInteger) &&
           new Set(state.lanes).size === state.lanes.length && state.choices.every(c => state.lanes.includes(c.bucket)))) delete state.lanes;
         // The drift canary: why the read came back empty, as one word of a closed set (never page text).
-        notePickerRead(valid ? 'ok' : state ? 'invalid-reply' : reasonWord);
+        noteIfCurrent(valid ? 'ok' : state ? 'invalid-reply' : reasonWord);
         finish(valid ? state : null);
       };
-      const timer = setTimeout(() => { notePickerRead('timeout'); finish(null); }, 1500);
+      const timer = setTimeout(() => { noteIfCurrent('timeout'); finish(null); }, 1500);
       window.addEventListener('message', receive);
       window.postMessage({ source: 'clf-picker-ask', nonce, apps: connectorNames(), appIds: connectorApps() }, location.origin);
     });
@@ -4738,6 +4753,7 @@ var CLF_DOM = (() => {
     composerLines: (box = composer()) => editorLines(box),
     pageChecks,
     pickerShape,
+    resetPickerWatch,
     userPromptText,
     userMessageReaction,
     presentUserPrompts,

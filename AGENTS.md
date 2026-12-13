@@ -6814,7 +6814,11 @@ with `reason` on `clf-picker-reply`: `no-trigger`, `no-owner`, `no-models-data`,
 `no-current`, `selection-mismatch` (the isolated world adds `invalid-reply` and `timeout`). Only a structural reason
 (all but `no-trigger`, `no-current`, `timeout`) read twice at least five seconds apart with no good read between them is
 `drift`; the page re-reads once after five seconds before it answers, so the question gets a nine-second window. The word
-never carries page text: the extension and the app both match it against the closed set. The app logs
+never carries page text: the extension and the app both match it against the closed set. The watch belongs to one
+page lifetime: a move to another chat (`epoch++` in `content.js`) calls `CLF_DOM.resetPickerWatch()`, and a read or a
+confirmation that finishes after it is dropped; a read taken while the Work surface is selected counts as `not-shown`,
+before and after the five-second wait. A report waits up to `COMPANION_DIAGNOSTICS_WAIT_MS` (7 s) for the snapshot, so it
+holds the confirmation read, and still returns as soon as the snapshot arrives. The app logs
 "model picker drift suspected (<reason>)" once per browser and change, forgets it on `ok`, and the diagnostics report says
 it on a `Model picker:` line. An older extension sends no field and the app says nothing.
 Its `errorPageReloads` (`{ count, lastAt }`, the extension's counter since its worker started) reports

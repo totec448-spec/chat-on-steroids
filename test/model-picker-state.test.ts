@@ -1600,3 +1600,26 @@ it('treats a page with no picker, and the Work surface, as not shown rather than
   page.window.document.body.insertAdjacentHTML('beforeend', '<button role="radio" data-tpp-toggle-value="work" aria-checked="true">Work</button>');
   expect(await g.api.pickerShape({ wait: async () => gclock.advance(5_100) })).toBe('not-shown');
 });
+it('does not confirm drift when the person selects the Work surface during the five-second wait', async () => {
+  const f = fixture(); const clock = canaryClock(page.window);
+  (f.props as any).modelsData = {};
+  const shape = await f.api.pickerShape({ wait: async () => {
+    page.window.document.body.insertAdjacentHTML('beforeend', '<button role="radio" data-tpp-toggle-value="work" aria-checked="true">Work</button>');
+    clock.advance(5_100);
+  } });
+  expect(shape).toBe('not-shown');
+});
+it('does not confirm drift across a move to another chat, and drops a read that finishes after it', async () => {
+  const f = fixture(); const clock = canaryClock(page.window);
+  (f.props as any).modelsData = {};
+  // The page moves to another chat while the first miss waits for its confirmation read.
+  expect(await f.api.pickerShape({ wait: async () => { f.api.resetPickerWatch(); clock.advance(5_100); } })).toBe('unknown');
+  // A fresh page lifetime starts a new watch: one miss there is not drift either.
+  expect(await f.api.pickerShape({ wait: async () => clock.advance(1_000) })).toBe('hydrating');
+  // A read that was in flight when the page moved is not noted at all.
+  const g = fixture();
+  (g.props as any).modelsData = {};
+  const pending = g.api.pickerShape({ wait: async () => {} });
+  g.api.resetPickerWatch();
+  expect(await pending).toBe('unknown');
+});

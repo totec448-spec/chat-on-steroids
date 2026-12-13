@@ -1275,6 +1275,12 @@ export function browserPickupContext(now = Date.now()): string {
     `${tabs.inBackgroundWindow} in the background window, reported ${age} s ago`;
 }
 
+/**
+ * How long a report waits for the extension's fresh snapshot. A model picker read that misses is read again after
+ * five seconds before the page calls it changed (the drift canary), so the snapshot can take about six seconds
+ * on the one page that needs it; it still returns as soon as the snapshot arrives.
+ */
+export const COMPANION_DIAGNOSTICS_WAIT_MS = 7000;
 /** Ask the companion for a fresh popup-equivalent snapshot, but keep a bounded wait. */
 export function companionDiagnostics(): Promise<CompanionDiagnostics | null> {
   const before = companionDiagnosticsRevision;
@@ -1292,7 +1298,7 @@ export function companionDiagnostics(): Promise<CompanionDiagnostics | null> {
     const onUpdate = (): void => {
       if (companionDiagnosticsRevision > before) finish();
     };
-    const timer = setTimeout(finish, 2500);
+    const timer = setTimeout(finish, COMPANION_DIAGNOSTICS_WAIT_MS);
     timer.unref?.();
     companionDiagnosticsWaiters.add(onUpdate);
     if (companionDiagnosticsRevision > before) finish();
@@ -13913,6 +13919,7 @@ export function workerBriefForTests(agent: string, task: string): string {
 export function resetBridgeForTests(): void {
   resetApprovalWaits();
   clearCompanionDiagnostics();
+  modelPickerDriftLogged.clear();
   for (const command of commands) if (command.timer) clearTimeout(command.timer);
   if (browserPresenceTimer) clearTimeout(browserPresenceTimer);
   browserPresenceTimer = null;
