@@ -2122,6 +2122,60 @@ describe('observations', () => {
     expect(reply.body.error).toBe('body_too_large');
   });
 
+  it('retries a parked Plugins inspection only for the matching shipped extension build over paired HTTP', async () => {
+    const refresh = await import('../src/main/plugin-refresh.js');
+    const prior = await readDurable('plugin-refresh');
+    const oldBuild = '111111111111', newBuild = '222222222222';
+    refresh.resetPluginRefreshForTests();
+    refresh.setPluginRefreshTunnelGraceForTests(0);
+    try {
+      await writeDurableNow('plugin-refresh', []);
+      await pair();
+      setShippedExtensionBuildForTest(oldBuild);
+      const connectorName = 'Chat On Steroids Plugins', appId = 'asdk_app_retry_fixture';
+      const tools = [{ name: 'fixture_read', description: 'Current', inputSchema: { type: 'object' as const } }];
+      const stale = [{ ...tools[0]!, description: 'Old' }];
+      refresh.publishPluginSurface('plugins', connectorName, APP_VERSION, '', tools);
+      const pending = (extensionBuild?: string, auth?: string | null) =>
+        request('POST', '/plugin-refresh', { body: { action: 'pending' }, extensionBuild, auth });
+      const diagnostics = () => getLog().filter(entry => entry.message.includes('plugin refresh surface=plugins: schema read refused (schema_bound)')).length;
+      const diagnosticBefore = diagnostics();
+      const first = (await pending(oldBuild)).body.requests[0];
+      expect(first).toBeDefined();
+      const fail = (id: string, extensionBuild: string) =>
+        request('POST', '/plugin-refresh', { body: { action: 'fail', id, error: 'Inspection failed', diagnostic: 'schema_bound' }, extensionBuild });
+      for (let i = 0; i < refresh.PLUGIN_REFRESH_FAILURE_LIMIT; i++) expect((await fail(first.id, oldBuild)).status).toBe(200);
+      expect(diagnostics()).toBe(diagnosticBefore + refresh.PLUGIN_REFRESH_FAILURE_LIMIT);
+      expect((await pending(oldBuild)).body.requests).toEqual([]);
+      expect((await pending(newBuild)).body.requests).toEqual([]);
+      setShippedExtensionBuildForTest(newBuild);
+      expect((await pending(newBuild, null)).status).toBe(401);
+      expect((await pending(oldBuild)).body.requests).toEqual([]);
+      expect((await pending()).body.requests).toEqual([]);
+      const next = (await pending(newBuild)).body.requests[0];
+      expect(next).toMatchObject({ schemaId: first.schemaId });
+      expect(next.id).not.toBe(first.id);
+      const claim = { action: 'claim', id: first.id, appId, connectorName, tools: stale };
+      expect((await request('POST', '/plugin-refresh', { body: claim, extensionBuild: newBuild })).status).toBe(409);
+      expect((await fail(first.id, oldBuild)).status).toBe(409);
+      expect(diagnostics()).toBe(diagnosticBefore + refresh.PLUGIN_REFRESH_FAILURE_LIMIT);
+      // Even a late old companion inspecting the new round cannot restore its retry budget.
+      for (let i = 0; i < refresh.PLUGIN_REFRESH_FAILURE_LIMIT; i++) expect((await fail(next.id, oldBuild)).status).toBe(200);
+      expect((await pending(newBuild)).body.requests).toEqual([]);
+      expect((await readDurable('plugin-refresh') as any[])[0]).toMatchObject({ parked: true, parkedByBuild: newBuild });
+      expect(await refresh.rearmPluginRefresh('plugins')).toBe(true);
+      const retry = (await pending(newBuild)).body.requests[0];
+      expect((await request('POST', '/plugin-refresh', { body: { ...claim, id: retry.id }, extensionBuild: newBuild })).status).toBe(200);
+      expect((await request('POST', '/plugin-refresh', { body: { action: 'complete', id: retry.id, appId, tools }, extensionBuild: newBuild })).status).toBe(200);
+      expect((await pending(newBuild)).body.requests).toEqual([]);
+    } finally {
+      setShippedExtensionBuildForTest();
+      refresh.resetPluginRefreshForTests();
+      refresh.setPluginRefreshTunnelGraceForTests(refresh.PLUGIN_REFRESH_TUNNEL_GRACE_MS);
+      await writeDurableNow('plugin-refresh', prior ?? []);
+    }
+  });
+
   // CodeRabbit on #2327: a route that reads its body without its own handler answered an over-sized one with 500.
   it.each(['/settings', '/models', '/diagnostics'])('answers 413 to an over-sized body on %s, not 500', async route => {
     await pair();

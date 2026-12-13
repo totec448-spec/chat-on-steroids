@@ -184,6 +184,30 @@ it('reobserves manual or already claimed refreshes without authorizing another c
   expect(await claimPluginRefresh({ ...recheck, appId: 'asdk_app_recreated', connectorName: 'Chat On Steroids Core', tools, alreadyCurrent: true }, false)).toBe(true);
   expect((await pluginRefreshStatuses()).core?.state).toBe('current');
 });
+it('adopts a manually recreated native connector only on an explicit exact read with owned tunnel proof', async () => {
+  const tunnelId = 'tunnel_fixture000001', replacement = 'asdk_app_recreated';
+  const original = configOwner.getConfig();
+  const config = vi.spyOn(configOwner, 'getConfig').mockReturnValue({ ...original, tunnel: { ...original.tunnel, kind: 'openai', tunnelId } });
+  try {
+    publish();
+    const first = (await pendingPluginRefreshes())[0]!;
+    const stale = [{ ...tools[0]!, description: 'Old' }];
+    expect(await requireManualPluginRefresh({ ...first, appId, connectorName: first.connectorName, tools: stale, error: 'Recreate in ChatGPT' })).toBe(true);
+    await requestPluginRefreshes(APP_VERSION);
+    const observation = (await pendingPluginRefreshes(false))[0]!;
+    expect(observation).toMatchObject({ appId, observeOnly: true, manualRecreation: true });
+    const proof = { ...observation, appId: replacement, connectorName: observation.connectorName, tools, alreadyCurrent: true };
+    expect(await claimPluginRefresh(proof, false)).toBe(false);
+    expect(await claimPluginRefresh({ ...proof, tunnelId: 'tunnel_wrong0000001', ownsTunnel: () => false }, false)).toBe(false);
+    const owned = { ...proof, tunnelId, ownsTunnel: (surface: string, id: string) => surface === 'core' && id === tunnelId };
+    expect(await claimPluginRefresh({ ...owned, tools: stale }, false)).toBe(false);
+    expect(await claimPluginRefresh({ ...owned, tools: stale, alreadyCurrent: false }, false)).toBe(false);
+    expect(await completePluginRefresh({ ...observation, appId: replacement, tools })).toBe(false);
+    expect(await claimPluginRefresh(owned, false)).toBe(true);
+    expect((await readDurable('plugin-refresh') as any[])[0]).toMatchObject({ appId: replacement, attempted: true, manual: false, completedSchemaId: first.schemaId });
+    expect(await pendingPluginRefreshes(false)).toEqual([]);
+  } finally { config.mockRestore(); }
+});
 it('keeps corrupt or ambiguous stored grants from authorizing explicit refresh', async () => {
   publish(); await requestPluginRefreshes(APP_VERSION);
   const current = await readDurable('plugin-refresh') as any[];
@@ -230,6 +254,24 @@ it('keeps a repaired legacy observation read-only even when it never claimed a c
   expect(await requireManualPluginRefresh({ ...request, appId, connectorName: request.connectorName, tools: [{ ...tools[0]!, description: 'Old' }], error: 'Recreate' })).toBe(false);
   expect(await claimPluginRefresh({ ...request, appId, connectorName: request.connectorName, tools, alreadyCurrent: true })).toBe(true);
   expect((await pluginRefreshStatuses()).core?.state).toBe('current');
+});
+it('does not turn a failed unclaimed legacy observation into new click authority', async () => {
+  publish();
+  const first = (await pendingPluginRefreshes())[0]!;
+  const saved = await readDurable('plugin-refresh') as any[];
+  saved[0].attempted = true; saved[0].appId = null; saved[0].observe = true;
+  await writeDurableNow('plugin-refresh', saved);
+  expect(await failPluginRefresh({ id: first.id, error: 'Inspection failed' })).toBe(true);
+  expect(await pendingPluginRefreshes()).toEqual([]);
+  expect(await claim(first)).toBe(false);
+  expect(await requireManualPluginRefresh({ ...first, appId, connectorName: first.connectorName, tools: [{ ...tools[0]!, description: 'Old' }], error: 'Recreate' })).toBe(false);
+  resetPluginRefreshForTests(); setPluginRefreshTunnelGraceForTests(0); publish();
+  expect(await pendingPluginRefreshes()).toEqual([]);
+  await requestPluginRefreshes(APP_VERSION);
+  const observation = (await pendingPluginRefreshes(false))[0]!;
+  expect(observation).toMatchObject({ appId: null, observeOnly: true });
+  expect(await claim(observation)).toBe(false);
+  expect(await claimPluginRefresh({ ...observation, appId, connectorName: observation.connectorName, tools, alreadyCurrent: true }, false)).toBe(true);
 });
 it('waits for the configured tunnel publication before projecting or claiming its old proof', async () => {
   let tunnelId = 'tunnel_bbbbbbbbbbbbbbbb';

@@ -3340,7 +3340,7 @@ var CLF_DOM = (() => {
     return target !== null && (target ? snapshot.appId === target : proven.length
       ? proven.some(app => app.appId === snapshot.appId) : snapshot.connectorName === connectorName);
   }
-  function pluginInstalledButtons(connectorName, expectedAppId = null, expectedSurface = null, inspectTunnel = false) {
+  function pluginInstalledButtons(connectorName, expectedAppId = null, expectedSurface = null, inspectTunnel = false, manualRecreation = false) {
     // Native links name their exact App Id, even when a fresh provider rename has not reached
     // the learned name yet. Legacy buttons still need names; the destination proves identity.
     // A scoped enrolled observation keeps its App Id; other proven aliases cannot replace it.
@@ -3392,11 +3392,12 @@ var CLF_DOM = (() => {
         if (nativeInspection) {
           const ids = expectedAppId !== null ? [expectedAppId] : namedTargetId !== undefined ? [namedTargetId] : proven.map(app => app.appId);
           const exact = visible.filter(button => ids.includes(installedId(button)));
-          if (exact.length || expectedAppId !== null) return exact.length ? exact : null;
+          if (exact.length || (expectedAppId !== null && !manualRecreation)) return exact.length ? exact : null;
           if (installed.some(button => ids.includes(installedId(button)))) return [];
-          // A recreated connector has a new ID: only an unbound native inspection may
-          // try its configured-name row when none of the proven IDs is still installed.
-          const configured = installed.filter(button => (button.tagName !== 'A' || installedId(button)) &&
+          // A recreated connector has a new ID. In a manual recovery round,
+          // require a native link and the absence of the previous installed ID.
+          // Ordinary bound observations cannot borrow this path.
+          const configured = installed.filter(button => (manualRecreation ? !!installedId(button) : button.tagName !== 'A' || installedId(button)) &&
             [...button.querySelectorAll('*')].some(node => !node.children.length && text(node) === connectorName));
           const visibleConfigured = configured.filter(button => visible.includes(button));
           return !configured.length ? null : configured.length === visibleConfigured.length ? visibleConfigured : [];
