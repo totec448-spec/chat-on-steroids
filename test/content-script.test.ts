@@ -1591,6 +1591,9 @@ describe('desktop input delivery and helper ownership', () => {
     } else {
       expect(refused.some(error => /unsent draft/.test(error))).toBe(true);
       expect(sends()).toBe(0);
+      // The log says which kind of draft held it (#2391, #2409): the words are the same for all of them.
+      expect(live.sent.find(message => message.type === 'desktop_input' && message.fail)?.detail)
+        .toBe(kind === 'not listed' ? 'draft-text-no-leftovers' : 'draft-text');
     }
   });
 
@@ -3615,7 +3618,7 @@ describe('desktop input delivery and helper ownership', () => {
     const sent = vi.fn(); live.document.querySelector('[data-testid="send-button"]')!.addEventListener('click', sent);
     expect(await live.runtimeMessage({ type: 'clf-desktop-input', id: inputId, conversationId: chatA })).toEqual({ ok: false });
     expect(live.sent).toContainEqual(expect.objectContaining({ type: 'desktop_input', owner: 'input-owner', fail: true,
-      error: expect.stringContaining('already contains an unsent draft') }));
+      error: expect.stringContaining('already contains an unsent draft'), detail: 'draft-attachments' }));
     expect(sent).not.toHaveBeenCalled();
     expect(attachment.isConnected).toBe(true);
   });
