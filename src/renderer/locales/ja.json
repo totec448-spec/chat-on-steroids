@@ -4069,5 +4069,7 @@
   "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "ゴールを一時停止しました: ChatGPT が同じ回答を3回続けて返しました (\"{0}\")。ゴールが見るのは回答でありツールの結果ではないため、もう一度尋ねても繰り返すだけです。チャットを確認してから、メッセージを送るかゴールを再びオンにしてください。",
   "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "ワーカー {0}: 30分以上スリープしていたため、バックグラウンドプロセス {1} を終了しました。ワーカーのチャットと履歴はそのまま残っています。",
   "Compaction focus can be at most {0} characters.": "圧縮フォーカスは最大 {0} 文字までです。",
-  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "このチャットのページはしばらく切断されていました。その間のやり取りはページの履歴から追加されたため、記録が不完全な場合があります（ツール呼び出しや時刻が欠けている可能性があります）。"
+  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "このチャットのページはしばらく切断されていました。その間のやり取りはページの履歴から追加されたため、記録が不完全な場合があります（ツール呼び出しや時刻が欠けている可能性があります）。",
+  "Open in a browser tab": "ブラウザーのタブで開いています",
+  "Show this chat's browser tab": "このチャットのブラウザータブを表示"
 }

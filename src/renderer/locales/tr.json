@@ -4154,5 +4154,7 @@
   "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "Hedef duraklatıldı: ChatGPT art arda üç kez aynı yanıtı verdi (\"{0}\"). Hedef araç sonuçlarını değil yanıtları görür, bu yüzden yeniden sormak yalnızca aynı şeyi tekrarlar. Sohbeti kontrol edin, ardından bir mesaj gönderin ya da Hedef'i yeniden açın.",
   "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "Yardımcı ajan {0}: arka plan işlemi {1}, 30 dakikadan uzun süre uykuda kaldığı için sonlandırıldı. Yardımcı ajanın sohbeti ve geçmişi kullanılabilir durumda.",
   "Compaction focus can be at most {0} characters.": "Sıkıştırma odağı en fazla {0} karakter olabilir.",
-  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "Bu sohbetin sayfası bir süre bağlı değildi. O süredeki turlar sayfanın geçmişinden eklendi, bu yüzden kayıtları eksik olabilir (araç çağrıları ve zamanlama eksik olabilir)."
+  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "Bu sohbetin sayfası bir süre bağlı değildi. O süredeki turlar sayfanın geçmişinden eklendi, bu yüzden kayıtları eksik olabilir (araç çağrıları ve zamanlama eksik olabilir).",
+  "Open in a browser tab": "Bir tarayıcı sekmesinde açık",
+  "Show this chat's browser tab": "Bu sohbetin tarayıcı sekmesini göster"
 }

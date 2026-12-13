@@ -1201,6 +1201,15 @@ the same `projects:color` owner; choices wait while a save is pending), Hide sec
 shows off and disabled while Settings turns the shield off everywhere) and Remove. A chat's
 menu: Rename and Open in browser, Block/Release and, in strict mode, Trust/Untrust, then Remove;
 the Unattributed row offers only its app-wide Block/Allow (never in strict mode) and Remove.
+A chat that a browser has open in a tab carries a quiet globe mark on its row (`sess-tab-mark`, an image with the label
+"Open in a browser tab", also in the row's tooltip), and its Open in browser item says "Show this chat's browser tab"
+(#1975, #1973). The item itself is unchanged: `openSessionChat` shows the chat's open tab through the extension and
+opens the chat when there is none, in the CoS browser or in the chosen external one. The mark's source is
+`BridgeStatus.openChats`: the conversation ids that browsers still polling (seen within `OPENING_CUSTODY_MS`) reported
+open on their last maintenance pass (`browserChats`, the same report the repair and custody rules read), sorted and capped at
+2,000. The main process pushes state only when that set changes, and once more a minute after the last report so a
+browser that quit does not leave marks behind. It is display only and carries ids, never titles or page text; a main
+process that sends none marks nothing.
 Choosing an item gives focus back to the row's button before the action runs, so a color save's
 repaint keeps it there unless the user moved focus meanwhile; an action that moves focus
 (renaming, a new chat's field) still does.

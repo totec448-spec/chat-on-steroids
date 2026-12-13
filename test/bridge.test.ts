@@ -1179,6 +1179,40 @@ describe('who is allowed to talk to it', () => {
     } finally { unsubscribe(); }
   });
 
+  // #1975: the app already learns which chats each browser has open on every maintenance pass; the chat list
+  // can show it. Only a browser that keeps polling holds a chat, and the app is told only when the set changes.
+  it('reports the chats the polling browsers hold, tells the app when that set changes, and lets go of a quiet browser', async () => {
+    await pair();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const changed = vi.fn(); const unsubscribe = onBridgeChange(changed);
+    const chrome = 'c'.repeat(32), firefox = 'd'.repeat(32);
+    const one = randomUUID(), two = randomUUID(), three = randomUUID();
+    const ask = (browser: string, openConversations: string[]) =>
+      request('POST', '/status', { host: 'browser', browser, extensionVersion: APP_VERSION, body: { openConversations } });
+    try {
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      // What an unchanged report costs on its own (presence and the like), to tell it from a changed set.
+      await ask(chrome, []);
+      const beforeIdle = changed.mock.calls.length;
+      await ask(chrome, []);
+      const idle = changed.mock.calls.length - beforeIdle;
+      const calls = async (run: () => Promise<unknown>) => { const before = changed.mock.calls.length; await run(); return changed.mock.calls.length - before; };
+      expect(await calls(() => ask(chrome, [one, two]))).toBeGreaterThan(idle);
+      expect([...(await bridgeStatus()).openChats!].sort()).toEqual([one, two].sort());
+      // The same report again (in another order) changes nothing, so it must not push the state for it.
+      expect(await calls(() => ask(chrome, [two, one]))).toBe(idle);
+      // A second browser adds its own chats; a chat both hold is listed once.
+      expect(await calls(() => ask(firefox, [two, three]))).toBeGreaterThan(idle);
+      expect([...(await bridgeStatus()).openChats!].sort()).toEqual([one, two, three].sort());
+      // A closed tab leaves the next report, and the app hears of it.
+      expect(await calls(() => ask(chrome, []))).toBeGreaterThan(idle);
+      expect([...(await bridgeStatus()).openChats!].sort()).toEqual([two, three].sort());
+      // A browser that stops polling is not holding anything any more, with nobody asking again.
+      expect(await calls(() => vi.advanceTimersByTimeAsync(61_000))).toBeGreaterThan(0);
+      expect((await bridgeStatus()).openChats).toEqual([]);
+    } finally { unsubscribe(); vi.useRealTimers(); }
+  });
+
   // 2.1.41 bug hunt: with Chrome current and Firefox still on the add-on it had not updated yet, the one
   // reported version followed whichever browser asked last, and the update notice came and went.
   it('reports the oldest extension among connected browsers, with its engine, until that browser goes quiet', async () => {

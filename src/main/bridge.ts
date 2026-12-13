@@ -865,6 +865,41 @@ function openingHeldElsewhere(inputId: string, browser: string | null): boolean 
 /** The chats each browser reported open in its last maintenance pass. */
 const browserChats = new Map<string, ReadonlySet<string>>();
 
+/**
+ * The chats a browser that is still polling has open, for the chat list's marker (#1975). Display only:
+ * nothing decides anything from it. A browser that stopped polling holds nothing, and the list is capped
+ * so a very large browser cannot make every state push large.
+ */
+const OPEN_CHATS_SHOWN_MAX = 2_000;
+export function openChatIds(): string[] {
+  const now = Date.now();
+  const ids = new Set<string>();
+  for (const [browser, chats] of browserChats) {
+    if (now - (browserSeenAt.get(browser) ?? 0) >= OPENING_CUSTODY_MS) continue;
+    for (const id of chats) ids.add(id);
+  }
+  return [...ids].sort().slice(0, OPEN_CHATS_SHOWN_MAX);
+}
+/** What the app was last told, so it hears only of a change; and the timer that notices a browser going quiet. */
+let openChatsAnnounced = '';
+let openChatsTimer: ReturnType<typeof setTimeout> | null = null;
+function announceOpenChats(): void {
+  const now = openChatIds().join(',');
+  if (now !== openChatsAnnounced) {
+    const before = openChatsAnnounced ? openChatsAnnounced.split(',').length : 0, after = now ? now.split(',').length : 0;
+    openChatsAnnounced = now;
+    logInfo(`bridge: ${after} chat${after === 1 ? ' is' : 's are'} open in a browser tab (was ${before}); the chat list marks them`);
+    changed();
+  }
+  // Nothing tells the app that a browser has quit, so look again just after the longest it can have been quiet.
+  if (openChatsTimer) clearTimeout(openChatsTimer);
+  openChatsTimer = null;
+  if (browserChats.size) {
+    openChatsTimer = setTimeout(() => { openChatsTimer = null; announceOpenChats(); }, OPENING_CUSTODY_MS + 500);
+    openChatsTimer.unref?.();
+  }
+}
+
 /** The browsers that reported this chat open and are still polling. */
 function chatHolders(conversationId: string): string[] {
   const now = Date.now();
@@ -1317,7 +1352,8 @@ export async function bridgeStatus(): Promise<BridgeStatus> {
     ...versionStatus(),
     externalExtension: externalExtensionStatus(),
     cosExtension: { present: cosExtensionPresent() },
-    automaticPauseUntil: chatsAtOnceStatus().pauseUntil
+    automaticPauseUntil: chatsAtOnceStatus().pauseUntil,
+    openChats: openChatIds()
   };
 }
 
@@ -3837,7 +3873,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const inputRows = await listInputs();
     const browser = browserOf(req);
     if (browser) browserSeenAt.set(browser, Date.now());
-    if (browser && req.method === 'POST') browserChats.set(browser, openSet);
+    if (browser && req.method === 'POST') { browserChats.set(browser, openSet); announceOpenChats(); }
     const canReveal = req.method === 'POST' && revealRequested;
     if (canReveal) revealBrowsers.set(browser ?? '', Date.now());
     const follow = canReveal ? takeFollow(browser) : null;
@@ -13942,6 +13978,8 @@ export function resetBridgeForTests(): void {
   lastSeenAt = null;
   browserSeenAt.clear();
   browserChats.clear();
+  if (openChatsTimer) clearTimeout(openChatsTimer);
+  openChatsTimer = null; openChatsAnnounced = '';
   revealBrowsers.clear();
   imageExportBrowsers.clear();
   for (const entry of pendingReveals.splice(0)) entry.settle(false);
