@@ -871,10 +871,12 @@ const browserChats = new Map<string, ReadonlySet<string>>();
  * so a very large browser cannot make every state push large.
  */
 const OPEN_CHATS_SHOWN_MAX = 2_000;
+/** When each browser last reported its inventory. Not `browserSeenAt`: any later request of the browser renews that. */
+const browserInventoryAt = new Map<string, number>();
 export function openChatIds(now = Date.now()): string[] {
   const ids = new Set<string>();
   for (const [browser, chats] of browserChats) {
-    if (now - (browserSeenAt.get(browser) ?? 0) >= OPENING_CUSTODY_MS) continue;
+    if (now - (browserInventoryAt.get(browser) ?? 0) >= OPENING_CUSTODY_MS) continue;
     for (const id of chats) ids.add(id);
   }
   return [...ids].sort().slice(0, OPEN_CHATS_SHOWN_MAX);
@@ -899,7 +901,7 @@ export function announceOpenChats(): void {
   openChatsTimer = null;
   let earliest: number | null = null;
   for (const [browser, chats] of browserChats) {
-    const expires = (browserSeenAt.get(browser) ?? 0) + OPENING_CUSTODY_MS;
+    const expires = (browserInventoryAt.get(browser) ?? 0) + OPENING_CUSTODY_MS;
     if (chats.size > 0 && expires > at && (earliest === null || expires < earliest)) earliest = expires;
   }
   if (earliest !== null) {
@@ -3912,7 +3914,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const browser = browserOf(req);
     if (browser) browserSeenAt.set(browser, Date.now());
     if (browser && req.method === 'POST') {
-      if (lifecycle === bridgeLifecycleEpoch && !bridgeShutdownRequested) { browserChats.set(browser, openSet); announceOpenChats(); }
+      if (lifecycle === bridgeLifecycleEpoch && !bridgeShutdownRequested) { browserChats.set(browser, openSet); browserInventoryAt.set(browser, Date.now()); announceOpenChats(); }
       else logInfo('bridge: dropped a browser report of open chats that arrived across a bridge stop or restart');
     }
     const canReveal = req.method === 'POST' && revealRequested;
@@ -7539,7 +7541,7 @@ export async function stopBridge(): Promise<void> {
     if (externalExtension) externalExtension.seenAt = null;
     cosExtensionSeenAt = null;
     // What browsers reported open belongs to the bridge that heard it; a restart starts without it (and says so).
-    browserChats.clear();
+    browserChats.clear(); browserInventoryAt.clear();
     announceOpenChats();
     clearCompanionDiagnostics();
     for (const command of commands) {
@@ -14022,6 +14024,7 @@ export function resetBridgeForTests(): void {
   lastBrowserLaunchAt = 0;
   lastSeenAt = null;
   browserSeenAt.clear();
+  browserInventoryAt.clear();
   browserChats.clear();
   if (openChatsTimer) clearTimeout(openChatsTimer);
   openChatsTimer = null; openChatsAnnounced = '';

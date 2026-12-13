@@ -1347,6 +1347,31 @@ describe('who is allowed to talk to it', () => {
     expect((await bridgeStatus()).openChats).toEqual([]);
   });
 
+  // Review of #2511: only an inventory report keeps a browser's chats counted. A later GET /status (a repair receipt)
+  // renews the browser's presence, but must not bring back chats whose inventory had expired, with no timer to end them.
+  it('does not restore expired open chats when the same browser only polls with a GET afterwards', async () => {
+    await pair();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const logger = await import('../src/main/logger.js');
+    const info = vi.spyOn(logger, 'logInfo');
+    const browser = 'f6'.repeat(16), chat = randomUUID();
+    const said = () => info.mock.calls.filter(call => /open in a browser tab/.test(String(call[0]))).length;
+    try {
+      await request('POST', '/status', { host: 'browser', browser, extensionVersion: APP_VERSION, body: { openConversations: [chat] } });
+      expect((await bridgeStatus()).openChats).toEqual([chat]);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      const before = said();
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect((await request('GET', '/status', { host: 'browser', browser, extensionVersion: APP_VERSION })).status).toBe(200);
+      // The GET renewed the browser's presence, not its inventory: nothing comes back, and nothing is left unannounced.
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      expect(said()).toBe(before);
+    } finally { info.mockRestore(); vi.useRealTimers(); }
+  });
+
   // Review of #2511: what is published is sorted and capped, whatever the browser reported.
   it('publishes at most 2,000 chats, the first 2,000 in sorted order', async () => {
     await pair();
