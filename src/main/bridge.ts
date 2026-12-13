@@ -1276,11 +1276,12 @@ export function browserPickupContext(now = Date.now()): string {
 }
 
 /**
- * How long a report waits for the extension's fresh snapshot. A model picker read that misses is read again after
- * five seconds before the page calls it changed (the drift canary), so the snapshot can take about six seconds
- * on the one page that needs it; it still returns as soon as the snapshot arrives.
+ * How long a report waits for the extension's fresh snapshot. On a cache miss the page reads the model picker
+ * (1.5 s limit), reads it again after five seconds when it missed (the drift canary), and the extension allows that
+ * question nine seconds (`tabReply`): the report waits a little longer than that. It still returns the moment the
+ * snapshot arrives; only an extension that never answers holds it for the whole time.
  */
-export const COMPANION_DIAGNOSTICS_WAIT_MS = 7000;
+export const COMPANION_DIAGNOSTICS_WAIT_MS = 10_000;
 /** Ask the companion for a fresh popup-equivalent snapshot, but keep a bounded wait. */
 export function companionDiagnostics(): Promise<CompanionDiagnostics | null> {
   const before = companionDiagnosticsRevision;

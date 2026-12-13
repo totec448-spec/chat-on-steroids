@@ -1024,8 +1024,11 @@ describe('who is allowed to talk to it', () => {
     let pending: ReturnType<typeof companionDiagnostics>;
     try {
       pending = companionDiagnostics().then(value => { settled = true; return value; });
-      await vi.advanceTimersByTimeAsync(COMPANION_DIAGNOSTICS_WAIT_MS - 1);
-      // The old limit (2.5 s) is long past and nothing came back, so the report is still waiting.
+      // The page's worst case on a cache miss: a read (1.5 s limit), the 5.1 s delay, a second read (1.5 s limit).
+      await vi.advanceTimersByTimeAsync(1500 + 5100 + 1500);
+      // The old limits (2.5 s, then 7 s) are long past and nothing came back, so the report is still waiting.
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(COMPANION_DIAGNOSTICS_WAIT_MS - (1500 + 5100 + 1500) - 1);
       expect(settled).toBe(false);
     } finally { vi.useRealTimers(); }
     expect((await request('POST', '/diagnostics', { body: { capturedAt: Date.now(), status: { connected: true, paired: true },
