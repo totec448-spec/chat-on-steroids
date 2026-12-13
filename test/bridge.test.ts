@@ -72,6 +72,7 @@ const { initSecretsPath, resetSecretsCacheForTests, setSecret } = await import('
 const {
   bridgePort,
   bridgeStatus,
+  COMPANION_DIAGNOSTICS_WAIT_MS,
   companionDiagnostics,
   browserPickupContext,
   recoveryStoppedChats,
@@ -1017,16 +1018,32 @@ describe('who is allowed to talk to it', () => {
   // wait for that answer instead of saving the older snapshot at 2.5 s (the report of the picker's own state).
   it('keeps waiting for the extension snapshot past 2.5 seconds, and ends as soon as it arrives', async () => {
     await pair();
+    // Fake timers only while the wait is armed: the app's own timer is the one under test, the HTTP request after it is real.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     let settled = false;
-    const pending = companionDiagnostics().then(value => { settled = true; return value; });
-    await new Promise(resolve => setTimeout(resolve, 3000));
-    expect(settled).toBe(false);
+    let pending: ReturnType<typeof companionDiagnostics>;
+    try {
+      pending = companionDiagnostics().then(value => { settled = true; return value; });
+      await vi.advanceTimersByTimeAsync(COMPANION_DIAGNOSTICS_WAIT_MS - 1);
+      // The old limit (2.5 s) is long past and nothing came back, so the report is still waiting.
+      expect(settled).toBe(false);
+    } finally { vi.useRealTimers(); }
     expect((await request('POST', '/diagnostics', { body: { capturedAt: Date.now(), status: { connected: true, paired: true },
       preferences: { overwrite: true, durations: false }, tab: null, environment: {
         browser: { name: 'Google Chrome', version: '154.0.7400.12' },
         tabs: { open: 1, discarded: 0, frozen: 0, loading: 0, grouped: 0, inBackgroundWindow: 0 },
         page: { composer: true, sendArea: true, modelMenu: true, plusMenu: true, language: 'en', modelPicker: 'drift:no-owner' } } } })).status).toBe(200);
     expect((await pending)?.environment?.page?.modelPicker).toBe('drift:no-owner');
+  });
+
+  it('gives up waiting for the extension snapshot once the report-side limit has passed', async () => {
+    await pair();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pending = companionDiagnostics();
+      await vi.advanceTimersByTimeAsync(COMPANION_DIAGNOSTICS_WAIT_MS);
+      expect(await pending).toBeNull();
+    } finally { vi.useRealTimers(); }
   });
 
   // The drift canary (#2241, #2287): one closed word from the extension, one log line per change.
