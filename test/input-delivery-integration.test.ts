@@ -197,6 +197,12 @@ it('keeps the reason a recovery claim was released, and says it once', async () 
     expect(await input.claimBrowserInput(row.id, 'a-document', conversationId, true)).not.toBeNull();
     expect(await input.failBrowserInput(row.id, 'a-document', 'The tab moved to another chat.')).toBe(true);
     expect(getLog().filter(entry => entry.message.includes('could not send this recovery message'))).toHaveLength(2);
+    // The page's draft code (#2391, #2409) makes the same words a different reason: said again, with the code.
+    expect(await input.claimBrowserInput(row.id, 'a-document', conversationId, true)).not.toBeNull();
+    expect(await input.failBrowserInput(row.id, 'a-document', 'The tab moved to another chat.', 'draft-text')).toBe(true);
+    const told = getLog().filter(entry => entry.message.includes('could not send this recovery message'));
+    expect(told).toHaveLength(3);
+    expect(told[2]!.message).toContain('(draft-text)');
   } finally { clock.mockRestore(); }
 });
 
@@ -232,6 +238,23 @@ it('keeps a bounded attachment refusal code in the delivery log without changing
   const lines = getLog().filter(entry => entry.message.includes(row.id) && entry.message.includes('could not send'));
   expect(lines).toHaveLength(1);
   expect(lines[0]!.message).toContain('attachment-tile-unconfirmed');
+  expect(lines[0]!.message).not.toContain('Synthetic prompt');
+});
+
+// #2391, #2409: "ChatGPT already contains an unsent draft" is one sentence for several situations. The page's
+// closed code says which one, in the log only; the visible error and the draft text stay as they were.
+it.each(['draft-text', 'draft-text-no-leftovers', 'draft-attachments'])('logs the unsent-draft refusal with its page code (%s) and never the draft', async detail => {
+  const { getLog } = await import('../src/main/logger.js');
+  const conversationId = randomUUID();
+  const session = await createSession({ title: 'Unsent draft refusal', conversationId });
+  const row = await input.enqueueInput({ ...message(session.id, 'off'), mode: 'auto', text: 'Synthetic prompt' });
+  expect((await post('/input/claim', { id: row.id, owner: 'draft-document', conversationId, requiresAuthorization: true })).body.input).toMatchObject({ id: row.id });
+  const error = 'ChatGPT already contains an unsent draft. Send or clear that draft in this browser before trying again.';
+  expect((await post('/input/fail', { id: row.id, owner: 'draft-document', error, detail })).body.ok).toBe(true);
+  expect((await input.listInputs()).find(item => item.id === row.id)).toMatchObject({ state: 'failed', error });
+  const lines = getLog().filter(entry => entry.message.includes(row.id) && entry.message.includes('could not send'));
+  expect(lines).toHaveLength(1);
+  expect(lines[0]!.message).toContain(`(${detail})`);
   expect(lines[0]!.message).not.toContain('Synthetic prompt');
 });
 

@@ -2884,6 +2884,12 @@ A claimed message whose model or reasoning the native picker could not confirm f
 that includes a limit dialog `CLF_DOM.errors()` read and acknowledged while the picker ran
 (`CLF_DOM.accessNoticeSince(choosingStartedAt)`), in both the ordinary and the edit path.
 `failBrowserInput` logs every failure it records once, after the record, with the page's reason and code.
+The "ChatGPT already contains an unsent draft" refusal (`content_delivery_existing_draft`) carries one of three closed codes
+in the same `detail` field, so the log can tell its causes apart: `draft-attachments` (a file is in the composer),
+`draft-text` (text that is neither the message itself nor one of the app's listed earlier texts) and
+`draft-text-no-leftovers` (the same, but the app listed no earlier text of its own, so a stale leftover of the app cannot
+be told from a person's draft). The code is never the text; it only reaches the log (`failBrowserInput`, and the
+recovery path says it once per reason-and-code). Older extensions send no code and behave as before.
 
 Setup's first step installs and version-checks the companion in the person's Chrome, Edge, Brave or Firefox,
 then offers two equally weighted places for ChatGPT to run: the built-in CoS browser (opt-in, never

@@ -14321,10 +14321,16 @@
         return ownUnsent.includes(sendText(shown)) || ownUnsent.includes(sendText(unescapeMarkdown(shown)));
       };
       const leftover = !ownResidue && ownLeftover();
-      if ((!ownsFreshPage() && CLF_DOM.composerText(composer).trim() && !ownResidue && !leftover) || CLF_DOM.hasComposerAttachments()) return fail(t(
+      const draftText = !ownsFreshPage() && CLF_DOM.composerText(composer).trim() && !ownResidue && !leftover;
+      const draftAttachments = CLF_DOM.hasComposerAttachments();
+      if (draftText || draftAttachments) return fail(t(
         'content_delivery_existing_draft',
         'ChatGPT already contains an unsent draft. Send or clear that draft in this browser before trying again.'
-      ));
+      ),
+      // The app logs this code beside the refusal (#2391, #2409): the words are the same for all of these.
+      // An attachment wins; for text, `no-leftovers` means the app listed no earlier text of its own to
+      // compare with, so a stale leftover of the app cannot be told from a person's draft. Never the text.
+      draftAttachments ? 'draft-attachments' : ownUnsent.length ? 'draft-text' : 'draft-text-no-leftovers');
       if (message.directTurn) {
         // The offer only wakes this document. The just-committed outbox claim names the exact turn
         // this message is for; a changed turn or a lost claim forbids sending it into another one.

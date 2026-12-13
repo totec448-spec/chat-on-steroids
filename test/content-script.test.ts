@@ -1591,6 +1591,9 @@ describe('desktop input delivery and helper ownership', () => {
     } else {
       expect(refused.some(error => /unsent draft/.test(error))).toBe(true);
       expect(sends()).toBe(0);
+      // The log says which kind of draft held it (#2391, #2409): the words are the same for all of them.
+      expect(live.sent.find(message => message.type === 'desktop_input' && message.fail)?.detail)
+        .toBe(kind === 'not listed' ? 'draft-text-no-leftovers' : 'draft-text');
     }
   });
 
@@ -3605,19 +3608,23 @@ describe('desktop input delivery and helper ownership', () => {
     expect(selection.mock.calls[0]?.[4] !== undefined).toBe(fresh && kind !== 'unrequested');
   });
 
-  it('preserves an attachment-only user draft and fails its owned input promptly without sending', async () => {
+  // The attachment wins: a draft with text and a file is still reported as the file (#2391, #2409).
+  it.each([['no text', ''], ['unrelated draft text', 'A sentence I was still writing']] as const)(
+    'preserves an attachment user draft (%s) and fails its owned input promptly without sending', async (_name, draftText) => {
     live = await harness(`https://chatgpt.com/c/${chatA}`, {
       desktop_input: () => ({ ok: true, data: { input: claimed() } })
     });
+    if (draftText) live.document.querySelector('#prompt-textarea')!.textContent = draftText;
     const attachment = live.document.createElement('button');
     attachment.setAttribute('aria-label', 'Remove file: personal.webp');
     live.document.querySelector('#prompt-textarea')!.closest('form')!.append(attachment);
     const sent = vi.fn(); live.document.querySelector('[data-testid="send-button"]')!.addEventListener('click', sent);
     expect(await live.runtimeMessage({ type: 'clf-desktop-input', id: inputId, conversationId: chatA })).toEqual({ ok: false });
     expect(live.sent).toContainEqual(expect.objectContaining({ type: 'desktop_input', owner: 'input-owner', fail: true,
-      error: expect.stringContaining('already contains an unsent draft') }));
+      error: expect.stringContaining('already contains an unsent draft'), detail: 'draft-attachments' }));
     expect(sent).not.toHaveBeenCalled();
     expect(attachment.isConnected).toBe(true);
+    expect(live.document.querySelector('#prompt-textarea')!.textContent).toBe(draftText);
   });
 
   it.each([
