@@ -13404,6 +13404,41 @@ describe('how a turn is recorded as having ended', () => {
       expect.objectContaining({ turnId: id, outcome: 'failed', reason: 'thinking_failed' })]);
     expect(emitted(live.sent, 'assistant_message').some(row => row.event.final)).toBe(false);
   });
+  // ChatGPT's notice for a conversation at its maximum length (#2284): a full-width card with a
+  // "Start new chat" button, outside any turn. The chat takes no more messages, so a question sent
+  // into it can never be answered.
+  const FULL_NOTICE = 'You’ve reached the maximum length for this conversation, but you can keep talking by starting a new chat.';
+  function maximumLengthCard(): HTMLElement {
+    const card = live!.document.createElement('div');
+    const copy = live!.document.createElement('p');
+    copy.textContent = FULL_NOTICE;
+    const button = live!.document.createElement('button');
+    button.textContent = 'Start new chat';
+    card.append(copy, button);
+    for (const element of [card, copy, button]) {
+      Object.defineProperty(element, 'getClientRects', { value: () => [{ width: 300, height: 40 }] });
+    }
+    live!.document.body.append(card);
+    return card;
+  }
+  it.each([['already on the page when the question is sent', true], ['shown after the question is sent', false]])(
+    'ends a question sent into a full conversation as failed with the notice, once (#2284): notice %s', async (_name, before) => {
+      live = await harness();
+      let clock = live.window.Date.now();
+      live.window.Date.now = () => clock;
+      live.advance = ms => { clock += ms; };
+      if (before) { maximumLengthCard(); live.hook.observe(); await settle(); }
+      userTurn(live.document, 'full-chat-question', 'one more thing');
+      if (!before) maximumLengthCard();
+      live.hook.observe(); await settle();
+      const [started] = emitted(live.sent, 'turn_start').map(row => row.event);
+      expect(started).toBeDefined();
+      live.advance(live.hook.TURN_SETTLE_MS + 1000); live.hook.observe(); await settle();
+      expect(emitted(live.sent, 'turn_end').map(row => row.event)).toEqual([
+        expect.objectContaining({ turnId: started.turnId, outcome: 'failed', detail: FULL_NOTICE })]);
+      live.advance(330_000); live.hook.observe(); await settle();
+      expect(emitted(live.sent, 'turn_end')).toHaveLength(1);
+    });
   it('does not publish HTML-only interim hydration as fresh work after Thinking failed', async () => {
     live = await harness();
     startGenerating(live.document);

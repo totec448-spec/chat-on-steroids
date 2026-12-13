@@ -2526,6 +2526,13 @@
       return { outcome: 'failed', detail: failure.text,
         ...(failure.reason === 'thinking_failed' ? { reason: 'thinking_failed' } : {}) };
     }
+    // A question sent into a conversation ChatGPT has closed at its maximum length is never
+    // answered (#2284). The notice is a standing card: it was on the page before this send, so it
+    // is not this generation's by first sight (above), and nothing else ends the turn. With no
+    // answer text, no native final and no running Stop, the card is the reason the turn ended.
+    const fullNotice = nativeFinal || answerText(turn).length > 0 ? null :
+      CLF_DOM.errors().find((error) => error.fullConversation === true && !isStale(error.node));
+    if (fullNotice) return { outcome: 'failed', detail: fullNotice.text };
     if (turn && CLF_DOM.interrupted(turn)) {
       return {
         outcome: 'interrupted',
