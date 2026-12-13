@@ -5113,6 +5113,12 @@ Provider progress updates one existing timeline row and is never sendable text. 
 final bounded decision schema before publication. Goal may return stop/no reply. Loop requires
 a continuation and has a bounded three-retry invalid-stop policy. API SSE is used when publishing
 progress; legacy plain streaming is compatibility handling, not another driver authority.
+A structured `continue` whose reply spells the stop sentinel the protocol's way (capitals `NO_REPLY`/`NO REPLY`,
+or `[no reply]`, or the exact reply `no reply`) is read as stop, since it leaks the protocol; ordinary prose that only
+says "no reply" (an API that gives no reply, `no-reply@example.com`) or an identifier such as `NO_REPLY_TIMEOUT`
+(an underscore belongs to the word) is a real instruction and is typed. The check also runs on the cleaned reply, so
+`  no reply` or a sentinel split by a control marker still stops. Legacy plain
+text keeps the broader fail-closed rule: the sentinel in any case anywhere means stop.
 Cancellation/timeout must release only that exact attempt and leave an honest error/retry state.
 Cancelled automatic Continue and finish drafts are historical outbox records, displayed at their creation time
 with a timestamp. They must not remain beneath every newer message as though still awaiting Send.
