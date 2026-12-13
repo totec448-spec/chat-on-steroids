@@ -317,3 +317,35 @@ it('restores a pet where the app saved it and saves a drop through the app, not 
   const [, x] = savePetPosition.mock.calls.at(-1)!;
   expect(x).toBeGreaterThan(300);
 });
+
+it('still shows the pets at their default place when the saved positions cannot be read', async () => {
+  const library: PetLibraryState = { pets: [
+    { id: 'tur-tur-sahur', displayName: 'Tur Tur Sahur', description: '', kind: 'builtin', builtin: true, enabled: true, favorite: false }
+  ] };
+  let boundsListener: ((bounds: PetOverlayBounds) => void) | null = null;
+  let snapshotListener: ((snapshot: PetOverlaySnapshot) => void) | null = null;
+  const petApi = {
+    listPets: () => ok(library),
+    petPositions: () => Promise.reject(new Error('ipc closed')),
+    savePetPosition: vi.fn(),
+    petAsset: (id: string) => ok({ id, kind: 'cos' as const, atlasDataUrl: 'data:image/png;base64,YXRsYXM=', manifest: authoredManifest }),
+    hidePet: vi.fn(), setInteractive: vi.fn(), focusOwner: vi.fn(), releaseFocus: vi.fn(), openLibrary: vi.fn(), openActivity: vi.fn(),
+    onSnapshot: (listener: (snapshot: PetOverlaySnapshot) => void) => { snapshotListener = listener; return vi.fn(); },
+    onLibraryChanged: () => vi.fn(), onPointer: () => vi.fn(),
+    onBounds: (listener: (bounds: PetOverlayBounds) => void) => { boundsListener = listener; return vi.fn(); }
+  };
+  Object.defineProperty(dom.window, 'petApi', { configurable: true, value: petApi });
+  await import('../src/renderer/pet-overlay.js');
+  await flushOverlay();
+  boundsListener!({ width: 1000, height: 800, scaleFactor: 1, boundedIdleShape: true });
+  snapshotListener!({
+    visible: true, dismissedPetIds: [], level: 'idle', activities: [], theme: 'dark',
+    appearance: {
+      light: { background: '#f4f4f5', sidebar: '#e9edf2', accent: '#486f9d', contrast: 45 },
+      dark: { background: '#181818', sidebar: '#1a2129', accent: '#b0cbed', contrast: 60 },
+      font: 'system', fontSize: 14, lineSpacing: 100, translucentSidebar: true, sidebarLayout: 'projects'
+    }
+  });
+  await flushOverlay();
+  expect(dom.window.document.querySelector('.pet-shell[data-pet-id="tur-tur-sahur"]')).not.toBeNull();
+});

@@ -632,7 +632,8 @@ document.addEventListener('visibilitychange', () => {
   scheduleWake();
 });
 
-void Promise.all([api.listPets(), api.petPositions()]).then(([reply, positions]) => {
+// A failed positions read must not keep the pets themselves from showing: they start at their default place.
+void Promise.all([api.listPets(), api.petPositions().catch(() => ({ ok: false as const, error: 'unavailable' }))]).then(([reply, positions]) => {
   if (disposed) return;
   if (positions.ok) savedPositions = positions.data;
   if (reply.ok) applyLibrary(reply.data);
