@@ -12,7 +12,7 @@ import { getConfig } from '../config.js';
 import { randomUUID } from 'node:crypto';
 import { userTitle } from './title.js';
 import { readDurable, writeDurableNow, writeDurableSoon } from '../durable.js';
-import { getSession, findSessionByConversation, createSession, deleteSession, rebindSession, conversationWasSuperseded, readRecentEvents, listUsageSessions, turnHasMcpCall, questionHasMcpCall, sessionDirectoryMissing, readCompletedFinal, readLatestUserMessage, readEvents, withSessionMutationFence } from './store.js';
+import { getSession, findSessionByConversation, createSession, deleteSession, rebindSession, conversationWasSuperseded, readRecentEvents, listUsageSessions, turnHasMcpCall, questionHasMcpCall, sessionDirectoryMissing, readCompletedFinal, readLatestUserMessage, readEvents, withSessionMutationFence, afterStopQuestionState } from './store.js';
 import { assertSessionNotRemoving } from './removal.js';
 import { noteEditReplacement, noteEditReplacements } from './edits.js';
 import { userPromptText } from '../../shared/user-prompt.js';
@@ -469,32 +469,14 @@ async function afterStopCurrent(row: InputEntry): Promise<boolean> {
   const conversationId = row.conversationId;
   const current = () => authority?.current() === true && rotationAuthorities.get(row.id) === authority && !isChatBlocked(conversationId);
   if (!authority || !current()) return false;
-  // Recorder writes are independent of the outbox. Compare the exact native question
-  // boundary captured at filing, not just the watchdog's asynchronously checked obligation.
-  // Revisions of an old question retain its origin; the app's own echo is not a new question.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const session = await getSession(row.sessionId);
-    if (session?.conversationId !== conversationId || !current()) return false;
-    const origin = session.nativeQuestion?.origin ?? 0;
-    if (origin > authority.questionOrigin) {
-      const [newer] = await readRecentEvents(row.sessionId, 1, { kinds: ['user_message'], orderByOrigin: true,
-        acceptEvent: event => event.kind === 'user_message' && (event.origin ?? event.seq) > authority.questionOrigin &&
-          event.automatic !== true && (!event.conversationId || event.conversationId === conversationId) });
-      if (newer) {
-        if (current()) clearOwedContinue(conversationId);
-        logInfo(`input ${row.id}: after-Stop Continue withdrawn: a newer question was recorded`);
-        return false;
-      }
-    }
-    // A recorder write may have crossed the read above. Compare under its existing
-    // session queue; re-read on change (including an automatic echo), never guess.
-    const result = await withSessionMutationFence(row.sessionId, async live =>
-      live.conversationId !== conversationId || !current() ? 'revoked'
-        : (live.nativeQuestion?.origin ?? 0) === origin ? 'current' : 'changed');
-    if (result !== 'changed') return result === 'current' && current();
+  // Recheck the native boundary after the outbox write, under the recorder's queue.
+  // A historical message can have a fresh origin without a fresh human Send.
+  const state = await afterStopQuestionState(row.sessionId, conversationId, authority.questionOrigin, row.createdAt);
+  if (state === 'newer') {
+    if (current()) clearOwedContinue(conversationId);
+    logInfo(`input ${row.id}: after-Stop Continue withdrawn: a newer question was recorded`);
   }
-  logInfo(`input ${row.id}: after-Stop Continue withdrawn: question ownership kept changing`);
-  return false;
+  return state === 'current' && current();
 }
 let chain: Promise<unknown> = Promise.resolve();
 // A timestamp written before the claim commit cannot prove that its response was

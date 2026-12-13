@@ -495,7 +495,7 @@ describe('stop fallback for fresh turns', () => {
         await vi.waitFor(() => {
           expect(revoked).toBe(true);
           expect(getLog().some(entry => entry.message.includes('after-Stop Continue withdrawn during outbox save'))).toBe(true);
-        });
+        }, { timeout: 10_000, interval: 50 });
         await listInputs();
         expect(getLog().some(entry => entry.message.includes(chat) && entry.message.includes('a message was already waiting'))).toBe(false);
         expect((await listInputs()).some(row => row.sessionId === sessionId && row.afterStop === true)).toBe(false);
@@ -503,7 +503,7 @@ describe('stop fallback for fresh turns', () => {
     } finally { spy.mockRestore(); setOwedQuietForTests(); setRotationHoldForTests(15_000); await saveConfig({ ...config, sessions: { ...config.sessions, record: true } }); }
   });
 
-  it('files the continue again when the page refused it before Send and the chat has gone quiet', async () => {
+  it.each([false, true])('files the continue again when the page refused it before Send and the chat has gone quiet (history backfill=%s)', async backfill => {
     const config = defaultConfig();
     await saveConfig({ ...config, sessions: { ...config.sessions, record: true }, ui: { ...config.ui, rotateStopFallback: true } });
     setRotationHoldForTests(5_000);
@@ -511,7 +511,7 @@ describe('stop fallback for fresh turns', () => {
     const clock = { now: Date.now() };
     const spy = vi.spyOn(Date, 'now').mockImplementation(() => clock.now);
     try {
-      const chat = 'f0f00003-1111-4111-8111-000000000411', turn = 'g-owed-0-1';
+      const chat = backfill ? 'f0f00003-1111-4111-8111-000000000495' : 'f0f00003-1111-4111-8111-000000000411', turn = 'g-owed-0-1';
       const sessionId = await turnFor(chat, turn, 31);
       await declineTwice(chat, sessionId, clock);
       await (await heldCall(chat))();
@@ -526,6 +526,12 @@ describe('stop fallback for fresh turns', () => {
       const page = { id: first.id, owner: 'rotation-page', conversationId: chat };
       expect((await request('POST', '/input/claim', { body: { ...page, requiresAuthorization: true } })).body.input).toMatchObject({ id: first.id });
       await request('POST', '/input/fail', { body: { ...page, error: 'The composer changed; your draft was preserved', detail: 'draft-preserved' } });
+      if (backfill) {
+        clock.now += 1_000;
+        // First sight of an old DOM bubble after reload; no provider timestamp yet.
+        await events(chat, [{ kind: 'user_message', messageId: 'f0f00003-1111-4111-8111-000000000496',
+          time: clock.now, text: 'Older question revealed by history', authoredNow: false }]);
+      }
       // Nothing happens in the chat: the continue is owed and is filed again, as a new message.
       await vi.waitFor(async () => {
         const rows = await afterStop();

@@ -365,6 +365,13 @@ export function workSequence(event: SessionEvent): number {
   return event.kind === 'tool_call' ? event.origin ?? event.seq : event.seq;
 }
 
+/** A historical sighting without a provider-authored time proves no new human question. */
+export function humanQuestionAuthoredAfter(event: SessionEvent, since: number): boolean {
+  if (event.kind !== 'user_message' || event.automatic === true) return false;
+  const authored = event.authoredAt ?? (event.historyOnly ? undefined : event.time);
+  return authored !== undefined && Number.isFinite(authored) && authored > since;
+}
+
 /** Reads current outcomes and only self-proving legacy `error` rows; ambiguous legacy errors abstain. */
 export function normalizedToolOutcome(
   call: Pick<ToolCallRecord, 'tool' | 'summary'> & { outcome: unknown }
@@ -443,6 +450,8 @@ export type SessionEvent =
       retiredTextAssetIds?: string[];
       /** First sequence assigned to this stable website message; revisions keep this anchor. */
       origin?: number;
+      /** Seen only in history, without live authorship proof. Local sighting time is not authorship. */
+      historyOnly?: true;
       /** Store-owned authored-content revision; metadata and rehydration preserve it. */
       contentSeq?: number;
       /** ChatGPT conversation id that observed this message, scoping multi-chat/rotated echo matching. */

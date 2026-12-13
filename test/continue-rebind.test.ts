@@ -3,7 +3,7 @@ import { createSession, initSessionStore, rebindSession, flushSessions, upsertMe
 import { initDurableStore, flushDurable } from '../src/main/durable.js';
 import * as durable from '../src/main/durable.js';
 import * as store from '../src/main/session/store.js';
-import { clearOwedContinue, noteOwedContinue, setOwedQuietForTests, resetOwedContinuesForTests } from '../src/main/owed-continue.js';
+import { clearOwedContinue, owedContinueFor, noteOwedContinue, setOwedQuietForTests, resetOwedContinuesForTests } from '../src/main/owed-continue.js';
 import { acknowledgeBrowserInput, authorizeBrowserInput, claimBrowserInput, deliveryProof, enqueueInput, fileRotationContinueAfterStop, listInputs, pendingBrowserInputs, resetInputForTests, ownUnsentTexts, withdrawOwnContinuesAfterStop, rotationDelivery, hasQueuedAfterTurnInput, publishBrowserDecision } from '../src/main/session/input.js';
 import { makeTempDir, removeTempDir } from './helpers.js';
 
@@ -349,6 +349,52 @@ it.each([false, true])('after-Stop authorization checks a newly recorded questio
     }
   } finally { await close(); }
 });
+
+it.each((['claim', 'authorize'] as const).flatMap(phase =>
+  (['old-provider-time', 'unknown-provider-time', 'new-provider-time', 'new-live-proof'] as const).map(scenario => ({ phase, scenario }))))(
+  'after-Stop $phase distinguishes $scenario history first discovered after filing', async ({ phase, scenario }) => {
+    const { session, close } = await fixture(nativeChat);
+    try {
+      const owed = noteOwedContinue(nativeChat, session.id, 'turn-A', {
+        now: Date.now, state: async () => 'pending', file: async () => null
+      });
+      const row = (await fileRotationContinueAfterStop(session.id, 'turn-A', nativeChat, owed))!;
+      if (phase === 'authorize') expect(await claimBrowserInput(row.id, 'page-A', nativeChat, true)).not.toBeNull();
+      const write = durable.writeDurableNow;
+      const authoredAt = scenario === 'old-provider-time' ? row.createdAt - 60_000
+        : scenario === 'new-provider-time' ? row.createdAt + 1 : undefined;
+      const spy = vi.spyOn(durable, 'writeDurableNow').mockImplementationOnce(async (...args) => {
+        await write(...args);
+        const historical = await upsertMessageEvent(session.id, {
+          kind: 'user_message', time: authoredAt ?? row.createdAt + 1, source: 'extension',
+          ...(authoredAt !== undefined ? { authoredAt } : {}), conversationId: nativeChat, messageId: nativeMessage,
+          message: { text: 'Discovered question', chars: 19, truncated: false }
+        }, { work: false, preferTime: authoredAt !== undefined });
+        expect((await store.getSession(session.id))?.nativeQuestion?.origin).toBe(historical.event.origin);
+        // A subsequent sparse re-observation must not turn the same history into new work.
+        await upsertMessageEvent(session.id, {
+          kind: 'user_message', time: row.createdAt + 2, source: 'extension',
+          conversationId: nativeChat, messageId: nativeMessage,
+          message: { text: 'Discovered question', chars: 19, truncated: false }, model: 'GPT-6'
+        }, { work: false });
+        if (scenario === 'new-live-proof') await upsertMessageEvent(session.id, {
+          kind: 'user_message', time: row.createdAt + 2, source: 'extension',
+          conversationId: nativeChat, messageId: nativeMessage,
+          message: { text: 'Discovered question', chars: 19, truncated: false }, model: 'GPT-6'
+        }, { work: true });
+      });
+      const shouldSend = scenario === 'old-provider-time' || scenario === 'unknown-provider-time';
+      try {
+        const allowed = phase === 'claim' ? !!await claimBrowserInput(row.id, 'page-A', nativeChat, true)
+          : await authorizeBrowserInput(row.id, 'page-A', nativeChat);
+        expect(allowed).toBe(shouldSend);
+      } finally { spy.mockRestore(); }
+      expect(owedContinueFor(nativeChat) !== null).toBe(shouldSend);
+      if (shouldSend && phase === 'claim') expect(await authorizeBrowserInput(row.id, 'page-A', nativeChat)).toBe(true);
+      expect(await acknowledgeBrowserInput(row.id, 'page-A', nativeChat, nativeMessage)).toBe(shouldSend);
+    } finally { await close(); }
+  }
+);
 
 it.each(['rotationDelivery', 'hasQueuedAfterTurnInput', 'publishBrowserDecision'] as const)('serializes retirement in %s with concurrent authored enqueue', async reader => {
   const { dir, session, close } = await fixture(nativeChat);

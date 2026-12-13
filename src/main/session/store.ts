@@ -43,7 +43,7 @@ import type {
 } from '../../shared/session.js';
 import type { WorkerAssignmentSummary } from '../../shared/session.js';
 import { APPROVAL_PROGRESS_PREFIX, APPROVAL_WAITING_TEXT } from '../../shared/approval-wait.js';
-import { continuationMarkerOf, DEFAULT_RECORDING_STORAGE_GIB, eventTokens, MAX_TOOL_RESULT_TOKENS, normalizedToolOutcome, RECORDING_STORAGE_LIMITS_GIB, storedTextTokens, workSequence, UNATTRIBUTED_SESSION_TITLE } from '../../shared/session.js';
+import { continuationMarkerOf, DEFAULT_RECORDING_STORAGE_GIB, eventTokens, MAX_TOOL_RESULT_TOKENS, normalizedToolOutcome, RECORDING_STORAGE_LIMITS_GIB, storedTextTokens, workSequence, humanQuestionAuthoredAfter, UNATTRIBUTED_SESSION_TITLE } from '../../shared/session.js';
 import { applyTurnIdentity, authoredTimeOf, chronological, continuedRequestTurn, effectiveFinalTurnId, injectedUserMessage, positionOf, projectTimeline, residenceOf, settledPositionOf,
   recordedRequestTurn, responseTurnId, type Chronological, type TimelineTurns } from '../../shared/chronology.js';
 import { automaticTitle, firstTitleMessage, legacyContextTitle, legacyLabelPending, projectPageTitle, providerTitleIgnored, refreshUserTitle, userTitle } from './title.js';
@@ -1699,6 +1699,11 @@ export function upsertMessageEvent(
           entry.assistantProvenance.set(key, nextObs);
         }
       }
+      // Historical discovery is not authorship, even for a new stable message ID.
+      // A later positive live observation may promote that same identity.
+      const historyOnly = nextEvent.kind === 'user_message' && options.work !== true &&
+        (previous?.kind === 'user_message' ? previous.historyOnly === true
+          : options.work === false || nextEvent.historyOnly === true);
       if (
         previous &&
         previous.kind === nextEvent.kind &&
@@ -1717,7 +1722,7 @@ export function upsertMessageEvent(
             previous.resolvedModel === nextEvent.resolvedModel &&
             JSON.stringify(previous.references) === JSON.stringify(nextEvent.references))) &&
         (nextEvent.kind !== 'user_message' || previous.kind !== 'user_message' ||
-          (nextEvent.reaction === previous.reaction && nextEvent.parentId === previous.parentId && nextEvent.replaces === previous.replaces && nextEvent.replacesConfirmed === previous.replacesConfirmed && nextEvent.automatic === previous.automatic && nextEvent.conversationId === previous.conversationId && nextEvent.inputId === previous.inputId && nextEvent.authoredText === previous.authoredText && nextEvent.wireTokenEstimate === previous.wireTokenEstimate && nextEvent.inputDelivery === previous.inputDelivery && JSON.stringify(nextEvent.assets) === JSON.stringify(previous.assets) && JSON.stringify(nextEvent.retiredImageAssetIds) === JSON.stringify(previous.retiredImageAssetIds) && JSON.stringify(nextEvent.attachments) === JSON.stringify(previous.attachments))) &&
+          (Boolean(previous.historyOnly) === historyOnly && nextEvent.reaction === previous.reaction && nextEvent.parentId === previous.parentId && nextEvent.replaces === previous.replaces && nextEvent.replacesConfirmed === previous.replacesConfirmed && nextEvent.automatic === previous.automatic && nextEvent.conversationId === previous.conversationId && nextEvent.inputId === previous.inputId && nextEvent.authoredText === previous.authoredText && nextEvent.wireTokenEstimate === previous.wireTokenEstimate && nextEvent.inputDelivery === previous.inputDelivery && JSON.stringify(nextEvent.assets) === JSON.stringify(previous.assets) && JSON.stringify(nextEvent.retiredImageAssetIds) === JSON.stringify(previous.retiredImageAssetIds) && JSON.stringify(nextEvent.attachments) === JSON.stringify(previous.attachments))) &&
         (previous.turnId ?? undefined) === settledTurnId &&
         (nextEvent.agent === undefined || previous.agent === nextEvent.agent) &&
         JSON.stringify(nextEvent.retiredTextAssetIds) === JSON.stringify(previous.retiredTextAssetIds) &&
@@ -1727,6 +1732,10 @@ export function upsertMessageEvent(
       }
       const full = {
         ...nextEvent,
+        ...(nextEvent.kind === 'user_message' ? {
+          historyOnly: historyOnly ? true : undefined,
+          ...(preferTime && nextEvent.authoredAt === undefined ? { authoredAt: nextEvent.time } : {})
+        } : {}),
         // Cursor revisions publish richer markup/identity without manufacturing work.
         // A reload may reserialize an existing user bubble. Its updated text belongs
         // in history, but only a just-authored observation may revoke its recovery.
@@ -2253,6 +2262,24 @@ export async function readRecentEvents(
   assertSessionId(sessionId);
   await settleSessionWrites(sessionId);
   return readRecentEventsFromDisk(sessionId, limit, options);
+}
+
+/** Check a post-Stop question boundary while recorder writes cannot cross the read.
+ * New origins are identity evidence, not necessarily newly authored progress. */
+export function afterStopQuestionState(
+  sessionId: string, conversationId: string, questionOrigin: number, filedAt: number
+): Promise<'current' | 'moved' | 'newer'> {
+  return withSessionMutationFence(sessionId, async session => {
+    if (session.conversationId !== conversationId) return 'moved';
+    if ((session.nativeQuestion?.origin ?? 0) <= questionOrigin) return 'current';
+    const [newer] = await readRecentEventsFromDisk(sessionId, 1, {
+      kinds: ['user_message'], orderByOrigin: true,
+      acceptEvent: event => event.kind === 'user_message' && (event.origin ?? event.seq) > questionOrigin && event.automatic !== true &&
+        (!event.conversationId || event.conversationId === conversationId) &&
+        (!event.historyOnly || humanQuestionAuthoredAfter(event, filedAt))
+    });
+    return newer ? 'newer' : 'current';
+  });
 }
 
 type UserMessageEvent = Extract<SessionEvent, { kind: 'user_message' }>;

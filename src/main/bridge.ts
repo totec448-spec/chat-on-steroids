@@ -27,7 +27,7 @@ import { supportsFinishAutomation } from '../shared/finish.js';
 import { injectedUserMessage, recordedRequestTurn, responseTurnId, type TimelineTurns } from '../shared/chronology.js';
 import type { SessionSummary } from '../shared/session.js';
 import { STUCK_SUMMARY_MS } from '../shared/session.js';
-import { messageReferences } from '../shared/session.js';
+import { messageReferences, humanQuestionAuthoredAfter } from '../shared/session.js';
 import { turnTrace } from '../shared/turn-trace.js';
 import { checkAutomaticSend, SEND_CHECK_RETRY_MS } from './send-check.js';
 import { publishBrowserDecision, authorizeBrowserInput, sessionInputPolicy, collectRecordedBrowserDecision, fileRotationInput, fileRotationContinueAfterStop, rotationDelivery, withdrawUnsentRotation, type InputActivity } from './session/input.js';
@@ -10143,9 +10143,9 @@ const owedContinueDeps: OwedDeps = {
     // Anything the person wrote after the Stop (here or in ChatGPT) is the chat's next turn: the Continue is not owed any more.
     if (rows.some(row => !(row.purpose === 'rotation' && row.afterStop === true) && row.state !== 'cancelled' && row.state !== 'failed')) return 'moved';
     const [lastQuestion] = await readRecentEvents(sessionId, 1, { kinds: ['user_message'],
-      acceptEvent: event => event.kind === 'user_message' && event.automatic !== true &&
-        (!event.conversationId || event.conversationId === conversationId) });
-    if (lastQuestion && lastQuestion.time > since) return 'moved';
+      acceptEvent: event => event.kind === 'user_message' &&
+        (!event.conversationId || event.conversationId === conversationId) && humanQuestionAuthoredAfter(event, since) });
+    if (lastQuestion) return 'moved';
     if (attempts.some(row => deliveryProof(row) === 'pending')) return 'pending';
     return session.activeTurnId ? 'busy' : 'open';
   }
