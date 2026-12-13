@@ -13439,6 +13439,36 @@ describe('how a turn is recorded as having ended', () => {
       live.advance(330_000); live.hook.observe(); await settle();
       expect(emitted(live.sent, 'turn_end')).toHaveLength(1);
     });
+  it('does not fail a question on a maximum-length card that CSS hides (#2284)', async () => {
+    live = await harness();
+    let clock = live.window.Date.now();
+    live.window.Date.now = () => clock;
+    live.advance = ms => { clock += ms; };
+    maximumLengthCard().style.visibility = 'hidden';
+    live.hook.observe(); await settle();
+    userTurn(live.document, 'hidden-card-question', 'one more thing');
+    live.hook.observe(); await settle();
+    live.advance(live.hook.TURN_SETTLE_MS + 1000); live.hook.observe(); await settle();
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
+    expect(emitted(live.sent, 'turn_end').filter(row => row.event.outcome === 'failed')).toHaveLength(0);
+  });
+  it('lets an answer that appears while a full-conversation turn settles end it as completed (#2284)', async () => {
+    live = await harness();
+    (live.window as any).CLF_DOM.visibleModelSelection = () => ({ model: 'GPT-5.6 Sol', reasoningEffort: 'high' });
+    let clock = live.window.Date.now();
+    live.window.Date.now = () => clock;
+    live.advance = ms => { clock += ms; };
+    maximumLengthCard();
+    live.hook.observe(); await settle();
+    userTurn(live.document, 'answered-full-question', 'one more thing');
+    live.hook.observe(); await settle();
+    live.advance(1000); live.hook.observe(); await settle();
+    const section = assistantTurn(live.document, 'answered-after-notice', []);
+    prose(live.document, section, 'answered-final', 'Here is the answer.');
+    live.advance(1000); live.hook.observe(); await settle();
+    live.advance(live.hook.TURN_SETTLE_MS * 2); live.hook.observe(); await settle();
+    expect(emitted(live.sent, 'turn_end').map(row => row.event.outcome)).toEqual(['completed']);
+  });
   it('does not publish HTML-only interim hydration as fresh work after Thinking failed', async () => {
     live = await harness();
     startGenerating(live.document);

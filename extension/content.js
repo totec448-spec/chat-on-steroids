@@ -2499,6 +2499,12 @@
   }
 
   /**
+   * Outcomes that rest on nothing but the maximum-length notice (#2284). They are not
+   * generation-owned failures, so an answer that shows up before the turn settles replaces them.
+   */
+  const noticeOnlyOutcomes = new WeakSet();
+
+  /**
    * Why a turn stopped.
    *
    * Deliberately conservative. "The model hit its output limit" is a claim this page
@@ -2532,7 +2538,11 @@
     // answer text, no native final and no running Stop, the card is the reason the turn ended.
     const fullNotice = nativeFinal || answerText(turn).length > 0 ? null :
       CLF_DOM.errors().find((error) => error.fullConversation === true && !isStale(error.node));
-    if (fullNotice) return { outcome: 'failed', detail: fullNotice.text };
+    if (fullNotice) {
+      const outcome = { outcome: 'failed', detail: fullNotice.text };
+      noticeOnlyOutcomes.add(outcome);
+      return outcome;
+    }
     if (turn && CLF_DOM.interrupted(turn)) {
       return {
         outcome: 'interrupted',
@@ -3124,7 +3134,7 @@
       const closingTurns = unwitnessedGeneration ? observedTurns.slice(0, Math.max(0, nextQuestion)) : observedTurns;
       const ended = quietTurn || generationTurn(closingTurns);
       const fresh = endOutcome(ended);
-      const result = quietOutcome && quietOutcome.outcome !== 'unknown' ? quietOutcome : fresh;
+      const result = quietOutcome && quietOutcome.outcome !== 'unknown' && !noticeOnlyOutcomes.has(quietOutcome) ? quietOutcome : fresh;
       const endedFinal = ended && fiberTurnFor(ended)?.endMessageId;
       const endedTerminal = Boolean(endedFinal && !settledFinals.has(endedFinal) && !approvalHolding());
       if (endedTerminal) {
@@ -3375,6 +3385,10 @@
         quietOutcome = endOutcome(turn);
       }
       const freshOutcome = endOutcome(quietTurn || turn);
+      // The full-conversation notice was only the best reading of a turn with no answer. Read again.
+      if (quietOutcome && noticeOnlyOutcomes.has(quietOutcome) && !noticeOnlyOutcomes.has(freshOutcome)) {
+        quietOutcome = freshOutcome;
+      }
       // An error discovered after an earlier quiet/unknown observation starts its
       // own grace. All subsequent real progress uses the existing lastChangeAt.
       if (freshOutcome.reason === 'thinking_failed' && quietOutcome?.reason !== 'thinking_failed') {
