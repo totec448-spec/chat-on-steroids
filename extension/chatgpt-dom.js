@@ -3283,7 +3283,8 @@ var CLF_DOM = (() => {
 
   /** Observed ChatGPT Plugins settings surface. Missing/ambiguous structure is not proof. */
   async function pluginRefreshView(connectorName, expectedTools = [], expectedAppId = null, expectedSurface = null, onDiagnostic = () => {}) {
-    onDiagnostic(null);
+    // Keep the last completed diagnostic until a new observation settles.
+    // A wait deadline may arrive while this page-world request is still pending.
     // A durable exact-ID request already identifies its connector even when names collide.
     // Use that ID's proven surface for limits too, rather than borrowing another surface's name.
     const identified = expectedAppId ? ownApps.filter(app => app.appId === expectedAppId) : [];
@@ -3292,14 +3293,14 @@ var CLF_DOM = (() => {
     const nativeRoute = !location.hash && /^\/settings\/plugins-settings\/plugin_(asdk_app_[a-zA-Z0-9_-]+)$/.exec(location.pathname);
     const nativeInspection = surfaceAt >= 0 && !!nativeRoute &&
       (expectedAppId !== null || connectorNames()[surfaceAt] === connectorName);
-    if (proven === null && !expectedAppId && !nativeInspection) return null;
+    if (proven === null && !expectedAppId && !nativeInspection) { onDiagnostic(null); return null; }
     const snapshot = await new Promise(resolve => {
       const nonce = crypto.randomUUID();
       const finish = value => { clearTimeout(timer); window.removeEventListener('message', receive); resolve(value); };
       const receive = event => {
         const data = event.data;
         if (event.source === window && event.origin === location.origin && data?.source === 'clf-plugin-reply' && data.nonce === nonce && data.v === 1) {
-          if (!data.plugin && ['schema_bound', 'schema_shape', 'schema_accessor'].includes(data.diagnostic)) onDiagnostic(data.diagnostic);
+          onDiagnostic(!data.plugin && ['schema_bound', 'schema_shape', 'schema_accessor'].includes(data.diagnostic) ? data.diagnostic : null);
           finish(data.plugin);
         }
       };

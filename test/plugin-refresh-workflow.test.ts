@@ -514,6 +514,40 @@ it.each([
   vm.runInContext(`${code}\nglobalThis.marker = pluginRefreshMarker;`, context);
   expect((context.marker as Function)({ url })).toBe(own ? id : null);
 });
+it('retains the last completed schema diagnostic when the final poll is still pending at the deadline', async () => {
+  vi.useFakeTimers();
+  const dom = new JSDOM('<html><body></body></html>', { runScripts: 'outside-only', url: pathRouted });
+  try {
+    const win = dom.window;
+    win.setTimeout = setTimeout as any; win.clearTimeout = clearTimeout as any;
+    const start = Date.now();
+    let pendingPolls = 0;
+    win.postMessage = (data: any) => {
+      if (data.source !== 'clf-plugin-ask') return;
+      if (Date.now() - start >= 59_750) { pendingPolls++; return; }
+      queueMicrotask(() => win.dispatchEvent(new win.MessageEvent('message', {
+        data: { source: 'clf-plugin-reply', v: 1, nonce: data.nonce, plugin: null, diagnostic: 'schema_bound' },
+        source: win as unknown as Window, origin: win.location.origin
+      })));
+    };
+    win.eval(domSource);
+    const api = (win as any).CLF_DOM;
+    const ask = vi.fn(async (_message: { action: string; diagnostic?: string }) => ({ data: { ok: true } }));
+    const context = vm.createContext({ URL, Date, setTimeout, clearTimeout, setInterval, clearInterval,
+      pageViewChecks: new Set(), MutationObserver: win.MutationObserver, document: win.document,
+      alive: true, generating: false, epoch: 1, ask, location: win.location,
+      t: (_key: string, fallback: string) => fallback,
+      CLF_DOM: { generating: () => false, pluginManagementIdle: () => true, pluginRefreshView: api.pluginRefreshView }
+    });
+    vm.runInContext(section + '\nglobalThis.run = refreshManagedPlugin;', context);
+    const result = (context.run as Function)({ id, appId: 'asdk_app_synthetic', connectorName: 'Chat On Steroids Core', tools });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await result).toBe(false);
+    expect(pendingPolls).toBeGreaterThan(0);
+    expect(ask.mock.calls.map(([message]) => [message.action, message.diagnostic])).toEqual([['fail', 'schema_bound']]);
+    expect(context.pageViewChecks.size).toBe(0);
+  } finally { dom.window.close(); vi.useRealTimers(); }
+});
 it('relays the schema refusal reason only for the owned failed card', async () => {
   const ask = vi.fn(async (_message: { action: string; diagnostic?: string }) => ({ data: { ok: true } }));
   const context = vm.createContext({ URL, alive: true, generating: false, epoch: 1, ask, t: (_key: string, fallback: string) => fallback,
