@@ -206,13 +206,24 @@ describe('session store', () => {
     const good = await fs.readFile(file, 'utf8');
     const warnings = () => getLog().filter(entry => entry.message.includes('session ' + session.id + ': skipped'));
     try {
-      await fs.appendFile(file, '{old damage}\n' + ' '.repeat(96 * 1024) + '\n');
+      const padding = ' '.repeat(96 * 1024) + '\n';
+      await fs.appendFile(file, '{old damage}\n' + padding);
       await readEvents(session.id);
       expect(warnings()).toHaveLength(1);
       await fs.appendFile(file, '{tail damage}\n');
       await readRecentEvents(session.id, 10, { maxBytes: 64 * 1024 });
       await readRecentEvents(session.id, 10, { maxBytes: 64 * 1024 });
       expect(warnings()).toHaveLength(2);
+      await fs.appendFile(file, '{second tail damage}\n');
+      await readRecentEvents(session.id, 10, { maxBytes: 64 * 1024 });
+      await readEvents(session.id);
+      expect(warnings()).toHaveLength(4);
+      await fs.writeFile(file, good + padding + '{tail after repair}\n');
+      await readEvents(session.id);
+      expect(warnings()).toHaveLength(4);
+      await fs.appendFile(file, '{tail damage after repair}\n');
+      await readRecentEvents(session.id, 10, { maxBytes: 64 * 1024 });
+      expect(warnings()).toHaveLength(5);
     } finally {
       await fs.writeFile(file, good);
     }

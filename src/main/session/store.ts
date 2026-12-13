@@ -121,7 +121,10 @@ function reportUnreadableRecentEvents(
     state[scope] = { count: previous.count, pending: damaged };
   } else {
     const count = fullyScanned ? damaged : Math.max(previous.count, damaged);
-    if (count === previous.count && previous.pending === 0) return;
+    const bounded = state.recent;
+    const disprovedBoundedCount = fullyScanned && bounded && Math.max(bounded.count, bounded.pending) > count;
+    if (count === previous.count && previous.pending === 0 && !disprovedBoundedCount) return;
+    if (disprovedBoundedCount) state.recent = { count: Math.min(bounded.count, count), pending: 0 };
     state[scope] = { count, pending: 0 };
   }
   recentUnreadableWarned.delete(sessionId);
