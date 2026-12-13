@@ -6819,8 +6819,10 @@ page lifetime: a move to another chat (`epoch++` in `content.js`) calls `CLF_DOM
 confirmation that finishes after it is dropped; a read taken while the Work surface is selected counts as `not-shown`,
 before and after the five-second wait. A report waits up to `COMPANION_DIAGNOSTICS_WAIT_MS` (10 s, longer than the
 extension's nine-second answer window) for the snapshot, so it holds the confirmation read, and still returns as soon as the snapshot arrives. The app logs
-"model picker drift suspected (<reason>)" once per browser and change, forgets it on `ok`, and the diagnostics report says
-it on a `Model picker:` line. An older extension sends no field and the app says nothing.
+"model picker drift suspected (<reason>)" once per drift episode and says it on a `Model picker:` line of the
+diagnostics report. A confirmed drift carries its episode as the optional `modelPickerEpisode` (`<8 hex page id>.<count>`,
+a new count whenever a page's watch starts again after a recovery; the app keeps the last eight per browser). So another
+tab reading fine does not end an episode, a recovery nobody reported does not hide the next one, and two tabs are two episodes. An older extension sends no field and the app says nothing.
 Its `errorPageReloads` (`{ count, lastAt }`, the extension's counter since its worker started) reports
 chat tabs reloaded off Chrome's error page: a chat tab that loaded while offline, where injection fails
 with "showing error page". The extension reloads such a tab only while `navigator.onLine`, backing off

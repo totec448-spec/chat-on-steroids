@@ -5652,6 +5652,7 @@ async function environmentDiagnostics() {
         page = {
           composer: reply.composer === true, sendArea: reply.sendArea === true, modelMenu: reply.modelMenu === true, plusMenu: reply.plusMenu === true,
           ...(typeof reply.modelPicker === 'string' && /^(?:ok|not-shown|hydrating|unknown|drift:(?:no-owner|no-models-data|over-bounds|no-version|no-choice|selection-mismatch|invalid-reply))$/.test(reply.modelPicker) ? { modelPicker: reply.modelPicker } : {}),
+          ...(typeof reply.modelPickerEpisode === 'string' && /^[0-9a-f]{8}\.[1-9][0-9]{0,5}$/.test(reply.modelPickerEpisode) ? { modelPickerEpisode: reply.modelPickerEpisode } : {}),
           ...(typeof reply.renameControl === 'boolean' ? { renameControl: reply.renameControl } : {}),
           language: typeof reply.language === 'string' && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(reply.language) ? reply.language : null
         };

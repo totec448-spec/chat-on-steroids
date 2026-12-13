@@ -1175,6 +1175,7 @@ function diagnosticEnvironment(value: unknown): CompanionEnvironment | null {
       composer: page.composer === true, sendArea: page.sendArea === true, modelMenu: page.modelMenu === true, plusMenu: page.plusMenu === true,
       ...(typeof page.renameControl === 'boolean' ? { renameControl: page.renameControl } : {}),
       ...(typeof page.modelPicker === 'string' && MODEL_PICKER_SHAPE.test(page.modelPicker) ? { modelPicker: page.modelPicker } : {}),
+      ...(typeof page.modelPickerEpisode === 'string' && MODEL_PICKER_EPISODE.test(page.modelPickerEpisode) ? { modelPickerEpisode: page.modelPickerEpisode } : {}),
       language: typeof page.language === 'string' && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(page.language) ? page.language : null
     } : null
   };
@@ -1182,8 +1183,10 @@ function diagnosticEnvironment(value: unknown): CompanionEnvironment | null {
 
 /** The model picker as the extension read it: a closed set, so nothing from the page reaches the log or the report. */
 const MODEL_PICKER_SHAPE = /^(?:ok|not-shown|hydrating|unknown|drift:(?:no-owner|no-models-data|over-bounds|no-version|no-choice|selection-mismatch|invalid-reply))$/;
-/** Per browser: the picker drift last logged, so a repeating report logs once. */
-const modelPickerDriftLogged = new Map<string, string>();
+/** One drift episode of one page: its random id and a count (a tab that recovers and drifts again starts the next). */
+const MODEL_PICKER_EPISODE = /^[0-9a-f]{8}\.[1-9][0-9]{0,5}$/;
+/** Per browser: the drift episodes already logged (the last few), so a repeating report, or another tab's, logs once. */
+const modelPickerDriftLogged = new Map<string, string[]>();
 /** Per browser: the extension language state last logged, so a repeating report logs once. */
 const extensionLanguageLogged = new Map<string, string>();
 /** Per browser: the last error-page reload the app has logged (the extension's clock) and its count. */
@@ -1244,15 +1247,17 @@ function recordCompanionDiagnostics(value: unknown, browser = ''): void {
     extensionLanguageLogged.set(browser, languageState);
     if (extensionLanguageLogged.size > 16) extensionLanguageLogged.delete(extensionLanguageLogged.keys().next().value!);
   }
-  // A changed ChatGPT model picker shows up here first (#2241, #2287): once per change, the reason only.
-  const picker = next.environment?.page?.modelPicker;
+  // A changed ChatGPT model picker shows up here first (#2241, #2287): once per drift episode, the reason only. The
+  // extension names the episode, so another tab reading fine does not end it and a recovery nobody reported does not hide the next.
+  const page = next.environment?.page, picker = page?.modelPicker;
   if (picker?.startsWith('drift:')) {
-    if (modelPickerDriftLogged.get(browser) !== picker) {
+    const episode = page?.modelPickerEpisode ?? picker, logged = modelPickerDriftLogged.get(browser) ?? [];
+    if (!logged.includes(episode)) {
       logWarn(`bridge: model picker drift suspected (${picker.slice(6)}) on ${browser}; a send that names a model may fail as model-unconfirmed, and a worker wake or a resume goes on with ChatGPT's current model`);
-      modelPickerDriftLogged.set(browser, picker);
+      modelPickerDriftLogged.set(browser, [...logged, episode].slice(-8));
       if (modelPickerDriftLogged.size > 16) modelPickerDriftLogged.delete(modelPickerDriftLogged.keys().next().value!);
     }
-  } else if (picker === 'ok') modelPickerDriftLogged.delete(browser);
+  }
   // Remember what the extension holds, but only values it actually stored: a fresh install
   // reports its defaults, and those must not overwrite the choices it is about to get back.
   if (diagnosticObject(value)?.preferencesStored === true) rememberBrowserPreferences(next.preferences);

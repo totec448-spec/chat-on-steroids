@@ -1623,3 +1623,34 @@ it('does not confirm drift across a move to another chat, and drops a read that 
   g.api.resetPickerWatch();
   expect(await pending).toBe('unknown');
 });
+
+it('gives each confirmed drift its own episode id: the same while it lasts, a new one after the picker read again', async () => {
+  const f = fixture(); const clock = canaryClock(page.window);
+  expect(f.api.pickerEpisode()).toBeNull();
+  (f.props as any).modelsData = {};
+  expect(await f.api.pickerShape({ wait: async () => clock.advance(5_100) })).toBe('drift:no-models-data');
+  const first = f.api.pickerEpisode();
+  expect(first).toMatch(/^[0-9a-f]{8}\.[1-9][0-9]{0,5}$/);
+  // The same drift read again is the same episode.
+  expect(await f.api.pickerShape({ wait: async () => clock.advance(5_100) })).toBe('drift:no-models-data');
+  expect(f.api.pickerEpisode()).toBe(first);
+  // An ordinary read recovers it without anyone asking for the shape (a model discovery, a send)...
+  (f.props as any).modelsData = { versions: f.versions };
+  expect(await f.api.modelPickerReadable()).toBe(true);
+  expect(f.api.pickerEpisode()).toBeNull();
+  // ...so the same drift coming back is a new episode.
+  (f.props as any).modelsData = {};
+  expect(await f.api.pickerShape({ wait: async () => clock.advance(5_100) })).toBe('drift:no-models-data');
+  expect(f.api.pickerEpisode()).not.toBe(first);
+  expect(f.api.pickerEpisode()!.split('.')[0]).toBe(first!.split('.')[0]);
+});
+it('tells two pages apart in the episode id', async () => {
+  const episode = async () => {
+    const f = fixture(); const clock = canaryClock(page.window);
+    (f.props as any).modelsData = {};
+    await f.api.pickerShape({ wait: async () => clock.advance(5_100) });
+    return f.api.pickerEpisode() as string;
+  };
+  const a = await episode(), b = await episode();
+  expect(a.split('.')[0]).not.toBe(b.split('.')[0]);
+});

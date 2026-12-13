@@ -4803,6 +4803,16 @@ describe('page-native tool presentation and archived row evidence', () => {
     ]);
   });
 
+  // The drift canary names the episode of a confirmed drift, so the app logs one episode once (and a relapse again).
+  it('adds the picker episode to the page checks only while the picker is drifting', async () => {
+    live = await harness();
+    const dom = (live.window as any).CLF_DOM;
+    dom.pickerShape = async () => 'drift:no-owner'; dom.pickerEpisode = () => 'a1b2c3d4.2';
+    expect(await live.runtimeMessage({ type: 'clf-page-checks' })).toMatchObject({ modelPicker: 'drift:no-owner', modelPickerEpisode: 'a1b2c3d4.2' });
+    dom.pickerShape = async () => 'ok';
+    expect(await live.runtimeMessage({ type: 'clf-page-checks' })).not.toHaveProperty('modelPickerEpisode');
+  });
+
   // The model picker drift canary keeps its watch per page lifetime: a move to another chat starts a new one.
   it('tells the picker watch when a different concrete chat replaces the old one, and not otherwise', async () => {
     const first = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';

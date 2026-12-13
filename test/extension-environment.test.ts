@@ -77,6 +77,16 @@ it('keeps the model picker shape only when it is one word of the closed set', as
   }
 });
 
+it('keeps the picker episode only when it is a page id and a count', async () => {
+  const answer = (modelPickerEpisode: unknown) => ({ composer: true, sendArea: true, modelMenu: true, plusMenu: true, language: 'en', modelPicker: 'drift:no-owner', modelPickerEpisode });
+  const { run } = environment({ tabs: [tabs[0]!], reply: () => answer('a1b2c3d4.12') });
+  expect(((await run()) as { page: { modelPickerEpisode?: string } }).page.modelPickerEpisode).toBe('a1b2c3d4.12');
+  for (const bad of ['GPT-6 Pro', 'a1b2c3d4', 'A1B2C3D4.1', 'a1b2c3d4.0', 'a1b2c3d4.1234567', 7, null]) {
+    const { run: again } = environment({ tabs: [tabs[0]!], reply: () => answer(bad) });
+    expect(((await again()) as { page: Record<string, unknown> }).page).not.toHaveProperty('modelPickerEpisode');
+  }
+});
+
 it('reports no page when no tab can answer', async () => {
   const { run } = environment({ tabs: [tabs[0]!], reply: () => new Error('no receiver') });
   expect((await run() as { page: unknown }).page).toBeNull();

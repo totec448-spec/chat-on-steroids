@@ -1049,42 +1049,50 @@ describe('who is allowed to talk to it', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  // The drift canary (#2241, #2287): one closed word from the extension, one log line per change.
-  it('logs a suspected model picker change once, keeps only the closed picker words, and forgets it when the picker reads again', async () => {
+  // The drift canary (#2241, #2287): one closed word from the extension, one log line per drift episode.
+  it('logs a suspected model picker change once per episode and keeps only the closed picker words', async () => {
     await pair();
-    const send = async (modelPicker: unknown) => {
+    const send = async (modelPicker: unknown, modelPickerEpisode?: unknown) => {
       const pending = companionDiagnostics();
       expect((await request('POST', '/diagnostics', { body: { capturedAt: Date.now(), status: { connected: true, paired: true },
         preferences: { overwrite: true, durations: false }, tab: null, environment: {
           browser: { name: 'Google Chrome', version: '154.0.7400.12' },
           tabs: { open: 1, discarded: 0, frozen: 0, loading: 0, grouped: 0, inBackgroundWindow: 0 },
-          page: { composer: true, sendArea: true, modelMenu: true, plusMenu: true, language: 'en', modelPicker } } } })).status).toBe(200);
-      return (await pending)?.environment?.page as { modelPicker?: string } | undefined;
+          page: { composer: true, sendArea: true, modelMenu: true, plusMenu: true, language: 'en', modelPicker,
+            ...(modelPickerEpisode === undefined ? {} : { modelPickerEpisode }) } } } })).status).toBe(200);
+      return (await pending)?.environment?.page as { modelPicker?: string; modelPickerEpisode?: string } | undefined;
     };
     const drift = () => getLog().filter(entry => entry.message.includes('model picker drift suspected'));
     const before = drift().length;
-    expect((await send('drift:no-owner'))?.modelPicker).toBe('drift:no-owner');
+    expect((await send('drift:no-owner', 'a1b2c3d4.1'))).toMatchObject({ modelPicker: 'drift:no-owner', modelPickerEpisode: 'a1b2c3d4.1' });
     expect(drift()).toHaveLength(before + 1);
     expect(drift().at(-1)!.message).toContain('(no-owner)');
     // What the person can expect (AGENTS.md, #2241): a send that names a model fails as model-unconfirmed; only a
     // worker wake or a resume goes on with the current model. The line must not claim a send "goes out without" it.
     expect(drift().at(-1)!.message).toContain('may fail as model-unconfirmed');
     expect(drift().at(-1)!.message).not.toContain('go out without');
-    // The same report again says nothing new; a different reason is a change.
-    await send('drift:no-owner');
+    // The same episode reported again says nothing new.
+    await send('drift:no-owner', 'a1b2c3d4.1');
     expect(drift()).toHaveLength(before + 1);
-    await send('drift:no-choice');
-    expect(drift()).toHaveLength(before + 2);
-    // Anything outside the closed set is dropped and never reaches the log.
-    expect(await send('drift:Neues Modell Pro')).not.toHaveProperty('modelPicker');
-    expect(drift()).toHaveLength(before + 2);
-    // A hydrating page is not drift and does not log; a read that works forgets the last drift, so a return logs again.
-    expect((await send('hydrating'))?.modelPicker).toBe('hydrating');
-    await send('drift:no-choice');
-    expect(drift()).toHaveLength(before + 2);
+    // Another tab reads fine, and the first tab's unchanged drift is still the same episode (CodeRabbit on #2499).
     await send('ok');
-    await send('drift:no-choice');
+    await send('drift:no-owner', 'a1b2c3d4.1');
+    expect(drift()).toHaveLength(before + 1);
+    // The page recovered through an ordinary read nobody reported, and the drift came back: a new episode logs again.
+    await send('drift:no-owner', 'a1b2c3d4.2');
+    expect(drift()).toHaveLength(before + 2);
+    // Another page with the same count is another episode.
+    await send('drift:no-owner', 'e5f6a7b8.2');
     expect(drift()).toHaveLength(before + 3);
+    // Without an episode (nothing sends that today) the reason itself is the key: a different reason is a change.
+    await send('drift:no-choice');
+    expect(drift()).toHaveLength(before + 4);
+    await send('drift:no-choice');
+    expect(drift()).toHaveLength(before + 4);
+    // Anything outside the closed set is dropped and never reaches the log.
+    expect(await send('drift:Neues Modell Pro', 'Neues Modell')).not.toHaveProperty('modelPicker');
+    expect(await send('hydrating', 'Neues Modell')).not.toHaveProperty('modelPickerEpisode');
+    expect(drift()).toHaveLength(before + 4);
   });
 
   it('keeps the extension preferences it stored and hands them and the app language back in /status', async () => {

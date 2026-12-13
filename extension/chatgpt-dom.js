@@ -3727,6 +3727,10 @@ var CLF_DOM = (() => {
   const PICKER_STRUCTURAL_REASONS = ['no-owner', 'no-models-data', 'over-bounds', 'no-version', 'no-choice', 'selection-mismatch', 'invalid-reply'];
   const PICKER_DRIFT_CONFIRM_MS = 5000;
   let pickerLastRead = null, pickerWatch = null;
+  /** One drift episode is one watch: the page's own id and a count. The app logs an episode once; a tab that recovers and drifts again starts the next. */
+  let pickerPage = null, pickerEpisodes = 0;
+  /** Made when the first episode starts, not when the script loads: a bare sandbox that only loads the script has no `crypto`. */
+  const pickerPageId = () => pickerPage ??= crypto.randomUUID().slice(0, 8);
   /** Counts page lifetimes: a read or a watch belongs to the one it started in (an SPA move to another chat is a new one). */
   let pickerOwner = 0;
   /** The page moved to another chat: what an earlier lifetime saw is not evidence about this one, and its late answers are dropped. */
@@ -3741,8 +3745,10 @@ var CLF_DOM = (() => {
     if (reason === 'ok' || reason === 'no-trigger') { pickerWatch = null; return; }
     if (!PICKER_STRUCTURAL_REASONS.includes(reason)) return;
     if (pickerWatch?.reason === reason) { if (now - pickerWatch.firstAt >= PICKER_DRIFT_CONFIRM_MS) pickerWatch.confirmed = true; }
-    else pickerWatch = { reason, firstAt: now, confirmed: false };
+    else pickerWatch = { reason, firstAt: now, confirmed: false, id: `${pickerPageId()}.${++pickerEpisodes}` };
   }
+  /** The id of the drift episode the last reads confirmed, or null. */
+  const pickerEpisode = () => pickerWatch?.confirmed ? pickerWatch.id : null;
   /** `ok`, `not-shown`, `hydrating`, `unknown` or `drift:<reason>`: the picker as the last reads saw it. */
   function pickerShapeNow() {
     if (pickerWatch?.confirmed) return `drift:${pickerWatch.reason}`;
@@ -4753,6 +4759,7 @@ var CLF_DOM = (() => {
     composerLines: (box = composer()) => editorLines(box),
     pageChecks,
     pickerShape,
+    pickerEpisode,
     resetPickerWatch,
     userPromptText,
     userMessageReaction,
