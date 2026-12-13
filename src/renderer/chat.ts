@@ -1256,6 +1256,15 @@ let chatsOpenInBrowser: ReadonlySet<string> = new Set();
 function openInTab(summary: SessionSummary): boolean {
   return !!summary.conversationId && chatsOpenInBrowser.has(summary.conversationId);
 }
+/**
+ * Whether the row's Open in browser item can promise to show the tab. The report merges every browser, but the
+ * action follows the selected one: with the CoS browser it opens the chat there, so a tab only another browser
+ * holds would not be shown. The mark still says the chat is open somewhere; the item keeps its generic text.
+ * An unset choice is Chrome, as in the main process.
+ */
+function showsOpenTab(summary: SessionSummary): boolean {
+  return openInTab(summary) && (deps.state()?.config.ui.chatBrowser ?? 'chrome') !== 'cos';
+}
 
 /** A row's tooltip: its name, then `state` when a card says more than its badges, then the badges and its age. */
 function sessionRowTitle(summary: SessionSummary, pinned: boolean, badges: Badge[], state: string[] = []): string {
@@ -1405,8 +1414,8 @@ function sessionRow(summary: SessionSummary): HTMLElement {
       { action: 'rename', icon: 'i-pencil', label: () => t('Rename'), title: () => deps.state()?.config.sessions.renameWebChatTitles
         ? t('When you rename a personal chat here, also rename it in its open ChatGPT tab if the previous title still matches.')
         : t("Rename this chat in the app. Its title in ChatGPT stays the same."), run: () => startRename(summary) },
-      { action: 'open', icon: 'i-out', label: () => openInTab(summary) ? t('Show browser tab') : t('Open in browser'),
-        title: () => openInTab(summary) ? t("Show this chat's browser tab") : t("Open this chat in your browser"), run: () => void run(api.openSessionChat(summary.id)) },
+      { action: 'open', icon: 'i-out', label: () => showsOpenTab(summary) ? t('Show browser tab') : t('Open in browser'),
+        title: () => showsOpenTab(summary) ? t("Show this chat's browser tab") : t("Open this chat in your browser"), run: () => void run(api.openSessionChat(summary.id)) },
       // ChatGPT opens /c/<id> wherever the chat lives, a project included (#1107).
       { action: 'copy-link', icon: 'i-copy', label: () => t('Copy link'), title: () => t("Copy this chat's ChatGPT link"),
         run: async () => { if (await run(api.writeClipboard(`https://chatgpt.com/c/${summary.conversationId}`))) toast(t('Link copied')); } },

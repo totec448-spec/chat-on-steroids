@@ -759,6 +759,33 @@ it('marks chats that are open in a browser tab, and lets the mark go when the ta
   expect(openItem(first.id).label).toBe('Open in browser');
 });
 
+// Review of #2511: with the CoS browser selected the action opens the chat in CoS (it cannot raise a tab another
+// browser reported), so the row keeps its globe mark but the menu item keeps the generic text. Unset means Chrome.
+it('keeps the generic menu text while the CoS browser is selected, and shows the tab text for an external browser', async () => {
+  const first = summary([]);
+  const { w } = await boot([], false, [], [], { sessions: [first] });
+  const chat = await import('../src/renderer/chat.js');
+  const state = (await (w as any).api.getState()).data;
+  const row = () => w.document.querySelector<HTMLElement>(`#sessionList .sess[data-id="${first.id}"]`)!;
+  const item = () => {
+    row().dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    const found = w.document.querySelector<HTMLElement>('.row-menu [data-row-action="open"]')!;
+    const shown = `${found.textContent?.trim()} | ${found.title || found.getAttribute('aria-label')}`;
+    w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    return shown;
+  };
+  const generic = 'Open in browser | Open this chat in your browser', tab = "Show browser tab | Show this chat's browser tab";
+  state.config.ui.chatBrowser = 'cos';
+  chat.chatApply({ ...state, bridge: { ...state.bridge, openChats: [first.conversationId!] } });
+  await settle();
+  expect(row().querySelector('.sess-tab-mark')).not.toBeNull();
+  expect(item()).toBe(generic);
+  for (const browser of ['chrome', 'edge', 'firefox', undefined]) {
+    state.config.ui.chatBrowser = browser;
+    expect(item(), String(browser)).toBe(tab);
+  }
+});
+
 it('marks chats that hold an unsent draft, and gives drafts back after a restart', async () => {
   const first = summary([]), second = { ...first, id: 'second-chat', title: 'Second chat' };
   const sessions = [first, second];
