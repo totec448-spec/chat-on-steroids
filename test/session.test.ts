@@ -198,16 +198,36 @@ describe('session store', () => {
     expect(warnings()).toHaveLength(3);
   });
 
-  it('does not let an older journal scan re-arm a warning after a clean scan', async () => {
+  it('reports damage in a bounded tail even after a full scan counted damage outside that tail', async () => {
+    const session = await createSession({ title: 'bounded journal warning', conversationId: 'bounded-warning-test' });
+    await appendEvent(session.id, { time: 100, source: 'extension', kind: 'turn_start', turnId: 'known-good' });
+    await flushSessions();
+    const file = path.join(sessionsRoot(), session.id, 'events.jsonl');
+    const good = await fs.readFile(file, 'utf8');
+    const warnings = () => getLog().filter(entry => entry.message.includes('session ' + session.id + ': skipped'));
+    try {
+      await fs.appendFile(file, '{old damage}\n' + ' '.repeat(96 * 1024) + '\n');
+      await readEvents(session.id);
+      expect(warnings()).toHaveLength(1);
+      await fs.appendFile(file, '{tail damage}\n');
+      await readRecentEvents(session.id, 10, { maxBytes: 64 * 1024 });
+      await readRecentEvents(session.id, 10, { maxBytes: 64 * 1024 });
+      expect(warnings()).toHaveLength(2);
+    } finally {
+      await fs.writeFile(file, good);
+    }
+  });
+
+  it.each(['repair', 'append'] as const)('reports only verified journal damage across a concurrent %s', async (change) => {
     const session = await createSession({ title: 'repaired journal', conversationId: 'stale-warning-test' });
     await appendEvent(session.id, { time: 100, source: 'extension', kind: 'turn_start', turnId: 'known-good' });
     await flushSessions();
     const file = path.join(sessionsRoot(), session.id, 'events.jsonl');
     const good = await fs.readFile(file, 'utf8');
     await fs.appendFile(file, '{old one}\n{old two}\n');
-    await readEvents(session.id);
+    if (change === 'repair') await readEvents(session.id);
     const warnings = () => getLog().filter(entry => entry.message.includes('session ' + session.id + ': skipped'));
-    expect(warnings()).toHaveLength(1);
+    expect(warnings()).toHaveLength(change === 'repair' ? 1 : 0);
 
     let readCaptured!: () => void;
     let releaseRead!: () => void;
@@ -232,14 +252,27 @@ describe('session store', () => {
     const olderRead = readEvents(session.id);
     try {
       await Promise.race([captured, olderRead.then(() => { throw new Error('Journal read was not intercepted'); })]);
-      await fs.writeFile(file, good);
-      await readEvents(session.id);
+      if (change === 'repair') {
+        await fs.writeFile(file, good);
+        await readEvents(session.id);
+      } else {
+        await fs.appendFile(file, '\n');
+      }
     } finally {
       releaseRead();
       open.mockRestore();
       await olderRead;
     }
     expect(warnings()).toHaveLength(1);
+    if (change === 'append') {
+      expect(warnings()[0]?.message).toContain('journal grew');
+      await readEvents(session.id);
+      expect(warnings()).toHaveLength(2);
+      expect(warnings()[1]?.message).not.toContain('journal grew');
+      await readEvents(session.id);
+      expect(warnings()).toHaveLength(2);
+      return;
+    }
     await fs.appendFile(file, '{new damage}\n');
     await readEvents(session.id);
     expect(warnings()).toHaveLength(2);

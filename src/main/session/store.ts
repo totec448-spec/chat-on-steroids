@@ -96,24 +96,44 @@ let root = '';
 const missingCurrentConversations = new Set<string>();
 /** The journal reader can revisit the same malformed row on every timeline refresh.
  * Keep warnings informative without presenting unchanged damage as a fresh incident. */
-const recentUnreadableWarned = new Map<string, number>();
+type JournalWarning = { count: number; pending: number };
+type JournalSnapshotStatus = 'current' | 'grew' | 'stale';
+const recentUnreadableWarned = new Map<string, { full?: JournalWarning; recent?: JournalWarning }>();
 const MAX_RECENT_UNREADABLE_WARNED = 1024;
 
-function reportUnreadableRecentEvents(sessionId: string, damaged: number, fullyScanned: boolean, recent = true): void {
+function reportUnreadableRecentEvents(
+  sessionId: string, damaged: number, fullyScanned: boolean, status: JournalSnapshotStatus, recent = true
+): void {
+  if (status === 'stale') return;
   if (damaged === 0) {
-    // A bounded page that never reached the beginning does not prove recovery.
-    if (fullyScanned) recentUnreadableWarned.delete(sessionId);
+    // A partial or changing journal scan does not prove recovery.
+    if (fullyScanned && status === 'current') recentUnreadableWarned.delete(sessionId);
     return;
   }
-  const previous = recentUnreadableWarned.get(sessionId) ?? 0;
-  if (damaged === previous || (damaged < previous && !fullyScanned)) return;
+  // A bounded tail count cannot be compared with a count for the entire journal.
+  const scope = fullyScanned ? 'full' : 'recent';
+  const state = recentUnreadableWarned.get(sessionId) ?? {};
+  const previous = state[scope] ?? { count: 0, pending: 0 };
+  const newDamage = damaged > previous.count;
+  if (status === 'grew') {
+    if (!newDamage || damaged <= previous.pending) return;
+    // Report the observed prefix, but leave the confirmed count to a stable scan.
+    state[scope] = { count: previous.count, pending: damaged };
+  } else {
+    const count = fullyScanned ? damaged : Math.max(previous.count, damaged);
+    if (count === previous.count && previous.pending === 0) return;
+    state[scope] = { count, pending: 0 };
+  }
   recentUnreadableWarned.delete(sessionId);
-  recentUnreadableWarned.set(sessionId, damaged);
+  recentUnreadableWarned.set(sessionId, state);
   if (recentUnreadableWarned.size > MAX_RECENT_UNREADABLE_WARNED) {
     const oldest = recentUnreadableWarned.keys().next().value;
     if (oldest) recentUnreadableWarned.delete(oldest);
   }
-  if (damaged > previous) logWarn(`session ${sessionId}: skipped ${damaged} unreadable ${recent ? 'recent ' : ''}event line(s)`);
+  if (newDamage) {
+    const note = status === 'grew' ? '; journal grew during the scan, count awaits a stable read' : '';
+    logWarn(`session ${sessionId}: skipped ${damaged} unreadable ${recent ? 'recent ' : ''}event line(s)${note}`);
+  }
 }
 
 interface AttachmentCatalog {
@@ -2191,8 +2211,8 @@ export async function readEvents(sessionId: string, options: ReadOptions = {}): 
     if (options.agent && message.agent !== options.agent) continue;
     out.push(message);
   }
-  if ((damaged > 0 || recentUnreadableWarned.has(sessionId)) && await journalSnapshotIsCurrent(file, snapshot)) {
-    reportUnreadableRecentEvents(sessionId, damaged, true, false);
+  if (damaged > 0 || recentUnreadableWarned.has(sessionId)) {
+    reportUnreadableRecentEvents(sessionId, damaged, true, await journalSnapshotStatus(file, snapshot), false);
   }
   // `seq` is the immutable cursor domain; logical chronology is only allowed to reorder a
   // bounded turn whose `turn_start` is present in this read window. Global time sorting used
@@ -2250,15 +2270,15 @@ async function scanJournalLines(file: string, accept: (line: string) => void): P
   } finally { await handle.close(); }
 }
 
-// A completed scan may describe a journal that was appended to or replaced during the read.
-// Only the current snapshot can update the shared warning count.
-async function journalSnapshotIsCurrent(file: string, scanned: BigIntStats | null): Promise<boolean> {
+async function journalSnapshotStatus(file: string, scanned: BigIntStats | null): Promise<JournalSnapshotStatus> {
   try {
     const current = await fs.stat(file, { bigint: true });
-    return scanned !== null && current.dev === scanned.dev && current.ino === scanned.ino &&
-      current.size === scanned.size && current.mtimeNs === scanned.mtimeNs && current.ctimeNs === scanned.ctimeNs;
+    if (!scanned || current.dev !== scanned.dev || current.ino !== scanned.ino) return 'stale';
+    if (current.size > scanned.size) return 'grew';
+    return current.size === scanned.size && current.mtimeNs === scanned.mtimeNs && current.ctimeNs === scanned.ctimeNs
+      ? 'current' : 'stale';
   } catch (error) {
-    return scanned === null && (error as NodeJS.ErrnoException).code === 'ENOENT';
+    return scanned === null && (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'current' : 'stale';
   }
 }
 
@@ -2883,8 +2903,8 @@ async function readRecentEventsFromDisk(
   }
   candidates.sort((left, right) => sequence(left) - sequence(right));
   const selected = forward ? candidates.slice(0, cap) : candidates.slice(Math.max(0, candidates.length - cap));
-  if ((damaged > 0 || recentUnreadableWarned.has(sessionId)) && await journalSnapshotIsCurrent(file, snapshot)) {
-    reportUnreadableRecentEvents(sessionId, damaged, cursor === 0 && scanning());
+  if (damaged > 0 || recentUnreadableWarned.has(sessionId)) {
+    reportUnreadableRecentEvents(sessionId, damaged, cursor === 0 && scanning(), await journalSnapshotStatus(file, snapshot));
   }
   const timeline = active?.summary ?? (await readDurableSnapshot(sessionId))?.summary;
   return chronological(projectTimeline(selected, timeline?.timelineTurns, timeline?.requestTurns, messages.values()));
