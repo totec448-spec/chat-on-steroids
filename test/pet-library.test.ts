@@ -30,8 +30,10 @@ import {
   initPetLibrary,
   loadPetAsset,
   petLibraryState,
+  petPositions,
   setPetEnabled,
-  setPetFavorite
+  setPetFavorite,
+  setPetPosition
 } from '../src/main/pet-library.js';
 
 let temporary = '';
@@ -106,5 +108,42 @@ describe('simple compatible pet library', () => {
     expect(runtime.manifest.frameCount).toBe(96);
     expect(runtime.manifest.animations.punch.frames).toHaveLength(18);
     expect(loadPetAsset('willow', true).atlasDataUrl).toBe('data:image/png;base64,cHJldmlldy1zaGVldA==');
+  });
+
+  it('keeps where a desktop pet was dropped in the app\'s own saved state, cleaned and bounded', async () => {
+    importPet(packagePet('willow'));
+    expect(petPositions()).toEqual({});
+    setPetPosition('willow', 300.4, 200.6);
+    setPetPosition(BUILTIN_PET_ID, 12, 34);
+    expect(petPositions()).toEqual({ willow: { x: 300, y: 201 }, [BUILTIN_PET_ID]: { x: 12, y: 34 } });
+    expect(durable.value).toMatchObject({ version: 1, positions: { willow: { x: 300, y: 201 } } });
+    expect(() => setPetPosition('Not A Pet', 1, 1)).toThrow('Invalid pet id');
+    expect(() => setPetPosition('ghost', 1, 1)).toThrow('not installed');
+    expect(() => setPetPosition('willow', Number.NaN, 1)).toThrow('position');
+    expect(() => setPetPosition('willow', 1, 1e9)).toThrow('position');
+    expect(petPositions().willow).toEqual({ x: 300, y: 201 });
+    await initPetLibrary(temporary);
+    expect(petPositions()).toEqual({ willow: { x: 300, y: 201 }, [BUILTIN_PET_ID]: { x: 12, y: 34 } });
+  });
+
+  it('starts without positions when the saved state has none, or holds damaged ones', async () => {
+    durable.value = { version: 1, enabled: [], favorites: [] };
+    await initPetLibrary(temporary);
+    expect(petPositions()).toEqual({});
+    durable.value = { version: 1, enabled: [], favorites: [], positions: {
+      good: { x: 1, y: 2 }, 'BAD ID': { x: 1, y: 2 }, nan: { x: 'a', y: 2 }, far: { x: 1e12, y: 0 }, list: [1, 2], nothing: null
+    } };
+    await initPetLibrary(temporary);
+    expect(petPositions()).toEqual({ good: { x: 1, y: 2 } });
+    durable.value = { version: 1, enabled: [], favorites: [], positions: 'broken' };
+    await initPetLibrary(temporary);
+    expect(petPositions()).toEqual({});
+  });
+
+  it('forgets the position of a deleted pet', () => {
+    importPet(packagePet('willow'));
+    setPetPosition('willow', 10, 10);
+    deletePet('willow');
+    expect(petPositions()).toEqual({});
   });
 });

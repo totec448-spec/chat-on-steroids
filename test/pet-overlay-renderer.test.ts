@@ -77,6 +77,7 @@ it('uses one spritesheet body per pet while preserving specials, multi-pet tasks
     listPets: () => ok(library),
     petAsset: (id: string) => ok({ id, kind: 'cos' as const, atlasDataUrl: 'data:image/png;base64,YXRsYXM=', manifest: authoredManifest }),
     hidePet, setInteractive, focusOwner, releaseFocus, openLibrary, openActivity,
+    petPositions: () => ok({} as Record<string, { x: number; y: number }>), savePetPosition: vi.fn(),
     onSnapshot: (listener: (snapshot: PetOverlaySnapshot) => void) => { snapshotListener = listener; return vi.fn(); },
     onLibraryChanged: () => vi.fn(),
     onPointer: (listener: (point: PetOverlayPointer) => void) => { pointerListener = listener; return vi.fn(); },
@@ -229,6 +230,7 @@ it('sleeps between authored deadlines and uses display frames only for continuou
     listPets: () => ok(library),
     petAsset: () => Promise.resolve({ ok: false as const, error: 'not used' }),
     hidePet: vi.fn(), setInteractive: vi.fn(), focusOwner: vi.fn(), openLibrary: vi.fn(), openActivity: vi.fn(),
+    petPositions: () => ok({} as Record<string, { x: number; y: number }>), savePetPosition: vi.fn(),
     onSnapshot: (listener: (snapshot: PetOverlaySnapshot) => void) => { snapshotListener = listener; return vi.fn(); },
     onLibraryChanged: () => vi.fn(), onPointer: () => vi.fn(), onBounds: () => vi.fn()
   };
@@ -273,4 +275,45 @@ it('sleeps between authored deadlines and uses display frames only for continuou
   dom.window.dispatchEvent(new dom.window.Event('pagehide'));
   expect(rafCallbacks.size).toBe(0);
   expect(timerCallbacks.size).toBe(0);
+});
+
+it('restores a pet where the app saved it and saves a drop through the app, not the browser profile', async () => {
+  const library: PetLibraryState = { pets: [
+    { id: 'tur-tur-sahur', displayName: 'Tur Tur Sahur', description: '', kind: 'builtin', builtin: true, enabled: true, favorite: false }
+  ] };
+  let boundsListener: ((bounds: PetOverlayBounds) => void) | null = null;
+  let snapshotListener: ((snapshot: PetOverlaySnapshot) => void) | null = null;
+  const savePetPosition = vi.fn();
+  const petApi = {
+    listPets: () => ok(library),
+    petPositions: () => ok({ 'tur-tur-sahur': { x: 300, y: 200 }, gone: { x: 5, y: 5 } }),
+    savePetPosition,
+    petAsset: (id: string) => ok({ id, kind: 'cos' as const, atlasDataUrl: 'data:image/png;base64,YXRsYXM=', manifest: authoredManifest }),
+    hidePet: vi.fn(), setInteractive: vi.fn(), focusOwner: vi.fn(), releaseFocus: vi.fn(), openLibrary: vi.fn(), openActivity: vi.fn(),
+    onSnapshot: (listener: (snapshot: PetOverlaySnapshot) => void) => { snapshotListener = listener; return vi.fn(); }, onLibraryChanged: () => vi.fn(), onPointer: () => vi.fn(),
+    onBounds: (listener: (bounds: PetOverlayBounds) => void) => { boundsListener = listener; return vi.fn(); }
+  };
+  Object.defineProperty(dom.window, 'petApi', { configurable: true, value: petApi });
+  const storage = vi.spyOn(dom.window.Storage.prototype, 'getItem');
+  await import('../src/renderer/pet-overlay.js');
+  await flushOverlay();
+  boundsListener!({ width: 1000, height: 800, scaleFactor: 1, boundedIdleShape: true });
+  snapshotListener!({
+    visible: true, dismissedPetIds: [], level: 'idle', activities: [], theme: 'dark',
+    appearance: {
+      light: { background: '#f4f4f5', sidebar: '#e9edf2', accent: '#486f9d', contrast: 45 },
+      dark: { background: '#181818', sidebar: '#1a2129', accent: '#b0cbed', contrast: 60 },
+      font: 'system', fontSize: 14, lineSpacing: 100, translucentSidebar: true, sidebarLayout: 'projects'
+    }
+  });
+  await flushOverlay();
+  const tur = dom.window.document.querySelector<HTMLElement>('.pet-shell[data-pet-id="tur-tur-sahur"]')!;
+  expect(tur.style.transform).toContain('translate3d(300px, 200px');
+  expect(storage.mock.calls.some(([key]) => String(key).includes('petDesktop'))).toBe(false);
+  pointer(tur, 'pointerdown', 320, 220, 3);
+  pointer(tur, 'pointermove', 420, 260, 3);
+  pointer(tur, 'pointerup', 420, 260, 3);
+  expect(savePetPosition).toHaveBeenCalledWith('tur-tur-sahur', expect.any(Number), expect.any(Number));
+  const [, x] = savePetPosition.mock.calls.at(-1)!;
+  expect(x).toBeGreaterThan(300);
 });

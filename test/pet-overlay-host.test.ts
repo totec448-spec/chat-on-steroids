@@ -18,7 +18,7 @@ vi.mock('electron', async () => {
       id: 42, isDestroyed: () => false, send: vi.fn(), getZoomFactor: () => 1,
       setWindowOpenHandler: vi.fn()
     });
-    constructor(readonly options: { focusable: boolean; skipTaskbar: boolean }) { super(); mocks.windows.push(this); }
+    constructor(readonly options: { focusable: boolean; skipTaskbar: boolean; webPreferences: { partition?: string } }) { super(); mocks.windows.push(this); }
     isDestroyed() { return this.dead; }
     isVisible() { return this.visible; }
     showInactive() { this.visible = true; }
@@ -100,6 +100,14 @@ it('reads the catalog once; polling, activity, hover and controls use its publis
   expect(mocks.cursor.mock.calls.length).toBeGreaterThan(10);
   expect(mocks.read).toHaveBeenCalledTimes(1);
   expect(win.setIgnoreMouseEvents).toHaveBeenCalledWith(false);
+});
+
+it('keeps the overlay out of a saved-data session, so showing a pet never reads the macOS Keychain key', async () => {
+  await startPetOverlay(() => null, () => undefined);
+  const partition = mocks.windows[0].options.webPreferences.partition;
+  // `persist:` partitions open Chromium's cookie store, whose encryption key lives in the Keychain.
+  expect(partition).toBeTruthy();
+  expect(partition!.startsWith('persist:')).toBe(false);
 });
 
 it.runIf(process.platform === 'win32')('keeps the idle Windows native shape bounded to supplied pet regions', async () => {

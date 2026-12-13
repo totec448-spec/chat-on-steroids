@@ -59,7 +59,7 @@ import { sendDesktopInput, cancelDesktopInput, retryQueuedInputBrowser, retireDe
 import { isSessionRemoving, withSessionRemoval } from './session/removal.js';
 import { wakeBrowserUrl } from './browser-startup.js';
 import { registerPluginIpc } from './plugins-ipc.js';
-import { deletePet, importPet, loadPetAsset, petLibraryState, setPetEnabled, setPetFavorite } from './pet-library.js';
+import { deletePet, importPet, loadPetAsset, petLibraryState, petPositions, setPetEnabled, setPetFavorite, setPetPosition } from './pet-library.js';
 import { assignChatGroup, chatGroupsState, createChatGroup, deleteChatGroup, forgetChatGroupMember, renameChatGroup } from './chat-groups.js';
 import { petOverlayControlState, refreshPetOverlayActivities, refreshPetOverlayAppearance, setPetOverlayVisible } from './pet-overlay.js';
 import { confirmedPluginSchemas, pluginRefreshPublications, pluginRefreshStatuses, onPluginRefreshChange, pluginRefreshUnreadable, resetPluginRefreshLedger } from './plugin-refresh.js';
@@ -1386,6 +1386,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     return { from, fromGroup, groups, summaries };
   });
   handle('pets:list', async () => petLibraryState());
+  handle('pets:positions', async () => petPositions());
+  handle('pets:position', async payload => {
+    const { id, x, y } = z.object({ id: z.string().min(1).max(100), x: z.number().finite(), y: z.number().finite() }).strict().parse(payload);
+    setPetPosition(id, x, y);
+    return null;
+  });
   handle('pets:overlayState', async () => petOverlayControlState());
   handle('pets:overlayVisible', async payload => {
     const { visible } = z.object({ visible: z.boolean() }).strict().parse(payload);

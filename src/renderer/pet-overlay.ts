@@ -72,7 +72,8 @@ function enabledPets(): PetRecord[] {
   const dismissed = new Set(snapshot?.dismissedPetIds ?? []);
   return library.pets.filter(pet => pet.enabled && !dismissed.has(pet.id));
 }
-function positionKey(id: string): string { return `cos.ui.petDesktop.${id}.v1`; }
+/** Where the app saved each pet, loaded with the library; the app keeps them, not this page. */
+let savedPositions: Record<string, { x: number; y: number }> = {};
 
 function clampPosition(next: { x: number; y: number }): { x: number; y: number } {
   return {
@@ -82,12 +83,8 @@ function clampPosition(next: { x: number; y: number }): { x: number; y: number }
 }
 
 function initialPosition(id: string, slot: number): { x: number; y: number } {
-  try {
-    const value = JSON.parse(localStorage.getItem(positionKey(id)) ?? 'null') as { x?: unknown; y?: unknown } | null;
-    if (value && typeof value.x === 'number' && Number.isFinite(value.x) && typeof value.y === 'number' && Number.isFinite(value.y)) {
-      return clampPosition({ x: value.x, y: value.y });
-    }
-  } catch { /* optional UI preference */ }
+  const value = savedPositions[id];
+  if (value && Number.isFinite(value.x) && Number.isFinite(value.y)) return clampPosition({ x: value.x, y: value.y });
   return clampPosition({
     x: bounds.width - PET_SIZE - 44 - (slot % 4) * 46,
     y: bounds.height - PET_SIZE - 52 - Math.floor(slot / 4) * 46
@@ -95,7 +92,11 @@ function initialPosition(id: string, slot: number): { x: number; y: number } {
 }
 
 function persistPosition(view: PetView): void {
-  try { localStorage.setItem(positionKey(view.record.id), JSON.stringify(view.machine.position)); } catch { /* optional UI preference */ }
+  const { x, y } = view.machine.position;
+  const saved = savedPositions[view.record.id];
+  if (saved && saved.x === x && saved.y === y) return;
+  savedPositions[view.record.id] = { x, y };
+  api.savePetPosition(view.record.id, x, y);
 }
 
 function place(el: HTMLElement, x: number, y: number, extra = ''): void {
@@ -631,7 +632,11 @@ document.addEventListener('visibilitychange', () => {
   scheduleWake();
 });
 
-void api.listPets().then(reply => { if (reply.ok && !disposed) applyLibrary(reply.data); });
+void Promise.all([api.listPets(), api.petPositions()]).then(([reply, positions]) => {
+  if (disposed) return;
+  if (positions.ok) savedPositions = positions.data;
+  if (reply.ok) applyLibrary(reply.data);
+});
 
 window.addEventListener('pagehide', () => {
   disposed = true;

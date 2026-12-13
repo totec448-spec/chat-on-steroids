@@ -5275,6 +5275,13 @@ On Windows the desktop Pets host must receive a bounded native shape before it i
 shown, and it stays bounded to the visible pet/tray/menu regions while click-through.
 The `pet-overlay:bounds` projection advertises that idle-shape requirement to the
 renderer; Linux/macOS retain their existing full click-through visual-surface contract.
+The overlay window runs in the private in-memory partition `cos-pet-overlay`, never a `persist:` one: a
+saved-data session opens Chromium's cookie store, and on macOS that asks for the "Safe Storage" Keychain
+key as soon as a pet is shown. Where each desktop pet stands is saved by the app itself, in the `pet-library`
+durable state (`positions`, `{ x, y }` per pet id, cleaned and bounded on load, dropped with the pet). The overlay
+preload reads it with `pets:positions` and saves a drop with `pets:position` (`{ id, x, y }`, strict zod; an
+unknown pet, a non-finite number or a value beyond 100,000 is refused). The old `localStorage` positions
+(`cos.ui.petDesktop.<id>.v1`) are not read: pets stand at their default place once after the update.
 
 `renderer/main.ts` owns the shell/setup/settings; `chat.ts` owns sessions, composer and timeline.
 Projects, workers, plans, model choice, usage and plugins have focused modules (§4). The renderer

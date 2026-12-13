@@ -22,11 +22,18 @@ const STATE_VERSION = 1;
 const MAX_JSON_BYTES = 64 * 1024;
 const MAX_ATLAS_BYTES = 12 * 1024 * 1024;
 const MAX_PACKAGES = 100;
+/** A pet can stand anywhere on any display; this only rejects values that are not a screen position at all. */
+const MAX_POSITION = 100_000;
+
+/** Where a desktop pet stands in the overlay, in overlay pixels. */
+export interface PetPosition { x: number; y: number }
 
 interface StoredPetLibraryState {
   version: 1;
   enabled: string[];
   favorites: string[];
+  /** Saved here and not in the overlay's browser profile: a profile on disk makes macOS ask for the Keychain. */
+  positions?: Record<string, PetPosition>;
 }
 
 interface InspectedPet {
@@ -51,6 +58,25 @@ function validPreferenceIds(values: unknown): string[] {
   if (!Array.isArray(values)) return [];
   return [...new Set(values.filter((value): value is string =>
     typeof value === 'string' && (value === BUILTIN_PET_ID || PET_ID_PATTERN.test(value))))];
+}
+
+function validPosition(x: unknown, y: unknown): PetPosition | null {
+  if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  if (Math.abs(x) > MAX_POSITION || Math.abs(y) > MAX_POSITION) return null;
+  return { x: Math.round(x), y: Math.round(y) };
+}
+
+function validPositions(values: unknown): Record<string, PetPosition> {
+  const out: Record<string, PetPosition> = {};
+  if (!values || typeof values !== 'object' || Array.isArray(values)) return out;
+  for (const [id, value] of Object.entries(values as Record<string, unknown>)) {
+    if (Object.keys(out).length >= MAX_PACKAGES + 1) break;
+    if (id !== BUILTIN_PET_ID && !PET_ID_PATTERN.test(id)) continue;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const position = validPosition((value as Record<string, unknown>).x, (value as Record<string, unknown>).y);
+    if (position) out[id] = position;
+  }
+  return out;
 }
 
 function persist(): void {
@@ -80,9 +106,26 @@ export async function initPetLibrary(userData: string, bundled: string | null = 
     stored = {
       version: STATE_VERSION,
       enabled: validPreferenceIds(restored.enabled),
-      favorites: validPreferenceIds(restored.favorites)
+      favorites: validPreferenceIds(restored.favorites),
+      positions: validPositions(restored.positions)
     };
   }
+}
+
+export function petPositions(): Record<string, PetPosition> {
+  return structuredClone(stored.positions ?? {});
+}
+
+/** Remembers where a pet was dropped. Throws on an id or position that cannot be real. */
+export function setPetPosition(id: string, x: number, y: number): void {
+  if (id !== BUILTIN_PET_ID && !PET_ID_PATTERN.test(id)) throw new Error('Invalid pet id.');
+  if (!exists(id)) throw new Error('Pet is not installed.');
+  const position = validPosition(x, y);
+  if (!position) throw new Error('Invalid pet position.');
+  const current = stored.positions?.[id];
+  if (current && current.x === position.x && current.y === position.y) return;
+  stored = { ...stored, positions: { ...validPositions(stored.positions), [id]: position } };
+  persist();
 }
 
 export function onPetLibraryChange(listener: (state: PetLibraryState) => void): () => void {
@@ -303,7 +346,8 @@ export function deletePet(id: string): PetLibraryState {
   stored = {
     ...stored,
     enabled: stored.enabled.filter(value => value !== id),
-    favorites: stored.favorites.filter(value => value !== id)
+    favorites: stored.favorites.filter(value => value !== id),
+    positions: Object.fromEntries(Object.entries(stored.positions ?? {}).filter(([key]) => key !== id))
   };
   persist();
   return changed();
