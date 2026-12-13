@@ -413,6 +413,8 @@
   const seenErrors = new WeakMap();
   /** The generation an error node was first seen in, so an old banner cannot fail a later turn. */
   const errorFirstSeen = new WeakMap();
+  /** The navigation epoch in which each standing notice card was first seen (#2284). */
+  const noticeSeenInEpoch = new WeakMap();
   /** The last label sent for each identified ChatGPT-native tool row of this generation. */
   const pageToolsReported = new Map();
   /** The last round outline sent for each local turn, newest last (`turnTraceOf`). */
@@ -2499,6 +2501,12 @@
   }
 
   /**
+   * Outcomes that rest on nothing but the maximum-length notice (#2284). They are not
+   * generation-owned failures, so an answer that shows up before the turn settles replaces them.
+   */
+  const noticeOnlyOutcomes = new WeakSet();
+
+  /**
    * Why a turn stopped.
    *
    * Deliberately conservative. "The model hit its output limit" is a claim this page
@@ -2525,6 +2533,21 @@
       const failure = failures.find(error => error.reason !== 'thinking_failed') || failures[0];
       return { outcome: 'failed', detail: failure.text,
         ...(failure.reason === 'thinking_failed' ? { reason: 'thinking_failed' } : {}) };
+    }
+    // A question sent into a conversation ChatGPT has closed at its maximum length is never
+    // answered (#2284). The notice is a standing card: it was on the page before this send, so it
+    // is not this generation's by first sight (above), and nothing else ends the turn. With no
+    // answer text, no native final and no running Stop, the card is the reason the turn ended.
+    // A card left mounted by the chat before is not this chat's (it is bound to the epoch it was
+    // first seen in), and a running or approval-held generation is not over, so a steering message
+    // sent into it is not failed by a card.
+    const fullNotice = nativeFinal || Boolean(fiberTurnFor(turn)?.endMessageId) || answerText(turn).length > 0 || CLF_DOM.generating() || CLF_DOM.approvalWaiting() ? null :
+      CLF_DOM.errors().find((error) => error.fullConversation === true && !isStale(error.node) &&
+        noticeSeenInEpoch.get(error.node) === epoch);
+    if (fullNotice) {
+      const outcome = { outcome: 'failed', detail: fullNotice.text };
+      noticeOnlyOutcomes.add(outcome);
+      return outcome;
     }
     if (turn && CLF_DOM.interrupted(turn)) {
       return {
@@ -3115,9 +3138,10 @@
       const nextQuestion = unwitnessedGeneration ? observedTurns.findIndex(turn =>
         turn.role === 'user' && CLF_DOM.messagesIn(turn).some(message => message.id === newUserMessage)) : -1;
       const closingTurns = unwitnessedGeneration ? observedTurns.slice(0, Math.max(0, nextQuestion)) : observedTurns;
-      const ended = quietTurn || generationTurn(closingTurns);
+      const noticeOnlyQuiet = Boolean(quietOutcome && noticeOnlyOutcomes.has(quietOutcome));
+      const ended = noticeOnlyQuiet ? generationTurn(closingTurns) || quietTurn : quietTurn || generationTurn(closingTurns);
       const fresh = endOutcome(ended);
-      const result = quietOutcome && quietOutcome.outcome !== 'unknown' ? quietOutcome : fresh;
+      const result = quietOutcome && quietOutcome.outcome !== 'unknown' && !noticeOnlyOutcomes.has(quietOutcome) ? quietOutcome : fresh;
       const endedFinal = ended && fiberTurnFor(ended)?.endMessageId;
       const endedTerminal = Boolean(endedFinal && !settledFinals.has(endedFinal) && !approvalHolding());
       if (endedTerminal) {
@@ -3242,6 +3266,7 @@
     const visibleErrors = CLF_DOM.errors();
     for (const error of visibleErrors) {
       if (!errorFirstSeen.has(error.node)) errorFirstSeen.set(error.node, turnId);
+      if (error.fullConversation === true && !noticeSeenInEpoch.has(error.node)) noticeSeenInEpoch.set(error.node, epoch);
     }
 
     const turn = generating ? generationTurn(observedTurns) : currentAssistantTurn(observedTurns);
@@ -3367,6 +3392,19 @@
         quietTurn = turn || null;
         quietOutcome = endOutcome(turn);
       }
+      // The full-conversation notice was only the best reading of a turn with no answer. Read again.
+      // Read the turn this generation owns now: an answer can land in a sibling section of the same
+      // page turn that the section captured at the first quiet observation does not hold.
+      if (quietOutcome && noticeOnlyOutcomes.has(quietOutcome)) {
+        const current = turn || quietTurn;
+        const reread = endOutcome(current);
+        if (!noticeOnlyOutcomes.has(reread)) {
+          quietOutcome = reread;
+          quietTurn = current;
+        }
+      }
+      // Read after the reread above, so a notice-only failure computed from the old section cannot
+      // be restored over an answer that has just landed.
       const freshOutcome = endOutcome(quietTurn || turn);
       // An error discovered after an earlier quiet/unknown observation starts its
       // own grace. All subsequent real progress uses the existing lastChangeAt.
