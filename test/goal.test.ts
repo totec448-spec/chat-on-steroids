@@ -1316,7 +1316,8 @@ describe('the reply', () => {
   it.each([
     ['prose', 'The API gives no reply on retry; check the timeout.'],
     ['address', 'Email no-reply@example.com about the release.'],
-    ['lower case with a hyphen', 'Ask why the job returns a no-reply status.']
+    ['lower case with a hyphen', 'Ask why the job returns a no-reply status.'],
+    ['a capitalised sentence start', 'No reply needed; check the timeout.']
   ])('keeps a structured continuation that only mentions "no reply" in %s', async (name, reply) => {
     const id = `c-structured-prose-${name.replace(/\W/g, '-')}`;
     const sessionId = await seed(id);
