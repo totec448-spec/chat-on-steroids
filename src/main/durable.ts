@@ -92,6 +92,11 @@ export async function readDurable<T>(name: string, options: { strict?: boolean }
     }
     if (code && code !== 'ENOENT') {
       logWarn(`could not read ${name} state: ${(err as Error).message}`);
+    } else if (!code && strictReadFailures.get(name) !== 'damaged') {
+      // This read treats a file it cannot parse as no state at all, so a setting or link would vanish
+      // without a trace. Say so once (the same memory as the strict read); the file is left as it is.
+      strictReadFailures.set(name, 'damaged');
+      logWarn(`could not read ${name} state (the file is damaged: not valid JSON); it is left as it is and read as empty`);
     }
     return null;
   }
