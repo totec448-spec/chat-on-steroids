@@ -4244,5 +4244,14 @@
   "Show this chat's browser tab": "Afficher l'onglet du navigateur de ce chat",
   "Show browser tab": "Afficher l'onglet du navigateur",
   "Prime chats": "Chats principaux",
-  "Search only the chats you started. Worker and sub-agent chats are left out.": "Rechercher uniquement dans les chats que vous avez lancés. Les chats des agents sous-traitants sont exclus."
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "Rechercher uniquement dans les chats que vous avez lancés. Les chats des agents sous-traitants sont exclus.",
+  "Search by pasted address and Prime chats only, chats open in a browser tab marked, undelivered messages shown as such, and a fuller Compact & Resume.": "Recherche par adresse collée et dans les seuls chats Prime, chats ouverts dans un onglet du navigateur marqués, messages non remis signalés comme tels et un Compacter et reprendre plus complet.",
+  "Find chats faster": "Trouver les chats plus vite",
+  "Paste a ChatGPT address to find its chat, or limit search to Prime chats.": "Collez une adresse ChatGPT pour trouver son chat, ou limitez la recherche aux chats Prime.",
+  "See which chats are open": "Voir quels chats sont ouverts",
+  "A globe marks a chat that is open in a browser tab, and its menu offers Show browser tab.": "Un globe marque un chat ouvert dans un onglet du navigateur, et son menu propose Afficher l'onglet du navigateur.",
+  "Undelivered messages are visible": "Les messages non remis se voient",
+  "A message ChatGPT has not received carries a Queued or Failed badge.": "Un message que ChatGPT n'a pas reçu porte un badge En file ou Échec.",
+  "A fuller Compact & Resume": "Un Compacter et reprendre plus complet",
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "Le résumé contient un instantané vérifié des fichiers et des commandes, et /compact accepte un focus."
 }

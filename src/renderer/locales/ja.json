@@ -4074,5 +4074,14 @@
   "Show this chat's browser tab": "このチャットのブラウザータブを表示",
   "Show browser tab": "ブラウザータブを表示",
   "Prime chats": "メインのチャット",
-  "Search only the chats you started. Worker and sub-agent chats are left out.": "自分で開始したチャットだけを検索します。サブエージェントのワーカーのチャットは含まれません。"
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "自分で開始したチャットだけを検索します。サブエージェントのワーカーのチャットは含まれません。",
+  "Search by pasted address and Prime chats only, chats open in a browser tab marked, undelivered messages shown as such, and a fuller Compact & Resume.": "貼り付けたアドレスでの検索と Prime チャットのみの検索、ブラウザータブで開いているチャットの目印、未配信メッセージの表示、より充実した「圧縮して再開」。",
+  "Find chats faster": "チャットをすばやく見つける",
+  "Paste a ChatGPT address to find its chat, or limit search to Prime chats.": "ChatGPT のアドレスを貼り付けてそのチャットを探すか、検索を Prime チャットに限定できます。",
+  "See which chats are open": "開いているチャットが分かる",
+  "A globe marks a chat that is open in a browser tab, and its menu offers Show browser tab.": "ブラウザータブで開いているチャットには地球儀のマークが付き、メニューに「ブラウザータブを表示」が出ます。",
+  "Undelivered messages are visible": "未配信のメッセージが見える",
+  "A message ChatGPT has not received carries a Queued or Failed badge.": "ChatGPT が受け取っていないメッセージには「キューに追加済み」または「失敗」のバッジが付きます。",
+  "A fuller Compact & Resume": "より充実した「圧縮して再開」",
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "引き継ぎには検証済みのファイルとコマンドのスナップショットが入り、/compact でフォーカスを指定できます。"
 }

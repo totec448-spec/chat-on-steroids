@@ -4074,5 +4074,14 @@
   "Show this chat's browser tab": "顯示此聊天的瀏覽器分頁",
   "Show browser tab": "顯示瀏覽器分頁",
   "Prime chats": "主要聊天",
-  "Search only the chats you started. Worker and sub-agent chats are left out.": "僅搜尋你自己發起的聊天，不包含子代理的聊天。"
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "僅搜尋你自己發起的聊天，不包含子代理的聊天。",
+  "Search by pasted address and Prime chats only, chats open in a browser tab marked, undelivered messages shown as such, and a fuller Compact & Resume.": "支援貼上位址搜尋與僅搜尋 Prime 聊天，標出在瀏覽器分頁中開啟的聊天，明確顯示未送達的訊息，並讓壓縮並繼續更完整。",
+  "Find chats faster": "更快找到聊天",
+  "Paste a ChatGPT address to find its chat, or limit search to Prime chats.": "貼上 ChatGPT 位址即可找到對應聊天，也可把搜尋限定在 Prime 聊天。",
+  "See which chats are open": "看清哪些聊天已開啟",
+  "A globe marks a chat that is open in a browser tab, and its menu offers Show browser tab.": "在瀏覽器分頁中開啟的聊天會帶地球標記，其選單提供「顯示瀏覽器分頁」。",
+  "Undelivered messages are visible": "未送達的訊息一目了然",
+  "A message ChatGPT has not received carries a Queued or Failed badge.": "ChatGPT 尚未收到的訊息會帶「已排隊」或「失敗」徽章。",
+  "A fuller Compact & Resume": "更完整的壓縮並繼續",
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "交接摘要包含經過驗證的檔案與指令快照，/compact 可指定重點。"
 }

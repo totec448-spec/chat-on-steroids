@@ -14,6 +14,15 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.1.60': {
+    lead: () => t("Search by pasted address and Prime chats only, chats open in a browser tab marked, undelivered messages shown as such, and a fuller Compact & Resume."),
+    highlights: [
+      { icon: 'i-search', title: () => t("Find chats faster"), text: () => t("Paste a ChatGPT address to find its chat, or limit search to Prime chats.") },
+      { icon: 'i-browser', title: () => t("See which chats are open"), text: () => t("A globe marks a chat that is open in a browser tab, and its menu offers Show browser tab.") },
+      { icon: 'i-chat', title: () => t("Undelivered messages are visible"), text: () => t("A message ChatGPT has not received carries a Queued or Failed badge.") },
+      { icon: 'i-retry', title: () => t("A fuller Compact & Resume"), text: () => t("The brief carries a verified snapshot of files and commands, and /compact takes a focus.") }
+    ]
+  },
   '2.1.59': {
     lead: () => t("A steadier Compact & Resume, sends that no longer block the chat, a right-click menu in the built-in browser, and renames that reach ChatGPT."),
     highlights: [

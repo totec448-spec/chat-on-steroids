@@ -4329,5 +4329,14 @@
   "Show this chat's browser tab": "Показать вкладку браузера этого чата",
   "Show browser tab": "Показать вкладку браузера",
   "Prime chats": "Основные чаты",
-  "Search only the chats you started. Worker and sub-agent chats are left out.": "Искать только в чатах, которые вы начали. Чаты субагентов не учитываются."
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "Искать только в чатах, которые вы начали. Чаты субагентов не учитываются.",
+  "Search by pasted address and Prime chats only, chats open in a browser tab marked, undelivered messages shown as such, and a fuller Compact & Resume.": "Поиск по вставленному адресу и только по чатам Prime, отметка чатов, открытых во вкладке браузера, показ недоставленных сообщений и более полное Сжать и продолжить.",
+  "Find chats faster": "Находите чаты быстрее",
+  "Paste a ChatGPT address to find its chat, or limit search to Prime chats.": "Вставьте адрес ChatGPT, чтобы найти его чат, или ограничьте поиск чатами Prime.",
+  "See which chats are open": "Видно, какие чаты открыты",
+  "A globe marks a chat that is open in a browser tab, and its menu offers Show browser tab.": "Глобус отмечает чат, открытый во вкладке браузера, а в его меню есть пункт «Показать вкладку браузера».",
+  "Undelivered messages are visible": "Недоставленные сообщения видны",
+  "A message ChatGPT has not received carries a Queued or Failed badge.": "Сообщение, которое ChatGPT не получил, получает значок «В очереди» или «Сбой».",
+  "A fuller Compact & Resume": "Более полное Сжать и продолжить",
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "Передача содержит проверенный снимок файлов и команд, а /compact принимает фокус."
 }

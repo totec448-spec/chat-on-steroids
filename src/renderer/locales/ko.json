@@ -4074,5 +4074,14 @@
   "Show this chat's browser tab": "이 채팅의 브라우저 탭 표시",
   "Show browser tab": "브라우저 탭 표시",
   "Prime chats": "메인 채팅",
-  "Search only the chats you started. Worker and sub-agent chats are left out.": "직접 시작한 채팅만 검색합니다. 서브에이전트 워커의 채팅은 제외됩니다."
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "직접 시작한 채팅만 검색합니다. 서브에이전트 워커의 채팅은 제외됩니다.",
+  "Search by pasted address and Prime chats only, chats open in a browser tab marked, undelivered messages shown as such, and a fuller Compact & Resume.": "붙여넣은 주소로 검색하고 Prime 채팅만 검색하며, 브라우저 탭에 열린 채팅 표시, 전달되지 않은 메시지 표시, 더 충실한 압축 후 계속.",
+  "Find chats faster": "채팅을 더 빨리 찾기",
+  "Paste a ChatGPT address to find its chat, or limit search to Prime chats.": "ChatGPT 주소를 붙여넣어 해당 채팅을 찾거나 검색을 Prime 채팅으로 한정할 수 있습니다.",
+  "See which chats are open": "열려 있는 채팅 확인",
+  "A globe marks a chat that is open in a browser tab, and its menu offers Show browser tab.": "브라우저 탭에 열린 채팅에는 지구본 표시가 붙고 메뉴에 브라우저 탭 표시가 나타납니다.",
+  "Undelivered messages are visible": "전달되지 않은 메시지가 보임",
+  "A message ChatGPT has not received carries a Queued or Failed badge.": "ChatGPT가 받지 못한 메시지에는 대기열에 추가됨 또는 실패 배지가 붙습니다.",
+  "A fuller Compact & Resume": "더 충실한 압축 후 계속",
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "인계 내용에 검증된 파일과 명령의 스냅샷이 담기고 /compact에 초점을 지정할 수 있습니다."
 }
