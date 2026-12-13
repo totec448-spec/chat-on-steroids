@@ -676,9 +676,24 @@ for (const failingFile of ['background.js', 'worker.js'] as const) {
     expect(await fs.readFile(path.join(stable, 'background.js'), 'utf8'))
       .toBe(failingFile === 'background.js' ? 'legacy background' : 'fresh background');
     expect(await fs.readFile(path.join(stage, 'background.js'), 'utf8')).toBe('fresh background');
+    // Repeated failures must not promote a previously rejected mixed legacy tree.
+    // On the first-file failure, by contrast, untouched legacy remains usable.
+    expect(recovered.extensionDir()).toBe(failingFile === 'background.js' ? stable : null);
+    if (failingFile === 'worker.js') {
+      await fs.access(`${stable}.recovery-incomplete`);
+      const { getLog } = await import('../src/main/logger.js');
+      expect(getLog().some(entry => entry.message.includes('refused incomplete legacy publication') &&
+        entry.message.includes('injected in-place restore interruption'))).toBe(true);
+      vi.resetModules(); // Simulate process reinitialization with the same on-disk recovery state.
+      const restarted = await import('../src/main/extension-path.js');
+      expect(restarted.extensionDir()).toBeNull();
+    } else {
+      await expect(fs.access(`${stable}.recovery-incomplete`)).rejects.toBeDefined();
+    }
     interrupted = false;
     expect(recovered.extensionDir()).toBe(stable);
     expect(await fs.readFile(path.join(stable, 'worker.js'), 'utf8')).toBe('fresh worker');
+    await expect(fs.access(`${stable}.recovery-incomplete`)).rejects.toBeDefined();
   });
 }
 

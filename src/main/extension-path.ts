@@ -140,7 +140,10 @@ function legacyExtension(dir: string): boolean {
 }
 
 function usablePublishedExtension(dir: string): boolean {
-  return completeMaterializedExtension(dir) || legacyExtension(dir);
+  // An interrupted in-place recovery may leave a legacy folder with its manifest but
+  // mixed scripts. The sibling refusal survives repeated lookups and app restarts.
+  return completeMaterializedExtension(dir) ||
+    (entryKind(`${dir}.recovery-incomplete`) === 'missing' && legacyExtension(dir));
 }
 
 function ensureDirectory(target: string): void {
@@ -209,14 +212,36 @@ function syncTreeInPlace(source: string, target: string, root = true): void {
  * Keep the published root inode when it exists (Chrome's Linux portal grant owns that inode). */
 function restoreExtensionTree(source: string, stable: string, verified: boolean): void {
   const expected = extensionFingerprint(source);
-  if (entryKind(stable) === 'directory') syncTreeInPlace(source, stable);
-  else {
-    rmSync(stable, { recursive: true, force: true });
-    cpSync(source, stable, { recursive: true, force: true });
+  const refusal = `${stable}.recovery-incomplete`;
+  const hadRefusal = entryKind(refusal) !== 'missing';
+  const publishedDirectory = entryKind(stable) === 'directory';
+  const needsRefusal = publishedDirectory && (legacyExtension(stable) || !verified);
+  // Write the guard before touching any published child. An unchanged legacy tree may
+  // recover its old fallback if the first copy fails without changing its bytes.
+  const before = needsRefusal && !hadRefusal ? extensionFingerprint(stable) : null;
+  if (needsRefusal && !hadRefusal) {
+    writeFileSync(refusal, 'incomplete', { encoding: 'utf8', mode: 0o600, flag: 'wx', flush: true });
   }
-  if (!validExtension(stable) || extensionFingerprint(stable) !== expected ||
-      (verified && !completeMaterializedExtension(stable))) {
-    throw new Error('Extension recovery copy did not match its verified source');
+  try {
+    if (publishedDirectory) syncTreeInPlace(source, stable);
+    else {
+      rmSync(stable, { recursive: true, force: true });
+      cpSync(source, stable, { recursive: true, force: true });
+    }
+    if (!validExtension(stable) || extensionFingerprint(stable) !== expected ||
+        (verified && !completeMaterializedExtension(stable))) {
+      throw new Error('Extension recovery copy did not match its verified source');
+    }
+    // Both verified recovery and a byte-for-byte legacy rollback clear the refusal;
+    // an unverified legacy folder is never re-exposed while a refusal survives.
+    if (entryKind(refusal) !== 'missing') rmSync(refusal, { force: true });
+  } catch (error) {
+    if (!hadRefusal && before !== null) {
+      try {
+        if (extensionFingerprint(stable) === before) rmSync(refusal, { force: true });
+      } catch { /* uncertain restoration must remain refused */ }
+    }
+    throw error;
   }
 }
 
@@ -252,12 +277,19 @@ function recoverInterruptedMaterialization(stable: string, stage: string, backup
     // path, but never classify a present-invalid marker as an old-format backup.
     restoreExtensionTree(backup, stable, false);
     logWarn('extension recovery: restored legacy .old after interrupted publication');
-  } else if (!legacyExtension(stable)) {
+  } else if (!usablePublishedExtension(stable)) {
     // All candidates are unproved. Keep them intact for a retry with a valid shipped package.
     if (validExtension(backup) || validExtension(stage)) {
       logWarn('extension recovery: no verified published, staged or backup copy; waiting for package');
     }
     return;
+  }
+
+  // A crash between a verified publication and guard cleanup is safe to recover:
+  // its source marker proves the tree independently of the abandoned refusal.
+  if (completeMaterializedExtension(stable) && entryKind(`${stable}.recovery-incomplete`) !== 'missing') {
+    try { rmSync(`${stable}.recovery-incomplete`, { force: true }); }
+    catch { logWarn('extension recovery: verified published tree retained despite refusal cleanup failure'); }
   }
 
   // Successful recovery/retention. Neither candidate is now needed and both may have been
@@ -279,30 +311,17 @@ function recoverInterruptedMaterialization(stable: string, stage: string, backup
  * grant can otherwise keep pointing at the renamed/deleted old directory even though the visible
  * pathname is unchanged.
  */
-function materializePackagedExtension(bundled: string, stable: string, recoveryDamagedLegacy: () => void): string | null {
+function materializePackagedExtension(bundled: string, stable: string): string | null {
   const stage = `${stable}.new`;
   const backup = `${stable}.old`;
   const backupTemporary = `${backup}.tmp`;
   mkdirSync(path.dirname(stable), { recursive: true });
-  // An interrupted in-place recovery can leave a partly rewritten *unmarked* folder.
-  // Only deny the legacy fallback when its bytes actually changed during the failed
-  // recovery; an error before the first write must not hide an untouched old install.
-  const legacyBefore = legacyExtension(stable);
-  let legacyFingerprint: string | null = null;
-  if (legacyBefore) {
-    try { legacyFingerprint = extensionFingerprint(stable); } catch { /* not proven unchanged */ }
-  }
   try {
     recoverInterruptedMaterialization(stable, stage, backup);
   } catch (error) {
-    if (legacyBefore) {
-      let unchanged = false;
-      try {
-        unchanged = legacyFingerprint !== null && legacyExtension(stable) &&
-          extensionFingerprint(stable) === legacyFingerprint;
-      } catch { /* an unreadable result is not proof of an intact legacy tree */ }
-      if (!unchanged) recoveryDamagedLegacy();
-    }
+    const reason = error instanceof Error ? error.message : String(error);
+    logWarn(`extension recovery: failed; ${entryKind(`${stable}.recovery-incomplete`) !== 'missing'
+      ? 'refused incomplete legacy publication' : 'retained unchanged published tree'}; ${reason.slice(0, 240)}`);
     throw error;
   }
 
@@ -389,6 +408,10 @@ function materializePackagedExtension(bundled: string, stable: string, recoveryD
   } catch {
     logWarn('extension materialization: verified publication retained despite cleanup failure');
   }
+  if (entryKind(`${stable}.recovery-incomplete`) !== 'missing') {
+    try { rmSync(`${stable}.recovery-incomplete`, { force: true }); }
+    catch { logWarn('extension materialization: verified published tree retained despite refusal cleanup failure'); }
+  }
   return stable;
 }
 
@@ -403,15 +426,13 @@ export function extensionDir(): string | null {
   if (app.isPackaged) {
     const bundled = path.join(process.resourcesPath, 'extension');
     const stable = path.join(app.getPath('userData'), 'extension');
-    let damagedLegacyDuringRecovery = false;
     try {
-      return materializePackagedExtension(bundled, stable, () => { damagedLegacyDuringRecovery = true; });
+      return materializePackagedExtension(bundled, stable);
     } catch {
       // Fingerprinting itself can fail if the packaged resource is damaged. A previously
       // materialized extension remains useful and must not be hidden merely because the update
       // source is unreadable.
-      return (damagedLegacyDuringRecovery ? completeMaterializedExtension(stable) : usablePublishedExtension(stable))
-        ? stable : null;
+      return usablePublishedExtension(stable) ? stable : null;
     }
   }
 
