@@ -4172,6 +4172,13 @@ nav button:hover, nav button.is-sel { background: var(--hover); color: var(--ink
 .pending-message .dock-action .ico { --ico: 15px; }
 .pending-message .dock-action:hover { color: var(--ink); background: var(--hover); }
 .pending-message-status .ico { --ico: 13px; --glyph: 15px; }
+/* #2437: not delivered yet: the bubble and the attachments are outlined (dashed) and the row carries a state badge, unlike a
+   delivered turn. The outline uses --faint, not --line: --line is nearly invisible on the page. */
+.pending-message.is-undelivered .pending-message-text { background: transparent; border: 1px dashed var(--faint); }
+.pending-message.is-undelivered .message-attachments { padding: 6px; border: 1px dashed var(--faint); border-radius: 16px; }
+.pending-message.is-not-taken .pending-message-text, .pending-message.is-not-taken .message-attachments { border-color: var(--red); }
+.pending-message-badge { margin: 0 4px -4px; padding: 1px 8px; border: 1px solid var(--faint); border-radius: 999px; font-size: calc(11px * var(--text-scale, 1)); line-height: 1.45; color: var(--soft); }
+.pending-message.is-not-taken .pending-message-badge { border-color: var(--red); color: var(--red); }
 .pending-message.is-delivered .pending-message-status { right: 2px; width: 22px; }
 .pending-message .dock-action.delivery-retry { right: 28px; }
 .said.is-user.has-input-receipt { position: relative; margin-bottom: 22px; }

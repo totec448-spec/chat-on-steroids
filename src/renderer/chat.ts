@@ -9504,6 +9504,13 @@ function inputMessageRow(entry: InputEntry, notice: boolean): HTMLElement {
   row.classList.toggle('is-delivery-error', !!entry.error || entry.state === 'failed');
   const held = routeHeld(entry);
   row.classList.toggle('is-route-held', held);
+  // #2437: a message ChatGPT has not taken must not read as part of the conversation: its own row says so.
+  // A receipt (deliveredAt) is proof of delivery, even on a row that was cancelled before it arrived.
+  const undelivered = ['queued', 'browser', 'failed', 'cancelled'].includes(entry.state) && entry.deliveredAt === undefined;
+  // One flag drives the badge word and every red part of the look, so they cannot disagree.
+  const notTaken = entry.state === 'failed' || entry.state === 'cancelled';
+  row.classList.toggle('is-undelivered', undelivered);
+  row.classList.toggle('is-not-taken', undelivered && notTaken);
   const waiting = queuedWaitReason(entry);
   row.classList.toggle('is-waiting', !!waiting && !held);
   row.dataset.inputId = entry.id;
@@ -9512,6 +9519,12 @@ function inputMessageRow(entry: InputEntry, notice: boolean): HTMLElement {
   visibleInputIds.add(entry.id);
   if (visibleInputIds.size > 100) visibleInputIds.delete(visibleInputIds.values().next().value!);
   const status = () => entry.error ? t(entry.error) : held ? t("Sending in a moment…") : waiting === 'send-check' ? sendCheckHold(entry)! : waiting === 'slots' ? t("Waiting for a free slot (Chats working at once)") : waiting === 'paused' ? t("ChatGPT asked to slow down · waits until it says") : waiting === 'extension' ? t("Waiting for the browser extension to connect") : waiting === 'tool-call' ? t("Waiting for the running tool call to finish") : waiting === 'chatgpt-answering' ? t("Waiting for ChatGPT to finish its answer") : waiting === 'chatgpt-turn' ? t("Waiting for ChatGPT's page to end its turn") : waiting === 'chatgpt-project' ? t("Creating this project in ChatGPT…") : waiting === 'chatgpt-project-failed' ? t("This project's ChatGPT Project isn't available. Retry it from the project's menu.") : waiting === 'project-removed' ? t("This chat's project was removed from the sidebar. Add its folder again to send this message, or cancel it.") : (entry.state === 'failed' ? t("Delivery not confirmed") : entry.state === 'decision' ? t("Preparing follow-up") : entry.state === 'browser' ? t("Delivery confirmation pending") : entry.state === 'tool' ? t("Sent to the active turn · awaiting receipt") : entry.dueAt > Date.now() ? t("Scheduled {0}", [new Date(entry.dueAt).toLocaleString(currentLanguage())]) : entry.delivery === 'tool' ? t("Waiting for the next tool call") : t("Queued"));
+  if (undelivered) {
+    // role="status" on the badge only: a queued row turning failed is announced, the rest of the chat is not.
+    const badge = el('div', 'pending-message-badge', () => notTaken ? t('Failed') : entry.state === 'browser' ? t("Delivery confirmation pending") : t('Queued'));
+    badge.setAttribute('role', 'status');
+    row.append(badge);
+  }
   const files = el('div', 'message-attachments');
   if (entry.attachments?.length) files.append(...entry.attachments.map(file => attachmentCard(file)));
   for (const image of entry.images ?? []) { const preview = document.createElement('img'); preview.src = image.dataUrl; preview.alt = image.name; files.append(preview); }
