@@ -4072,5 +4072,7 @@
   "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "이 채팅의 페이지가 한동안 연결되어 있지 않았습니다. 그 시간의 대화는 페이지 기록에서 추가되었으므로 기록이 불완전할 수 있습니다(도구 호출과 시간 정보가 없을 수 있습니다).",
   "Open in a browser tab": "브라우저 탭에서 열려 있음",
   "Show this chat's browser tab": "이 채팅의 브라우저 탭 표시",
-  "Show browser tab": "브라우저 탭 표시"
+  "Show browser tab": "브라우저 탭 표시",
+  "Prime chats": "메인 채팅",
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "직접 시작한 채팅만 검색합니다. 서브에이전트 워커의 채팅은 제외됩니다."
 }

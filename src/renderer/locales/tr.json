@@ -4157,5 +4157,7 @@
   "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "Bu sohbetin sayfası bir süre bağlı değildi. O süredeki turlar sayfanın geçmişinden eklendi, bu yüzden kayıtları eksik olabilir (araç çağrıları ve zamanlama eksik olabilir).",
   "Open in a browser tab": "Bir tarayıcı sekmesinde açık",
   "Show this chat's browser tab": "Bu sohbetin tarayıcı sekmesini göster",
-  "Show browser tab": "Tarayıcı sekmesini göster"
+  "Show browser tab": "Tarayıcı sekmesini göster",
+  "Prime chats": "Ana sohbetler",
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "Yalnızca kendi başlattığınız sohbetlerde ara. Yardımcı ajanların sohbetleri dışarıda kalır."
 }

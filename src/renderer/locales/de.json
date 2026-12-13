@@ -4157,5 +4157,7 @@
   "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "Die Seite dieses Chats war eine Weile nicht verbunden. Die Beiträge aus dieser Zeit wurden aus dem Verlauf der Seite ergänzt, daher kann die Aufzeichnung dieser Beiträge unvollständig sein (Tool-Aufrufe und Zeitangaben können fehlen).",
   "Open in a browser tab": "In einem Browser-Tab geöffnet",
   "Show this chat's browser tab": "Den Browser-Tab dieses Chats anzeigen",
-  "Show browser tab": "Browser-Tab anzeigen"
+  "Show browser tab": "Browser-Tab anzeigen",
+  "Prime chats": "Haupt-Chats",
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "Nur in Chats suchen, die du selbst gestartet hast. Chats von Unteragenten (Worker) bleiben außen vor."
 }

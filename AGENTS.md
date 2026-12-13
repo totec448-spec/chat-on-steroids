@@ -5752,6 +5752,10 @@ as words: `conversationIdFromChatUrl` (`src/shared/chat-url.ts`, the same rule a
 not a sidebar field: the magnifier at the end of the app name's row, ⌘K (macOS) / Ctrl+K (except
 inside the terminal) and View → Search Chats open it. Empty, it lists up to 30 recent chats (helpers,
 sub-agents and diagnostics rows left out); it keeps one size while typing and fades in and out.
+The dialog has a "Prime chats" toggle (`#chatSearchPrime`, #1985): while it is pressed the renderer asks with
+`primeOnly: true` (`sessions:search` accepts only `query` and that optional boolean), and `searchSessions` leaves out
+every chat whose origin is `worker` (helpers are always left out) and counts only the chats it covers in `indexed` and
+`total`; indexing itself still reads every chat. It is off each time the dialog opens and is not saved.
 Only a successful index build is marked current. A failed build stays pending (`indexed < total`)
 and later searches (including dialog polls) retry it at most once every 30 seconds for the same
 chat stamp. A changed stamp is tried immediately. The in-memory cooldown is cleared after success,

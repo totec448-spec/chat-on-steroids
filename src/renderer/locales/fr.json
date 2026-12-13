@@ -4242,5 +4242,7 @@
   "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "La page de ce chat est restée déconnectée un moment. Les tours de cette période ont été ajoutés depuis l'historique de la page, donc leur enregistrement peut être incomplet (appels d'outils et horaires peuvent manquer).",
   "Open in a browser tab": "Ouvert dans un onglet du navigateur",
   "Show this chat's browser tab": "Afficher l'onglet du navigateur de ce chat",
-  "Show browser tab": "Afficher l'onglet du navigateur"
+  "Show browser tab": "Afficher l'onglet du navigateur",
+  "Prime chats": "Chats principaux",
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "Rechercher uniquement dans les chats que vous avez lancés. Les chats des agents sous-traitants sont exclus."
 }

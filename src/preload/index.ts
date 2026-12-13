@@ -476,7 +476,7 @@ const api = {
     call<string[]>('sessions:trust', { id, expectedConversationId, trusted }),
   deleteSession: (id: string) => call<boolean>('sessions:delete', { id }),
   /** Chats matching every word of `query`, by title first, then by what was said in them. */
-  searchSessions: (query: string) => call<SessionSearchReply>('sessions:search', { query }),
+  searchSessions: (query: string, primeOnly?: boolean) => call<SessionSearchReply>('sessions:search', primeOnly ? { query, primeOnly } : { query }),
   locateSearchMatch: (id: string, query: string) => call<SessionSearchLocation | null>('sessions:locate-match', { id, query }),
   locateMessage: (id: string, messageId: string) => call<SessionSearchLocation | null>('sessions:locate-message', { id, messageId }),
   listBookmarks: (id: string) => call<SessionBookmark[]>('sessions:bookmarks', { id }),

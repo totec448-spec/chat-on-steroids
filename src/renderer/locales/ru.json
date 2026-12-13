@@ -4327,5 +4327,7 @@
   "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "Страница этого чата какое-то время была отключена. Реплики за это время добавлены из истории страницы, поэтому их запись может быть неполной (могут отсутствовать вызовы инструментов и время).",
   "Open in a browser tab": "Открыт во вкладке браузера",
   "Show this chat's browser tab": "Показать вкладку браузера этого чата",
-  "Show browser tab": "Показать вкладку браузера"
+  "Show browser tab": "Показать вкладку браузера",
+  "Prime chats": "Основные чаты",
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "Искать только в чатах, которые вы начали. Чаты субагентов не учитываются."
 }

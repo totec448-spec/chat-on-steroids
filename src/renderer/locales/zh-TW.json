@@ -4072,5 +4072,7 @@
   "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "此聊天的頁面曾中斷一段時間。這段時間的對話是從頁面歷史中補上的，因此其記錄可能不完整（可能缺少工具呼叫與時間資訊）。",
   "Open in a browser tab": "已在瀏覽器分頁中開啟",
   "Show this chat's browser tab": "顯示此聊天的瀏覽器分頁",
-  "Show browser tab": "顯示瀏覽器分頁"
+  "Show browser tab": "顯示瀏覽器分頁",
+  "Prime chats": "主要聊天",
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "僅搜尋你自己發起的聊天，不包含子代理的聊天。"
 }

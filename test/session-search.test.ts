@@ -28,7 +28,7 @@ afterEach(async () => {
 });
 
 let counter = 0;
-async function chat(title: string, said: Array<['user' | 'assistant', string, string?]>, origin?: 'helper'): Promise<string> {
+async function chat(title: string, said: Array<['user' | 'assistant', string, string?]>, origin?: 'helper' | 'worker'): Promise<string> {
   const session = await createSession({ conversationId: `search-chat-${++counter}`, title, ...(origin ? { origin: { kind: origin, fromSessionId: null, agentId: null, task: '' } } : {}) });
   for (const [role, text, authored] of said) {
     const messageId = `message-${++counter}`;
@@ -43,11 +43,29 @@ async function chat(title: string, said: Array<['user' | 'assistant', string, st
   await flushSessions();
   return session.id;
 }
-async function search(query: string) {
-  await searchSessions(query);
+async function search(query: string, primeOnly = false) {
+  await searchSessions(query, undefined, { primeOnly });
   await searchIndexingSettled();
-  return searchSessions(query);
+  return searchSessions(query, undefined, { primeOnly });
 }
+
+// #1985: a worker or sub-agent chat is found by default, and left out when only prime chats are asked for.
+it('leaves worker chats out of the results, and out of the count, when only prime chats are asked for', async () => {
+  const prime = await chat('Parser refactor', [['user', 'refactor the parser please']]);
+  const byTitle = await chat('Parser worker', [['user', 'unrelated words']], 'worker');
+  const byText = await chat('Task 7', [['user', 'the parser needs a rewrite']], 'worker');
+  await chat('Helper parser', [['user', 'parser']], 'helper');
+  const everything = await search('parser');
+  expect(everything.results.map(result => result.id).sort()).toEqual([prime, byTitle, byText].sort());
+  expect(everything).toMatchObject({ indexed: 3, total: 3 });
+  const primeOnly = await search('parser', true);
+  expect(primeOnly.results.map(result => result.id)).toEqual([prime]);
+  expect(primeOnly).toMatchObject({ indexed: 1, total: 1 });
+  // The same query without the flag is unchanged afterwards.
+  expect((await search('parser')).results).toHaveLength(3);
+  // An empty query still reports how many prime chats there are.
+  expect(await searchSessions('', undefined, { primeOnly: true })).toMatchObject({ results: [], total: 1 });
+});
 
 it('finds chats by title and by what was said, every word in any order, titles first', async () => {
   const bridge = await chat('Flaky bridge test', [['user', 'why does the bridge test fail on Windows?']]);
@@ -68,6 +86,39 @@ it('finds chats by title and by what was said, every word in any order, titles f
   expect(fromText.titleMatches).toBeUndefined();
   expect(reply.results.find(result => result.id === bridge)!.titleMatches).toEqual([[6, 12]]);
   expect((await search('   ')).results).toEqual([]);
+});
+
+// #1985: while indexing is unfinished, the prime-only progress counts only the prime chats. Indexing is held
+// at a gate on the worker chat's index file (newest first: prime, worker, prime), so the boundary is exact.
+it('counts only the prime chats in the progress while indexing is unfinished, and finishes when released', async () => {
+  let clock = Date.now();
+  vi.spyOn(Date, 'now').mockImplementation(() => ++clock);
+  const older = await chat('Older parser notes', [['user', 'parserneedle old']]);
+  const worker = await chat('Worker parser run', [['user', 'parserneedle worker']], 'worker');
+  const newer = await chat('Newer parser notes', [['user', 'parserneedle new']]);
+  const held = sessionSearchIndexPath(worker);
+  const gate = faultGate();
+  const rename = fs.rename.bind(fs);
+  vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    if (to === held) await gate.hold();
+    return rename(from, to);
+  });
+  try {
+    const first = await searchSessions('parserneedle', undefined, { primeOnly: true });
+    await gate.entered;
+    // The newest prime chat is indexed; the worker's index is being written; the older prime chat waits behind it.
+    const filtered = await searchSessions('parserneedle', undefined, { primeOnly: true });
+    expect(filtered).toMatchObject({ indexed: 1, total: 2 });
+    expect(filtered.results.map(result => result.id)).toEqual([newer]);
+    expect(first.total).toBe(2);
+    // The same moment without the filter counts every searchable chat.
+    expect(await searchSessions('parserneedle')).toMatchObject({ indexed: 1, total: 3 });
+  } finally { gate.release(); }
+  await searchIndexingSettled();
+  const done = await searchSessions('parserneedle', undefined, { primeOnly: true });
+  expect(done).toMatchObject({ indexed: 2, total: 2 });
+  expect(done.results.map(result => result.id)).toEqual([newer, older]);
+  expect(await searchSessions('parserneedle')).toMatchObject({ indexed: 3, total: 3 });
 });
 
 it('indexes the user\'s own words, not the instructions an app-sent message carried', async () => {
