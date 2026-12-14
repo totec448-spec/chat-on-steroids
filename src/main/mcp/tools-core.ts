@@ -278,7 +278,7 @@ async function execCompactionAndPlanNotes(output: ExecCommandToolOutput, benign:
   const callerSessionId = caller?.sessionId;
   const [spillNote, callerPlan] = await Promise.all([
     spillOversizedExecOutput(output, { benign, ownerKey: execLogOwnerKey(caller) }),
-    callerSessionId ? readSessionPlan(callerSessionId).catch(() => null) : Promise.resolve(null)
+    callerSessionId ? readSessionPlan(callerSessionId).catch(error => { logWarn(`exec: failed to read session plan for ${callerSessionId}: ${friendlyError(error)}`); return null; }) : Promise.resolve(null)
   ]);
   const planFooter = formatPlanStateFooter(callerPlan);
   return [
@@ -2502,8 +2502,17 @@ async function readOne(
       endLine: options.endLine
     });
     if (!slice) {
-      logInfo(`tool read refused virtual exec log ${requested} for ${ownerKey} (missing, expired, or unowned)`);
+      logInfo(`tool read refused virtual exec log ${requested} for ${ownerKey ?? 'anonymous'} (missing, expired, or unowned)`);
       throw new SandboxError(`Not found: ${requested} (retained only for recent oversized commands in the current session)`);
+    }
+    if (slice.lastLine >= slice.firstLine) {
+      const firstLineText = slice.text.split('\n', 1)[0] ?? '';
+      const firstLineBytes = Buffer.byteLength(`${slice.firstLine}\t${firstLineText}`, 'utf8');
+      if (firstLineBytes > options.maxBytes) {
+        throw new SandboxError(
+          `Line ${slice.firstLine} is larger than max_bytes=${options.maxBytes}. Increase max_bytes (up to ${MAX_READ_BYTES}) or use exec_command to transform it.`
+        );
+      }
     }
     const numbered = boundedNumberedRead(
       slice.text,

@@ -1,7 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { AgentPlan } from '../../shared/agent-plan.js';
 import { formatBytes } from '../fsops.js';
-import { logInfo } from '../logger.js';
+import { logInfo, logWarn } from '../logger.js';
 import type { ExecCommandToolOutput } from './unified-exec.js';
 
 export const EXEC_SPILL_THRESHOLD_BYTES = 16 * 1024;
@@ -25,11 +26,13 @@ interface StoredExecLog {
 const execLogs = new Map<string, StoredExecLog>();
 let totalStoredBytes = 0;
 let nextLogSeq = 1;
+let logEpoch = randomUUID().slice(0, 8);
 
 export function resetExecLogs(): void {
   execLogs.clear();
   totalStoredBytes = 0;
   nextLogSeq = 1;
+  logEpoch = randomUUID().slice(0, 8);
 }
 
 export function execLogOwnerKey(caller?: {
@@ -37,12 +40,12 @@ export function execLogOwnerKey(caller?: {
   sessionId?: string | null;
   requestId?: string | null;
   providerSessionKey?: string | null;
-} | null): string {
+} | null): string | null {
   if (caller?.conversationId) return `chat:${caller.conversationId}`;
   if (caller?.sessionId) return `session:${caller.sessionId}`;
-  if (caller?.requestId) return `req:${caller.requestId}`;
   if (caller?.providerSessionKey) return `psk:${caller.providerSessionKey}`;
-  return '__default__';
+  if (caller?.requestId) return `req:${caller.requestId}`;
+  return null;
 }
 
 export function normalizeVirtualExecLogPath(raw: string): string {
@@ -91,7 +94,7 @@ function storeVirtualExecLog(ownerKey: string, rawText: string, maxSingleBytes: 
 
   const lines = splitExecLines(retained);
 
-  const virtualPath = `${EXEC_LOG_VIRTUAL_PREFIX}exec-${nextLogSeq++}.log`;
+  const virtualPath = `${EXEC_LOG_VIRTUAL_PREFIX}exec-${logEpoch}-${nextLogSeq++}.log`;
   const entry: StoredExecLog = {
     virtualPath,
     ownerKey,
@@ -107,14 +110,17 @@ function storeVirtualExecLog(ownerKey: string, rawText: string, maxSingleBytes: 
     if (!oldestKey) break;
     const evicted = execLogs.get(oldestKey);
     execLogs.delete(oldestKey);
-    if (evicted) totalStoredBytes = Math.max(0, totalStoredBytes - evicted.bytes);
+    if (evicted) {
+      totalStoredBytes = Math.max(0, totalStoredBytes - evicted.bytes);
+      logInfo(`exec: evicted virtual log ${oldestKey} for ${evicted.ownerKey} (${formatBytes(evicted.bytes)})`);
+    }
   }
   return entry;
 }
 
 export async function spillOversizedExecOutput(
   output: ExecCommandToolOutput,
-  options: { benign: boolean; ownerKey?: string; thresholdBytes?: number; maxSingleBytes?: number }
+  options: { benign: boolean; ownerKey?: string | null; thresholdBytes?: number; maxSingleBytes?: number }
 ): Promise<string | null> {
   const rawBuffer = output.displayOutput ?? output.rawOutput;
   const rawBytes = rawBuffer.byteLength;
@@ -122,9 +128,14 @@ export async function spillOversizedExecOutput(
   const truncated = typeof output.outputOmittedBytes === 'number' && output.outputOmittedBytes > 0;
   if (!truncated && rawBytes <= threshold) return null;
 
+  const ownerKey = options.ownerKey ?? null;
+  if (!ownerKey) {
+    logWarn('exec: skipped virtual log spill because caller identity could not be established');
+    return null;
+  }
+
   const fullText = rawBuffer.toString('utf8');
   const fullLines = splitExecLines(fullText).length;
-  const ownerKey = options.ownerKey ?? '__default__';
   const entry = storeVirtualExecLog(ownerKey, fullText, options.maxSingleBytes ?? MAX_SINGLE_LOG_BYTES);
 
   const tail =
@@ -133,9 +144,11 @@ export async function spillOversizedExecOutput(
       : [];
 
   logInfo(`exec: retained ${formatBytes(entry.bytes)} log at ${entry.virtualPath} for ${ownerKey}`);
-  const parts = [
-    `Full output (${fullLines} lines, ${formatBytes(rawBytes)}) is available via read at ${entry.virtualPath}.`
-  ];
+  const summaryLine =
+    entry.bytes < rawBytes
+      ? `Retained tail (${entry.lines.length} of ${fullLines} lines, ${formatBytes(entry.bytes)} of ${formatBytes(rawBytes)}) is available via read at ${entry.virtualPath}.`
+      : `Full output (${entry.lines.length} lines, ${formatBytes(entry.bytes)}) is available via read at ${entry.virtualPath}.`;
+  const parts = [summaryLine];
   if (tail.length > 0) {
     parts.push(`Tail highlights:\n${tail.map((line) => `  ${line}`).join('\n')}`);
   }
@@ -155,9 +168,10 @@ export interface VirtualExecLogSlice {
 
 export function readVirtualExecLog(
   requestedPath: string,
-  ownerKey: string,
+  ownerKey: string | null | undefined,
   options: { startLine?: number; endLine?: number } = {}
 ): VirtualExecLogSlice | null {
+  if (!ownerKey) return null;
   const normalized = normalizeVirtualExecLogPath(requestedPath);
   const entry = execLogs.get(normalized);
   if (!entry || entry.ownerKey !== ownerKey) return null;
@@ -197,6 +211,7 @@ export function formatPlanStateFooter(plan: AgentPlan | null | undefined): strin
   const active =
     plan.plan.find((step) => step.status === 'in_progress') ??
     plan.plan.find((step) => step.status === 'pending');
-  const suffix = active ? ` (next: ${active.step})` : ' (all steps completed)';
+  const activeText = active ? active.step.replace(/\s+/g, ' ').trim() : '';
+  const suffix = activeText ? ` (next: ${activeText})` : ' (all steps completed)';
   return `State: plan ${completed}/${total} done${suffix}`;
 }

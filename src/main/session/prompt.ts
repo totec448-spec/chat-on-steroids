@@ -172,9 +172,10 @@ export async function prepareSessionPrompt(text: string, scope: PromptScope = {}
       snapshotDir = null;
     }
   }
-  const snapshot = snapshotDir && effectiveCapabilities(getConfig()).read
+  const rawSnapshot = snapshotDir && effectiveCapabilities(getConfig()).read
     ? await captureWorkspaceSnapshot(snapshotDir)
     : '';
+  const snapshot = rawSnapshot && effectiveCapabilities(getConfig()).read ? rawSnapshot : '';
   return fitSessionPrompt(text, core, agents, budget, skills, scope.workingDirectory, snapshot);
 }
 

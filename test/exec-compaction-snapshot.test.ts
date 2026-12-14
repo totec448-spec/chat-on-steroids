@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import {
+  execLogOwnerKey,
   formatPlanStateFooter,
   readVirtualExecLog,
   resetExecLogs,
@@ -76,7 +77,7 @@ it('retains oversized failing exec output in an owner-isolated virtual log with 
   expect(note).toContain('TS2322');
   expect(note).toContain('FAIL test/app.test.ts');
 
-  const logPath = note!.match(/\/\.cos\/exec-logs\/exec-\d+\.log/)?.[0];
+  const logPath = note!.match(/\/\.cos\/exec-logs\/exec-[a-f0-9-]+\.log/)?.[0];
   expect(logPath).toBeTruthy();
 
   // Owning chat can read targeted tail lines; another chat cannot.
@@ -110,12 +111,12 @@ it('serves spilled MCP exec_command logs natively via read without writing to te
     : "cat 'big.log'";
   const execRes = await fetch(endpoint.url, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-request-id': 'req-spill-1' },
     body: JSON.stringify({
       jsonrpc: '2.0',
       id: 1,
       method: 'tools/call',
-      params: { name: 'exec_command', arguments: { cmd, workdir: '/probe' } }
+      params: { name: 'exec_command', arguments: { cmd, workdir: '/probe' }, _meta: { 'openai/session': 'psk-spill', 'openai/subject': 'u1' } }
     })
   });
   expect(execRes.status).toBe(200);
@@ -129,17 +130,43 @@ it('serves spilled MCP exec_command logs natively via read without writing to te
   const supplemental = execBody.result?.structuredContent?.supplemental_context ?? '';
   expect(text).toContain('Warning: truncated output');
   expect(text.length).toBeLessThan(60_000);
-  const logPath = supplemental.match(/\/\.cos\/exec-logs\/exec-\d+\.log/)?.[0];
+  const logPath = supplemental.match(/\/\.cos\/exec-logs\/exec-[a-f0-9-]+\.log/)?.[0];
   expect(logPath).toBeTruthy();
 
-  const readRes = await fetch(endpoint.url, {
+  const otherRead = await fetch(endpoint.url, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-request-id': 'req-spill-other' },
     body: JSON.stringify({
       jsonrpc: '2.0',
       id: 2,
       method: 'tools/call',
-      params: { name: 'read', arguments: { paths: [logPath!], start_line: 5999, end_line: 6002 } }
+      params: { name: 'read', arguments: { paths: [logPath!], start_line: 1, end_line: 5 }, _meta: { 'openai/session': 'psk-other', 'openai/subject': 'u2' } }
+    })
+  });
+  const otherBody = sseJson(await otherRead.text()) as { result?: { content?: Array<{ text?: string }> } };
+  expect(otherBody.result?.content?.[0]?.text).toContain('Not found:');
+
+  const anonRead = await fetch(endpoint.url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'read', arguments: { paths: [logPath!], start_line: 1, end_line: 5 } }
+    })
+  });
+  const anonBody = sseJson(await anonRead.text()) as { result?: { content?: Array<{ text?: string }> } };
+  expect(anonBody.result?.content?.[0]?.text).toContain('Not found:');
+
+  const readRes = await fetch(endpoint.url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-request-id': 'req-spill-2' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'read', arguments: { paths: [logPath!], start_line: 5999, end_line: 6002 }, _meta: { 'openai/session': 'psk-spill', 'openai/subject': 'u1' } }
     })
   });
   expect(readRes.status).toBe(200);
@@ -171,7 +198,7 @@ it('counts trailing-newline lines consistently between supplemental note and vir
     { benign: true, ownerKey: 'chat:newline-parity' }
   );
   expect(note).toContain('Full output (5000 lines,');
-  const match = /\/.cos\/exec-logs\/exec-\d+\.log/.exec(note ?? '');
+  const match = /\/\.cos\/exec-logs\/exec-[a-f0-9-]+\.log/.exec(note ?? '');
   expect(match).not.toBeNull();
   const slice = readVirtualExecLog(match![0], 'chat:newline-parity', { startLine: 4999, endLine: 5000 });
   expect(slice?.totalLines).toBe(5000);
@@ -222,4 +249,77 @@ it('injects a compact <=10-line workspace snapshot on turn-1 project prompts and
     subAgent: true
   });
   expect(workerPrompt).not.toContain('[Workspace snapshot]');
+});
+
+it('skips short/empty outputs, rejects unattributed virtual spills, flattens multiline plan steps, and rotates epoch tokens on reset', async () => {
+  resetExecLogs();
+  expect(execLogOwnerKey(null)).toBeNull();
+  expect(execLogOwnerKey({ providerSessionKey: 'p1', requestId: 'r1' })).toBe('psk:p1');
+
+  for (const raw of ['', 'ok\n', 'x'.repeat(16 * 1024)]) {
+    const note = await spillOversizedExecOutput(
+      { chunkId: 'c0', wallTimeMs: 1, exitCode: 0, processId: null, completedSessionId: 1, rawOutput: Buffer.from(raw), truncationPolicy: EXEC_OUTPUT_CEILING_POLICY, maxOutputTokens: undefined, originalTokenCount: 1, outputOmittedBytes: 0 },
+      { benign: false, ownerKey: 'chat:short' }
+    );
+    expect(note).toBeNull();
+  }
+
+  const unowned = await spillOversizedExecOutput(
+    { chunkId: 'c1', wallTimeMs: 1, exitCode: 0, processId: null, completedSessionId: 2, rawOutput: Buffer.from('a\n'.repeat(20_000)), truncationPolicy: EXEC_OUTPUT_CEILING_POLICY, maxOutputTokens: undefined, originalTokenCount: 20_000, outputOmittedBytes: 0 },
+    { benign: true, ownerKey: null }
+  );
+  expect(unowned).toBeNull();
+
+  const tailNote = await spillOversizedExecOutput(
+    { chunkId: 'c2', wallTimeMs: 1, exitCode: 0, processId: null, completedSessionId: 3, rawOutput: Buffer.from('0123456789\n'.repeat(2000)), truncationPolicy: EXEC_OUTPUT_CEILING_POLICY, maxOutputTokens: undefined, originalTokenCount: 2000, outputOmittedBytes: 0 },
+    { benign: true, ownerKey: 'chat:cap', maxSingleBytes: 1024 }
+  );
+  expect(tailNote).toContain('Retained tail (');
+  const tailPath = tailNote!.match(/\/.cos\/exec-logs\/exec-[a-f0-9-]+\.log/)![0];
+  resetExecLogs();
+  expect(readVirtualExecLog(tailPath, 'chat:cap')).toBeNull();
+
+  const multilineFooter = formatPlanStateFooter({
+    updatedAt: 1,
+    plan: [{ step: 'line one\nline two', status: 'in_progress' }]
+  });
+  expect(multilineFooter).toBe('State: plan 0/1 done (next: line one line two)');
+});
+
+it('covers snapshot disabled read, remote root skip, budget drop, control-char filenames, non-git folder, and git timeout/failure', async () => {
+  const { captureWorkspaceSnapshot } = await import('../src/main/session/workspace-snapshot.js');
+  const { fitSessionPrompt } = await import('../src/main/session/prompt.js');
+  const dir = await validateNewRoot(await fs.mkdtemp(path.join(os.tmpdir(), 'clf-snap-edge-')), []);
+  dirs.push(dir);
+  await fs.writeFile(path.join(dir, 'plain.txt'), 'ok', 'utf8');
+  await fs.writeFile(path.join(dir, 'bad\nname.txt'), 'ok', 'utf8');
+
+  const nonGitSnap = await captureWorkspaceSnapshot(dir);
+  expect(nonGitSnap).toContain('[Workspace snapshot]');
+  expect(nonGitSnap).not.toContain('Git:');
+  expect(nonGitSnap.split('\n').length).toBeLessThanOrEqual(3);
+
+  await fs.writeFile(path.join(dir, '.git'), 'not-a-git-repo', 'utf8');
+  const brokenGitSnap = await captureWorkspaceSnapshot(dir);
+  expect(brokenGitSnap).toContain('[Workspace snapshot]');
+  expect(brokenGitSnap).not.toContain('Git:');
+
+  initConfigPath(dir);
+  initSessionStore(dir);
+  initDurableStore(dir);
+  const cfg = defaultConfig();
+  await saveConfig({ ...cfg, roots: [{ name: 'demo', path: dir }], capabilities: { ...cfg.capabilities, read: false } });
+  const project = await addProject(dir);
+  const noReadPrompt = await prepareSessionPrompt('Inspect files', { projectId: project.id });
+  expect(noReadPrompt).not.toContain('[Workspace snapshot]');
+
+  const remoteCfg = defaultConfig();
+  await saveConfig({ ...remoteCfg, roots: [{ name: 'srv', path: '/srv/app', remote: { host: 'example.com', path: '/srv/app' } }] });
+  const remotePrompt = await prepareSessionPrompt('Remote task', { workingDirectory: '/srv/app' });
+  expect(remotePrompt).not.toContain('[Workspace snapshot]');
+
+  const fittedNoSnap = fitSessionPrompt('Hello', 'Core', null, { maxChars: 60, maxBytes: 60 }, [], undefined, nonGitSnap);
+  expect(fittedNoSnap).not.toContain('[Workspace snapshot]');
+
+  expect(await captureWorkspaceSnapshot(path.join(dir, 'missing-dir'))).toBe('');
 });
