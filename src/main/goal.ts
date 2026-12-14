@@ -2379,9 +2379,10 @@ async function run(draft: GoalDraft): Promise<void> {
 
   // Steps the chat handed to the person (#1695) and the person has not answered: the next
   // message must not treat them as done or ask the chat to run them instead.
-  const { goalPlanContext, goalUserRequestsContext } = await import('./goal-user-requests.js');
+  const { formatUnfinishedPlanSteps, goalPlanContext, goalUserRequestsContext, unfinishedPlanSteps } = await import('./goal-user-requests.js');
   // The chat's own plan counts for Goal only: Loop repeats its message whatever the plan says (#2346).
-  const planContext = draft.mode === 'goal' ? await goalPlanContext(draft.sessionId) : [];
+  const unfinishedPlan = draft.mode === 'goal' && draft.backend === 'templates' ? await unfinishedPlanSteps(draft.sessionId) : [];
+  const planContext = draft.mode === 'goal' && draft.backend !== 'templates' ? await goalPlanContext(draft.sessionId) : [];
   if (planContext.length) logInfo(`goal: the chat's plan in ${draft.conversationId} has unfinished steps; ${draft.model} is told the request is not complete`);
   const stepsContext = [...await goalUserRequestsContext(draft.sessionId), ...planContext];
   if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
@@ -2392,7 +2393,9 @@ async function run(draft: GoalDraft): Promise<void> {
   const effort = draft.helper?.reasoningEffort ?? null;
   const timer = setTimeout(() => abort.abort(new DOMException('Goal request timed out', 'TimeoutError')), limitMs);
   try {
-    const decision = draft.backend === 'templates' ? templateGoalDecision(templateDecisionText(messages), Math.floor(Math.random() * 200), Math.floor(Math.random() * 200)) : await requestDrivingDecision({
+    const decision = draft.backend === 'templates'
+      ? offlineGoalTemplateDecision(messages, unfinishedPlan, formatUnfinishedPlanSteps, draft.conversationId)
+      : await requestDrivingDecision({
       backend: draft.backend,
       endpoint,
       reasoning,
@@ -2486,7 +2489,9 @@ async function run(draft: GoalDraft): Promise<void> {
     // mistakes a person leaves behind go in. After the NO_REPLY test above, never before it.
     const reviewed = reviewLine ? `\n\n${reviewLine}` : '';
     draft.reply = draft.backend === 'templates'
-      ? humanReply(decision.reply.slice(0, -GOAL_MARKER_INSTRUCTION.length)) + reviewed + GOAL_MARKER_INSTRUCTION
+      ? ('planHeld' in decision && decision.planHeld
+          ? decision.reply.slice(0, -GOAL_MARKER_INSTRUCTION.length)
+          : humanReply(decision.reply.slice(0, -GOAL_MARKER_INSTRUCTION.length))) + reviewed + GOAL_MARKER_INSTRUCTION
       : humanReply(decision.reply) + reviewed;
     logInfo(`goal: drafted ${decision.reply.length} characters for ${draft.conversationId} with ${draft.model}`);
     // The drafting deadline is spent; a send check may hold this step much longer.
@@ -2559,8 +2564,10 @@ export async function draftFastFollowup(sessionId: string, signal: AbortSignal =
   const messages = preparedMessages ?? await conversationMessages(sessionId, appInput);
   if (!objective && !messages.some(message => message.role === 'user')) throw new Error('No recorded user request is available for Goal');
   const prompt = mode === 'loop' ? settings.loopPrompt : objective ? settings.objectivePrompt : settings.prompt;
+  const { formatUnfinishedPlanSteps, unfinishedPlanSteps } = await import('./goal-user-requests.js');
+  const unfinishedPlan = mode === 'goal' && backend === 'templates' ? await unfinishedPlanSteps(sessionId) : [];
   const decision = backend === 'templates'
-    ? templateGoalDecision(templateDecisionText(messages), Math.floor(Math.random() * 200), Math.floor(Math.random() * 200))
+    ? offlineGoalTemplateDecision(messages, unfinishedPlan, formatUnfinishedPlanSteps, session.conversationId)
     : await requestDrivingDecision({ sourceSessionId: sessionId, backend, endpoint, reasoning: settings.reasoning, key: key ?? '', model: settings.model, mode,
     system: objective ? [prompt, goalObjectiveMessage(objective)] : [prompt],
     messages,
@@ -3049,6 +3056,32 @@ const turnOfMessage = new WeakMap<ChatMessage, string>();
  * messages sent (CodeRabbit on #2014).
  */
 const decisionTextOf = new WeakMap<readonly ChatMessage[], string>();
+
+function offlineGoalTemplateDecision(
+  messages: readonly ChatMessage[],
+  unfinishedPlan: ReadonlyArray<{ step: string; status: 'pending' | 'in_progress' }>,
+  formatSteps: (steps: ReadonlyArray<{ step: string; status: 'pending' | 'in_progress' }>) => string,
+  conversationId: string
+): { action: 'stop' } | { action: 'continue'; reply: string; planHeld?: true } | { action: 'invalid'; error: string } {
+  const decision = templateGoalDecision(
+    templateDecisionText(messages),
+    Math.floor(Math.random() * 200),
+    Math.floor(Math.random() * 200)
+  );
+  if (decision.action === 'stop' && unfinishedPlan.length > 0) {
+    logInfo(`goal: Offline Goal held completion in ${conversationId} because update_plan still has ${unfinishedPlan.length} unfinished step(s)`);
+    return {
+      action: 'continue',
+      planHeld: true,
+      reply:
+        'The task is not complete yet because update_plan still has unfinished steps:\n' +
+        formatSteps(unfinishedPlan) +
+        '\nComplete those remaining steps and mark them completed in update_plan before finishing.' +
+        GOAL_MARKER_INSTRUCTION
+    };
+  }
+  return decision;
+}
 
 export function templateDecisionText(messages: readonly ChatMessage[]): string {
   const known = decisionTextOf.get(messages);

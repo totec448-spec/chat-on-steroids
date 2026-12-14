@@ -16,6 +16,21 @@ export async function goalUserRequestsContext(sessionId: string): Promise<string
   ];
 }
 
+export interface UnfinishedPlanStep {
+  step: string;
+  status: 'pending' | 'in_progress';
+}
+
+export async function unfinishedPlanSteps(sessionId: string): Promise<UnfinishedPlanStep[]> {
+  const plan = await readSessionPlan(sessionId).catch(() => null);
+  const open = plan?.plan.filter(step => step.status !== 'completed') ?? [];
+  return open.map(step => ({ step: step.step, status: step.status === 'in_progress' ? 'in_progress' : 'pending' }));
+}
+
+export function formatUnfinishedPlanSteps(steps: readonly UnfinishedPlanStep[]): string {
+  return steps.slice(0, 12).map(step => `- ${step.step} (${step.status === 'in_progress' ? 'in progress' : 'pending'})`).join('\n');
+}
+
 /**
  * What Goal is told about the chat's own plan (#2346): one system line, only while a step is unfinished. A chat that
  * registered its plan and left every step pending had planning the work taken for having done it, and Goal ended
@@ -23,10 +38,9 @@ export async function goalUserRequestsContext(sessionId: string): Promise<string
  * an unfinished step. Completed steps are not listed.
  */
 export async function goalPlanContext(sessionId: string): Promise<string[]> {
-  const plan = await readSessionPlan(sessionId).catch(() => null);
-  const open = plan?.plan.filter(step => step.status !== 'completed') ?? [];
+  const open = await unfinishedPlanSteps(sessionId);
   if (!open.length) return [];
-  const listed = open.slice(0, 12).map(step => `- ${step.step} (${step.status === 'in_progress' ? 'in progress' : 'pending'})`).join('\n');
+  const listed = formatUnfinishedPlanSteps(open);
   return [
     'The chat registered a plan with unfinished steps:\n' + listed +
     '\nThe request is not complete while any of these is unfinished, even when the plan itself is agreed and written down. ' +

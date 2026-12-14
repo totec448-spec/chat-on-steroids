@@ -593,6 +593,43 @@ describe('Goal decision backends', () => {
     }
     expect(goal.goalViewFor('goal-template-missing')).toMatchObject({ error: 'goal_marker_missing', retryable: false });
   });
+  it('holds Offline Goal completion while update_plan has unfinished steps and stops once all steps are completed', async () => {
+    const { updateSessionPlan } = await import('../src/main/session/store.js');
+    const id = 'goal-template-unfinished-plan';
+    const sessionId = await recording(id, 'Done for now\n[[COS_GOAL:COMPLETE]]');
+    expect(await updateSessionPlan(sessionId, id, {
+      plan: [
+        { step: 'Read parser', status: 'completed' },
+        { step: 'Fix edge case', status: 'in_progress' },
+        { step: 'Run tests', status: 'pending' }
+      ]
+    }, 3_000)).toBe(true);
+    goal.startGoalDraft({ conversationId: id, sessionId, turnId: 'turn-plan-open' });
+    const held = await settled(id);
+    expect(held.stage).toBe('ready');
+    expect(held.reply).toContain('unfinished steps');
+    expect(held.reply).toContain('Fix edge case');
+    expect(held.reply).toContain('Run tests');
+    expect(held.reply).not.toContain('Read parser');
+    expect(held.reply.endsWith(GOAL_MARKER_INSTRUCTION)).toBe(true);
+
+    // Periodic Offline Goal checks honor the same unfinished-plan hold.
+    const periodicHeld = await goal.draftFastFollowup(sessionId, undefined, undefined, undefined, 'goal');
+    expect(periodicHeld).toContain('unfinished steps');
+    expect(periodicHeld).toContain('Run tests');
+
+    // Once all plan steps are completed, Offline Goal stops normally.
+    expect(await updateSessionPlan(sessionId, id, {
+      plan: [
+        { step: 'Read parser', status: 'completed' },
+        { step: 'Fix edge case', status: 'completed' },
+        { step: 'Run tests', status: 'completed' }
+      ]
+    }, 4_000)).toBe(true);
+    goal.startGoalDraft({ conversationId: id, sessionId, turnId: 'turn-plan-done' });
+    const stopped = await settled(id);
+    expect(stopped.stage).toBe('no-reply');
+  });
   it('keeps all 200 template variants unique with identical marker contracts', () => {
     expect(GOAL_CONTINUATIONS).toHaveLength(200);
     expect(new Set(GOAL_CONTINUATIONS).size).toBe(200);
