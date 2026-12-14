@@ -383,3 +383,47 @@ it('handles lone-CR line alignment and error excerpt byte bounds across multi-ro
   });
   expect(okCr.isError, okCr.text).toBe(false);
 });
+
+it('caps post-edit context and error excerpts at 4 KiB without crediting unrendered lines', async () => {
+  endpoint = await serve();
+
+  // 1) Post-edit context 4 KiB budget exhaustion: read lines 44-46, edit line 45 -> window truncates < line 72, so line 72 remains unseen.
+  const pad = 'b'.repeat(110);
+  const lines = Array.from({ length: 90 }, (_, i) => `line-${i + 1}-${pad}`);
+  await fs.writeFile(path.join(dir, 'budget.txt'), `${lines.join('\n')}\n`, 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/budget.txt'], start_line: 44, end_line: 46 })).isError).toBe(false);
+
+  const edit45 = await callCore(endpoint.url, 'apply_patch', {
+    patch: `*** Begin Patch\n*** Update File: /workspace/budget.txt\n@@\n-line-45-${pad}\n+line-45-edited-${pad}\n*** End Patch`
+  });
+  expect(edit45.isError, edit45.text).toBe(false);
+  const postIdx = edit45.text.indexOf('--- Post-edit context:');
+  expect(postIdx).toBeGreaterThan(-1);
+  const postSection = edit45.text.slice(postIdx);
+  expect(Buffer.byteLength(postSection, 'utf8')).toBeLessThanOrEqual(4096);
+  expect(postSection).not.toContain('line-72-');
+
+  const unseenAfterCap = await callCore(endpoint.url, 'apply_patch', {
+    patch: `*** Begin Patch\n*** Update File: /workspace/budget.txt\n@@\n-line-72-${pad}\n+line-72-edited\n*** End Patch`
+  });
+  expect(unseenAfterCap.isError).toBe(true);
+  expect(unseenAfterCap.text).toContain('EDIT_LINES_UNSEEN');
+
+  // 2) Error excerpt byte cap: 25 context lines x ~310 bytes exceeds 4 KiB -> excerpt itself is bounded <= 4096 bytes.
+  const longPad = 'c'.repeat(300);
+  const wideLines = Array.from({ length: 30 }, (_, i) => `row-${i + 1}-${longPad}`);
+  await fs.writeFile(path.join(dir, 'wide-excerpt.txt'), `${wideLines.join('\n')}\n`, 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/wide-excerpt.txt'], start_line: 1, end_line: 1 })).isError).toBe(false);
+
+  const unseenWide = await callCore(endpoint.url, 'apply_patch', {
+    patch: `*** Begin Patch\n*** Update File: /workspace/wide-excerpt.txt\n@@\n-row-15-${longPad}\n+row-15-edited\n*** End Patch`
+  });
+  expect(unseenWide.isError).toBe(true);
+  expect(unseenWide.text).toContain('EDIT_LINES_UNSEEN');
+  const ctxMarker = 'Current context (/workspace/wide-excerpt.txt lines ';
+  const ctxStart = unseenWide.text.indexOf(ctxMarker);
+  expect(ctxStart).toBeGreaterThan(-1);
+  const excerptBody = unseenWide.text.slice(unseenWide.text.indexOf(':\n', ctxStart) + 2);
+  expect(Buffer.byteLength(excerptBody, 'utf8')).toBeLessThanOrEqual(4096);
+  expect(excerptBody).not.toContain('row-26-');
+});
