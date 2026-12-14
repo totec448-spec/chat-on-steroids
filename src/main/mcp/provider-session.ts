@@ -30,7 +30,7 @@ export function providerSessionDiagnostic(surface: SurfaceId, body: unknown, req
   providerKey: string | null): string | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
   const params = (body as { params?: { name?: unknown; _meta?: Record<string, unknown> } }).params;
-  if ((body as { method?: unknown }).method !== 'tools/call' || params?.name !== 'agents') return null;
+  if ((body as { method?: unknown }).method !== 'tools/call' || (params?.name !== 'agents' && params?.name !== 'update_plan')) return null;
   const meta = params._meta && typeof params._meta === 'object' && !Array.isArray(params._meta) ? params._meta : {};
   const state = (value: unknown): 'present' | 'missing' | 'invalid' => {
     if (value === undefined || value === null) return 'missing';
@@ -44,7 +44,7 @@ export function providerSessionDiagnostic(surface: SurfaceId, body: unknown, req
     : /chatgpt/i.test(rawAgent) ? 'chatgpt'
       : /codex/i.test(rawAgent) ? 'codex'
         : /(chrome|chromium|firefox|safari|edge|brave)/i.test(rawAgent) ? 'browser' : 'other';
-  return `MCP agents identity diagnostic: surface=${surface} request_id=${requestId ? 'present' : 'missing'} ` +
+  return `MCP ${params.name} identity diagnostic: surface=${surface} request_id=${requestId ? 'present' : 'missing'} ` +
     `openai_session=${session} openai_subject=${subject} provider_key=${providerKey ? 'valid' : 'unavailable'} ` +
     `user_agent_hint=${userAgentHint}; provider session is a scoped principal, not a transcript mapping`;
 }
