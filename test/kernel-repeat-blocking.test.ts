@@ -315,23 +315,77 @@ it('isolates patch streaks by resolved workdir, allows Add File after missing Up
   }
 });
 
-it('preserves remote POSIX path case/backslashes and ignores recovery refusals for innocent co-targets', async () => {
-  const { canonicalRepeatTargetKey, checkResolvedPatchStreak, recordRepeatOutcome } = await import('../src/main/mcp/repeat-guard.js');
-  const { failRepeatRecovery } = await import('../src/main/mcp/kernel.js');
+it('preserves remote POSIX path case/backslashes and ignores recovery refusals through dispatch', async () => {
+  const fsp = await import('node:fs/promises');
+  const os = await import('node:os');
+  const nodePath = await import('node:path');
+  const { canonicalRepeatTargetKey } = await import('../src/main/mcp/repeat-guard.js');
+  const { initConfigPath, saveConfig } = await import('../src/main/config.js');
+  const { initSessionStore, resetSessionStoreForTests, unsetSessionRootForTests } = await import('../src/main/session/store.js');
+  const { initDurableStore, resetDurableForTests } = await import('../src/main/durable.js');
+  const { startMcpServer } = await import('../src/main/mcp/server.js');
+  const { validateNewRoot } = await import('../src/main/sandbox.js');
 
   expect(canonicalRepeatTargetKey('ssh:srv:22', '/srv/App.ts')).not.toBe(canonicalRepeatTargetKey('ssh:srv:22', '/srv/app.ts'));
   expect(canonicalRepeatTargetKey('ssh:srv:22', '/srv/a\\b')).not.toBe(canonicalRepeatTargetKey('ssh:srv:22', '/srv/a/b'));
 
-  const targetA = { key: canonicalRepeatTargetKey('local', '/proj/a.ts'), displayPath: '/proj/a.ts', kind: 'mutate' as const };
-  const targetB = { key: canonicalRepeatTargetKey('local', '/proj/b.ts'), displayPath: '/proj/b.ts', kind: 'mutate' as const };
-  const caller = 'chat:mix-ignore';
-  for (let i = 0; i < 3; i++) {
-    recordRepeatOutcome(caller, 'core', 'apply_patch', {}, 'failed', { resolvedPatchTargets: [targetA] });
+  const dir = await validateNewRoot(await fsp.mkdtemp(nodePath.join(os.tmpdir(), 'cos-rg-disp-')), []);
+  await fsp.writeFile(nodePath.join(dir, 'a.ts'), 'export const a = 1;\n');
+  await fsp.writeFile(nodePath.join(dir, 'b.ts'), 'export const b = 1;\n');
+  initConfigPath(dir);
+  initSessionStore(dir);
+  initDurableStore(dir);
+  const cfg = defaultConfig();
+  await saveConfig({ ...cfg, roots: [{ name: 'proj', path: dir }], readOnly: false });
+  const endpoint = await startMcpServer(() => ({
+    roots: [{ name: 'proj', path: dir }],
+    caps: { ...cfg.capabilities, read: true, edit: true, create: true, command: true },
+    readOnly: false,
+    sessionTools: false,
+    agentTools: false
+  }));
+  let seq = 1;
+  const callTool = async (name: string, args: Record<string, unknown>) => {
+    const res = await fetch(endpoint.urls.core, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-request-id': 'req-rg-disp' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: seq++, method: 'tools/call', params: { name, arguments: args } })
+    });
+    const text = await res.text();
+    const dataLine = text.split(/\r?\n/).find(l => l.startsWith('data:'));
+    return JSON.parse(dataLine ? dataLine.slice(5).trim() : text).result as { isError?: boolean; content?: Array<{ text?: string }> };
+  };
+
+  try {
+    for (const bad of ['x1', 'x2', 'x3']) {
+      expect((await callTool('apply_patch', {
+        patch: `*** Begin Patch\n*** Update File: /proj/a.ts\n@@\n-${bad}\n+ok\n*** End Patch`
+      })).isError).toBe(true);
+    }
+    for (const mix of ['m1', 'm2']) {
+      const refDirect = await callTool('apply_patch', {
+        patch: `*** Begin Patch\n*** Update File: /proj/a.ts\n@@\n-${mix}\n+ok\n*** Update File: /proj/b.ts\n@@\n-export const b = 1;\n+export const b = 2;\n*** End Patch`
+      });
+      expect(refDirect.isError).toBe(true);
+      expect(refDirect.content?.[0]?.text).toContain('MUTATION_RECOVERY_REQUIRED');
+    }
+    const refShell = await callTool('exec_command', {
+      workdir: '/proj',
+      cmd: "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: a.ts\n@@\n-m3\n+ok\n*** Update File: b.ts\n@@\n-export const b = 1;\n+export const b = 2;\n*** End Patch\nPATCH"
+    });
+    expect(refShell.isError).toBe(true);
+    expect(refShell.content?.[0]?.text).toContain('MUTATION_RECOVERY_REQUIRED');
+
+    const bOk = await callTool('apply_patch', {
+      patch: '*** Begin Patch\n*** Update File: /proj/b.ts\n@@\n-export const b = 1;\n+export const b = 2;\n*** End Patch'
+    });
+    expect(bOk.isError).not.toBe(true);
+    expect(await fsp.readFile(nodePath.join(dir, 'b.ts'), 'utf8')).toBe('export const b = 2;\n');
+  } finally {
+    await endpoint.stop().catch(() => undefined);
+    resetSessionStoreForTests();
+    unsetSessionRootForTests();
+    resetDurableForTests();
+    await fsp.rm(dir, { recursive: true, force: true });
   }
-  expect(checkResolvedPatchStreak(caller, [targetA, targetB]).blocked).toBe(true);
-  for (let i = 0; i < 3; i++) {
-    recordRepeatOutcome(caller, 'core', 'apply_patch', {}, 'ignored', { resolvedPatchTargets: [targetA, targetB] });
-  }
-  expect(checkResolvedPatchStreak(caller, [targetB]).blocked).toBe(false);
-  expect(failRepeatRecovery('MUTATION_RECOVERY_REQUIRED').isError).toBe(true);
 });
