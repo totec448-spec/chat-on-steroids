@@ -999,6 +999,9 @@ export function isReasoningEffort(value: unknown): value is ReasoningEffort {
 
 export const WORKER_ROLE_PRESETS = ['general', 'explorer', 'reviewer', 'test-runner'] as const;
 export type WorkerRolePreset = (typeof WORKER_ROLE_PRESETS)[number];
+export function isWorkerRolePreset(value: unknown): value is WorkerRolePreset {
+  return typeof value === 'string' && (WORKER_ROLE_PRESETS as readonly string[]).includes(value);
+}
 
 export interface AgentInfo {
   /** Broker owner projection. IDs such as worker-1 are local to this incarnation. */

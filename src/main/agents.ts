@@ -15,7 +15,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type { AgentInfo, AgentMessage, AgentState, ReasoningEffort, SwarmState, WorkerRolePreset } from '../shared/session.js';
-import { REASONING_EFFORTS, isReasoningEffort } from '../shared/session.js';
+import { REASONING_EFFORTS, isReasoningEffort, isWorkerRolePreset } from '../shared/session.js';
 import { getConfig } from './config.js';
 import { setWorkerSlotSource, workerSlotsRefusal } from './chats-at-once.js';
 import { liveConnectorName } from './mcp/surfaces.js';
@@ -2516,7 +2516,7 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
  * worker still gets one; only an exact repetition of work already under way is folded back.
  */
 function matchExistingRequest(
-  requested: ReadonlyArray<{ label: string; task: string; model: string | null; reasoningEffort: ReasoningEffort | null }>,
+  requested: ReadonlyArray<{ label: string; task: string; model: string | null; reasoningEffort: ReasoningEffort | null; workerPreset?: WorkerRolePreset }>,
   live: readonly Agent[]
 ): Agent[] | null {
   if (requested.length === 0 || live.length === 0) return null;
@@ -2527,8 +2527,14 @@ function matchExistingRequest(
   // file plain text: the NUL that used to do this job was a literal byte, which made every
   // text tool treat the source as binary. Model and reasoning ride along because a retry that
   // asks for a different model or level is new intent, not the same request arriving twice.
-  const shape = (label: string, task: string, model: string | null, reasoningEffort: ReasoningEffort | null): string =>
-    JSON.stringify([label.trim(), task.trim(), model, reasoningEffort]);
+  const shape = (
+    label: string,
+    task: string,
+    model: string | null,
+    reasoningEffort: ReasoningEffort | null,
+    workerPreset: WorkerRolePreset | undefined
+  ): string =>
+    JSON.stringify([label.trim(), task.trim(), model, reasoningEffort, workerPreset ?? 'general']);
   const taken = new Set<Agent>();
   const matched: Agent[] = [];
   for (const worker of requested) {
@@ -2537,10 +2543,10 @@ function matchExistingRequest(
     const found = live.find(
       (agent) =>
         !taken.has(agent) &&
-        (shape(agent.info.label, agent.info.task, agent.info.model, agent.info.reasoningEffort) ===
-          shape(worker.label || agent.info.id, worker.task, worker.model, worker.reasoningEffort) ||
-          shape(agent.info.label, agent.info.task, agent.info.model, agent.info.reasoningEffort) ===
-            shape(worker.label, worker.task, worker.model, worker.reasoningEffort))
+        (shape(agent.info.label, agent.info.task, agent.info.model, agent.info.reasoningEffort, agent.info.workerPreset) ===
+          shape(worker.label || agent.info.id, worker.task, worker.model, worker.reasoningEffort, worker.workerPreset) ||
+          shape(agent.info.label, agent.info.task, agent.info.model, agent.info.reasoningEffort, agent.info.workerPreset) ===
+            shape(worker.label, worker.task, worker.model, worker.reasoningEffort, worker.workerPreset))
     );
     if (!found) return null;
     taken.add(found);
@@ -5948,6 +5954,10 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number)
         managedWorktree: entry.info.managedWorktree === true,
         managedWorktreeCleaned: entry.info.managedWorktree === true && cleanupAcknowledged(entry.info),
         jobTitle: typeof entry.info.jobTitle === 'string' && entry.info.jobTitle ? entry.info.jobTitle.slice(0, 160) : undefined,
+        workerPreset:
+          isWorkerRolePreset(entry.info.workerPreset) && entry.info.workerPreset !== 'general'
+            ? entry.info.workerPreset
+            : undefined,
         model: isModelSlug(entry.info.model) ? entry.info.model : null,
         reasoningEffort: isReasoningEffort(entry.info.reasoningEffort) ? entry.info.reasoningEffort : null,
         sleptAt: typeof entry.info.sleptAt === 'number' ? entry.info.sleptAt : null,

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,9 +37,13 @@ vi.mock('../src/main/session/input.js', () => ({
 }));
 
 const { defaultConfig, initConfigPath, saveConfig } = await import('../src/main/config.js');
+const { spawnAgentWorkers } = await import('../src/main/agent-admission.js');
 const {
   bindConversation,
+  onSwarmPersistNow,
   resetAgentsForTests,
+  restoreSwarm,
+  snapshotSwarm,
   spawn,
   workerPresetForConversation
 } = await import('../src/main/agents.js');
@@ -156,4 +161,92 @@ it('spawns workers with role presets, default labels, brief instructions, and ke
 
   // general: unrestricted
   expect((await call('apply_patch', 'chat-general')).isError).toBeFalsy();
+});
+
+it('sanitizes damaged workerPreset on restore and skips autoWorktrees for explorer/reviewer presets', async () => {
+  const { resetWorkerWorktreeRegistryForTests } = await import('../src/main/worktrees/index.js');
+  const { validateNewRoot } = await import('../src/main/sandbox.js');
+  resetWorkerWorktreeRegistryForTests();
+  onSwarmPersistNow(async () => undefined);
+
+  const parent = await validateNewRoot(await fs.mkdtemp(path.join(os.tmpdir(), 'cos-role-wt-')), []);
+  const repo = path.join(parent, 'repo');
+  await fs.mkdir(repo);
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Tester'], { cwd: repo, stdio: 'ignore' });
+    await fs.writeFile(path.join(repo, 'README.md'), 'init\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'ignore' });
+
+    const cfg = defaultConfig();
+    await saveConfig({
+      ...cfg,
+      roots: [{ name: 'parent', path: parent }],
+      multiAgent: { ...cfg.multiAgent, enabled: true, maxWorkers: 6, autoWorktrees: true }
+    });
+    const virtualRepo = '/parent/repo';
+
+    const roSpawn = await spawnAgentWorkers(
+      {
+        caller: { conversationId: 'chat-prime-ro', sessionId: null },
+        workers: [
+          { task: 'Explore files', role: 'explorer' },
+          { task: 'Review diff', role: 'reviewer' }
+        ]
+      },
+      async () => ({ virtual: virtualRepo, real: repo }),
+      () => true
+    );
+    expect(roSpawn.isolationNotes.join(' ')).toContain('without isolated Git worktrees');
+    expect(roSpawn.created.every((info) => info.managedWorktree !== true)).toBe(true);
+
+    const mixedSpawn = await spawnAgentWorkers(
+      {
+        caller: { conversationId: 'chat-prime-mix', sessionId: null },
+        workers: [
+          { task: 'Implement feature', role: 'general' },
+          { task: 'Inspect callers', role: 'explorer' }
+        ]
+      },
+      async () => ({ virtual: virtualRepo, real: repo }),
+      () => true
+    );
+    expect(mixedSpawn.isolationNotes.join(' ')).toContain('1 newly staged worker(s) received isolated Git worktrees.');
+    const builder = mixedSpawn.created.find((info) => info.workerPreset === undefined)!;
+    const explorer = mixedSpawn.created.find((info) => info.workerPreset === 'explorer')!;
+    const liveSnap = snapshotSwarm();
+    const mixedRunAgents = liveSnap?.activeRuns?.find((run) => run.runId === mixedSpawn.runId)?.agents ?? [];
+    expect(mixedRunAgents.find((entry) => entry.info.id === builder.id)?.info.managedWorktree).toBe(true);
+    expect(mixedRunAgents.find((entry) => entry.info.id === explorer.id)?.info.managedWorktree).not.toBe(true);
+
+    // Damaged workerPreset on persisted snapshot is stripped safely on restoreSwarm().
+    const snap = snapshotSwarm();
+    expect(snap).toBeTruthy();
+    const targetRun = snap!.activeRuns?.find((run) => run.agents.some((entry) => entry.info.workerPreset === 'explorer'));
+    expect(targetRun).toBeTruthy();
+    const targetAgent = targetRun!.agents.find((entry) => entry.info.workerPreset === 'explorer')!;
+    const damagedCopy = structuredClone(snap!);
+    damagedCopy.activeRuns!
+      .find((run) => run.runId === targetRun!.runId)!
+      .agents.find((entry) => entry.info.id === targetAgent.info.id)!.info.workerPreset = 'invalid-role' as never;
+    const validReviewer = targetRun!.agents.find((entry) => entry.info.workerPreset === 'reviewer');
+    expect(validReviewer).toBeDefined();
+
+    resetAgentsForTests();
+    restoreSwarm(damagedCopy);
+    const restoredSnap = snapshotSwarm();
+    const restoredWorker = restoredSnap?.activeRuns
+      ?.find((run) => run.runId === targetRun!.runId)
+      ?.agents.find((entry) => entry.info.id === targetAgent.info.id);
+    expect(restoredWorker?.info.workerPreset).toBeUndefined();
+    const roExplorer = restoredSnap?.activeRuns
+      ?.flatMap((run) => run.agents)
+      .find((entry) => entry.info.workerPreset === 'reviewer');
+    expect(roExplorer?.info.workerPreset).toBe('reviewer');
+  } finally {
+    resetWorkerWorktreeRegistryForTests();
+    await removeTempDir(parent);
+  }
 });
