@@ -691,7 +691,7 @@ describe('durable user input ownership', () => {
     expect(info.mock.calls.map(args => String(args[0]))).toContain(`input ${scheduled.id}: scheduled claim released before Send: the chat moved on or the browser may no longer take it`);
     expect((await listInputs()).find(row => row.id === scheduled.id)).toMatchObject({ state: 'queued', owner: null });
   });
-  it.each([false, true])('moves one Send to the new chat after a rebind during authorization (scheduled=%s)', async scheduled => {
+  async function rebindDuringAuthorization(scheduled: boolean) {
     const row = await enqueueInput(input(scheduled ? {
       scheduled: { scheduleId: randomUUID(), dueAt: 0, late: false }
     } : {}));
@@ -703,9 +703,17 @@ describe('durable user input ownership', () => {
       await rename(...args);
       binding.conversationId = newChat;
     });
-    expect(await authorizeBrowserInput(row.id, 'old-page', oldChat)).toBe(false);
-    expect(swap).toHaveBeenCalled();
-    expect(await acknowledgeBrowserInput(row.id, 'old-page', oldChat, 'stale-receipt')).toBe(false);
+    try {
+      expect(await authorizeBrowserInput(row.id, 'old-page', oldChat)).toBe(false);
+      expect(swap).toHaveBeenCalled();
+    } finally {
+      swap.mockRestore();
+    }
+    return { row, oldChat, newChat };
+  }
+
+  it.each([false, true])('moves one Send to the new chat after a rebind during authorization (scheduled=%s)', async scheduled => {
+    const { row, oldChat, newChat } = await rebindDuringAuthorization(scheduled);
     resetInputForTests();
 
     expect(await pendingBrowserInputs()).toEqual([expect.objectContaining({ id: row.id, conversationId: newChat })]);
@@ -720,6 +728,21 @@ describe('durable user input ownership', () => {
       expect.objectContaining({ state: 'sent', conversationId: newChat, messageId: 'native-message' })
     ]);
     expect(await pendingBrowserInputs()).toEqual([]);
+  });
+
+  it.each([false, true])('ignores a late acknowledgment from the old chat after a rebind (scheduled=%s)', async scheduled => {
+    const { row, oldChat, newChat } = await rebindDuringAuthorization(scheduled);
+    expect(await acknowledgeBrowserInput(row.id, 'old-page', oldChat, 'stale-receipt')).toBe(false);
+    resetInputForTests();
+    expect(await pendingBrowserInputs()).toEqual([expect.objectContaining({ id: row.id, conversationId: newChat })]);
+    expect(await claimBrowserInput(row.id, 'new-page', newChat, true)).not.toBeNull();
+    expect(await authorizeBrowserInput(row.id, 'new-page', newChat)).toBe(true);
+    expect(await acknowledgeBrowserInput(row.id, 'old-page', oldChat, 'stale-receipt')).toBe(false);
+    expect(await acknowledgeBrowserInput(row.id, 'new-page', newChat, 'native-message')).toBe(true);
+    expect(await acknowledgeBrowserInput(row.id, 'old-page', oldChat, 'stale-receipt')).toBe(false);
+    expect((await listInputs()).filter(input => input.id === row.id)).toEqual([
+      expect.objectContaining({ state: 'sent', conversationId: newChat, messageId: 'native-message' })
+    ]);
   });
 
   it('says a scheduled claim was released only once the release is saved (a failed write leaves the claim and no line)', async () => {
