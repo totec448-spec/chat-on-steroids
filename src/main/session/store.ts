@@ -2151,6 +2151,12 @@ export async function readEvents(sessionId: string, options: ReadOptions = {}): 
   await settleSessionWrites(sessionId);
   const from = options.from ?? 0;
   const limit = options.limit ?? Number.MAX_SAFE_INTEGER;
+  const matches = (event: SessionEvent) => event.seq >= from &&
+    (!options.kinds || options.kinds.includes(event.kind)) && (!options.agent || event.agent === options.agent);
+  const selectPage = (rows: SessionEvent[]) => {
+    rows.sort((a, b) => a.seq - b.seq);
+    return rows.length > limit ? rows.slice(0, limit) : rows;
+  };
 
   // /activity is an incremental feed. Canonical messages use their latest revision seq for
   // the cursor while preserving their first-appearance time/origin for chronology.
@@ -2160,20 +2166,23 @@ export async function readEvents(sessionId: string, options: ReadOptions = {}): 
     if (from >= active.nextSeq) return [];
     const cacheFloor = active.tailFrom;
     if (from >= cacheFloor) {
-      const cached: SessionEvent[] = [...active.tail, ...active.messages.values()].filter((parsed) => {
-        if (parsed.seq < from) return false;
-        if (options.kinds && !options.kinds.includes(parsed.kind)) return false;
-        if (options.agent && parsed.agent !== options.agent) return false;
-        return true;
-      });
+      // Copy only the matching delta. The canonical map can cover years of
+      // messages even when the renderer is asking for one new row.
+      const cached = active.tail.filter(matches);
+      for (const message of active.messages.values()) if (matches(message)) cached.push(message);
       // `from` is a sequence cursor. Page in sequence order first and only then apply the
       // presentation chronology inside that bounded page; otherwise chronology may move a later
       // row ahead of an earlier seq at the slice boundary and advancing the cursor would skip it.
-      const page = cached.sort((left, right) => left.seq - right.seq).slice(0, limit);
+      const page = selectPage(cached);
       return chronological(projectTimeline(page, timeline?.timelineTurns, timeline?.requestTurns, active.messages.values()));
     }
   }
   const journal: SessionEvent[] = [];
+  // Only an immutable row with no canonical key guarantees a place in the
+  // sequence window. A later overlay can supersede any keyed legacy snapshot.
+  // Keep scanning for damage and out-of-order lower sequences after the cutoff.
+  const bounded = options.from !== undefined && options.limit !== undefined && Number.isSafeInteger(limit) && limit > 0;
+  let guaranteed = 0, highest = -Infinity, cutoff = Infinity;
   let damaged = 0;
   const file = path.join(sessionDir(sessionId), 'events.jsonl');
   const { oversized, snapshot } = await scanJournalLines(file, line => {
@@ -2189,30 +2198,29 @@ export async function readEvents(sessionId: string, options: ReadOptions = {}): 
       damaged++;
       return;
     }
-    if (parsed.seq < from) return;
-    if (options.kinds && !options.kinds.includes(parsed.kind)) return;
-    if (options.agent && parsed.agent !== options.agent) return;
+    if (parsed.seq > cutoff || !matches(parsed)) return;
+    if (bounded && guaranteed < limit && !messageKey(parsed)) {
+      highest = Math.max(highest, parsed.seq);
+      if (++guaranteed === limit) cutoff = highest;
+    }
     journal.push(parsed);
   });
   damaged += oversized;
   // Read the canonical overlay after the asynchronous scan, just as after the old whole-file
   // read. A message revised while the journal is read must still replace its legacy snapshots.
   const messages = active?.messages ?? (await readCanonicalMessages(sessionId));
-  const canonicalKeys = new Set(messages.keys());
-  const out = journal.filter(parsed => {
-    // Once a message has a canonical record, a pre-1.8 append-only snapshot with the same
-    // ChatGPT identity is legacy journal history, not another transcript item.
-    if (messageKey(parsed) && canonicalKeys.has(messageKey(parsed)!)) {
-      return false;
-    }
-    return true;
-  });
+  // Reuse the scan buffer. Canonical keys are stable during this synchronous
+  // merge, so neither the key set nor the entire journal needs a second copy.
+  let kept = 0;
+  for (const event of journal) {
+    const key = messageKey(event);
+    if (!key || !messages.has(key)) journal[kept++] = event;
+  }
+  journal.length = kept;
   for (const message of messages.values()) {
-    if (message.seq < from) continue;
+    if (message.seq > cutoff || !matches(message)) continue;
     if (options.from === undefined && message.kind === 'assistant_message' && message.retracted === true) continue;
-    if (options.kinds && !options.kinds.includes(message.kind)) continue;
-    if (options.agent && message.agent !== options.agent) continue;
-    out.push(message);
+    journal.push(message);
   }
   if (damaged > 0 || recentUnreadableWarned.has(sessionId)) {
     reportUnreadableRecentEvents(sessionId, damaged, true, await journalSnapshotStatus(file, snapshot), false);
@@ -2223,10 +2231,11 @@ export async function readEvents(sessionId: string, options: ReadOptions = {}): 
   // extension renderer, which already used the shared rule. One function now defines the
   // transcript order everywhere.
   if (options.from !== undefined) {
-    const page = out.sort((left, right) => left.seq - right.seq).slice(0, limit);
+    const page = selectPage(journal);
     return chronological(projectTimeline(page, timeline?.timelineTurns, timeline?.requestTurns, messages.values()));
   }
-  return chronological(projectTimeline(out, timeline?.timelineTurns, timeline?.requestTurns, messages.values())).slice(0, limit);
+  const ordered = chronological(projectTimeline(journal, timeline?.timelineTurns, timeline?.requestTurns, messages.values()));
+  return ordered.length > limit ? ordered.slice(0, limit) : ordered;
 }
 
 /** A bounded line scan, including torn/oversized legacy lines and UTF-8 split across blocks. */
