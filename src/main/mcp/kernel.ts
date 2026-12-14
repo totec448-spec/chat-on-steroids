@@ -745,6 +745,39 @@ export const COMPACTION_IN_PROGRESS_REFUSAL =
   'user message asks for the handoff brief: write that brief now, as plain text, and then stop. ' +
   'Work continues in the replacement chat.';
 
+/** A wait shorter than this is a registry lookup, not a hold worth a log line. */
+const HOLD_LOG_MIN_MS = 5;
+
+/**
+ * Waits for the page to prove which chat a request belongs to, and says in one line why the
+ * call was held and how it ended. The wait itself is unchanged: this only names the condition
+ * that caused it (the log used to show only the 20 s warning after the fact) and never carries
+ * a request id, a chat id or any argument.
+ */
+async function holdForPageEvidence(
+  reason: string,
+  hint: string,
+  name: string,
+  surface: SurfaceId,
+  startedAt: number,
+  windowMs: number,
+  requestId: string
+): Promise<string | null> {
+  const began = Date.now();
+  const conversationId = await awaitFreshCallOrigin(name, startedAt, windowMs, { requestId });
+  const waited = Date.now() - began;
+  if (waited < HOLD_LOG_MIN_MS) return conversationId;
+  const head = `request attribution: held ${name} on ${surface} for page evidence (reason=${reason}, limit ${windowMs}ms); `;
+  if (conversationId) logInfo(`${head}page proved the request after ${waited}ms. ${hint}`);
+  else {
+    logWarn(
+      `${head}no page evidence after ${waited}ms, so the call goes on without a proven chat. ${hint} ` +
+        'To get proof: keep the chat open in the app\'s own browser window with the extension connected.'
+    );
+  }
+  return conversationId;
+}
+
 async function dispatchTracked(
   context: CallContext,
   name: string,
@@ -816,9 +849,11 @@ async function dispatchTracked(
       : desktopContext && allowUnattributed
       ? UNATTRIBUTED_DESKTOP_EVIDENCE_MS
       : IDENTITY_EVIDENCE_MS;
+    const exactReason = name === 'session_finish' ? 'session_finish' : stepForPerson ? 'step_for_person'
+      : desktopContext ? 'desktop_state' : name === 'exec' || name === 'update_plan' ? `${name}_unattributed_off` : 'swarm_workspace';
     setCallerConversation(
       context,
-      await awaitFreshCallOrigin(name, startedAt, identityWindow(wait), { requestId })
+      await holdForPageEvidence(exactReason, 'This tool needs its exact chat before it runs.', name, surface, startedAt, identityWindow(wait), requestId)
     );
   }
   // A run that ended leaves an explicit short-lived lease tombstone for each open worker
@@ -827,7 +862,8 @@ async function dispatchTracked(
   if (!context.caller.conversationId && hasRetiredWorkerLeases() && requestId) {
     setCallerConversation(
       context,
-      await awaitFreshCallOrigin(name, startedAt, identityWindow(IDENTITY_EVIDENCE_MS), { requestId })
+      await holdForPageEvidence('retired_worker_leases', 'A retired worker chat still holds a lease, so each call waits for its own proof.',
+        name, surface, startedAt, identityWindow(IDENTITY_EVIDENCE_MS), requestId)
     );
   }
   // Dormant histories are long-lived identity fences, not active slot claims. An old worker tab
@@ -838,7 +874,8 @@ async function dispatchTracked(
   if (!context.caller.conversationId && hasDormantWorkerLeases() && requestId) {
     setCallerConversation(
       context,
-      await awaitFreshCallOrigin(name, startedAt, identityWindow(workerStarting() ? SPAWN_EVIDENCE_MS : IDENTITY_EVIDENCE_MS), { requestId })
+      await holdForPageEvidence('dormant_worker_leases', 'A parked worker chat still holds a lease, so each call waits for its own proof.',
+        name, surface, startedAt, identityWindow(workerStarting() ? SPAWN_EVIDENCE_MS : IDENTITY_EVIDENCE_MS), requestId)
     );
   }
   // And the user's own block, which needs identity resolved to the same depth as everything
@@ -865,9 +902,15 @@ async function dispatchTracked(
     (strictChatAllowlistEnabled() || anyChatBlocked() || anyContinuationOpen()) &&
     requestId
   ) {
+    const blockReason = [
+      anyChatBlocked() ? 'chat_blocked' : '', anyContinuationOpen() ? 'compact_open' : '',
+      strictChatAllowlistEnabled() ? 'strict_allowlist' : ''
+    ].filter(Boolean).join('+');
     setCallerConversation(
       context,
-      await awaitFreshCallOrigin(name, startedAt, identityWindow(REQUEST_ID_GRACE_MS), { requestId })
+      await holdForPageEvidence(blockReason,
+        'While a chat is blocked, a Compact & Resume is open or the strict chat allowlist is on, every call without proof waits so a block cannot be bypassed.',
+        name, surface, startedAt, identityWindow(REQUEST_ID_GRACE_MS), requestId)
     );
   }
   const supersededConversation = context.caller.conversationId
