@@ -63,7 +63,7 @@
     "message": "komut Proje erişimine izin vermedi; hiçbir şey gönderilmedi"
   },
   "content_bootstrap_project_open_failed": {
-    "message": "ChatGPT kaynak Projeyi kendi bağlantısından açamadı; hiçbir şey gönderilmedi"
+    "message": "ChatGPT kaynak Projeyi açamadı; hiçbir şey gönderilmedi"
   },
   "content_bootstrap_project_source_changed": {
     "message": "Proje girişi artık kaynak sohbetle eşleşmiyor; hiçbir şey gönderilmedi"
