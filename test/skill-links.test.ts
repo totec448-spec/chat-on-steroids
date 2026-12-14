@@ -113,7 +113,8 @@ describe('approvedManagedSkillLink', () => {
     expect(await approvedManagedSkillLink(managed, 'review', [root('work', approved)])).toBeNull();
   });
 
-  it('refuses a link to a regular file', async () => {
+  // A file symlink needs symlink privilege (Developer Mode) on Windows, unlike the junctions used elsewhere in this file.
+  it.skipIf(process.platform === 'win32')('refuses a link to a regular file', async () => {
     const file = path.join(approved, 'SKILL.md');
     await fs.writeFile(file, '# skill');
     await fs.symlink(file, path.join(managed, 'file-skill'), 'file');
