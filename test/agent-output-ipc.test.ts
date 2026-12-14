@@ -50,6 +50,22 @@ it('says how the command ended, and closing the tab stops watching without touch
   expect(watched.unsubscribed).toBe(1);
 });
 
+it.each(['close', 'reload'])('ignores late chunks and exit after %s and reuse of the same view id', async action => {
+  await open(1);
+  const oldChunk = watched.chunk!, oldExit = watched.exit!;
+  if (action === 'close') await call({ action: 'close', id: id(1) });
+  else webContents.emit('did-start-loading');
+  await open(1);
+  expect(watched.calls).toBe(2);
+  sent.length = 0;
+  oldChunk(Buffer.from('late'));
+  oldExit({ exitCode: 1, durationMs: 2000 });
+  expect(sent).toEqual([]);
+  watched.chunk!(Buffer.from('current'));
+  watched.exit!({ exitCode: 0, durationMs: 3000 });
+  expect(sent).toEqual([{ id: id(1), data: 'current' }, { id: id(1), exit: { exitCode: 0, seconds: 3 } }]);
+});
+
 it('keeps at most eight views open, and a reload of the window closes them all', async () => {
   for (let n = 0; n < 8; n++) expect((await open(n)).ok).toBe(true);
   expect(await open(9)).toEqual({ ok: false, error: 'Close an agent output tab first' });
