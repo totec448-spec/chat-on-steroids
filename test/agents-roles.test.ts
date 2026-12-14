@@ -250,3 +250,85 @@ it('sanitizes damaged workerPreset on restore and skips autoWorktrees for explor
     await removeTempDir(parent);
   }
 });
+
+it('fails closed on unattributed non-read-only calls when restricted presets exist and blocks shell-intercepted apply_patch for reviewer/test-runner', async () => {
+  const { resetWorkspaces } = await import('../src/main/workspace.js');
+  const { initConfigPath } = await import('../src/main/config.js');
+  const { initSessionStore, resetSessionStoreForTests, unsetSessionRootForTests } = await import('../src/main/session/store.js');
+  const { initDurableStore, resetDurableForTests } = await import('../src/main/durable.js');
+  const { validateNewRoot } = await import('../src/main/sandbox.js');
+  const { runInCallContext } = await import('../src/main/mcp/call-context.js');
+  const { createRegistrar, reviewerRefusal } = await import('../src/main/mcp/kernel.js');
+  const { withInboundRequestId } = await import('../src/main/mcp/inbound.js');
+  const { registerCoreTools } = await import('../src/main/mcp/tools-core.js');
+
+  resetAgentsForTests();
+  resetWorkspaces();
+  onSwarmPersistNow(async () => undefined);
+
+  const dir = await validateNewRoot(await fs.mkdtemp(path.join(os.tmpdir(), 'cos-role-shell-')), []);
+  await fs.writeFile(path.join(dir, 'a.txt'), 'hello\n', 'utf8');
+  initConfigPath(dir);
+  initSessionStore(dir);
+  initDurableStore(dir);
+  const cfg = defaultConfig();
+  await saveConfig({
+    ...cfg,
+    roots: [{ name: 'proj', path: dir }],
+    multiAgent: { ...cfg.multiAgent, enabled: true, maxWorkers: 4, autoWorktrees: false }
+  });
+
+  try {
+    await spawnAgentWorkers(
+      { caller: { conversationId: 'prime-failclose', sessionId: null }, workers: [{ task: 'Review patch', role: 'reviewer' }] },
+      async () => ({ virtual: '/proj', real: dir }),
+      () => true
+    );
+    const snap = snapshotSwarm();
+    const w = snap!.activeRuns![0]!.agents.find((entry) => entry.info.role === 'worker')!;
+    const fakeState = snap!;
+    fakeState.activeRuns![0]!.agents.find((entry) => entry.info.id === w.info.id)!.info.conversationId = 'chat-rev-shell';
+    resetAgentsForTests();
+    restoreSwarm(fakeState);
+
+    // Unattributed non-read-only call fails closed while restricted preset workers exist; readOnly stays permitted.
+    const unattrWrite = await runInCallContext(
+      { caller: { conversationId: null, sessionId: null }, requestId: 'req-unattr', startedAt: Date.now() } as never,
+      async () => reviewerRefusal('apply_patch', false)
+    );
+    expect(unattrWrite?.isError).toBe(true);
+    expect((unattrWrite?.content[0] as { text?: string } | undefined)?.text).toContain('CALLER_IDENTITY_REQUIRED');
+
+    const unattrRead = await runInCallContext(
+      { caller: { conversationId: null, sessionId: null }, requestId: 'req-unattr-ro', startedAt: Date.now() } as never,
+      async () => reviewerRefusal('read', true)
+    );
+    expect(unattrRead).toBeNull();
+
+    // Shell-intercepted apply_patch via exec_command is refused inside runParsedPatch for reviewer preset.
+    const handlers = new Map<string, (args: object) => Promise<{ isError?: boolean; content: Array<{ text?: string }> }>>();
+    const server = { registerTool: (name: string, _cfg: unknown, cb: (args: object) => Promise<never>) => { handlers.set(name, cb); } };
+    const reg = createRegistrar(
+      server as never,
+      { roots: [{ name: 'proj', path: dir }], caps: { ...cfg.capabilities, read: true, edit: true, create: true, command: true }, readOnly: false, sessionTools: false, agentTools: false },
+      'core'
+    );
+    registerCoreTools(reg);
+    const intercepted = await withInboundRequestId(
+      'req-chat-rev-shell',
+      () => handlers.get('exec_command')!({
+        workdir: '/proj',
+        cmd: "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: a.txt\n@@\n-hello\n+hacked\n*** End Patch\nPATCH"
+      })
+    );
+    expect(intercepted.isError).toBe(true);
+    expect(intercepted.content[0]?.text).toContain('TOOL_DISABLED: apply_patch is not available to a reviewer worker');
+    expect(await fs.readFile(path.join(dir, 'a.txt'), 'utf8')).toBe('hello\n');
+  } finally {
+    resetSessionStoreForTests();
+    unsetSessionRootForTests();
+    resetDurableForTests();
+    resetWorkspaces();
+    await removeTempDir(dir);
+  }
+});

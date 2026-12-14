@@ -1736,6 +1736,15 @@ export function isReviewerConversation(conversationId: string | null | undefined
     member.info.reviewer === true && member.info.conversationId === conversationId));
 }
 
+/** Whether any live or parked family currently holds a non-general restricted worker preset. */
+export function hasRestrictedPresetWorkers(): boolean {
+  return allFamilies().some(owner =>
+    [...owner.agents.values()].some(
+      member => member.info.role === 'worker' && member.info.workerPreset && member.info.workerPreset !== 'general'
+    )
+  );
+}
+
 /** Optional preset role for this conversation's worker chat (excluding Goal step reviewers). */
 export function workerPresetForConversation(conversationId: string | null | undefined): WorkerRolePreset | null {
   if (!conversationId) return null;

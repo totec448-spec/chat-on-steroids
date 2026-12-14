@@ -171,6 +171,7 @@ import {
   lineNumberArg,
   resolveCwd,
   resolveIn,
+  reviewerRefusal,
   type SurfaceRegistrar,
   type ToolResult
 } from './kernel.js';
@@ -1946,6 +1947,9 @@ async function runParsedPatch(
   base: { real: string; virtual: string },
   caps?: Capabilities
 ): Promise<ParsedPatchRun> {
+  const roleDenial = reviewerRefusal('apply_patch', false, args);
+  if (roleDenial !== null) return { result: roleDenial, content: null, exitCode: null };
+
   if (caps !== undefined) {
     // Product permission gates around the otherwise ported Codex patch runtime. exec_command's
     // interception deliberately omits this extra gate because command execution already grants

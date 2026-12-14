@@ -86,6 +86,7 @@ import {
   retiredWorkerForConversation,
   stageQueuedWorkerRevivals,
   swarmRunning,
+  hasRestrictedPresetWorkers,
   isReviewerConversation,
   workerPresetForConversation
 } from '../agents.js';
@@ -1688,6 +1689,13 @@ export function reviewerRefusal(name: string, readOnly: boolean, args?: unknown)
     logInfo(`goal review: ${what} refused in the reviewer's chat, which reviews and does not change files or start workers`);
     return fail(`TOOL_DISABLED: ${what} is not available to the Goal step reviewer: it reviews the step and may run commands such as tests, ` +
       'but it does not change files or start or message workers. Report what should change instead; the Goal chat makes the changes.');
+  }
+
+  if (!conversationId && hasRestrictedPresetWorkers()) {
+    logInfo(`agent preset guard: ${what} refused for unattributed call while restricted worker presets exist`);
+    return failIdentity(
+      `CALLER_IDENTITY_REQUIRED: ${what} cannot run without a proven conversation identity while restricted worker role presets are active. Retry after the extension reconnects.`
+    );
   }
 
   const preset = workerPresetForConversation(conversationId);
