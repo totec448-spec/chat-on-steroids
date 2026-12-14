@@ -7311,6 +7311,9 @@ the package preserves userData. Synchronize package/main/extension versions deli
 a bundler. `electron-builder.yml` puts executable tunnel/rg, extension and required native
 payloads outside asar. `extension-path.ts` transactionally mirrors the packaged extension to
 stable `userData/extension`, never an ephemeral AppImage mount.
+Interrupted in-place recovery of an unmarked legacy extension uses the durable sibling
+`userData/extension.recovery-incomplete` to refuse mixed bytes across lookups/restarts;
+clear it only after completed recovery or proof that the original legacy tree was unchanged.
 `stage-firefox-extension.mjs` can manually derive a Firefox test tree from that same canonical
 extension: it changes only the Gecko manifest packaging shape and carries the shared runtime bytes.
 `npm run extension:firefox:stage` is developer/testing tooling only. Stable release planning,
