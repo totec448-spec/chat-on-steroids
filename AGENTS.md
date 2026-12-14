@@ -5278,7 +5278,7 @@ renderer; Linux/macOS retain their existing full click-through visual-surface co
 The overlay window runs in the private in-memory partition `cos-pet-overlay`, never a `persist:` one: a
 saved-data session opens Chromium's cookie store, and on macOS that asks for the "Safe Storage" Keychain
 key as soon as a pet is shown. Where each desktop pet stands is saved by the app itself, in the `pet-library`
-durable state (`positions`, `{ x, y }` per pet id, cleaned and bounded on load, dropped with the pet). The overlay
+durable state (`positions`, `{ x, y }` per pet id, plus an optional `positionOrder` id list, oldest first, that decides which saved position makes room at 201 entries; cleaned and bounded on load, dropped with the pet). The overlay
 preload reads it with `pets:positions` and saves a drop with `pets:position` (`{ id, x, y }`, strict zod; an
 unknown pet, a non-finite number or a value beyond 100,000 is refused). The old `localStorage` positions
 (`cos.ui.petDesktop.<id>.v1`) are not read: pets stand at their default place once after the update.

@@ -196,4 +196,30 @@ describe('simple compatible pet library', () => {
     expect(petPositions()[BUILTIN_PET_ID]).toEqual({ x: 321, y: 123 });
     expect(petPositions()['extra-one']).toEqual({ x: 200, y: 200 });
   });
+
+  it('keeps a newly saved pet whose id looks like a number when the saved state is full', async () => {
+    const others = [...Array.from({ length: 100 }, (_, n) => `bundled-${n}`), ...Array.from({ length: 100 }, (_, n) => `import-${n}`), BUILTIN_PET_ID];
+    durable.value = { version: 1, enabled: [], favorites: [], positions: Object.fromEntries(others.map((id, n) => [id, { x: n, y: n }])) };
+    await initPetLibrary(temporary);
+    expect(Object.keys(petPositions())).toHaveLength(201);
+    importPet(packagePet('0'));
+    importPet(packagePet('123'));
+    setPetPosition('0', 11, 12);
+    setPetPosition('123', 21, 22);
+    expect(Object.keys(petPositions())).toHaveLength(201);
+    await initPetLibrary(temporary);
+    expect(Object.keys(petPositions())).toHaveLength(201);
+    expect(petPositions()['0']).toEqual({ x: 11, y: 12 });
+    expect(petPositions()['123']).toEqual({ x: 21, y: 22 });
+    // The two oldest saved pets made room, in the order they were saved.
+    expect(petPositions()['bundled-0']).toBeUndefined();
+    expect(petPositions()['bundled-1']).toBeUndefined();
+    expect(petPositions()['bundled-2']).toBeDefined();
+  });
+
+  it('reads saved state written before the save order was recorded', async () => {
+    durable.value = { version: 1, enabled: [], favorites: [], positions: { 'a-pet': { x: 1, y: 2 }, 'b-pet': { x: 3, y: 4 } } };
+    await initPetLibrary(temporary);
+    expect(petPositions()).toEqual({ 'a-pet': { x: 1, y: 2 }, 'b-pet': { x: 3, y: 4 } });
+  });
 });

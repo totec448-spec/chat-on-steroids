@@ -37,6 +37,8 @@ interface StoredPetLibraryState {
   favorites: string[];
   /** Saved here and not in the overlay's browser profile: a profile on disk makes macOS ask for the Keychain. */
   positions?: Record<string, PetPosition>;
+  /** Pet ids in the order their position was saved, oldest first. Object key order cannot say this: integer-like ids sort first. Optional, so older files still load. */
+  positionOrder?: string[];
 }
 
 interface InspectedPet {
@@ -82,6 +84,13 @@ function validPositions(values: unknown): Record<string, PetPosition> {
   return out;
 }
 
+/** The saved order, cleaned: only ids that have a position, once each; positions with no recorded order count as oldest. */
+function validPositionOrder(order: unknown, positions: Record<string, PetPosition>): string[] {
+  const listed = Array.isArray(order) ? order.filter((id): id is string => typeof id === 'string' && Object.hasOwn(positions, id)) : [];
+  const seen = new Set(listed);
+  return [...Object.keys(positions).filter(id => !seen.has(id)), ...new Set(listed)];
+}
+
 function persist(): void {
   writeDurableSoon(STATE_KEY, stored);
 }
@@ -110,7 +119,8 @@ export async function initPetLibrary(userData: string, bundled: string | null = 
       version: STATE_VERSION,
       enabled: validPreferenceIds(restored.enabled),
       favorites: validPreferenceIds(restored.favorites),
-      positions: validPositions(restored.positions)
+      positions: validPositions(restored.positions),
+      positionOrder: validPositionOrder(restored.positionOrder, validPositions(restored.positions))
     };
   }
 }
@@ -133,15 +143,13 @@ export function setPetPosition(id: string, x: number, y: number): void {
     logInfo('pet position save skipped: the pet already stands there');
     return;
   }
-  // The new position is the newest entry; when the limit is reached the oldest one makes room, never the new one.
+  // The new position is the newest; when the limit is reached the oldest saved ones make room, never the new one.
   const next = validPositions(stored.positions);
-  delete next[id];
+  const order = validPositionOrder(stored.positionOrder, next).filter(key => key !== id);
   next[id] = position;
-  for (const key of Object.keys(next)) {
-    if (Object.keys(next).length <= MAX_POSITIONS) break;
-    delete next[key];
-  }
-  stored = { ...stored, positions: next };
+  order.push(id);
+  while (order.length > MAX_POSITIONS) delete next[order.shift()!];
+  stored = { ...stored, positions: next, positionOrder: order };
   persist();
 }
 
@@ -372,7 +380,8 @@ export function deletePet(id: string): PetLibraryState {
     ...stored,
     enabled: stored.enabled.filter(value => value !== id),
     favorites: stored.favorites.filter(value => value !== id),
-    positions: Object.fromEntries(Object.entries(stored.positions ?? {}).filter(([key]) => key !== id))
+    positions: Object.fromEntries(Object.entries(stored.positions ?? {}).filter(([key]) => key !== id)),
+    positionOrder: (stored.positionOrder ?? []).filter(key => key !== id)
   };
   persist();
   return changed();
