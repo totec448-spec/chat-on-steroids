@@ -31,7 +31,7 @@ function sanitizedGitEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-async function readGitSummary(realDir: string): Promise<string | null> {
+async function readGitSummary(realDir: string, timeoutMs = SNAPSHOT_TIMEOUT_MS): Promise<string | null> {
   try {
     await fs.access(path.join(realDir, '.git'));
   } catch {
@@ -43,7 +43,7 @@ async function readGitSummary(realDir: string): Promise<string | null> {
       ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', 'status', '--porcelain=v1', '-b'],
       {
         cwd: realDir,
-        timeout: SNAPSHOT_TIMEOUT_MS,
+        timeout: timeoutMs,
         windowsHide: true,
         env: sanitizedGitEnv()
       }
@@ -64,7 +64,7 @@ async function readGitSummary(realDir: string): Promise<string | null> {
  * Compact, bounded workspace snapshot injected once on turn 1 so Instant models start
  * with directory layout and git branch/dirty state without an extra discovery round-trip.
  */
-export async function captureWorkspaceSnapshot(realDir: string): Promise<string> {
+export async function captureWorkspaceSnapshot(realDir: string, options?: { timeoutMs?: number }): Promise<string> {
   try {
     const collected: Array<{ name: string; isDir: boolean }> = [];
     let scanCapped = false;
@@ -92,7 +92,7 @@ export async function captureWorkspaceSnapshot(realDir: string): Promise<string>
       : collected.length > MAX_ENTRIES
         ? ` (+${collected.length - MAX_ENTRIES} more)`
         : '';
-    const gitSummary = await readGitSummary(realDir);
+    const gitSummary = await readGitSummary(realDir, options?.timeoutMs);
 
     const lines = ['[Workspace snapshot]'];
     if (gitSummary) lines.push(gitSummary);

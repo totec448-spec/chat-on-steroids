@@ -292,7 +292,9 @@ it('covers snapshot disabled read, remote root skip, budget drop, control-char f
   const dir = await validateNewRoot(await fs.mkdtemp(path.join(os.tmpdir(), 'clf-snap-edge-')), []);
   dirs.push(dir);
   await fs.writeFile(path.join(dir, 'plain.txt'), 'ok', 'utf8');
-  await fs.writeFile(path.join(dir, 'bad\nname.txt'), 'ok', 'utf8');
+  if (process.platform !== 'win32') {
+    await fs.writeFile(path.join(dir, 'bad\nname.txt'), 'ok', 'utf8');
+  }
 
   const nonGitSnap = await captureWorkspaceSnapshot(dir);
   expect(nonGitSnap).toContain('[Workspace snapshot]');
@@ -320,6 +322,24 @@ it('covers snapshot disabled read, remote root skip, budget drop, control-char f
 
   const fittedNoSnap = fitSessionPrompt('Hello', 'Core', null, { maxChars: 60, maxBytes: 60 }, [], undefined, nonGitSnap);
   expect(fittedNoSnap).not.toContain('[Workspace snapshot]');
+
+  if (process.platform !== 'win32') {
+    const fakeBin = path.join(dir, 'fake-bin');
+    await fs.mkdir(fakeBin, { recursive: true });
+    await fs.writeFile(path.join(fakeBin, 'git'), '#!/bin/sh\nsleep 0.5\n', { mode: 0o755 });
+    await fs.rm(path.join(dir, '.git'), { force: true });
+    await fs.mkdir(path.join(dir, '.git'), { recursive: true });
+    const prevPath = process.env.PATH ?? '';
+    process.env.PATH = `${fakeBin}:${prevPath}`;
+    try {
+      const timedOutSnap = await captureWorkspaceSnapshot(dir, { timeoutMs: 25 });
+      expect(timedOutSnap).toContain('[Workspace snapshot]');
+      expect(timedOutSnap).toContain('plain.txt');
+      expect(timedOutSnap).not.toContain('Git:');
+    } finally {
+      process.env.PATH = prevPath;
+    }
+  }
 
   expect(await captureWorkspaceSnapshot(path.join(dir, 'missing-dir'))).toBe('');
 });
