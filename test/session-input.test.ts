@@ -691,7 +691,7 @@ describe('durable user input ownership', () => {
     expect(info.mock.calls.map(args => String(args[0]))).toContain(`input ${scheduled.id}: scheduled claim released before Send: the chat moved on or the browser may no longer take it`);
     expect((await listInputs()).find(row => row.id === scheduled.id)).toMatchObject({ state: 'queued', owner: null });
   });
-  async function rebindDuringAuthorization(scheduled: boolean, writeDuration = 0) {
+  async function rebindDuringAuthorization(scheduled: boolean, writeDuration = 0, fallbackDuration = 0) {
     const row = await enqueueInput(input(scheduled ? {
       scheduled: { scheduleId: randomUUID(), dueAt: 0, late: false }
     } : {}));
@@ -709,6 +709,9 @@ describe('durable user input ownership', () => {
       await rename(...args);
       now += writeDuration;
       binding.conversationId = newChat;
+    }).mockImplementationOnce(async (...args) => {
+      now += fallbackDuration;
+      await rename(...args);
     });
     try {
       expect(await authorizeBrowserInput(row.id, 'old-page', oldChat)).toBe(false);
@@ -753,6 +756,46 @@ describe('durable user input ownership', () => {
     }
     expect((await listInputs()).find(entry => entry.id === row.id)).toMatchObject({
       id: row.id, createdAt: row.createdAt, dueAt: row.dueAt, state: elapsed < 60_000 ? 'browser' : 'failed'
+    });
+  });
+
+  it('gives the replacement a full pickup minute after a slow fallback write', async () => {
+    binding.finishEnabled = false;
+    const { row, newChat } = await rebindDuringAuthorization(false, 0, 65_000);
+    resetInputForTests();
+    expect(await pendingBrowserInputs()).toEqual([expect.objectContaining({ id: row.id, conversationId: newChat })]);
+    now += 59_999;
+    resetInputForTests();
+    expect(await claimBrowserInput(row.id, 'new-page', newChat, true)).toMatchObject({ id: row.id });
+  });
+
+  it('keeps an ambiguous durable Send authorization from replaying on restart', async () => {
+    binding.finishEnabled = false;
+    const row = await enqueueInput(input());
+    const oldChat = binding.conversationId;
+    const newChat = 'conversation-moved-on';
+    expect(await claimBrowserInput(row.id, 'old-page', oldChat, true)).not.toBeNull();
+    const rename = fs.rename;
+    let beforeFallback: InputEntry[] | null = null;
+    const save = vi.spyOn(fs, 'rename').mockImplementationOnce(async (...args) => {
+      await rename(...args);
+      beforeFallback = await readDurable<InputEntry[]>('session-input');
+      binding.conversationId = newChat;
+    });
+    try {
+      expect(await authorizeBrowserInput(row.id, 'old-page', oldChat)).toBe(false);
+    } finally {
+      save.mockRestore();
+    }
+
+    expect(beforeFallback).toEqual([expect.objectContaining({ id: row.id, owner: 'old-page',
+      conversationId: oldChat, state: 'browser', sendAuthorizedAt: expect.any(Number) })]);
+    await writeDurableNow('session-input', beforeFallback);
+    resetInputForTests();
+    expect(await pendingBrowserInputs()).toEqual([]);
+    expect(await claimBrowserInput(row.id, 'new-page', newChat, true)).toBeNull();
+    expect((await listInputs()).find(entry => entry.id === row.id)).toMatchObject({
+      id: row.id, owner: 'old-page', conversationId: oldChat, sendAuthorizedAt: expect.any(Number)
     });
   });
 

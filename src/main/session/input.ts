@@ -143,8 +143,8 @@ const entrySchema = inputArgs.extend({
   toolTurnId: z.string().min(1).max(256).optional(),
   sendAuthorizedAt: z.number().optional(),
   requiresAuthorization: z.boolean().optional(),
-  /** Ordinary browser pickup restarts when a session moves during the old page's authorization write. */
-  rebindPickupAt: z.number().int().nonnegative().optional(),
+  /** Null until the first pickup pass after a stale Send claim has been durably requeued. */
+  rebindPickupAt: z.number().int().nonnegative().nullable().optional(),
   /** A browser pickup timeout is safely replayable only before Send authorization. */
   pickupFailedAt: z.number().optional(),
   /** One automatic retry is permitted for an exact, never-authorized browser pickup. */
@@ -858,6 +858,10 @@ async function expireQueued(current: InputEntry[]): Promise<InputEntry[]> {
       // a newly observed hold can never make the held interval count toward the minute.
       if (interval >= 5_000) return { ...row, scheduledPickupMs: eligibleMs, scheduledPickupSince: now };
     }
+    // The fallback write can itself take a minute. Begin only once the saved
+    // row is available again, including if this is the first pickup after restart.
+    if (row.state === 'queued' && row.rebindPickupAt === null)
+      row = { ...row, rebindPickupAt: Date.now() };
     // Only an ordinary browser attempt has an unclaimed startup deadline. Tool
     // intent survives a later terminal observation/restart; legacy bound-chat
     // rows are ambiguous and cannot safely be reclassified from today's activity.
@@ -935,8 +939,8 @@ async function expireQueued(current: InputEntry[]): Promise<InputEntry[]> {
   if (next.some((row, index) => row !== current[index])) {
     const notify = next.some((row, index) => {
       const previous = current[index]!;
-      const { scheduledPickupMs: _nextMs, scheduledPickupSince: _nextSince, ...nextVisible } = row;
-      const { scheduledPickupMs: _previousMs, scheduledPickupSince: _previousSince, ...previousVisible } = previous;
+      const { scheduledPickupMs: _nextMs, scheduledPickupSince: _nextSince, rebindPickupAt: _nextPickup, ...nextVisible } = row;
+      const { scheduledPickupMs: _previousMs, scheduledPickupSince: _previousSince, rebindPickupAt: _previousPickup, ...previousVisible } = previous;
       return JSON.stringify(nextVisible) !== JSON.stringify(previousVisible);
     });
     await commit(next, { notify });
@@ -1876,14 +1880,11 @@ export function authorizeBrowserInput(id: string, owner: string, conversationId:
     const authorized = await commit(current.map(entry => sameDelivery(row, entry)
       ? { ...entry, sendAuthorizedAt: Date.now() } : entry), followsSession ? {
       stillCurrent: async () => (await getSession(sessionId))?.conversationId === conversationId,
-      onStale: () => {
-        const rebindPickupAt = Date.now();
-        return current.map(entry => sameDelivery(row, entry)
-          ? { ...entry, state: 'queued', owner: null, offeredAt: undefined, requiresAuthorization: undefined,
-            completedTurnId: undefined, deliveryText: undefined, companionInputId: undefined, error: undefined,
-            ...(entry.scheduled ? { scheduledPickupMs: undefined, scheduledPickupSince: undefined } : { rebindPickupAt }) }
-          : entry);
-      }
+      onStale: () => current.map(entry => sameDelivery(row, entry)
+        ? { ...entry, state: 'queued', owner: null, offeredAt: undefined, requiresAuthorization: undefined,
+          completedTurnId: undefined, deliveryText: undefined, companionInputId: undefined, error: undefined,
+          ...(entry.scheduled ? { scheduledPickupMs: undefined, scheduledPickupSince: undefined } : { rebindPickupAt: null }) }
+        : entry)
     } : {});
     if (!authorized) {
       logInfo(`input ${row.id}: Send authorization revoked: the session moved during the write; input requeued`);
