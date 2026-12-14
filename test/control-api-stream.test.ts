@@ -261,3 +261,29 @@ it('stops before sending headers if the client leaves during the initial read', 
     });
   expect(response.writeHead).not.toHaveBeenCalled();
 });
+
+it('queues a change during the initial read and catches up without a poll', async () => {
+  const reads = await import('../src/main/control-reads.js');
+  const { getLog } = await import('../src/main/logger.js');
+  const calls = vi.spyOn(reads, 'streamEvents');
+  const response = Object.assign(new EventEmitter(), {
+    writeHead: vi.fn(), write: vi.fn(), destroy: vi.fn(), end: vi.fn(), writableLength: 0
+  });
+  const reason = 'control stream: change during initial read, deferring catch-up';
+  const count = () => getLog().filter(row => row.message === reason).length;
+  stream.setStreamTimingForTests({ pollMs: 60_000 });
+  try {
+    await stream.serveEventStream({ headers: {} } as http.IncomingMessage,
+      response as unknown as http.ServerResponse, sessionId, new URLSearchParams(), async start => {
+        const first = await start();
+        const before = count();
+        await add('note', 'arrived during first read');
+        await vi.waitFor(() => expect(count()).toBe(before + 1));
+        expect(calls).toHaveBeenCalledTimes(1);
+        expect(response.writeHead).not.toHaveBeenCalled();
+        return first;
+      });
+    await vi.waitFor(() => expect(response.write).toHaveBeenCalledWith(expect.stringContaining('arrived during first read')));
+    expect(calls).toHaveBeenCalledTimes(2);
+  } finally { response.emit('close'); calls.mockRestore(); }
+});

@@ -1,4 +1,5 @@
 import type http from 'node:http';
+import { logInfo } from './logger.js';
 import type { ControlApiEvent } from '../shared/control-api.js';
 import { eventStreamQuery, RequestError, STREAM_PAGE, streamEvents } from './control-reads.js';
 import { onSessionChange } from './session/recorder.js';
@@ -64,6 +65,7 @@ export async function serveEventStream(
   const end = (reason: string): void => {
     if (ended) return;
     ended = true;
+    logInfo(`control stream: stopped (${reason})`);
     for (const timer of timers) clearTimeout(timer);
     unsubscribe?.();
     streams.delete(stream);
@@ -93,7 +95,11 @@ export async function serveEventStream(
   /** Reads until the stream has caught up. A notice that arrives meanwhile asks for one more pass. */
   const catchUp = async (): Promise<void> => {
     if (ended) return;
-    if (reading) { readAgain = true; return; }
+    if (reading) {
+      if (!readAgain && !res.headersSent) logInfo('control stream: change during initial read, deferring catch-up');
+      readAgain = true;
+      return;
+    }
     reading = true;
     try {
       do {
