@@ -74,6 +74,8 @@ function enabledPets(): PetRecord[] {
 }
 /** Where the app saved each pet, loaded with the library; the app keeps them, not this page. */
 let savedPositions: Record<string, { x: number; y: number }> = {};
+/** Pets are drawn only once the saved positions are known (or known to be unreadable), so none is drawn at a default place and then saved over its real one. */
+let positionsLoaded = false;
 
 function clampPosition(next: { x: number; y: number }): { x: number; y: number } {
   return {
@@ -92,6 +94,8 @@ function initialPosition(id: string, slot: number): { x: number; y: number } {
 }
 
 function persistPosition(view: PetView): void {
+  // Never save before the positions are known, and never for a pet the library no longer has.
+  if (!positionsLoaded || !library.pets.some(pet => pet.id === view.record.id)) return;
   const { x, y } = view.machine.position;
   const saved = savedPositions[view.record.id];
   if (saved && saved.x === x && saved.y === y) return;
@@ -542,7 +546,7 @@ function updateInteraction(next: PetOverlayPointer): void {
 }
 
 function syncLibrary(): void {
-  if (disposed || !snapshot) return;
+  if (disposed || !snapshot || !positionsLoaded) return;
   const active = new Map(enabledPets().map((pet, index) => [pet.id, { pet, index }]));
   for (const id of loading.keys()) if (!active.has(id)) loading.delete(id);
   for (const [id, view] of views) {
@@ -575,6 +579,9 @@ function syncLibrary(): void {
 function applyLibrary(next: PetLibraryState): void {
   if (canAnimate()) advance(performance.now());
   library = next;
+  // A deleted pet forgets where it stood (main did too); a disabled one keeps its place.
+  const present = new Set(next.pets.map(pet => pet.id));
+  for (const id of Object.keys(savedPositions)) if (!present.has(id)) delete savedPositions[id];
   syncLibrary();
 }
 
@@ -636,7 +643,8 @@ document.addEventListener('visibilitychange', () => {
 void Promise.all([api.listPets(), api.petPositions().catch(() => ({ ok: false as const, error: 'unavailable' }))]).then(([reply, positions]) => {
   if (disposed) return;
   if (positions.ok) savedPositions = positions.data;
-  if (reply.ok) applyLibrary(reply.data);
+  positionsLoaded = true;
+  if (reply.ok) applyLibrary(reply.data); else syncLibrary();
 });
 
 window.addEventListener('pagehide', () => {
