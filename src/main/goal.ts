@@ -3074,9 +3074,9 @@ function offlineGoalTemplateDecision(
       action: 'continue',
       planHeld: true,
       reply:
-        'The task is not complete yet because update_plan still has unfinished steps:\n' +
+        'The task may not be complete yet because update_plan still has unfinished steps:\n' +
         formatSteps(unfinishedPlan) +
-        '\nComplete those remaining steps and mark them completed in update_plan before finishing.' +
+        '\nReconcile update_plan with the latest user instructions: remove or skip any cancelled steps, preserve steps waiting on the user, complete only work still requested, and mark finished steps completed in update_plan before finishing.' +
         GOAL_MARKER_INSTRUCTION
     };
   }

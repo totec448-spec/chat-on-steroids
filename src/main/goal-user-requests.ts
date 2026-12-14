@@ -1,3 +1,4 @@
+import { logWarn } from './logger.js';
 import { readSessionPlan, readSessionUserRequests } from './session/store.js';
 
 /**
@@ -22,7 +23,13 @@ export interface UnfinishedPlanStep {
 }
 
 export async function unfinishedPlanSteps(sessionId: string): Promise<UnfinishedPlanStep[]> {
-  const plan = await readSessionPlan(sessionId).catch(() => null);
+  const plan = await readSessionPlan(sessionId).catch(error => {
+    const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code
+      : 'ERR_READ_PLAN';
+    logWarn(`goal: could not read session plan for ${sessionId} (${code}); treating unfinished steps as empty`);
+    return null;
+  });
   const open = plan?.plan.filter(step => step.status !== 'completed') ?? [];
   return open.map(step => ({ step: step.step, status: step.status === 'in_progress' ? 'in_progress' : 'pending' }));
 }
