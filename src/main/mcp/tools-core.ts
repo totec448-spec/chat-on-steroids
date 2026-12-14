@@ -62,6 +62,8 @@ import { approvalCardWaiting } from '../approval-wait.js';
 import { maybeParseApplyPatchForExec } from '../codex/apply-patch/invocation.js';
 import { composeCommandBatch, parseCommandBatchSections } from '../codex/command-batch.js';
 import { formatExecOutputForModel, newStreamOutput } from '../codex/exec-output.js';
+import { formatPlanStateFooter, spillOversizedExecOutput } from '../codex/exec-spill.js';
+import { readSessionPlan } from '../session/store.js';
 import { DEFAULT_TRUNCATION_POLICY, EXEC_OUTPUT_CEILING_POLICY, unifiedExecManager } from '../codex/manager.js';
 import {
   backgroundExecObligations,
@@ -1065,6 +1067,12 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
                       'The top-line exit code is the first non-zero one.'
                   ]
                 : [];
+            const callerSessionId = currentCall()?.caller.sessionId;
+            const [spillNote, callerPlan] = await Promise.all([
+              spillOversizedExecOutput(output, { benign }),
+              callerSessionId ? readSessionPlan(callerSessionId).catch(() => null) : Promise.resolve(null)
+            ]);
+            const planFooter = formatPlanStateFooter(callerPlan);
             const notes = [
               ...commandNotes,
               ...mixedBatch,
@@ -1093,7 +1101,9 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
                   )
                 : output.exitCode !== null && output.exitCode !== 0
                   ? execRecoveryHints(rawCommands[0] ?? '', responseText, shell.shellType)
-                  : [])
+                  : []),
+              ...(spillNote ? [spillNote] : []),
+              ...(planFooter ? [planFooter] : [])
             ];
             // ChatGPT gives the model this tool's structuredContent, not its text, so notes that
             // only follow the text never reached it (a live retry asked to quote the repeated-
