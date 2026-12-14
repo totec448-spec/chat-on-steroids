@@ -4,6 +4,7 @@ import { noteConnectorUse } from '../connector-proof.js';
 import { beginPluginToolCall } from '../plugin-refresh.js';
 import { pluginManager } from '../plugins/manager.js';
 import { WINDOWS_COMPUTER_STATE_INPUT_METHODS } from '../../shared/windows-computer.js';
+import { resetPatchGuards } from '../codex/patch-guard.js';
 /**
  * The machinery every model-facing tool sits on, independent of which surface it lives on.
  *
@@ -366,6 +367,7 @@ export function lastToolCallAt(surface?: SurfaceId): number | null {
 export function resetToolClock(): void {
   identityRecovery.clear();
   untrustedNoticeEpisodes.clear();
+  resetPatchGuards();
   toolCallSeenAt = null;
   surfaceToolCallAt.clear();
   transportIdentity = { checked: false, present: false };

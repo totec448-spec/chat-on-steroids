@@ -62,6 +62,12 @@ import { approvalCardWaiting } from '../approval-wait.js';
 import { maybeParseApplyPatchForExec } from '../codex/apply-patch/invocation.js';
 import { composeCommandBatch, parseCommandBatchSections } from '../codex/command-batch.js';
 import { formatExecOutputForModel, newStreamOutput } from '../codex/exec-output.js';
+import {
+  guardPatchBeforeVerify,
+  recordReadObservation,
+  shortSha256,
+  syncPatchAndBuildPostEditContext
+} from '../codex/patch-guard.js';
 import { DEFAULT_TRUNCATION_POLICY, EXEC_OUTPUT_CEILING_POLICY, unifiedExecManager } from '../codex/manager.js';
 import {
   backgroundExecObligations,
@@ -1936,6 +1942,11 @@ async function rollbackFailedPatch(
 }
 
 /** Shared execution path for the standalone tool and exec_command's upstream apply_patch intercept. */
+function patchGuardCallerId(): string {
+  const caller = currentCall()?.caller;
+  return caller?.conversationId || caller?.sessionId || '__default__';
+}
+
 async function runParsedPatch(
   args: { patch: string; hunks: Hunk[]; workdir: string | null; environmentId: string | null },
   roots: readonly Root[],
@@ -1990,6 +2001,24 @@ async function runParsedPatch(
       return { result: fail(friendlyError(error)), content: null, exitCode: null };
     }
   }
+  const callerId = patchGuardCallerId();
+  const patchGuardError = await guardPatchBeforeVerify({
+    callerId,
+    hunks: effectiveArgs.hunks,
+    cwd: effectiveBase.real,
+    resolvePath: resolution.resolve,
+    virtualPaths: resolution.virtualPaths,
+    fs: resolution.fs,
+    includeSourceContext: caps?.read === true
+  });
+  if (patchGuardError !== null) {
+    return {
+      result: fail(`apply_patch verification failed: ${safePatchOutput(patchGuardError, resolution)}`),
+      content: null,
+      exitCode: null
+    };
+  }
+
   // Upstream's default update mode splits on LF only: lines outside a hunk keep their CR while
   // the hunk's context and new lines lose it, so one edit leaves a CRLF file with mixed endings
   // (and a context-only move under Move alone would rewrite bytes). Keep each file's own endings.
@@ -2051,10 +2080,22 @@ async function runParsedPatch(
   const recordedChanges = patchFileChanges(execution.delta, resolution.virtualPaths);
   noteChanges(recordedChanges.map(entry => entry.change), execution.exitCode === 0 && execution.delta.exact
     ? recordedChanges.map(({ before, after }) => ({ before, after })) : undefined);
+  const postEditContext = execution.exitCode === 0
+    ? safePatchOutput(
+      syncPatchAndBuildPostEditContext({
+        callerId,
+        delta: execution.delta,
+        virtualPaths: resolution.virtualPaths,
+        includeSourceContext: caps?.read === true
+      }),
+      resolution
+    )
+    : '';
+  const finalContent = postEditContext ? `${content}${postEditContext}` : content;
   logInfo(`tool apply_patch (${execution.delta.changes.length} file(s), exit ${execution.exitCode})`);
   return {
-    result: execution.exitCode === 0 ? ok(content) : fail(content),
-    content,
+    result: execution.exitCode === 0 ? ok(finalContent) : fail(content),
+    content: finalContent,
     exitCode: execution.exitCode
   };
 }
@@ -2587,7 +2628,25 @@ async function readOne(
     : result.hasMore
       ? `\n(more lines follow — continue from line ${visibleLastLine + 1})`
       : '';
-  const header = `--- ${resolved.virtual} — ${range}, ${formatBytes(info.bytes)}, modified ${info.modified} ---`;
+  let fileSha256: string | null = null;
+  if (info.bytes !== null && info.bytes <= 1024 * 1024) {
+    try {
+      const fullBytes = projectFs !== localFs ? await projectFs.readFile(resolved.real) : await fs.readFile(resolved.real);
+      fileSha256 = shortSha256(fullBytes);
+      const callerId = patchGuardCallerId();
+      recordReadObservation(
+        callerId,
+        resolved.real,
+        fileSha256,
+        result.firstLine,
+        visibleLastLine >= result.firstLine ? visibleLastLine : result.firstLine - 1
+      );
+    } catch {
+      fileSha256 = null;
+    }
+  }
+  const shaNote = fileSha256 ? `, sha256 ${fileSha256}` : '';
+  const header = `--- ${resolved.virtual} — ${range}, ${formatBytes(info.bytes)}, modified ${info.modified}${shaNote} ---`;
   const text = `${header}${numbered.text === '' && visibleLastLine < result.firstLine ? '' : `\n${numbered.text}`}${note}`;
   return {
     text,
