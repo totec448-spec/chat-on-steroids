@@ -293,6 +293,22 @@ it('retries the same policy after a failed storage write', async () => {
   expect(data.cosActiveTabs).toEqual([{ ...A, attached: false, failed: true }]);
 });
 
+it('writes the last successful policy again after a single failed clear', async () => {
+  const { control, chrome, data } = setup();
+  const save = chrome.storage.session.set;
+  await control.set('policy', [A]);
+  const before = data.cosActiveTabs;
+  save.mockClear();
+  save.mockRejectedValueOnce(new Error('storage busy'));
+  await expect(control.set('policy', [])).rejects.toThrow('storage busy');
+  expect(save).toHaveBeenCalledWith({ cosActiveTabs: [] });
+  expect(data.cosActiveTabs).toEqual(before);
+  save.mockClear();
+  await control.set('policy', [A]);
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenCalledWith({ cosActiveTabs: before });
+});
+
 it('publishes the first snapshot again when the worker restarts', async () => {
   const { control, chrome, make, data } = setup();
   await control.set('policy', [A]);
