@@ -163,9 +163,17 @@ export async function prepareSessionPrompt(text: string, scope: PromptScope = {}
   // folders are the person's context for the project's chats, not a worker's (CodeRabbit on #2053).
   const agents = found && !scope.workingDirectory && !scope.subAgent ? { ...found, related: await relatedFolders(scope) } : found;
   if ((await promptFolder(scope))?.real !== folder?.real) throw new Error('The selected project changed during Skill preparation');
-  const localDir = localProjectPath(folder);
-  const snapshot = localDir && !scope.subAgent && effectiveCapabilities(getConfig()).read
-    ? await captureWorkspaceSnapshot(localDir)
+  let snapshotDir = !scope.workingDirectory && !scope.subAgent ? localProjectPath(folder) : null;
+  if (scope.workingDirectory && !scope.subAgent) {
+    try {
+      const resolvedWorkdir = await resolvePath(getConfig().roots, scope.workingDirectory);
+      if (!serverRootOf(scope.workingDirectory)) snapshotDir = resolvedWorkdir.real;
+    } catch {
+      snapshotDir = null;
+    }
+  }
+  const snapshot = snapshotDir && effectiveCapabilities(getConfig()).read
+    ? await captureWorkspaceSnapshot(snapshotDir)
     : '';
   return fitSessionPrompt(text, core, agents, budget, skills, scope.workingDirectory, snapshot);
 }

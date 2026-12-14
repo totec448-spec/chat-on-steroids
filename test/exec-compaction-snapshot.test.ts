@@ -3,14 +3,19 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { formatPlanStateFooter, spillOversizedExecOutput } from '../src/main/codex/exec-spill.js';
+import {
+  formatPlanStateFooter,
+  readVirtualExecLog,
+  resetExecLogs,
+  spillOversizedExecOutput
+} from '../src/main/codex/exec-spill.js';
 import { EXEC_OUTPUT_CEILING_POLICY } from '../src/main/codex/manager.js';
 import { defaultConfig, initConfigPath, saveConfig } from '../src/main/config.js';
 import { flushDurable, initDurableStore, resetDurableForTests } from '../src/main/durable.js';
 import { startMcpServer, type McpEndpoint } from '../src/main/mcp/server.js';
-import { addProject } from '../src/main/projects.js';
 import { validateNewRoot } from '../src/main/sandbox.js';
 import { prepareSessionPrompt } from '../src/main/session/prompt.js';
+import { addProject } from '../src/main/projects.js';
 import { flushRecorder, resetRecorderForTests } from '../src/main/session/recorder.js';
 import {
   flushSessions,
@@ -24,6 +29,7 @@ let dirs: string[] = [];
 let endpoint: McpEndpoint | null = null;
 
 afterEach(async () => {
+  resetExecLogs();
   if (endpoint) await endpoint.stop().catch(() => undefined);
   endpoint = null;
   await flushRecorder();
@@ -45,10 +51,7 @@ function sseJson(body: string): unknown {
   return JSON.parse(data === '' ? body : data);
 }
 
-it('spills oversized failing exec output to a temp log with error tail highlights', async () => {
-  const spillDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cos-spill-test-'));
-  dirs.push(spillDir);
-
+it('retains oversized failing exec output in an owner-isolated virtual log with tail highlights', async () => {
   const noise = Array.from({ length: 400 }, (_, i) => `compiling module-${i}... ok`).join('\n');
   const full = `${noise}\nsrc/app.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'.\nFAIL test/app.test.ts\n`;
   const note = await spillOversizedExecOutput(
@@ -64,21 +67,26 @@ it('spills oversized failing exec output to a temp log with error tail highlight
       originalTokenCount: 9000,
       outputOmittedBytes: 4000
     },
-    { benign: false, thresholdBytes: 1024, spillDir }
+    { benign: false, ownerKey: 'chat:owner-a', thresholdBytes: 1024 }
   );
 
   expect(note).toBeTruthy();
-  expect(note).toContain('saved to ');
+  expect(note).toContain('via read at /.cos/exec-logs/');
   expect(note).toContain('Tail highlights:');
   expect(note).toContain('TS2322');
   expect(note).toContain('FAIL test/app.test.ts');
 
-  const logFiles = await fs.readdir(spillDir);
-  expect(logFiles).toHaveLength(1);
-  expect(await fs.readFile(path.join(spillDir, logFiles[0]!), 'utf8')).toBe(full);
+  const logPath = note!.match(/\/\.cos\/exec-logs\/exec-\d+\.log/)?.[0];
+  expect(logPath).toBeTruthy();
+
+  // Owning chat can read targeted tail lines; another chat cannot.
+  const slice = readVirtualExecLog(logPath!, 'chat:owner-a', { startLine: 400, endLine: 402 });
+  expect(slice?.text).toContain('TS2322');
+  expect(slice?.text).toContain('FAIL test/app.test.ts');
+  expect(readVirtualExecLog(logPath!, 'chat:owner-b')).toBeNull();
 });
 
-it('attaches spill path in supplemental_context for oversized MCP exec_command calls without breaking output budget', async () => {
+it('serves spilled MCP exec_command logs natively via read without writing to temp dirs', async () => {
   const dir = await validateNewRoot(await fs.mkdtemp(path.join(os.tmpdir(), 'clf-spill-mcp-')), []);
   dirs.push(dir);
   const logBody = `${Array.from({ length: 6000 }, (_, i) => `row-${i}-${'x'.repeat(24)}`).join('\n')}\nError: simulated boom\n`;
@@ -100,7 +108,7 @@ it('attaches spill path in supplemental_context for oversized MCP exec_command c
   const cmd = process.platform === 'win32'
     ? "Get-Content -Raw -LiteralPath 'big.log'"
     : "cat 'big.log'";
-  const response = await fetch(endpoint.url, {
+  const execRes = await fetch(endpoint.url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
     body: JSON.stringify({
@@ -110,23 +118,64 @@ it('attaches spill path in supplemental_context for oversized MCP exec_command c
       params: { name: 'exec_command', arguments: { cmd, workdir: '/probe' } }
     })
   });
-  expect(response.status).toBe(200);
-  const body = sseJson(await response.text()) as {
+  expect(execRes.status).toBe(200);
+  const execBody = sseJson(await execRes.text()) as {
     result?: {
       content?: Array<{ type: string; text?: string }>;
       structuredContent?: { supplemental_context?: string };
     };
   };
-  const text = body.result?.content?.[0]?.text ?? '';
-  const supplemental = body.result?.structuredContent?.supplemental_context ?? '';
+  const text = execBody.result?.content?.[0]?.text ?? '';
+  const supplemental = execBody.result?.structuredContent?.supplemental_context ?? '';
   expect(text).toContain('Warning: truncated output');
   expect(text.length).toBeLessThan(60_000);
-  expect(supplemental).toContain('saved to ');
-  const pathMatch = supplemental.match(/saved to (.+\.log)/);
-  expect(pathMatch?.[1]).toBeTruthy();
-  const spilled = await fs.readFile(pathMatch![1]!, 'utf8');
-  expect(spilled).toContain('Error: simulated boom');
-  await fs.rm(pathMatch![1]!, { force: true });
+  const logPath = supplemental.match(/\/\.cos\/exec-logs\/exec-\d+\.log/)?.[0];
+  expect(logPath).toBeTruthy();
+
+  const readRes = await fetch(endpoint.url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'read', arguments: { paths: [logPath!], start_line: 5999, end_line: 6002 } }
+    })
+  });
+  expect(readRes.status).toBe(200);
+  const readBody = sseJson(await readRes.text()) as {
+    result?: { content?: Array<{ type: string; text?: string }>; isError?: boolean };
+  };
+  expect(readBody.result?.isError).not.toBe(true);
+  const readText = readBody.result?.content?.[0]?.text ?? '';
+  expect(readText).toContain(`--- ${logPath!} — lines 5999-6001 of 6001`);
+  expect(readText).toContain('6001\tError: simulated boom');
+});
+
+it('counts trailing-newline lines consistently between supplemental note and virtual read', async () => {
+  resetExecLogs();
+  const raw = Array.from({ length: 5000 }, (_, i) => String(i + 1)).join('\n') + '\n';
+  const note = await spillOversizedExecOutput(
+    {
+      chunkId: 'chunk-nl',
+      wallTimeMs: 5,
+      exitCode: 0,
+      processId: null,
+      completedSessionId: 99,
+      rawOutput: Buffer.from(raw, 'utf8'),
+      truncationPolicy: EXEC_OUTPUT_CEILING_POLICY,
+      maxOutputTokens: undefined,
+      originalTokenCount: 5000,
+      outputOmittedBytes: 0
+    },
+    { benign: true, ownerKey: 'chat:newline-parity' }
+  );
+  expect(note).toContain('Full output (5000 lines,');
+  const match = /\/.cos\/exec-logs\/exec-\d+\.log/.exec(note ?? '');
+  expect(match).not.toBeNull();
+  const slice = readVirtualExecLog(match![0], 'chat:newline-parity', { startLine: 4999, endLine: 5000 });
+  expect(slice?.totalLines).toBe(5000);
+  expect(slice?.text).toBe('4999\n5000');
 });
 
 it('formats a single-line plan state footer when steps exist', () => {
@@ -142,7 +191,7 @@ it('formats a single-line plan state footer when steps exist', () => {
   expect(footer).toBe('State: plan 1/3 done (next: Fix parser)');
 });
 
-it('injects a compact <=10-line workspace snapshot on turn-1 project prompts', async () => {
+it('injects a compact <=10-line workspace snapshot on turn-1 project prompts and omits donor snapshot when workingDirectory is set', async () => {
   const dir = await validateNewRoot(await fs.mkdtemp(path.join(os.tmpdir(), 'clf-snapshot-')), []);
   dirs.push(dir);
   await fs.mkdir(path.join(dir, 'src'), { recursive: true });
@@ -165,4 +214,12 @@ it('injects a compact <=10-line workspace snapshot on turn-1 project prompts', a
   expect(prompt).toContain('package.json');
   const snapshotBlock = prompt.slice(prompt.indexOf('[Workspace snapshot]')).split('\n\n')[0]!;
   expect(snapshotBlock.split('\n').length).toBeLessThanOrEqual(10);
+
+  // Worker with explicit workingDirectory must not receive donor project's snapshot.
+  const workerPrompt = await prepareSessionPrompt('Worker task', {
+    projectId: project.id,
+    workingDirectory: '/demo-worktree',
+    subAgent: true
+  });
+  expect(workerPrompt).not.toContain('[Workspace snapshot]');
 });

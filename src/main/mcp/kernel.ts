@@ -36,6 +36,7 @@ import { CAPABILITY_LABELS, WRITE_CAPABILITIES } from '../../shared/types.js';
 import { FsOpError, formatBytes, type FileInfo } from '../fsops.js';
 import { logInfo, logWarn } from '../logger.js';
 import { toolSchema } from './tool-declarations.js';
+import { resetExecLogs } from '../codex/exec-spill.js';
 import {
   SandboxError,
   isAbsoluteVirtualPath,
@@ -366,6 +367,7 @@ export function lastToolCallAt(surface?: SurfaceId): number | null {
 export function resetToolClock(): void {
   identityRecovery.clear();
   untrustedNoticeEpisodes.clear();
+  resetExecLogs();
   toolCallSeenAt = null;
   surfaceToolCallAt.clear();
   transportIdentity = { checked: false, present: false };
