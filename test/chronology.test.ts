@@ -451,6 +451,20 @@ it('projects owned tool rows without enumerating every turn or reading message h
   expect(projectTimeline(rows, turns, {}, history())[0]?.turnId).toBe('b');
 });
 
+it('uses an off-page paragraph anchor only when the history agrees on its turn', () => {
+  const turns = { first: { origin: 1, time: 10 }, second: { origin: 5, time: 50 } };
+  const response = '11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222';
+  const paragraph = (seq: number) => ({
+    kind: 'assistant_message', source: 'extension', seq, time: seq * 10,
+    messageId: `assistant:33333333-3333-4333-8333-33333333333${seq}:${response}`
+  } as const);
+  const page = [paragraph(9)];
+  const first = { ...paragraph(2), turnId: 'first' };
+  const second = { ...paragraph(6), turnId: 'second' };
+  expect(projectTimeline(page, turns, {}, [first])).toEqual([{ ...page[0], turnOrigin: 1 }]);
+  expect(projectTimeline(page, turns, {}, [first, second])).toEqual([{ ...page[0], turnOrigin: null }]);
+});
+
 it('keeps the first inserted turn when two continuation starts share an origin', () => {
   const turns = {
     start: { origin: 1, time: 10, continued: true, endOrigin: 2 },
