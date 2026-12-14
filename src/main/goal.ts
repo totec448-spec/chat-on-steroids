@@ -49,6 +49,7 @@ import { userPromptText } from '../shared/user-prompt.js';
 import { planProgressText, type TaskProgressUpdate } from '../shared/task-progress.js';
 import { TaskRequestError } from './task-request.js';
 import { GOAL_MARKER_INSTRUCTION, templateGoalDecision, toolCallFootnote } from '../shared/goal-templates.js';
+import { planCloseoutAsk, resetPlanCloseoutForTests } from './goal-plan-closeout.js';
 import type { GoalBackend } from '../shared/types.js';
 import { defaultConfig, getConfig } from './config.js';
 import { getChatModels, refreshForUnoffered } from './chat-models.js';
@@ -1843,6 +1844,7 @@ export async function claimGoalRecoveryStopNow(conversationId: string, replyId: 
 export function resetGoalStateForTests(): void {
   customResponseFormats.clear();
   tooLongReplies.clear();
+  resetPlanCloseoutForTests();
   for (const draft of drafts.values()) draft.abort?.abort();
   goalOutcomes.clear();
   resetGoalHelperSizeForTests();
@@ -2440,7 +2442,10 @@ async function run(draft: GoalDraft): Promise<void> {
       return settle(draft, 'failed', decision.error);
     }
     tooLongReplies.delete(draft.conversationId);
-    if (decision.action === 'stop') {
+    // A stop with steps still open in update_plan is put to the chat first, at most MAX_PLAN_CLOSEOUT_ASKS times.
+    const planAsk = decision.action === 'stop' && draft.mode === 'goal' ? await planCloseoutAsk(draft.sessionId, draft.conversationId, draft.model) : null;
+    if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
+    if (decision.action === 'stop' && planAsk === null) {
       // Loop has already been asked again for exactly this, up to its limit. Reaching here
       // means the model kept refusing to write, which is a failure to produce an answer and
       // not a decision to stay silent — so the turn stays owed one. The failure is deliberately
@@ -2485,10 +2490,14 @@ async function run(draft: GoalDraft): Promise<void> {
     // Typed rather than written. See humanReply: the em dashes go, and a couple of the
     // mistakes a person leaves behind go in. After the NO_REPLY test above, never before it.
     const reviewed = reviewLine ? `\n\n${reviewLine}` : '';
-    draft.reply = draft.backend === 'templates'
-      ? humanReply(decision.reply.slice(0, -GOAL_MARKER_INSTRUCTION.length)) + reviewed + GOAL_MARKER_INSTRUCTION
-      : humanReply(decision.reply) + reviewed;
-    logInfo(`goal: drafted ${decision.reply.length} characters for ${draft.conversationId} with ${draft.model}`);
+    // The plan question is app text with a list in it: it is not run through humanReply's typos.
+    const written = planAsk ?? (decision.action === 'continue' ? decision.reply : '');
+    draft.reply = planAsk !== null
+      ? planAsk + reviewed + (draft.backend === 'templates' ? GOAL_MARKER_INSTRUCTION : '')
+      : draft.backend === 'templates'
+        ? humanReply(written.slice(0, -GOAL_MARKER_INSTRUCTION.length)) + reviewed + GOAL_MARKER_INSTRUCTION
+        : humanReply(written) + reviewed;
+    logInfo(`goal: drafted ${written.length} characters for ${draft.conversationId} with ${draft.model}`);
     // The drafting deadline is spent; a send check may hold this step much longer.
     clearTimeout(timer);
     if (!await sendCheckAllows(draft)) return;
@@ -2573,7 +2582,9 @@ export async function draftFastFollowup(sessionId: string, signal: AbortSignal =
       });
   if (decision.action === 'stop') {
     if (mode === 'loop') throw new Error('loop_stop_refused');
-    return null;
+    // Open update_plan steps are put to the chat first, within the same bound as a drafted Goal step.
+    const ask = await planCloseoutAsk(sessionId, session.conversationId, settings.model);
+    return ask === null ? null : ask + (backend === 'templates' ? GOAL_MARKER_INSTRUCTION : '');
   }
   if (decision.action !== 'continue') throw nativeGoalFailure('error' in decision ? decision.error : 'Goal did not return a usable follow-up', backend,
     'retryAfterMs' in decision ? decision.retryAfterMs : undefined);
