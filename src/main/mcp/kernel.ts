@@ -36,6 +36,7 @@ import { CAPABILITY_LABELS, WRITE_CAPABILITIES } from '../../shared/types.js';
 import { FsOpError, formatBytes, type FileInfo } from '../fsops.js';
 import { logInfo, logWarn } from '../logger.js';
 import { toolSchema } from './tool-declarations.js';
+import { checkRepeatBlock, recordRepeatOutcome, repeatCallerKey, resetRepeatGuard } from './repeat-guard.js';
 import {
   SandboxError,
   isAbsoluteVirtualPath,
@@ -366,6 +367,7 @@ export function lastToolCallAt(surface?: SurfaceId): number | null {
 export function resetToolClock(): void {
   identityRecovery.clear();
   untrustedNoticeEpisodes.clear();
+  resetRepeatGuard();
   toolCallSeenAt = null;
   surfaceToolCallAt.clear();
   transportIdentity = { checked: false, present: false };
@@ -1061,6 +1063,8 @@ async function dispatchTracked(
   if (admissionRefusal === STRICT_CHAT_REFUSAL) await recordUntrustedRefusalNotice(context);
   let handlerRan = false;
   markTiming('identity');
+  const preRepeatKey = repeatCallerKey(context.caller);
+  const repeatVerdict = checkRepeatBlock(preRepeatKey, surface, name, args);
   const invokeHandler = (): Promise<ToolResult> => {
     handlerRan = true;
     return run();
@@ -1115,6 +1119,11 @@ async function dispatchTracked(
           )
         : nested && (name === 'exec' || name === 'session_finish' || isFinish)
         ? Promise.resolve(fail('DIRECT_CALL_REQUIRED: call this lifecycle tool directly, outside exec. No action was taken.'))
+        : repeatVerdict.blocked
+        ? (() => {
+            logInfo(`mcp: ${repeatVerdict.kind === 'identical' ? 'repeat-blocked' : 'mutation-recovery blocked'} ${name} for ${preRepeatKey} after ${repeatVerdict.count} consecutive failures`);
+            return Promise.resolve(fail(repeatVerdict.message));
+          })()
         : invokeHandler()
   );
   markTiming('handler');
@@ -1148,6 +1157,12 @@ async function dispatchTracked(
   }
   // Nested exec children are counted under their own names, like direct calls.
   noteToolCall(name, toolOutcome(result), Date.now() - callStartedAt);
+  if (handlerRan) {
+    const repeatOutcome = providerIdentityChanged || identityRefusals.has(result)
+      ? 'ignored'
+      : result.isError ? 'failed' : 'ok';
+    recordRepeatOutcome(repeatCallerKey(context.caller), surface, name, args, repeatOutcome);
+  }
   const deliveryFenced = providerIdentityChanged || Boolean(conversationPolicyRefusal) || compacting || supersededConversation || Boolean(silentCeilingWorker) ||
     Boolean(deliveryPolicyRefusal) ||
     compactingConversation(context.caller.conversationId) !== null || Boolean(context.caller.conversationId &&
