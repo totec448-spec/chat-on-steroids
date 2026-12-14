@@ -1968,9 +1968,12 @@ type SidebarPolicySnapshot = { strictChatAllowlist: boolean; allowUnattributedCa
 let paintedSidebarPolicy: SidebarPolicySnapshot | null = null;
 
 function sidebarPolicySnapshot(config: Config): SidebarPolicySnapshot {
+  // Older/partial AppState snapshots may predate multiAgent; keep the same defaults as
+  // the config migration path rather than making an ordinary sidebar paint fail.
+  const multiAgent = config.multiAgent;
   return {
-    strictChatAllowlist: config.multiAgent.strictChatAllowlist === true,
-    allowUnattributedCalls: config.multiAgent.allowUnattributedCalls !== false
+    strictChatAllowlist: multiAgent?.strictChatAllowlist === true,
+    allowUnattributedCalls: multiAgent?.allowUnattributedCalls !== false
   };
 }
 
