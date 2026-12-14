@@ -27,7 +27,7 @@ import { WINDOWS_COMPUTER_STATE_INPUT_METHODS } from '../../shared/windows-compu
 
 import { rawPromises as fs } from '../rawfs.js';
 import { randomUUID } from 'node:crypto';
-import { beginToolTiming, inboundRequestId, inboundPublication, inboundProviderRequest, inboundProviderSessionKey } from './inbound.js';
+import { beginRecorderTiming, beginToolTiming, inboundRequestId, inboundPublication, inboundProviderRequest, inboundProviderSessionKey } from './inbound.js';
 import { McpServer, type ServerContext } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { Capabilities, RemoteFolder, Root } from '../../shared/types.js';
@@ -1260,7 +1260,9 @@ async function dispatchTracked(
   // #1662: a call recorded while its answer is still held lets a due fresh-turn continue go in
   // while ChatGPT still sees the call running; the answer waits for it below, bounded.
   const closeHold = !nested && context.caller.conversationId ? openCallHold(context.caller.conversationId) : null;
+  const recordPhase = context.caller.conversationId ? beginRecorderTiming() : undefined;
   const recording = recordToolCall({
+    recordPhase,
     recordingContext: context.recordingContext,
     nested,
     tool: name,
@@ -1285,7 +1287,13 @@ async function dispatchTracked(
   // broken history never breaks the tool itself. Only the degraded/unidentified path remains
   // fire-and-forget because it may still spend a grace window waiting for page evidence.
   if (context.caller.conversationId) {
-    try { await recording; } finally { await closeHold?.(); }
+    try { await recording; } finally {
+      recordPhase?.('reconcile');
+      if (closeHold) {
+        await closeHold();
+        recordPhase?.('hold');
+      }
+    }
   } else {
     void recording.then(() => logInfo(`mcp recording surface=${surface} recorder_async_ms=${Date.now() - recorderStartedAt}`));
     holdWhileSettling(context, recording);
