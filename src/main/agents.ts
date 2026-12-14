@@ -14,7 +14,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import type { AgentInfo, AgentMessage, AgentState, ReasoningEffort, SwarmState } from '../shared/session.js';
+import type { AgentInfo, AgentMessage, AgentState, ReasoningEffort, SwarmState, WorkerRolePreset } from '../shared/session.js';
 import { REASONING_EFFORTS, isReasoningEffort } from '../shared/session.js';
 import { getConfig } from './config.js';
 import { setWorkerSlotSource, workerSlotsRefusal } from './chats-at-once.js';
@@ -1557,12 +1557,32 @@ export function identify(caller: Caller): AgentInfo {
  * instruction for everyone in the run, the task is this worker's job — and a worker that
  * cannot tell them apart is one that reports back on the house rules.
  */
+const WORKER_ROLE_BRIEF_PREFIX: Record<Exclude<WorkerRolePreset, 'general'>, string> = {
+  explorer: '[Role: explorer — Inspect files, symbols, and architecture read-only; do not edit files or run mutating commands.]',
+  reviewer: '[Role: reviewer — Inspect code, diffs, and tests critically for bugs or regressions; do not modify files or spawn workers.]',
+  'test-runner': '[Role: test-runner — Run targeted build, typecheck, and test commands and report pass/fail diagnostics without modifying files.]'
+};
+
+const WORKER_ROLE_DEFAULT_LABEL: Record<Exclude<WorkerRolePreset, 'general'>, string> = {
+  explorer: 'Explorer',
+  reviewer: 'Reviewer',
+  'test-runner': 'Tests'
+};
+
 const briefFor = workerBrief;
-function makeWorker(id: string, label: string, task: string, model: string | null, reasoningEffort: ReasoningEffort | null): Agent {
+function makeWorker(
+  id: string,
+  label: string,
+  task: string,
+  model: string | null,
+  reasoningEffort: ReasoningEffort | null,
+  workerPreset?: WorkerRolePreset
+): Agent {
   return {
     info: {
       id,
       role: 'worker',
+      ...(workerPreset && workerPreset !== 'general' ? { workerPreset } : {}),
       label,
       task,
       jobTitle: (workerOwnTask(task).split(/[\r\n]/, 1)[0]?.trim() ?? '').slice(0, 160) || undefined,
@@ -1714,6 +1734,19 @@ export function isReviewerConversation(conversationId: string | null | undefined
   if (!conversationId) return false;
   return allFamilies().some(owner => [...owner.agents.values()].some(member =>
     member.info.reviewer === true && member.info.conversationId === conversationId));
+}
+
+/** Optional preset role for this conversation's worker chat (excluding Goal step reviewers). */
+export function workerPresetForConversation(conversationId: string | null | undefined): WorkerRolePreset | null {
+  if (!conversationId) return null;
+  for (const owner of allFamilies()) {
+    for (const member of owner.agents.values()) {
+      if (member.info.conversationId === conversationId && member.info.workerPreset && member.info.workerPreset !== 'general') {
+        return member.info.workerPreset;
+      }
+    }
+  }
+  return null;
 }
 
 /** This Goal chat's step reviewer, live or parked; the newest when there were several (#1832). */
@@ -1875,7 +1908,7 @@ export function hasRetiredWorkerLeases(): boolean {
 
 export interface SpawnInput {
   /** `reviewer` only from the app's Goal step reviewer (#1832); the agents tool cannot set it. */
-  workers: ReadonlyArray<{ label?: string; task: string; model?: string | null; reasoning_effort?: string | null; reviewer?: boolean }>;
+  workers: ReadonlyArray<{ label?: string; task: string; model?: string | null; reasoning_effort?: string | null; role?: WorkerRolePreset; reviewer?: boolean }>;
   /**
    * What every worker in this spawn needs to know, written once.
    *
@@ -2281,7 +2314,10 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
     const task = worker.task.trim();
     if (!task) throw new AgentError(`Worker ${index + 1} has no task. Every worker needs one.`);
     if (task.length > (worker.reviewer ? REVIEW_TEXT_CHARS : MAX_TASK_CHARS)) throw new AgentError(`Worker ${index + 1}'s task is too long`);
-    const label = worker.label?.trim() || (worker.reviewer ? 'Reviewer' : '');
+    const workerPreset: WorkerRolePreset | undefined =
+      worker.role && worker.role !== 'general' ? worker.role : undefined;
+    const rawLabel = worker.label?.trim() || (worker.reviewer ? 'Reviewer' : workerPreset ? WORKER_ROLE_DEFAULT_LABEL[workerPreset] : '');
+    const label = rawLabel;
     if (label.length > MAX_LABEL_CHARS) {
       throw new AgentError(`Worker ${index + 1}'s label is too long (limit ${MAX_LABEL_CHARS} characters)`);
     }
@@ -2291,11 +2327,12 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
       worker.model === undefined, worker.reasoning_effort === undefined, observedModels, defaultNotes);
     const model = requested.model, reasoningEffort = requested.effort;
     validateWorkerModel(index, model, reasoningEffort, observedModels);
+    const roleTask = workerPreset ? `${WORKER_ROLE_BRIEF_PREFIX[workerPreset]}\n\n${task}` : task;
     // Composed once, here, and stored as *the* task. Everything downstream — the bootstrap
     // the browser types, the repeated-spawn match, the status table, the snapshot — then
     // sees the same single string a worker actually receives, with no second field to keep
     // in step and no way for the two halves to be delivered apart.
-    return { label, task: briefFor(context, task), model, reasoningEffort, reviewer: worker.reviewer === true };
+    return { label, task: briefFor(context, roleTask), model, reasoningEffort, workerPreset, reviewer: worker.reviewer === true };
   });
 
   const conversationId = input.caller.conversationId ?? null;
@@ -2432,7 +2469,7 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
   const createdAgents: Agent[] = [];
   for (const [index, worker] of planned.entries()) {
     const id = ids[index] as string;
-    const agent = makeWorker(id, worker.label || id, worker.task, worker.model, worker.reasoningEffort);
+    const agent = makeWorker(id, worker.label || id, worker.task, worker.model, worker.reasoningEffort, worker.workerPreset);
     agent.info.workerAllocationRunId = activeRun.runId;
     if (worker.reviewer) { agent.info.reviewer = true; agent.info.reviewAskedAt = Date.now(); }
     activeRun.agents.set(id, agent);

@@ -86,7 +86,8 @@ import {
   retiredWorkerForConversation,
   stageQueuedWorkerRevivals,
   swarmRunning,
-  isReviewerConversation
+  isReviewerConversation,
+  workerPresetForConversation
 } from '../agents.js';
 import type { SurfaceId } from './surfaces.js';
 import { noteServedRequest } from '../connector-identity.js';
@@ -1676,13 +1677,29 @@ const REVIEWER_AGENT_ACTIONS = new Set(['status', 'finish']);
  * say so rather than promising it. A call whose chat is not known is not a reviewer's.
  */
 export function reviewerRefusal(name: string, readOnly: boolean, args?: unknown): ToolResult | null {
-  if (readOnly || REVIEWER_TOOLS.has(name) || !isReviewerConversation(currentCall()?.caller.conversationId)) return null;
+  if (readOnly) return null;
+  const conversationId = currentCall()?.caller.conversationId;
   const action = name === 'agents' && args && typeof args === 'object' ? (args as { action?: unknown }).action : undefined;
-  if (name === 'agents' && typeof action === 'string' && REVIEWER_AGENT_ACTIONS.has(action)) return null;
   const what = name === 'agents' ? `agents${typeof action === 'string' ? ` action=${action}` : ''}` : name;
-  logInfo(`goal review: ${what} refused in the reviewer's chat, which reviews and does not change files or start workers`);
-  return fail(`TOOL_DISABLED: ${what} is not available to the Goal step reviewer: it reviews the step and may run commands such as tests, ` +
-    'but it does not change files or start or message workers. Report what should change instead; the Goal chat makes the changes.');
+
+  if (isReviewerConversation(conversationId)) {
+    if (REVIEWER_TOOLS.has(name)) return null;
+    if (name === 'agents' && typeof action === 'string' && REVIEWER_AGENT_ACTIONS.has(action)) return null;
+    logInfo(`goal review: ${what} refused in the reviewer's chat, which reviews and does not change files or start workers`);
+    return fail(`TOOL_DISABLED: ${what} is not available to the Goal step reviewer: it reviews the step and may run commands such as tests, ` +
+      'but it does not change files or start or message workers. Report what should change instead; the Goal chat makes the changes.');
+  }
+
+  const preset = workerPresetForConversation(conversationId);
+  if (!preset || preset === 'general') return null;
+  if (name === 'agents' && typeof action === 'string' && REVIEWER_AGENT_ACTIONS.has(action)) return null;
+  if (preset !== 'explorer' && REVIEWER_TOOLS.has(name)) return null;
+  logInfo(`agent preset ${preset}: ${what} refused because this role preset is restricted`);
+  return fail(
+    preset === 'explorer'
+      ? `TOOL_DISABLED: ${what} is not available to an explorer worker (read-only role preset).`
+      : `TOOL_DISABLED: ${what} is not available to a ${preset} worker: it inspects and runs commands/tests without editing files or starting workers.`
+  );
 }
 
 // ------------------------------------------------------------------ formatters

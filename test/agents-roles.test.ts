@@ -1,0 +1,159 @@
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+
+const ran = vi.hoisted(() => ({ calls: [] as string[] }));
+
+vi.mock('electron', () => ({
+  safeStorage: {
+    isAsyncEncryptionAvailable: async () => true,
+    getSelectedStorageBackend: () => 'gnome_libsecret',
+    encryptStringAsync: async (value: string) => Buffer.from(value, 'utf8'),
+    decryptStringAsync: async (buffer: Buffer) => ({ result: buffer.toString('utf8'), shouldReEncrypt: false })
+  },
+  clipboard: { readText: () => '', writeText: () => undefined },
+  shell: { openExternal: async () => undefined }
+}));
+
+vi.mock('../src/main/session/recorder.js', async (original) => ({
+  ...await original<typeof import('../src/main/session/recorder.js')>(),
+  freshCallOrigin: (_tool: string, _at: number, request: string | null) =>
+    request?.startsWith('req-') ? request.slice(4) : null,
+  recordToolCall: async () => null
+}));
+
+vi.mock('../src/main/session/store.js', async (original) => ({
+  ...await original<typeof import('../src/main/session/store.js')>(),
+  conversationAttachment: async () => 'current'
+}));
+
+vi.mock('../src/main/session/input.js', () => ({
+  offerToolInput: async () => ({ messages: [], reminder: '' }),
+  acknowledgeToolInput: async () => undefined,
+  TOOL_INPUT_HEADER: '\n--- New instructions from the user ---\n'
+}));
+
+const { defaultConfig, initConfigPath, saveConfig } = await import('../src/main/config.js');
+const {
+  bindConversation,
+  resetAgentsForTests,
+  spawn,
+  workerPresetForConversation
+} = await import('../src/main/agents.js');
+const { createRegistrar, ok } = await import('../src/main/mcp/kernel.js');
+const { withInboundRequestId } = await import('../src/main/mcp/inbound.js');
+const { removeTempDir } = await import('./helpers.js');
+
+let tmpDir = '';
+
+beforeEach(async () => {
+  ran.calls.length = 0;
+  resetAgentsForTests();
+  tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cos-agent-roles-'));
+  initConfigPath(tmpDir);
+  const cfg = defaultConfig();
+  await saveConfig({ ...cfg, multiAgent: { ...cfg.multiAgent, enabled: true, maxWorkers: 6, autoWorktrees: false } });
+});
+
+afterEach(async () => {
+  resetAgentsForTests();
+  if (tmpDir) await removeTempDir(tmpDir);
+  tmpDir = '';
+});
+
+function buildKernelCaller() {
+  const calls = new Map<string, (args: object) => Promise<{ isError?: boolean; content: Array<{ text?: string }> }>>();
+  const server = {
+    registerTool: (name: string, _schema: unknown, callback: (args: object) => Promise<never>) => {
+      calls.set(name, callback);
+    }
+  };
+  const caps = { ...defaultConfig().capabilities, edit: true, create: true, command: true };
+  const registrar = createRegistrar(server as never, { roots: [], caps, readOnly: false }, 'core');
+  const tool = (name: string, readOnly: boolean) =>
+    registrar.register(
+      name,
+      {
+        description: name,
+        inputSchema: z.object({ action: z.string().optional(), cmd: z.string().optional() }),
+        ...(readOnly ? { annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } } : {})
+      },
+      async () => {
+        ran.calls.push(name);
+        return ok(`${name} ran`);
+      }
+    );
+  tool('read', true);
+  tool('apply_patch', false);
+  tool('exec_command', false);
+  tool('write_stdin', false);
+  tool('agents', false);
+  return (name: string, chat: string, args: object = {}) =>
+    withInboundRequestId(`req-${chat}`, () => calls.get(name)!(args));
+}
+
+it('spawns workers with role presets, default labels, brief instructions, and kernel tool guards', async () => {
+  const result = spawn({
+    caller: { conversationId: 'chat-prime', sessionId: null },
+    context: 'Repo conventions.',
+    workers: [
+      { task: 'Inspect codebase', role: 'explorer' },
+      { task: 'Review diff', role: 'reviewer' },
+      { task: 'Run vitest', role: 'test-runner' },
+      { label: 'Builder', task: 'Implement feature', role: 'general' }
+    ]
+  });
+
+  expect(result.created).toHaveLength(4);
+  const [explorer, reviewer, runner, general] = result.created;
+  expect(explorer!.label).toBe('Explorer');
+  expect(explorer!.workerPreset).toBe('explorer');
+  expect(explorer!.task).toContain('[Role: explorer');
+
+  expect(reviewer!.label).toBe('Reviewer');
+  expect(reviewer!.workerPreset).toBe('reviewer');
+  expect(reviewer!.task).toContain('[Role: reviewer');
+
+  expect(runner!.label).toBe('Tests');
+  expect(runner!.workerPreset).toBe('test-runner');
+  expect(runner!.task).toContain('[Role: test-runner');
+
+  expect(general!.label).toBe('Builder');
+  expect(general!.workerPreset).toBeUndefined();
+  expect(general!.task).not.toContain('[Role:');
+
+  expect(bindConversation(explorer!.id, 'chat-explorer', result.runId)).toBe(true);
+  expect(bindConversation(reviewer!.id, 'chat-reviewer-preset', result.runId)).toBe(true);
+  expect(bindConversation(runner!.id, 'chat-runner', result.runId)).toBe(true);
+  expect(bindConversation(general!.id, 'chat-general', result.runId)).toBe(true);
+
+  expect(workerPresetForConversation('chat-explorer')).toBe('explorer');
+  expect(workerPresetForConversation('chat-reviewer-preset')).toBe('reviewer');
+  expect(workerPresetForConversation('chat-runner')).toBe('test-runner');
+  expect(workerPresetForConversation('chat-general')).toBeNull();
+
+  const call = buildKernelCaller();
+
+  // explorer: strictly read-only + agents status/finish
+  expect((await call('read', 'chat-explorer')).isError).toBeFalsy();
+  expect((await call('agents', 'chat-explorer', { action: 'status' })).isError).toBeFalsy();
+  const explorerExec = await call('exec_command', 'chat-explorer', { cmd: 'ls' });
+  expect(explorerExec.isError).toBe(true);
+  expect(explorerExec.content[0]!.text).toContain('TOOL_DISABLED: exec_command is not available to an explorer worker');
+  const explorerPatch = await call('apply_patch', 'chat-explorer');
+  expect(explorerPatch.isError).toBe(true);
+
+  // reviewer / test-runner: read + exec_command + agents status/finish allowed; apply_patch + spawn refused
+  expect((await call('exec_command', 'chat-reviewer-preset', { cmd: 'git diff' })).isError).toBeFalsy();
+  expect((await call('exec_command', 'chat-runner', { cmd: 'npm test' })).isError).toBeFalsy();
+  const runnerPatch = await call('apply_patch', 'chat-runner');
+  expect(runnerPatch.isError).toBe(true);
+  expect(runnerPatch.content[0]!.text).toContain('TOOL_DISABLED: apply_patch is not available to a test-runner worker');
+  const reviewerSpawn = await call('agents', 'chat-reviewer-preset', { action: 'spawn' });
+  expect(reviewerSpawn.isError).toBe(true);
+
+  // general: unrestricted
+  expect((await call('apply_patch', 'chat-general')).isError).toBeFalsy();
+});

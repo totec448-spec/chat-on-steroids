@@ -46,7 +46,7 @@ import { checkpointBeforePatch } from '../checkpoints/index.js';
 import type { Capabilities, Root } from '../../shared/types.js';
 import { commandHasSameArguments, evaluateCommandAllowlist } from '../../shared/command-allowlist.js';
 import type { FileChange } from '../../shared/session.js';
-import { REASONING_EFFORTS } from '../../shared/session.js';
+import { REASONING_EFFORTS, WORKER_ROLE_PRESETS } from '../../shared/session.js';
 import { DEFAULT_EXCLUDES, MAX_CONTENT_FILE_BYTES, globToRegExp, search, searchOneFile } from '../search.js';
 import {
   ApplyPatchError,
@@ -1310,7 +1310,11 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
                 .optional()
                 .describe(
                   'Only for an effort the user asked for; app settings supply the default. Selects reasoning only, never a model.'
-                )
+                ),
+              role: z
+                .enum(WORKER_ROLE_PRESETS)
+                .optional()
+                .describe('Preset: general, explorer, reviewer, test-runner.')
             }).strict()
           )
           .min(1)
@@ -1418,7 +1422,7 @@ function registerAgentsTool(reg: SurfaceRegistrar): void {
                 type: 'text' as const,
                 text:
                   (becamePrime ? primeOwnerSentence(currentCaller(), runId) : '') +
-                  `${created.length} worker(s) matched: ${created.map((info) => `${info.id} (${info.label}, ${info.state}${info.model ? `, model ${info.model}` : ''}${info.reasoningEffort ? `, reasoning ${info.reasoningEffort}` : ''})`).join(', ')}. ` +
+                  `${created.length} worker(s) matched: ${created.map((info) => `${info.id} (${info.label}, ${info.state}${info.workerPreset ? `, role ${info.workerPreset}` : ''}${info.model ? `, model ${info.model}` : ''}${info.reasoningEffort ? `, reasoning ${info.reasoningEffort}` : ''})`).join(', ')}. ` +
                   (invited.length > 0 ? 'New worker chats are opening with their briefs already in them. ' : '') +
                   (defaultNotes?.length ? `${defaultNotes.join(' ')} ` : '') +
                   (isolationNotes.length ? `${isolationNotes.join(' ')} ` : '') +

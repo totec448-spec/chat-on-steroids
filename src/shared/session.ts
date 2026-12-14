@@ -997,6 +997,9 @@ export function isReasoningEffort(value: unknown): value is ReasoningEffort {
   return typeof value === 'string' && (REASONING_EFFORTS as readonly string[]).includes(value);
 }
 
+export const WORKER_ROLE_PRESETS = ['general', 'explorer', 'reviewer', 'test-runner'] as const;
+export type WorkerRolePreset = (typeof WORKER_ROLE_PRESETS)[number];
+
 export interface AgentInfo {
   /** Broker owner projection. IDs such as worker-1 are local to this incarnation. */
   runId?: string;
@@ -1009,6 +1012,8 @@ export interface AgentInfo {
   primeConversationId?: string;
   id: string;
   role: AgentRole;
+  /** Optional spawn capability/prompt preset for sub-workers ('general' omitted/default). */
+  workerPreset?: WorkerRolePreset;
   /** Current job name; preserved on reuse unless the prime explicitly renames it. */
   label: string;
   /** Spawn brief, or a bounded inbox preview for the current reused assignment. */

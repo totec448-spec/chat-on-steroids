@@ -140,6 +140,7 @@ Available while multi-agent mode is enabled. It has exactly four actions:
   selects or changes the model, and omitting either inherits the default set in app settings, or the account default
   when no setting is chosen. The vocabulary is the one in `shared/session.ts`; `pro` is the
   ChatGPT browser Power tier and is listed here because a worker is a real browser chat.
+  Each worker can also specify an optional `role` preset (`general`, `explorer`, `reviewer`, or `test-runner`), which prepends a concise role instruction and enforces capability bounds in `reviewerRefusal` (`explorer` is strictly read-only; `reviewer` and `test-runner` allow read-only tools plus `exec_command`/`write_stdin`, refusing file edits and sub-worker spawning).
 - `message` sends one message or an all-or-nothing batch. Messaging a sleeping worker is what
   wakes it, in the chat it already has.
 - `status` reports the run and workers, including who is asleep and how many worker slots are free.
