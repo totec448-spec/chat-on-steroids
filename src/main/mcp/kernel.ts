@@ -809,46 +809,27 @@ async function dispatchTracked(
   const needsExactIdentity = name === 'session_finish' || stepForPerson || desktopContext || (!allowUnattributed && (
     name === 'exec' || name === 'update_plan' || (identitySensitive && swarmRunning())
   ));
+  // The recorder shares a deadline per request ID. Don't repeat a lookup that
+  // already covered the required window. Recheck leases after each await in case
+  // a worker started or parked in the meantime.
+  let waited = -1;
   if (!context.caller.conversationId && needsExactIdentity && requestId) {
-    // A step for the person keeps the ordinary identity window, also while a worker starts (CodeRabbit on #2088).
-    const wait = name === 'session_finish' || (workerStarting() && !desktopContext && !stepForPerson)
+    waited = name === 'session_finish' || (workerStarting() && !desktopContext && !stepForPerson)
       ? SPAWN_EVIDENCE_MS
-      : desktopContext && allowUnattributed
-      ? UNATTRIBUTED_DESKTOP_EVIDENCE_MS
-      : IDENTITY_EVIDENCE_MS;
-    setCallerConversation(
-      context,
-      await awaitFreshCallOrigin(name, startedAt, identityWindow(wait), { requestId })
-    );
+      : desktopContext && allowUnattributed ? UNATTRIBUTED_DESKTOP_EVIDENCE_MS : IDENTITY_EVIDENCE_MS;
+    setCallerConversation(context, await awaitFreshCallOrigin(name, startedAt, identityWindow(waited), { requestId }));
   }
-  // A run that ended leaves an explicit short-lived lease tombstone for each open worker
-  // chat. Resolve exact request identity before ordinary tools too while such leases exist;
-  // otherwise an explicit-workdir exec could keep mutating after its worker was retired.
-  if (!context.caller.conversationId && hasRetiredWorkerLeases() && requestId) {
-    setCallerConversation(
-      context,
-      await awaitFreshCallOrigin(name, startedAt, identityWindow(IDENTITY_EVIDENCE_MS), { requestId })
-    );
+  if (!context.caller.conversationId && requestId && waited < IDENTITY_EVIDENCE_MS && hasRetiredWorkerLeases()) {
+    waited = IDENTITY_EVIDENCE_MS;
+    setCallerConversation(context, await awaitFreshCallOrigin(name, startedAt, identityWindow(waited), { requestId }));
   }
-  // Dormant histories are long-lived identity fences, not active slot claims. An old worker tab
-  // may still issue a stale server-side call after its run parked, and without exact request-id
-  // attribution an absolute read/exec would otherwise look like an unrelated ordinary chat and
-  // run successfully. Resolve the exact mate for every call while such worker conversations
-  // exist, just as we do for short-lived retired worker leases.
-  if (!context.caller.conversationId && hasDormantWorkerLeases() && requestId) {
-    // A headless caller cannot produce page evidence. With explicit opt-in, old
-    // parked history alone should not stall every call for the full worker window.
-    // Keep the full wait during transfers, active runs and the retirement grace.
-    const brief = allowUnattributed && !swarmRunning() && !hasRetiredWorkerLeases() &&
-      !hasDormantWorkerLeases(true) && !needsExactIdentity &&
-      name !== 'agents' && name !== 'update_plan' && name !== 'exec';
-    const wait = workerStarting() ? SPAWN_EVIDENCE_MS
-      : brief ? UNATTRIBUTED_DESKTOP_EVIDENCE_MS : IDENTITY_EVIDENCE_MS;
-    if (brief && wait === UNATTRIBUTED_DESKTOP_EVIDENCE_MS) logInfo('MCP identity: using brief wait for allowed unattributed call with only old parked workers');
-    setCallerConversation(
-      context,
-      await awaitFreshCallOrigin(name, startedAt, identityWindow(wait), { requestId })
-    );
+  // Old and terminal workers still need the full window. Allowing unattributed
+  // calls is not evidence that the caller has no browser.
+  if (!context.caller.conversationId && requestId && hasDormantWorkerLeases()) {
+    const required = workerStarting() ? SPAWN_EVIDENCE_MS : IDENTITY_EVIDENCE_MS;
+    if (waited < required) {
+      setCallerConversation(context, await awaitFreshCallOrigin(name, startedAt, identityWindow(required), { requestId }));
+    }
   }
   // And the user's own block, which needs identity resolved to the same depth as everything
   // above and used to be the one rule here that read it without ever waiting.
