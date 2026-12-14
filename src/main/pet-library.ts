@@ -133,7 +133,15 @@ export function setPetPosition(id: string, x: number, y: number): void {
     logInfo('pet position save skipped: the pet already stands there');
     return;
   }
-  stored = { ...stored, positions: { ...validPositions(stored.positions), [id]: position } };
+  // The new position is the newest entry; when the limit is reached the oldest one makes room, never the new one.
+  const next = validPositions(stored.positions);
+  delete next[id];
+  next[id] = position;
+  for (const key of Object.keys(next)) {
+    if (Object.keys(next).length <= MAX_POSITIONS) break;
+    delete next[key];
+  }
+  stored = { ...stored, positions: next };
   persist();
 }
 

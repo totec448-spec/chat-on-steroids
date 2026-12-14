@@ -369,14 +369,15 @@ interface Mounted {
 }
 async function mountOverlay(
   library: PetLibraryState,
-  positions: () => Promise<{ ok: true; data: Record<string, { x: number; y: number }> }>
+  positions: () => Promise<{ ok: true; data: Record<string, { x: number; y: number }> }>,
+  list: () => Promise<{ ok: true; data: PetLibraryState }> = () => ok(library)
 ): Promise<Mounted> {
   let libraryListener: ((state: PetLibraryState) => void) | null = null;
   let snapshotListener: ((snapshot: PetOverlaySnapshot) => void) | null = null;
   let boundsListener: ((bounds: PetOverlayBounds) => void) | null = null;
   const savePetPosition = vi.fn();
   Object.defineProperty(dom.window, 'petApi', { configurable: true, value: {
-    listPets: () => ok(library),
+    listPets: list,
     petPositions: positions,
     savePetPosition,
     petAsset: (id: string) => ok({ id, kind: 'cos' as const, atlasDataUrl: 'data:image/png;base64,YXRsYXM=', manifest: authoredManifest }),
@@ -432,4 +433,57 @@ it('never saves a pet position while the saved positions are still loading', asy
   overlay.pushLibrary({ pets: [turRecord] }); overlay.pushSnapshot(); await flushOverlay();
   dom.window.dispatchEvent(new dom.window.Event('pagehide'));
   expect(overlay.savePetPosition).not.toHaveBeenCalled();
+});
+
+it('shows pets at their default place when the saved positions cannot be read, and saves only a real drag', async () => {
+  const overlay = await mountOverlay({ pets: [turRecord] }, () => Promise.reject(new Error('ipc closed')) as never);
+  overlay.bounds(); overlay.pushSnapshot(); await flushOverlay();
+  const tur = shellOf('tur-tur-sahur')!;
+  expect(tur.style.transform).not.toContain('translate3d(300px, 200px');
+  pointer(tur, 'pointerdown', 700, 600, 5);
+  pointer(tur, 'pointerup', 700, 600, 5);
+  await flushOverlay();
+  expect(overlay.savePetPosition).not.toHaveBeenCalled();
+  dom.window.dispatchEvent(new dom.window.Event('pagehide'));
+  expect(overlay.savePetPosition).not.toHaveBeenCalled();
+});
+
+it('saves a pet the user dragged even when the saved positions could not be read', async () => {
+  const overlay = await mountOverlay({ pets: [turRecord] }, () => Promise.reject(new Error('ipc closed')) as never);
+  overlay.bounds(); overlay.pushSnapshot(); await flushOverlay();
+  const tur = shellOf('tur-tur-sahur')!;
+  pointer(tur, 'pointerdown', 700, 600, 6);
+  pointer(tur, 'pointermove', 600, 500, 6);
+  pointer(tur, 'pointerup', 600, 500, 6);
+  expect(overlay.savePetPosition).toHaveBeenCalledWith('tur-tur-sahur', expect.any(Number), expect.any(Number));
+});
+
+it('keeps a library change that arrived while the first library and positions were still loading', async () => {
+  let release!: (positions: Record<string, { x: number; y: number }>) => void;
+  const overlay = await mountOverlay(
+    { pets: [turRecord, willowRecord] },
+    () => new Promise(resolve => { release = data => resolve({ ok: true, data }); }),
+    () => ok({ pets: [turRecord, willowRecord] })
+  );
+  overlay.bounds(); overlay.pushSnapshot();
+  overlay.pushLibrary({ pets: [turRecord, { ...willowRecord, enabled: false }] });
+  release({ willow: { x: 300, y: 200 } });
+  await flushOverlay();
+  expect(shellOf('tur-tur-sahur')).not.toBeNull();
+  expect(shellOf('willow')).toBeNull();
+});
+
+it('does not bring back the saved position of a pet a library change removed before the positions arrived', async () => {
+  let release!: (positions: Record<string, { x: number; y: number }>) => void;
+  const overlay = await mountOverlay(
+    { pets: [turRecord, willowRecord] },
+    () => new Promise(resolve => { release = data => resolve({ ok: true, data }); }),
+    () => ok({ pets: [turRecord, willowRecord] })
+  );
+  overlay.bounds(); overlay.pushSnapshot();
+  overlay.pushLibrary({ pets: [turRecord] });
+  release({ willow: { x: 300, y: 200 } });
+  await flushOverlay();
+  overlay.pushLibrary({ pets: [turRecord, willowRecord] }); await flushOverlay();
+  expect(shellOf('willow')!.style.transform).not.toContain('translate3d(300px, 200px');
 });

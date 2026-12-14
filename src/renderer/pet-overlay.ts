@@ -76,6 +76,11 @@ function enabledPets(): PetRecord[] {
 let savedPositions: Record<string, { x: number; y: number }> = {};
 /** Pets are drawn only once the saved positions are known (or known to be unreadable), so none is drawn at a default place and then saved over its real one. */
 let positionsLoaded = false;
+/** False when the saved positions could not be read: pets then save only after the user has placed them, so unread coordinates are never overwritten. */
+let positionsRead = false;
+const userPlaced = new Set<string>();
+/** True once a library arrived from main (the first reply or a change event), so a later, older reply cannot replace it. */
+let libraryKnown = false;
 
 function clampPosition(next: { x: number; y: number }): { x: number; y: number } {
   return {
@@ -96,6 +101,7 @@ function initialPosition(id: string, slot: number): { x: number; y: number } {
 function persistPosition(view: PetView): void {
   // Never save before the positions are known, and never for a pet the library no longer has.
   if (!positionsLoaded || !library.pets.some(pet => pet.id === view.record.id)) return;
+  if (!positionsRead && !userPlaced.has(view.record.id)) return;
   const { x, y } = view.machine.position;
   const saved = savedPositions[view.record.id];
   if (saved && saved.x === x && saved.y === y) return;
@@ -322,6 +328,7 @@ function createView(record: PetRecord, atlasUrl: string, manifest: PetAnimationM
     machine.endPointer(event.pointerId);
     shell.dataset.dragging = 'false';
     try { shell.releasePointerCapture(event.pointerId); } catch { /* already released */ }
+    if (!clicked) userPlaced.add(record.id);
     persistPosition(view);
     paintView(view);
     updateInteraction(pointer);
@@ -332,6 +339,7 @@ function createView(record: PetRecord, atlasUrl: string, manifest: PetAnimationM
   const cancelPointer = (event: PointerEvent): void => {
     if (machine.pointer?.id !== event.pointerId) return;
     if (canAnimate()) advance(performance.now());
+    if (machine.pointer.dragging) userPlaced.add(record.id);
     machine.endPointer(event.pointerId, true);
     shell.dataset.dragging = 'false';
     try { shell.releasePointerCapture(event.pointerId); } catch { /* already released */ }
@@ -386,7 +394,7 @@ function openMenu(view: PetView, x: number, y: number): void {
   menu.replaceChildren(
     menuButton('OpenAI → ClosedAI', target => { target.machine.startAction('openai'); }),
     menuButton('Anthropic → trash', target => { target.machine.startAction('anthropic'); }),
-    menuButton('Reset position', target => { target.machine.reset(); persistPosition(target); paintView(target); }),
+    menuButton('Reset position', target => { target.machine.reset(); userPlaced.add(target.record.id); persistPosition(target); paintView(target); }),
     menuSeparator(),
     menuButton('Hide pet', target => { api.hidePet(target.record.id); }),
     menuButton('Open pet library', () => api.openLibrary())
@@ -576,12 +584,17 @@ function syncLibrary(): void {
   scheduleWake();
 }
 
+/** A deleted pet forgets where it stood (main did too); a disabled one keeps its place. */
+function forgetRemovedPositions(): void {
+  const present = new Set(library.pets.map(pet => pet.id));
+  for (const id of Object.keys(savedPositions)) if (!present.has(id)) delete savedPositions[id];
+}
+
 function applyLibrary(next: PetLibraryState): void {
   if (canAnimate()) advance(performance.now());
   library = next;
-  // A deleted pet forgets where it stood (main did too); a disabled one keeps its place.
-  const present = new Set(next.pets.map(pet => pet.id));
-  for (const id of Object.keys(savedPositions)) if (!present.has(id)) delete savedPositions[id];
+  libraryKnown = true;
+  forgetRemovedPositions();
   syncLibrary();
 }
 
@@ -643,8 +656,11 @@ document.addEventListener('visibilitychange', () => {
 void Promise.all([api.listPets(), api.petPositions().catch(() => ({ ok: false as const, error: 'unavailable' }))]).then(([reply, positions]) => {
   if (disposed) return;
   if (positions.ok) savedPositions = positions.data;
+  positionsRead = positions.ok;
   positionsLoaded = true;
-  if (reply.ok) applyLibrary(reply.data); else syncLibrary();
+  // A change event that arrived while these replies were in flight is newer than the list reply.
+  if (reply.ok && !libraryKnown) applyLibrary(reply.data);
+  else { if (libraryKnown) forgetRemovedPositions(); syncLibrary(); }
 });
 
 window.addEventListener('pagehide', () => {

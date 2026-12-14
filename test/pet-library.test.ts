@@ -182,4 +182,18 @@ describe('simple compatible pet library', () => {
     setPetPosition('willow', 7, 8);
     expect(probe.info).toEqual(['pet position save skipped: the pet already stands there']);
   });
+
+  it('keeps the position just saved when the saved state is already full, dropping the oldest instead', async () => {
+    const others = [...Array.from({ length: 100 }, (_, n) => `bundled-${n}`), ...Array.from({ length: 100 }, (_, n) => `import-${n}`), 'extra-one'];
+    durable.value = { version: 1, enabled: [], favorites: [], positions: Object.fromEntries(others.map((id, n) => [id, { x: n, y: n }])) };
+    await initPetLibrary(temporary);
+    expect(Object.keys(petPositions())).toHaveLength(201);
+    setPetPosition(BUILTIN_PET_ID, 321, 123);
+    expect(Object.keys(petPositions())).toHaveLength(201);
+    expect(petPositions()[BUILTIN_PET_ID]).toEqual({ x: 321, y: 123 });
+    expect(petPositions()['bundled-0']).toBeUndefined();
+    await initPetLibrary(temporary);
+    expect(petPositions()[BUILTIN_PET_ID]).toEqual({ x: 321, y: 123 });
+    expect(petPositions()['extra-one']).toEqual({ x: 200, y: 200 });
+  });
 });
