@@ -4074,5 +4074,14 @@
   "Show this chat's browser tab": "Hiện tab trình duyệt của cuộc trò chuyện này",
   "Show browser tab": "Hiện tab trình duyệt",
   "Prime chats": "Cuộc trò chuyện chính",
-  "Search only the chats you started. Worker and sub-agent chats are left out.": "Chỉ tìm trong các cuộc trò chuyện do bạn bắt đầu. Cuộc trò chuyện của worker tác nhân phụ bị loại ra."
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "Chỉ tìm trong các cuộc trò chuyện do bạn bắt đầu. Cuộc trò chuyện của worker tác nhân phụ bị loại ra.",
+  "Search by pasted address and Prime chats only, chats open in a browser tab marked, undelivered messages shown as such, and a fuller Compact & Resume.": "Tìm theo địa chỉ đã dán và chỉ trong các cuộc trò chuyện Prime, đánh dấu cuộc trò chuyện đang mở trong tab trình duyệt, hiện rõ tin nhắn chưa được gửi đến và Compact & Resume đầy đủ hơn.",
+  "Find chats faster": "Tìm cuộc trò chuyện nhanh hơn",
+  "Paste a ChatGPT address to find its chat, or limit search to Prime chats.": "Dán địa chỉ ChatGPT để tìm cuộc trò chuyện của nó, hoặc giới hạn tìm kiếm trong các cuộc trò chuyện Prime.",
+  "See which chats are open": "Biết cuộc trò chuyện nào đang mở",
+  "A globe marks a chat that is open in a browser tab, and its menu offers Show browser tab.": "Biểu tượng quả địa cầu đánh dấu cuộc trò chuyện đang mở trong tab trình duyệt, và menu của nó có mục Hiện tab trình duyệt.",
+  "Undelivered messages are visible": "Tin nhắn chưa gửi đến được hiển thị",
+  "A message ChatGPT has not received carries a Queued or Failed badge.": "Tin nhắn mà ChatGPT chưa nhận có huy hiệu Đã xếp hàng hoặc Thất bại.",
+  "A fuller Compact & Resume": "Compact & Resume đầy đủ hơn",
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "Bản bàn giao có ảnh chụp đã xác minh của tệp và lệnh, và /compact nhận một trọng tâm."
 }

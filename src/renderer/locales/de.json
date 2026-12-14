@@ -4159,5 +4159,14 @@
   "Show this chat's browser tab": "Den Browser-Tab dieses Chats anzeigen",
   "Show browser tab": "Browser-Tab anzeigen",
   "Prime chats": "Haupt-Chats",
-  "Search only the chats you started. Worker and sub-agent chats are left out.": "Nur in Chats suchen, die du selbst gestartet hast. Chats von Unteragenten (Worker) bleiben außen vor."
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "Nur in Chats suchen, die du selbst gestartet hast. Chats von Unteragenten (Worker) bleiben außen vor.",
+  "Search by pasted address and Prime chats only, chats open in a browser tab marked, undelivered messages shown as such, and a fuller Compact & Resume.": "Suche per eingefügter Adresse und nur in Prime-Chats, Chats in einem Browser-Tab markiert, nicht zugestellte Nachrichten als solche gezeigt und ein vollständigeres Komprimieren & Fortsetzen.",
+  "Find chats faster": "Chats schneller finden",
+  "Paste a ChatGPT address to find its chat, or limit search to Prime chats.": "Füge eine ChatGPT-Adresse ein, um ihren Chat zu finden, oder beschränke die Suche auf Prime-Chats.",
+  "See which chats are open": "Sehen, welche Chats offen sind",
+  "A globe marks a chat that is open in a browser tab, and its menu offers Show browser tab.": "Ein Globus markiert einen Chat, der in einem Browser-Tab offen ist, und sein Menü bietet „Browser-Tab anzeigen“.",
+  "Undelivered messages are visible": "Nicht zugestellte Nachrichten sind sichtbar",
+  "A message ChatGPT has not received carries a Queued or Failed badge.": "Eine Nachricht, die ChatGPT nicht erhalten hat, trägt ein Abzeichen „Eingereiht“ oder „Fehlgeschlagen“.",
+  "A fuller Compact & Resume": "Ein vollständigeres Komprimieren & Fortsetzen",
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "Die Übergabe enthält einen geprüften Schnappschuss von Dateien und Befehlen, und /compact nimmt einen Fokus an."
 }
