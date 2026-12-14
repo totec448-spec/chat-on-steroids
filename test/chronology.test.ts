@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyTurnIdentity, chronological, projectTimeline, residenceOf, type Chronological, type TurnIdentity } from '../src/shared/chronology.js';
+import { applyTurnIdentity, chronological, effectiveFinalTurnId, projectTimeline, residenceOf, type Chronological, type TurnIdentity } from '../src/shared/chronology.js';
 
 interface Row {
   seq: number;
@@ -446,6 +446,20 @@ it('projects owned tool rows without enumerating every turn or reading message h
     ownKeys() { throw new Error('unnecessary turn scan'); }
   });
   function* history(): Generator<Chronological> { throw new Error('unnecessary message scan'); }
+  expect(projectTimeline([], turns, {}, history())).toEqual([]);
   const rows = [{ kind: 'tool_call', seq: 2, turnId: 'b', time: 20 }];
   expect(projectTimeline(rows, turns, {}, history())[0]?.turnId).toBe('b');
+});
+
+it('keeps the first inserted turn when two continuation starts share an origin', () => {
+  const turns = {
+    start: { origin: 1, time: 10, continued: true, endOrigin: 2 },
+    middle: { origin: 3, time: 30, continued: true, endOrigin: 4 },
+    zFirst: { origin: 5, time: 50 },
+    aSecond: { origin: 5, time: 50, continued: true, endOrigin: 6 },
+    last: { origin: 7, time: 70 }
+  } as const;
+  const final = { kind: 'assistant_message', turnId: 'start', seq: 8, time: 80, final: true };
+  expect(effectiveFinalTurnId(turns, final)).toBe('zFirst');
+  expect(projectTimeline([final], turns)[0]).toMatchObject({ turnId: 'start', turnOrigin: 5 });
 });
