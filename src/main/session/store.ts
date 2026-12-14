@@ -615,6 +615,43 @@ export async function withSessionMutationFence<T>(
   return enqueueSessionOperation(entry, 'external policy fence', () => operation(entry.summary));
 }
 
+/** The same exact marker predicate owns both receipt admission and recovery. */
+function handoffSourceMessageIds(entry: OpenSession, conversationId: string, token: string): Array<string | undefined> {
+  const matches: Array<string | undefined> = [];
+  for (const message of entry.messages.values()) {
+    if (message.kind !== 'user_message' || (message.conversationId && message.conversationId !== conversationId)) continue;
+    const marker = continuationMarkerOf(message.message.text);
+    if (marker?.kind === 'HANDOFF' && marker.token === token) matches.push(message.messageId);
+    if (matches.length === 2) break;
+  }
+  return matches;
+}
+
+/**
+ * Serialize source receipt admission with canonical message writes and rebind.
+ * Null requires no observed marker; an exact message ID requires one unique marker.
+ */
+export async function withHandoffSource<T>(
+  id: string, conversationId: string, token: string, messageId: string | null, operation: () => Promise<T>
+): Promise<T | null> {
+  const entry = await ensureOpen(id);
+  return enqueueSessionOperation(entry, 'source handoff receipt fence', async () => {
+    if (entry.summary.conversationId !== conversationId) return null;
+    const matches = handoffSourceMessageIds(entry, conversationId, token);
+    if (messageId === null ? matches.length !== 0 : matches.length !== 1 || matches[0] !== messageId) return null;
+    return operation();
+  });
+}
+
+/** Recover only a unique, independently recorded source marker in the current chat. */
+export async function recordedHandoffSourceMessageId(id: string, conversationId: string, token: string): Promise<string | null> {
+  const entry = await ensureOpen(id);
+  await settleSessionWrites(id);
+  if (entry.summary.conversationId !== conversationId) return null;
+  const matches = handoffSourceMessageIds(entry, conversationId, token);
+  return matches.length === 1 ? matches[0] ?? null : null;
+}
+
 /**
  * The summary is rewritten on a short delay rather than on every event. A long agent
  * session appends thousands of events; rewriting the summary for each one would turn

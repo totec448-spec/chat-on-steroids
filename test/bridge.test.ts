@@ -5937,6 +5937,56 @@ describe('releasing a handoff click ChatGPT never received', () => {
       vi.useRealTimers();
     }
   });
+  it('does not release an armed Send when the recorder already has its exact handoff marker', async () => {
+    vi.useFakeTimers();
+    try {
+      const conversationId = 'a1a1a1a1-0000-4000-8000-00000000ad04';
+      const token = await armed(conversationId, 'm-before');
+      const dispatchedAt = continuationByToken(token)!.sourceSend.dispatchedAt!;
+      // The independent journal arrived, but the separate source-message checkpoint did not.
+      const recorded = await request('POST', '/events', { body: { conversationId, events: [
+        { kind: 'user_message', time: Date.now(), text: `[[CLF-HANDOFF:${token}]]\n\nwrite the brief`, messageId: 'accepted-handoff' }
+      ] } });
+      expect(recorded.status).toBe(200);
+      expect(continuationByToken(token)?.sourceSend).toMatchObject({ state: 'sent', messageId: 'accepted-handoff' });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect((await undelivered(conversationId, token, 'm-before', dispatchedAt + 10_000)).status).toBe(409);
+      expect(continuationByToken(token)?.sourceSend.state).toBe('sent');
+      expect((await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: 'accepted-handoff' } })).status).toBe(200);
+      expect(continuationByToken(token)?.sourceSend).toMatchObject({ state: 'sent', messageId: 'accepted-handoff' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses a replacement Send when the receipt arrives after release, and accepts the late checkpoint', async () => {
+    vi.useFakeTimers();
+    try {
+      const conversationId = 'a1a1a1a1-0000-4000-8000-00000000ad05';
+      const token = await armed(conversationId, 'm-before');
+      const dispatchedAt = continuationByToken(token)!.sourceSend.dispatchedAt!;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect((await undelivered(conversationId, token, 'm-before', dispatchedAt + 10_000)).status).toBe(200);
+      const premature = await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: 'late-handoff' } });
+      expect(premature.status).toBe(409);
+      expect(premature.body.error).toBe('source_receipt_unconfirmed');
+      // A draft encountered on the replacement attempt cannot prove that the
+      // earlier armed click never landed. Keep its token for the late receipt.
+      const lost = await request('POST', '/compact', { body: { conversationId, token, sourceLost: true, sourceError: 'Existing draft' } });
+      expect(lost.status).toBe(409);
+      expect(continuationByToken(token)).toMatchObject({ state: 'awaiting-summary', askedAt: dispatchedAt });
+      expect((await request('POST', '/events', { body: { conversationId, events: [
+        { kind: 'user_message', time: Date.now(), text: `[[CLF-HANDOFF:${token}]]\n\nwrite the brief`, messageId: 'late-handoff' }
+      ] } })).status).toBe(200);
+      expect(continuationByToken(token)?.sourceSend).toMatchObject({ state: 'sent', messageId: 'late-handoff' });
+      expect((await request('POST', '/compact', { body: { conversationId, token, sourceDispatch: true, before: 'm-before' } })).status).toBe(409);
+      expect((await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: 'invented-receipt' } })).status).toBe(409);
+      expect((await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: 'late-handoff' } })).status).toBe(200);
+      expect(continuationByToken(token)?.sourceSend).toMatchObject({ state: 'sent', messageId: 'late-handoff' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 /**

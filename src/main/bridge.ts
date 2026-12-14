@@ -269,7 +269,7 @@ import type { ContinuationView } from './session/continuation.js';
 import { noteResumeOpening } from './session/resume-gate.js';
 import { readDurable, writeDurableNow, writeDurableSoon } from './durable.js';
 import { APP_VERSION, BRIDGE_PROTOCOL } from './version.js';
-import { conversationHasMcpCallSince, readHandoff, readHandoffResponse } from './session/store.js';
+import { conversationHasMcpCallSince, readHandoff, readHandoffResponse, recordedHandoffSourceMessageId } from './session/store.js';
 import { sessionWorkingAt } from '../shared/session-activity.js';
 import { requestCorrelation } from './session/correlation.js';
 import { completeImageExport, IMAGE_EXPORT_BODY_BYTES, pendingImageExports } from './image-export.js';
@@ -4505,6 +4505,19 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       } else {
         await noteRecoveryObservations(id, result.sessionId, observations, result.activity);
       }
+      // The recorder may have the exact receipt before the page checkpoint.
+      if (!superseded && result.sessionId && observations.some(item =>
+          item.kind === 'user_message' && continuationMarkerOf(item.text ?? '')?.kind === 'HANDOFF')) {
+        const entry = continuationForSession(result.sessionId);
+        if (entry?.from === id && entry.state === 'awaiting-summary' && entry.askedAt !== null &&
+            entry.sourceSend.state !== 'sent') {
+          const anchor = await recordedHandoffSourceMessageId(entry.sessionId, id, entry.token);
+          if (anchor && await bindContinuationSourceMessageNow(entry.token, anchor, undefined, true)) {
+            logInfo('bridge: recorded source handoff receipt for ' + entry.token.slice(0, 8));
+            changed();
+          }
+        }
+      }
       // How full this chat is, measured by the app's own session record rather than by
       // anything the model said about itself, and fed in before the finish reconciliation
       // below. That ordering is the whole point: a worker that crossed the context ceiling
@@ -5303,7 +5316,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const since = typeof body['documentSince'] === 'number' ? body['documentSince'] : 0;
       const released = await releaseUndeliveredSourceDispatchNow(checkpointToken, newest, since);
       if (!released) return json(res, 409, { error: 'source_send_not_releasable' }, origin);
-      logInfo(`bridge: the handoff click for ${entry.sessionId} never reached ChatGPT; it may be sent once more`);
+      logInfo(`bridge: the handoff click for ${entry.sessionId} was absent from a reloaded page; a fresh dispatch still requires the journal fence`);
       changed();
       return json(res, 200, { released: true, sourceSend: released, job: resumeJobFor(entry.sessionId) }, origin);
     }
@@ -5327,7 +5340,15 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const anchor = body['sourceMessageId'].slice(0, 200);
       const bound = await bindContinuationSourceMessageNow(checkpointToken, anchor,
         typeof body['sourceProgress'] === 'number' ? body['sourceProgress'] : undefined);
-      if (!bound) return json(res, 409, { error: 'source_message_conflict' }, origin);
+      if (!bound) {
+        const current = continuationByToken(checkpointToken);
+        // The page reconciles a stable marker before its ordinary journal batch.
+        // After release, only the recorded marker can bind: let that batch land
+        // and retry instead of permanently retiring the marker as a conflict.
+        const waitingForReceipt = current?.state === 'awaiting-summary' && current.from === id &&
+          current.sourceSend.state === 'attempted-unresolved' && current.askedAt !== null;
+        return json(res, 409, { error: waitingForReceipt ? 'source_receipt_unconfirmed' : 'source_message_conflict' }, origin);
+      }
       // With the authored anchor durable, the recorder's bounded response to it is the capture
       // authority (#787): ChatGPT may remount a long answer under another assistant id, so the
       // page's mounted Fiber shape can miss a brief the recorder already holds complete.

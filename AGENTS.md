@@ -4426,6 +4426,10 @@ background snapshots read current records at write time. The first durable sourc
 records the automatic handover's `askedAt` in that same generation, rather than starting its
 deadline again after a restart. Older records without a usable timestamp retain the existing
 restore-time fallback.
+A released source dispatch keeps its first askedAt across restart. The exact canonical
+source marker is checked under the session write queue before a replacement dispatch or
+release, and a late receipt can bind only to a unique recorded marker. Before that marker
+lands, /compact returns source_receipt_unconfirmed (retryable), not a terminal conflict.
 
 An expired automatic browser command durably releases only its own unattempted destination
 claim before command retirement. Redeem, destination checkpoints and retirement serialize
