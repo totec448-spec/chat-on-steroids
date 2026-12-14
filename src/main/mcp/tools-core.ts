@@ -147,8 +147,17 @@ import {
   noteChanges,
   noteCount,
   noteDetail,
-  noteExec
+  noteExec,
+  noteRepeatPatchTargets,
+  noteRepeatReadTarget
 } from './call-context.js';
+import {
+  canonicalRepeatTargetKey,
+  checkResolvedPatchStreak,
+  fsIdOfRoot,
+  repeatCallerKey,
+  type PatchRepeatTarget
+} from './repeat-guard.js';
 import {
   awaitFreshCallOrigin,
   recordAgentMessage
@@ -411,6 +420,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               });
               remaining -= section.bytes;
               successes++;
+              if (section.resolvedKey) noteRepeatReadTarget(section.resolvedKey);
               sections.push(section.text);
               if (section.image) {
                 images.push(section.image);
@@ -1974,6 +1984,45 @@ async function runParsedPatch(
     effectiveArgs = { ...args, workdir: null };
   }
 
+  // Resolve canonical target identities up front (allowing missing files) so repeat-guard
+  // tracks resolved real paths across relative workdirs/cd and exempts Add File recovery.
+  const repeatTargets: PatchRepeatTarget[] = [];
+  try {
+    const seenKeys = new Set<string>();
+    for (const hunk of effectiveArgs.hunks) {
+      const addResolved = async (spelled: string, kind: 'add' | 'mutate'): Promise<void> => {
+        const r = await resolveIn(roots, spelled, { base: effectiveBase.virtual, allowMissing: true, remote: true });
+        const key = canonicalRepeatTargetKey(fsIdOfRoot(r.root), r.real);
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          repeatTargets.push({ key, displayPath: r.virtual, kind });
+        } else if (kind === 'mutate') {
+          const entry = repeatTargets.find(t => t.key === key);
+          if (entry) entry.kind = 'mutate';
+        }
+      };
+      if (hunk.kind === 'add_file') {
+        await addResolved(hunk.path, 'add');
+      } else if (hunk.kind === 'delete_file') {
+        await addResolved(hunk.path, 'mutate');
+      } else {
+        await addResolved(hunk.path, 'mutate');
+        if (hunk.movePath !== null) await addResolved(hunk.movePath, 'mutate');
+      }
+    }
+  } catch {
+    // Fall through to resolvePatchPaths which produces the canonical SandboxError message.
+  }
+  if (repeatTargets.length > 0) {
+    noteRepeatPatchTargets(repeatTargets);
+    const patchCaller = repeatCallerKey(currentCaller());
+    const streak = checkResolvedPatchStreak(patchCaller, repeatTargets);
+    if (streak.blocked && streak.kind === 'patch_streak') {
+      logInfo(`mcp: mutation-recovery blocked apply_patch for ${patchCaller} after ${streak.count} consecutive failures on ${streak.path}`);
+      return { result: fail(streak.message), content: null, exitCode: null };
+    }
+  }
+
   // Every path the patch names is resolved through the connector environment up front, and the
   // synchronous resolver handed into the Codex port reads that table back.
   let resolution: PatchResolution;
@@ -2449,7 +2498,7 @@ async function pathUnderNamedRoot(roots: Root[], requested: string): Promise<str
 async function readOne(
   requested: string,
   options: ReadOneOptions
-): Promise<{ text: string; bytes: number; image?: { data: string; mimeType: string } }> {
+): Promise<{ text: string; bytes: number; image?: { data: string; mimeType: string }; resolvedKey?: string }> {
   // The virtual root itself: a model that has not looked yet naturally starts at "/", and "Path
   // is empty" left it guessing the names. The shared folders are what "/" contains.
   if (typeof requested === 'string' && (process.platform === 'win32' ? /^[/\\]+$/ : /^\/+$/).test(requested.trim())) {
@@ -2591,10 +2640,8 @@ async function readOne(
   const text = `${header}${numbered.text === '' && visibleLastLine < result.firstLine ? '' : `\n${numbered.text}`}${note}`;
   return {
     text,
-    // Charge the aggregate call budget for what is actually serialized, including headers and
-    // line-number prefixes. Counting only raw file bytes let thousands of short lines amplify a
-    // nominal 512 KiB cap into a multi-megabyte MCP response.
-    bytes: Buffer.byteLength(text, 'utf8')
+    bytes: Buffer.byteLength(text, 'utf8'),
+    resolvedKey: canonicalRepeatTargetKey(fsIdOfRoot(resolved.root), resolved.real)
   };
 }
 

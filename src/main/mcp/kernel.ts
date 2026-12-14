@@ -36,7 +36,7 @@ import { CAPABILITY_LABELS, WRITE_CAPABILITIES } from '../../shared/types.js';
 import { FsOpError, formatBytes, type FileInfo } from '../fsops.js';
 import { logInfo, logWarn } from '../logger.js';
 import { toolSchema } from './tool-declarations.js';
-import { checkRepeatBlock, recordRepeatOutcome, repeatCallerKey, resetRepeatGuard } from './repeat-guard.js';
+import { checkRepeatBlock, promoteRepeatCallerKey, recordRepeatOutcome, repeatCallerKey, resetRepeatGuard } from './repeat-guard.js';
 import {
   SandboxError,
   isAbsoluteVirtualPath,
@@ -1063,6 +1063,10 @@ async function dispatchTracked(
   if (admissionRefusal === STRICT_CHAT_REFUSAL) await recordUntrustedRefusalNotice(context);
   let handlerRan = false;
   markTiming('identity');
+  if (!context.caller.conversationId) {
+    const resolved = callerConversation(name, startedAt, requestId);
+    if (resolved) setCallerConversation(context, resolved);
+  }
   const preRepeatKey = repeatCallerKey(context.caller);
   const repeatVerdict = checkRepeatBlock(preRepeatKey, surface, name, args);
   const invokeHandler = (): Promise<ToolResult> => {
@@ -1158,10 +1162,19 @@ async function dispatchTracked(
   // Nested exec children are counted under their own names, like direct calls.
   noteToolCall(name, toolOutcome(result), Date.now() - callStartedAt);
   if (handlerRan) {
+    const postRepeatKey = repeatCallerKey(context.caller);
+    if (!providerIdentityChanged) promoteRepeatCallerKey(preRepeatKey, postRepeatKey);
+    const outcomeFailed =
+      result.isError ||
+      context.outcome === 'process_exit_nonzero' ||
+      context.outcome === 'tool_internal_error';
     const repeatOutcome = providerIdentityChanged || identityRefusals.has(result)
       ? 'ignored'
-      : result.isError ? 'failed' : 'ok';
-    recordRepeatOutcome(repeatCallerKey(context.caller), surface, name, args, repeatOutcome);
+      : outcomeFailed ? 'failed' : 'ok';
+    recordRepeatOutcome(postRepeatKey, surface, name, args, repeatOutcome, {
+      resolvedReadTargets: context.evidence.repeatReadTargets,
+      resolvedPatchTargets: context.evidence.repeatPatchTargets
+    });
   }
   const deliveryFenced = providerIdentityChanged || Boolean(conversationPolicyRefusal) || compacting || supersededConversation || Boolean(silentCeilingWorker) ||
     Boolean(deliveryPolicyRefusal) ||

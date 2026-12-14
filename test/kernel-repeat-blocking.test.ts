@@ -161,3 +161,156 @@ it('tracks providerSessionKey callers, keeps active callers via LRU, and counts 
   expect(verdict.blocked).toBe(true);
   if (verdict.blocked) expect(verdict.kind).toBe('patch_streak');
 });
+
+it('resets repeat streak on tool switch, exempts all coordination/lifecycle tools, and reconciles providerSessionKey & late proof', async () => {
+  const { checkRepeatBlock, promoteRepeatCallerKey, recordRepeatOutcome, repeatCallerKey } = await import('../src/main/mcp/repeat-guard.js');
+
+  const keyA = repeatCallerKey({ providerSessionKey: 'psk-1', requestId: 'req-1' });
+  const keyB = repeatCallerKey({ providerSessionKey: 'psk-1', requestId: 'req-2' });
+  expect(keyA).toBe('psk:psk-1');
+  expect(keyB).toBe('psk:psk-1');
+
+  recordRepeatOutcome(keyA, 'core', 'exec_command', { cmd: 'npm test' }, 'failed');
+  recordRepeatOutcome(keyA, 'core', 'exec_command', { cmd: 'npm test' }, 'failed');
+  expect(checkRepeatBlock(keyB, 'core', 'exec_command', { cmd: 'npm test' }).blocked).toBe(true);
+  recordRepeatOutcome(keyB, 'core', 'find', { query: 'foo' }, 'failed');
+  expect(checkRepeatBlock(keyB, 'core', 'exec_command', { cmd: 'npm test' }).blocked).toBe(false);
+
+  for (let i = 0; i < 4; i++) {
+    for (const tool of ['write_stdin', 'user_request_status', 'session_finish', 'usage', 'exec'] as const) {
+      recordRepeatOutcome(keyA, 'core', tool, { x: 1 }, 'failed');
+      expect(checkRepeatBlock(keyA, 'core', tool, { x: 1 }).blocked).toBe(false);
+    }
+  }
+
+  recordRepeatOutcome('psk:psk-late', 'core', 'read', { paths: ['/x'] }, 'failed');
+  recordRepeatOutcome('psk:psk-late', 'core', 'read', { paths: ['/x'] }, 'failed');
+  promoteRepeatCallerKey('psk:psk-late', 'chat:late-1');
+  expect(checkRepeatBlock('chat:late-1', 'core', 'read', { paths: ['/x'] }).blocked).toBe(true);
+});
+
+it('counts nonzero exec_command process exit (isError: false) as failed while leaving benignExit as ok', async () => {
+  const { noteExec } = await import('../src/main/mcp/call-context.js');
+  const calls = new Map<string, (args: object) => Promise<{ isError?: boolean; content: Array<{ text?: string }> }>>();
+  const server = { registerTool: (name: string, _schema: unknown, callback: (args: object) => Promise<never>) => { calls.set(name, callback); } };
+  const caps = { ...defaultConfig().capabilities, command: true };
+  const registrar = createRegistrar(server as never, { roots: [], caps, readOnly: false }, 'core');
+  let benign = false;
+  registrar.register('exec_command', { description: 'exec', inputSchema: z.object({ cmd: z.string() }) }, async () => {
+    ran.calls.push({ name: 'exec_command', args: { benign } });
+    noteExec({ exitCode: 1, running: false, benignExit: benign });
+    return ok('Process exited with code 1');
+  });
+
+  await withInboundRequestId('req-exec-c1', () => calls.get('exec_command')!({ cmd: 'npm test' }));
+  await withInboundRequestId('req-exec-c1', () => calls.get('exec_command')!({ cmd: 'npm test' }));
+  const blocked = await withInboundRequestId('req-exec-c1', () => calls.get('exec_command')!({ cmd: 'npm test' }));
+  expect(blocked.isError).toBe(true);
+  expect(blocked.content[0]!.text).toContain('REPEAT_BLOCKED');
+  expect(ran.calls).toHaveLength(2);
+
+  benign = true;
+  for (let i = 0; i < 4; i++) {
+    const res = await withInboundRequestId('req-exec-c2', () => calls.get('exec_command')!({ cmd: 'rg nope' }));
+    expect(res.isError).not.toBe(true);
+  }
+  expect(ran.calls).toHaveLength(6);
+});
+
+it('isolates patch streaks by resolved workdir, allows Add File after missing Update failures, and clears only read-succeeded/glob targets', async () => {
+  const fsp = await import('node:fs/promises');
+  const os = await import('node:os');
+  const nodePath = await import('node:path');
+  const { initConfigPath, saveConfig } = await import('../src/main/config.js');
+  const { initSessionStore, resetSessionStoreForTests, unsetSessionRootForTests } = await import('../src/main/session/store.js');
+  const { initDurableStore, resetDurableForTests } = await import('../src/main/durable.js');
+  const { startMcpServer } = await import('../src/main/mcp/server.js');
+  const { validateNewRoot } = await import('../src/main/sandbox.js');
+
+  const dir = await validateNewRoot(await fsp.mkdtemp(nodePath.join(os.tmpdir(), 'cos-rg-int-')), []);
+  await fsp.mkdir(nodePath.join(dir, 'a', 'src'), { recursive: true });
+  await fsp.mkdir(nodePath.join(dir, 'b', 'src'), { recursive: true });
+  await fsp.writeFile(nodePath.join(dir, 'a', 'src', 'app.ts'), 'export const v = 1;\n');
+  await fsp.writeFile(nodePath.join(dir, 'b', 'src', 'app.ts'), 'export const v = 2;\n');
+  initConfigPath(dir);
+  initSessionStore(dir);
+  initDurableStore(dir);
+  const cfg = defaultConfig();
+  await saveConfig({ ...cfg, roots: [{ name: 'proj', path: dir }], readOnly: false });
+  const endpoint = await startMcpServer(() => ({
+    roots: [{ name: 'proj', path: dir }],
+    caps: { ...cfg.capabilities, read: true, edit: true, create: true, command: true },
+    readOnly: false,
+    sessionTools: false,
+    agentTools: false
+  }));
+  let seq = 1;
+  const callTool = async (name: string, args: Record<string, unknown>, chat = 'req-rg-chat') => {
+    const res = await fetch(endpoint.urls.core, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'x-request-id': chat
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: seq++, method: 'tools/call', params: { name, arguments: args } })
+    });
+    const text = await res.text();
+    const dataLine = text.split(/\r?\n/).find(l => l.startsWith('data:'));
+    return JSON.parse(dataLine ? dataLine.slice(5).trim() : text).result as { isError?: boolean; content?: Array<{ text?: string }> };
+  };
+
+  try {
+    for (const bad of ['x1', 'x2', 'x3']) {
+      const r = await callTool('exec_command', {
+        workdir: '/proj/a',
+        cmd: `apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: src/app.ts\n@@\n-${bad}\n+ok\n*** End Patch\nPATCH`
+      });
+      expect(r.isError).toBe(true);
+    }
+    const blockedA = await callTool('apply_patch', {
+      patch: '*** Begin Patch\n*** Update File: /proj/a/src/app.ts\n@@\n-x4\n+ok\n*** End Patch'
+    });
+    expect(blockedA.content?.[0]?.text).toContain('MUTATION_RECOVERY_REQUIRED');
+    const appliedB = await callTool('exec_command', {
+      workdir: '/proj/b',
+      cmd: `apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: src/app.ts\n@@\n-export const v = 2;\n+export const v = 20;\n*** End Patch\nPATCH`
+    });
+    expect(appliedB.isError).not.toBe(true);
+
+    const partial = await callTool('read', { paths: ['/proj/b/src/app.ts', '/proj/a/src/nonexistent-keep.ts'] });
+    expect(partial.isError).not.toBe(true);
+    const stillBlockedA = await callTool('apply_patch', {
+      patch: '*** Begin Patch\n*** Update File: /proj/a/src/app.ts\n@@\n-x5\n+ok\n*** End Patch'
+    });
+    expect(stillBlockedA.content?.[0]?.text).toContain('MUTATION_RECOVERY_REQUIRED');
+
+    const globRead = await callTool('read', { paths: ['/proj/a/src/*.ts'] });
+    expect(globRead.isError).not.toBe(true);
+    const unblockedA = await callTool('apply_patch', {
+      patch: '*** Begin Patch\n*** Update File: /proj/a/src/app.ts\n@@\n-export const v = 1;\n+export const v = 10;\n*** End Patch'
+    });
+    expect(unblockedA.isError).not.toBe(true);
+
+    for (const bad of ['m1', 'm2', 'm3']) {
+      const miss = await callTool('apply_patch', {
+        patch: `*** Begin Patch\n*** Update File: /proj/a/src/new-file.ts\n@@\n-${bad}\n+ok\n*** End Patch`
+      });
+      expect(miss.isError).toBe(true);
+    }
+    const blockedMiss = await callTool('apply_patch', {
+      patch: '*** Begin Patch\n*** Update File: /proj/a/src/new-file.ts\n@@\n-m4\n+ok\n*** End Patch'
+    });
+    expect(blockedMiss.content?.[0]?.text).toContain('MUTATION_RECOVERY_REQUIRED');
+    const addOk = await callTool('apply_patch', {
+      patch: '*** Begin Patch\n*** Add File: /proj/a/src/new-file.ts\n+export const created = true;\n*** End Patch'
+    });
+    expect(addOk.isError).not.toBe(true);
+  } finally {
+    await endpoint.stop().catch(() => undefined);
+    resetSessionStoreForTests();
+    unsetSessionRootForTests();
+    resetDurableForTests();
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+});

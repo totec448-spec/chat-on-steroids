@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import type { Root } from '../../shared/types.js';
 
 /**
  * Consecutive identical failing calls allowed before repeat-blocking intervenes.
@@ -9,8 +10,8 @@ import path from 'node:path';
 export const MAX_CONSECUTIVE_IDENTICAL_FAILURES = 2;
 
 /**
- * Consecutive failed `apply_patch` attempts on the same file path allowed before
- * requiring a `read` of that target (`MUTATION_RECOVERY_REQUIRED`).
+ * Consecutive failed mutating `apply_patch` (`Update`/`Delete`) attempts on the same
+ * target allowed before requiring inspection (`MUTATION_RECOVERY_REQUIRED`).
  */
 export const MAX_CONSECUTIVE_PATCH_PATH_FAILURES = 3;
 
@@ -24,6 +25,12 @@ const EXEMPT_TOOLS = new Set([
   'usage',
   'exec'
 ]);
+
+export interface PatchRepeatTarget {
+  key: string;
+  displayPath: string;
+  kind: 'add' | 'mutate';
+}
 
 interface CallerRepeatState {
   lastFailureSignature: string | null;
@@ -45,9 +52,45 @@ export function repeatCallerKey(caller: {
 }): string | null {
   if (caller.conversationId) return `chat:${caller.conversationId}`;
   if (caller.sessionId) return `session:${caller.sessionId}`;
-  if (caller.requestId) return `req:${caller.requestId}`;
   if (caller.providerSessionKey) return `psk:${caller.providerSessionKey}`;
+  if (caller.requestId) return `req:${caller.requestId}`;
   return null;
+}
+
+export function fsIdOfRoot(root: Root): string {
+  return root.remote ? `ssh:${root.remote.host}:${root.remote.port ?? 22}` : 'local';
+}
+
+function normalizeTargetPath(raw: string): string {
+  const normalized = path.posix.normalize(raw.trim().replace(/\\/g, '/'));
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+export function canonicalRepeatTargetKey(fsId: string, realPath: string): string {
+  return `${fsId}\0${normalizeTargetPath(realPath)}`;
+}
+
+/** Merge/transfer provisional streak into the proven caller bucket when late identity resolves. */
+export function promoteRepeatCallerKey(fromKey: string | null, toKey: string | null): void {
+  if (!fromKey || !toKey || fromKey === toKey) return;
+  const from = callerStates.get(fromKey);
+  if (!from) return;
+  callerStates.delete(fromKey);
+  const target = getOrCreateState(toKey);
+  if (from.lastFailureSignature !== null) {
+    if (target.lastFailureSignature === from.lastFailureSignature) {
+      target.identicalFailures += from.identicalFailures;
+    } else if (target.lastFailureSignature === null || from.identicalFailures > target.identicalFailures) {
+      target.lastFailureSignature = from.lastFailureSignature;
+      target.identicalFailures = from.identicalFailures;
+    }
+  }
+  for (const [targetKey, count] of from.patchFailuresByPath) {
+    const next = (target.patchFailuresByPath.get(targetKey) ?? 0) + count;
+    target.patchFailuresByPath.delete(targetKey);
+    target.patchFailuresByPath.set(targetKey, next);
+  }
+  trimPatchPaths(target);
 }
 
 function isExemptFromExactRepeat(tool: string, args: unknown): boolean {
@@ -81,13 +124,7 @@ export function toolCallSignature(surface: string, tool: string, args: unknown):
     .digest('hex');
 }
 
-function normalizePatchPath(raw: string): string {
-  const normalized = path.posix.normalize(raw.trim().replace(/\\/g, '/'));
-  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
-}
-
-/** Extract target file paths from an `apply_patch` or intercepted shell-patch payload. */
-export function extractPatchTargetPaths(args: unknown, tool = 'apply_patch'): string[] {
+function parsePatchTargetsFallback(args: unknown, tool: string): PatchRepeatTarget[] {
   if (!args || typeof args !== 'object') return [];
   const obj = args as { patch?: unknown; cmd?: unknown };
   const patch =
@@ -97,28 +134,40 @@ export function extractPatchTargetPaths(args: unknown, tool = 'apply_patch'): st
         ? obj.cmd
         : null;
   if (!patch) return [];
-  const targets = new Set<string>();
+  const byKey = new Map<string, PatchRepeatTarget>();
   for (const line of patch.split(/\r?\n/)) {
-    const match = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+)$/.exec(line);
-    if (match?.[1]?.trim()) targets.add(normalizePatchPath(match[1]));
-    const moveMatch = /^\*\*\*\s+Move to:\s*(.+)$/.exec(line);
-    if (moveMatch?.[1]?.trim()) targets.add(normalizePatchPath(moveMatch[1]));
+    const addMatch = /^\*\*\*\s+Add\s+File:\s*(.+)$/.exec(line);
+    if (addMatch?.[1]?.trim()) {
+      const display = addMatch[1].trim();
+      const key = canonicalRepeatTargetKey('raw', display);
+      if (!byKey.has(key)) byKey.set(key, { key, displayPath: display, kind: 'add' });
+      continue;
+    }
+    const modMatch = /^\*\*\*\s+(?:Update|Delete)\s+File:\s*(.+)$/.exec(line) ?? /^\*\*\*\s+Move to:\s*(.+)$/.exec(line);
+    if (modMatch?.[1]?.trim()) {
+      const display = modMatch[1].trim();
+      const key = canonicalRepeatTargetKey('raw', display);
+      byKey.set(key, { key, displayPath: display, kind: 'mutate' });
+    }
   }
-  return [...targets];
+  return [...byKey.values()];
 }
 
-function extractReadPaths(args: unknown): string[] {
+function parseRawReadKeys(args: unknown): string[] {
   if (!args || typeof args !== 'object') return [];
   const paths = (args as { paths?: unknown }).paths;
   if (!Array.isArray(paths)) return [];
   return paths
     .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-    .map(item => normalizePatchPath(item.replace(/:\d+(?:-\d+)?$/, '')));
+    .map(item => canonicalRepeatTargetKey('raw', item.replace(/:\d+(?:-\d+)?$/, '')));
 }
 
-function sameOrSuffixPath(readPath: string, patchPath: string): boolean {
-  if (readPath === patchPath) return true;
-  return readPath.endsWith(`/${patchPath}`) || patchPath.endsWith(`/${readPath}`);
+function trimPatchPaths(state: CallerRepeatState): void {
+  while (state.patchFailuresByPath.size > MAX_PATCH_PATHS_PER_CALLER) {
+    const oldest = state.patchFailuresByPath.keys().next().value as string | undefined;
+    if (!oldest) break;
+    state.patchFailuresByPath.delete(oldest);
+  }
 }
 
 function getOrCreateState(key: string): CallerRepeatState {
@@ -146,6 +195,35 @@ export type RepeatBlockVerdict =
   | { blocked: true; kind: 'identical'; tool: string; count: number; message: string }
   | { blocked: true; kind: 'patch_streak'; tool: 'apply_patch'; path: string; count: number; message: string }
   | { blocked: false };
+
+export function checkResolvedPatchStreak(
+  callerKey: string | null,
+  targets: readonly PatchRepeatTarget[]
+): RepeatBlockVerdict {
+  if (!callerKey || targets.length === 0) return { blocked: false };
+  const state = callerStates.get(callerKey);
+  if (!state) return { blocked: false };
+  callerStates.delete(callerKey);
+  callerStates.set(callerKey, state);
+
+  for (const target of targets) {
+    if (target.kind === 'add') continue;
+    const count = state.patchFailuresByPath.get(target.key) ?? 0;
+    if (count >= MAX_CONSECUTIVE_PATCH_PATH_FAILURES) {
+      return {
+        blocked: true,
+        kind: 'patch_streak',
+        tool: 'apply_patch',
+        path: target.displayPath,
+        count,
+        message:
+          `MUTATION_RECOVERY_REQUIRED: apply_patch failed ${count} times in a row on ${target.displayPath}. ` +
+          'No patch was applied. Read the file with read to inspect its current lines (or use Add File if creating a missing file) before attempting another patch.'
+      };
+    }
+  }
+  return { blocked: false };
+}
 
 export function checkRepeatBlock(
   callerKey: string | null,
@@ -175,24 +253,15 @@ export function checkRepeatBlock(
   }
 
   if (tool === 'apply_patch' || tool === 'exec_command') {
-    for (const target of extractPatchTargetPaths(args, tool)) {
-      const count = state.patchFailuresByPath.get(target) ?? 0;
-      if (count >= MAX_CONSECUTIVE_PATCH_PATH_FAILURES) {
-        return {
-          blocked: true,
-          kind: 'patch_streak',
-          tool: 'apply_patch',
-          path: target,
-          count,
-          message:
-            `MUTATION_RECOVERY_REQUIRED: apply_patch failed ${count} times in a row on ${target}. ` +
-            'No patch was applied. Read the file with read to inspect its current lines before attempting another patch.'
-        };
-      }
-    }
+    return checkResolvedPatchStreak(callerKey, parsePatchTargetsFallback(args, tool));
   }
 
   return { blocked: false };
+}
+
+export interface RepeatOutcomeContext {
+  resolvedReadTargets?: readonly string[];
+  resolvedPatchTargets?: readonly PatchRepeatTarget[];
 }
 
 export function recordRepeatOutcome(
@@ -200,26 +269,31 @@ export function recordRepeatOutcome(
   surface: string,
   tool: string,
   args: unknown,
-  outcome: 'ok' | 'failed' | 'ignored'
+  outcome: 'ok' | 'failed' | 'ignored',
+  ctx?: RepeatOutcomeContext
 ): void {
   if (!callerKey || outcome === 'ignored') return;
   const state = getOrCreateState(callerKey);
+
+  const patchTargets =
+    ctx?.resolvedPatchTargets && ctx.resolvedPatchTargets.length > 0
+      ? ctx.resolvedPatchTargets
+      : (tool === 'apply_patch' || tool === 'exec_command' ? parsePatchTargetsFallback(args, tool) : []);
 
   if (outcome === 'ok') {
     if (!isExemptFromExactRepeat(tool, args)) {
       state.lastFailureSignature = null;
       state.identicalFailures = 0;
     }
-    if (tool === 'apply_patch' || tool === 'exec_command') {
-      for (const target of extractPatchTargetPaths(args, tool)) {
-        state.patchFailuresByPath.delete(target);
-      }
-    } else if (tool === 'read') {
-      const readPaths = extractReadPaths(args);
-      for (const tracked of [...state.patchFailuresByPath.keys()]) {
-        if (readPaths.some(readPath => sameOrSuffixPath(readPath, tracked))) {
-          state.patchFailuresByPath.delete(tracked);
-        }
+    for (const target of patchTargets) {
+      state.patchFailuresByPath.delete(target.key);
+    }
+    if (tool === 'read') {
+      const clearKeys = ctx?.resolvedReadTargets
+        ? ctx.resolvedReadTargets
+        : parseRawReadKeys(args);
+      for (const key of clearKeys) {
+        state.patchFailuresByPath.delete(key);
       }
     }
     return;
@@ -235,16 +309,11 @@ export function recordRepeatOutcome(
     }
   }
 
-  if (tool === 'apply_patch' || tool === 'exec_command') {
-    for (const target of extractPatchTargetPaths(args, tool)) {
-      const next = (state.patchFailuresByPath.get(target) ?? 0) + 1;
-      state.patchFailuresByPath.delete(target);
-      state.patchFailuresByPath.set(target, next);
-      while (state.patchFailuresByPath.size > MAX_PATCH_PATHS_PER_CALLER) {
-        const oldest = state.patchFailuresByPath.keys().next().value as string | undefined;
-        if (!oldest) break;
-        state.patchFailuresByPath.delete(oldest);
-      }
-    }
+  for (const target of patchTargets) {
+    if (target.kind === 'add') continue;
+    const next = (state.patchFailuresByPath.get(target.key) ?? 0) + 1;
+    state.patchFailuresByPath.delete(target.key);
+    state.patchFailuresByPath.set(target.key, next);
   }
+  trimPatchPaths(state);
 }

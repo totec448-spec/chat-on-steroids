@@ -15,6 +15,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AssetRef, FileChange, RunningToolActivity, ToolOutcome } from '../../shared/session.js';
 import type { OutputPublication, ProcessCompletion } from '../codex/unified-exec.js';
+import type { PatchRepeatTarget } from './repeat-guard.js';
 
 export interface CallEvidence {
   processCompletion?: Promise<ProcessCompletion>;
@@ -34,6 +35,8 @@ export interface CallEvidence {
   running: boolean | null;
   /** Managed-process id when the command continues beyond one MCP response. */
   processSessionId: string | null;
+  repeatReadTargets?: string[];
+  repeatPatchTargets?: PatchRepeatTarget[];
 }
 
 /**
@@ -445,4 +448,16 @@ export function noteExec(result: {
     noteOutcome('process_exit_nonzero');
   }
   if (result.timedOut === true) noteOutcome('tool_internal_error');
+}
+
+export function noteRepeatReadTarget(targetKey: string): void {
+  const store = storage.getStore();
+  if (!store) return;
+  (store.evidence.repeatReadTargets ??= []).push(targetKey);
+}
+
+export function noteRepeatPatchTargets(targets: readonly PatchRepeatTarget[]): void {
+  const store = storage.getStore();
+  if (!store || targets.length === 0) return;
+  store.evidence.repeatPatchTargets = [...targets];
 }
