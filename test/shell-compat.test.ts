@@ -2280,6 +2280,27 @@ it('reports app sightings for shell turns from the native mapping', async () => 
   expect(JSON.stringify(turn)).not.toContain('PRIVATE_TOOL_RESULT');
 });
 
+it('scans a shared mapping once per pass and keeps results with their own request', async () => {
+  const f = fixture();
+  const second = addExchange(f, 2, 'Second question');
+  const row = (id: string, request_id: string) => ({ id, message: { id, author: { role: 'assistant' }, metadata: { request_id } } });
+  let reads = 0;
+  const result = { ...row('result', OTHER).message, author: { role: 'tool', name: 'api_tool.call_tool' },
+    metadata: { request_id: OTHER, invoked_resource: { app_name: 'Example', resource_uri: '/asdk_app_x1/link_x/read' } } };
+  const mapping = { [ANSWER]: row(ANSWER, OTHER), [second.answerId]: row(second.answerId, 'wfr_second'),
+    result: { get message() { reads++; return result; } } };
+  f.queries.push({ queryKey: ['chatgpt-conversation', THREAD], state: { data: { conversation_id: THREAD, mapping } } });
+  const first = (await f.ask()).turns;
+  expect(first[0].sightings).toContainEqual(expect.objectContaining({ requestId: OTHER }));
+  expect(first[1].sightings).toEqual([]);
+  expect(reads).toBe(1);
+  result.metadata.request_id = 'wfr_second';
+  const next = (await f.ask()).turns;
+  expect(next[0].sightings).toEqual([]);
+  expect(next[1].sightings).toContainEqual(expect.objectContaining({ requestId: 'wfr_second' }));
+  expect(reads).toBe(2);
+});
+
 it('does not publish partial app sightings when a later selected message conflicts with history', async () => {
   const f = fixture(), { mapping } = liveShellMapping(f, true);
   const message = mapping[CALL].message;
