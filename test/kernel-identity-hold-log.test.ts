@@ -1,19 +1,23 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-const fixture = vi.hoisted(() => ({
-  blocked: false, proved: null as string | null, provedAfterWait: null as string | null, waitMs: 0, logs: [] as string[]
-}));
+// Real recorder and correlation registry: the shared per-request deadline is part of what is tested.
+// Both windows become 100 ms (the setting only ever shortens them), equal, so a second hold in the
+// same call always finds the first one's deadline already spent.
+vi.hoisted(() => { process.env.CLF_EVIDENCE_MS = '100'; });
+const fixture = vi.hoisted(() => ({ blocked: false, info: [] as string[], warn: [] as string[] }));
 vi.mock('../src/main/logger.js', async original => ({
   ...await original<typeof import('../src/main/logger.js')>(),
-  logInfo: (line: string) => { fixture.logs.push(line); },
-  logWarn: (line: string) => { fixture.logs.push(line); }
+  logInfo: (line: string) => { fixture.info.push(line); },
+  logWarn: (line: string) => { fixture.warn.push(line); }
 }));
+vi.mock('../src/main/config.js', async original => {
+  const real = await original<typeof import('../src/main/config.js')>();
+  return { ...real, getConfig: () => {
+    const config = real.getConfig();
+    return { ...config, multiAgent: { ...config.multiAgent, allowUnattributedCalls: false } };
+  } };
+});
 vi.mock('../src/main/session/recorder.js', async original => ({
   ...await original<typeof import('../src/main/session/recorder.js')>(),
-  freshCallOrigin: () => fixture.proved,
-  awaitFreshCallOrigin: async () => {
-    if (fixture.waitMs > 0) await new Promise(resolve => setTimeout(resolve, fixture.waitMs));
-    return fixture.provedAfterWait ?? fixture.proved;
-  },
   recordToolCall: async () => null
 }));
 vi.mock('../src/main/session/store.js', async original => ({
@@ -27,31 +31,70 @@ vi.mock('../src/main/durable.js', async original => ({
   ...await original<typeof import('../src/main/durable.js')>(), writeDurableSnapshotSoon: () => {}
 }));
 import { dispatch, ok, resetToolClock } from '../src/main/mcp/kernel.js';
-import { resetCorrelationRegistryForTests } from '../src/main/session/correlation.js';
+import { observeRequestCorrelation, resetCorrelationRegistryForTests } from '../src/main/session/correlation.js';
 
 beforeEach(() => {
   resetToolClock(); resetCorrelationRegistryForTests();
-  fixture.blocked = false; fixture.proved = null; fixture.provedAfterWait = null; fixture.waitMs = 0; fixture.logs = [];
+  fixture.blocked = false; fixture.info = []; fixture.warn = [];
 });
-const holdLines = () => fixture.logs.filter(line => line.startsWith('request attribution: held '));
+const isHold = (line: string) => line.startsWith('request attribution: held ');
+const holds = () => [...fixture.info, ...fixture.warn].filter(isHold);
+const prove = (requestId: string) => observeRequestCorrelation({
+  requestId, conversationId: 'chat-a', sessionId: 'session-a', messageId: 'message', tool: '', observedAt: Date.now()
+});
 
-it('says which condition held a call for page evidence and that none arrived', async () => {
-  fixture.blocked = true; fixture.waitMs = 20;
+it('warns once, with the reason and no ids, when no page evidence arrives during the hold', async () => {
+  fixture.blocked = true;
   await dispatch('browser_tabs', {}, null, 'secret-request-id', 'desktop', async () => ok('done'));
-  const lines = holdLines();
+  expect(fixture.info.filter(isHold)).toHaveLength(0);
+  const lines = fixture.warn.filter(isHold);
   expect(lines).toHaveLength(1);
   expect(lines[0]).toContain('held browser_tabs on desktop');
   expect(lines[0]).toContain('reason=chat_blocked');
-  expect(lines[0]).toContain('no page evidence');
+  expect(lines[0]).toContain('no page evidence after');
   expect(lines[0]).not.toContain('secret-request-id');
 });
 
-it('logs a proof that arrived during the hold, and nothing when the call needed no hold', async () => {
-  fixture.blocked = true; fixture.waitMs = 20; fixture.provedAfterWait = 'chat-a';
+it('logs a proof that arrives during the hold at info level, never as a warning', async () => {
+  fixture.blocked = true;
+  const call = dispatch('read', {}, null, 'request-a', 'core', async () => ok('done'));
+  setTimeout(() => prove('request-a'), 30);
+  await call;
+  expect(fixture.warn.filter(isHold)).toHaveLength(0);
+  const lines = fixture.info.filter(isHold);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain('page proved the request after');
+});
+
+it('does not hold or log when the page already proved the request', async () => {
+  fixture.blocked = true; prove('request-a');
+  const started = Date.now();
   await dispatch('read', {}, null, 'request-a', 'core', async () => ok('done'));
-  expect(holdLines()).toHaveLength(1);
-  expect(holdLines()[0]).toContain('page proved the request');
-  fixture.logs = []; fixture.blocked = false;
-  await dispatch('read', {}, null, 'request-b', 'core', async () => ok('done'));
-  expect(holdLines()).toHaveLength(0);
+  expect(Date.now() - started).toBeLessThan(80);
+  expect(holds()).toHaveLength(0);
+});
+
+it('does not hold or log when the call carries no request id', async () => {
+  fixture.blocked = true;
+  const started = Date.now();
+  await dispatch('read', {}, null, null, 'core', async () => ok('done'));
+  expect(Date.now() - started).toBeLessThan(80);
+  expect(holds()).toHaveLength(0);
+});
+
+it('does not hold or log when nothing requires proof', async () => {
+  await dispatch('read', {}, null, 'request-a', 'core', async () => ok('done'));
+  expect(holds()).toHaveLength(0);
+});
+
+it('writes one line for a call whose later hold finds the shared deadline already spent', async () => {
+  // exec waits for its exact chat first, then the blocked-chat hold runs on the same request id.
+  fixture.blocked = true;
+  const started = Date.now();
+  await dispatch('exec', {}, null, 'request-a', 'core', async () => ok('done'));
+  expect(Date.now() - started).toBeLessThan(180);
+  const lines = holds();
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain('reason=exec_unattributed_off');
+  expect(lines.some(line => line.includes('chat_blocked'))).toBe(false);
 });
