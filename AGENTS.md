@@ -4430,6 +4430,12 @@ A released source dispatch keeps its first askedAt across restart. The exact can
 source marker is checked under the session write queue before a replacement dispatch or
 release, and a late receipt can bind only to a unique recorded marker. Before that marker
 lands, /compact returns source_receipt_unconfirmed (retryable), not a terminal conflict.
+A completed current handoff in the durable journal may trigger capture without another
+page checkpoint. Its exact anchor and journal revision are checked before publishing the
+handoff WAL; a newer native question, cancellation or changed ownership cannot authorize
+that background capture. A late /compact receipt returns the existing handoff and may
+collect only its exact command placement once; /events retains placement for the source
+or the existing maintenance/fallback path. Delivery uses a call-local placement collector.
 
 An expired automatic browser command durably releases only its own unattempted destination
 claim before command retirement. Redeem, destination checkpoints and retirement serialize
