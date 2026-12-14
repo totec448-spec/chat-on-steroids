@@ -36,6 +36,8 @@ vi.mock('../src/main/session/input.js', () => ({
   TOOL_INPUT_HEADER: '\n--- New instructions from the user ---\n'
 }));
 
+const logger = await import('../src/main/logger.js');
+const { originTitle } = await import('../src/shared/session.js');
 const { defaultConfig, initConfigPath, saveConfig } = await import('../src/main/config.js');
 const { spawnAgentWorkers } = await import('../src/main/agent-admission.js');
 const {
@@ -234,8 +236,11 @@ it('sanitizes damaged workerPreset on restore and skips autoWorktrees for explor
     const validReviewer = targetRun!.agents.find((entry) => entry.info.workerPreset === 'reviewer');
     expect(validReviewer).toBeDefined();
 
+    const warnSpy = vi.spyOn(logger, 'logWarn');
     resetAgentsForTests();
     restoreSwarm(damagedCopy);
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('stripped invalid or disallowed workerPreset'));
+    warnSpy.mockRestore();
     const restoredSnap = snapshotSwarm();
     const restoredWorker = restoredSnap?.activeRuns
       ?.find((run) => run.runId === targetRun!.runId)
@@ -375,6 +380,8 @@ it('derives jobTitle excluding role prefix, keeps trusted providerSessionKey pri
     const runner = spawned.created.find((c) => c.workerPreset === 'test-runner')!;
     expect(runner.jobTitle).toBe('Check auth error handling across adapters');
     expect(runner.jobTitle).not.toContain('[Role:');
+    const spawnedRunnerEntry = snapshotSwarm()!.activeRuns![0]!.agents.find((e) => e.info.id === runner.id)!;
+    expect(originTitle({ kind: 'worker', fromSessionId: null, agentId: runner.id, task: spawnedRunnerEntry.info.task }, null)).toBe(`${runner.id} · Check auth error handling across adapters`);
 
     const snap = snapshotSwarm()!;
     const goalRev = snap.activeRuns![0]!.agents.find((entry) => entry.info.reviewer === true)!;
