@@ -65,7 +65,6 @@ import { formatExecOutputForModel, newStreamOutput } from '../codex/exec-output.
 import {
   guardPatchBeforeVerify,
   recordReadObservation,
-  shortSha256,
   syncPatchAndBuildPostEditContext
 } from '../codex/patch-guard.js';
 import { DEFAULT_TRUNCATION_POLICY, EXEC_OUTPUT_CEILING_POLICY, unifiedExecManager } from '../codex/manager.js';
@@ -2012,8 +2011,10 @@ async function runParsedPatch(
     includeSourceContext: caps?.read === true
   });
   if (patchGuardError !== null) {
+    const safeReason = safePatchOutput(patchGuardError, resolution);
+    logInfo(`tool apply_patch blocked for ${callerId}: ${safeReason.split(/\r?\n/, 1)[0]}`);
     return {
-      result: fail(`apply_patch verification failed: ${safePatchOutput(patchGuardError, resolution)}`),
+      result: fail(`apply_patch verification failed: ${safeReason}`),
       content: null,
       exitCode: null
     };
@@ -2082,10 +2083,14 @@ async function runParsedPatch(
     ? recordedChanges.map(({ before, after }) => ({ before, after })) : undefined);
   const postEditContext = execution.exitCode === 0
     ? safePatchOutput(
-      syncPatchAndBuildPostEditContext({
+      await syncPatchAndBuildPostEditContext({
         callerId,
+        hunks: effectiveArgs.hunks,
+        cwd: effectiveBase.real,
+        resolvePath: resolution.resolve,
         delta: execution.delta,
         virtualPaths: resolution.virtualPaths,
+        fs: resolution.fs,
         includeSourceContext: caps?.read === true
       }),
       resolution
@@ -2628,22 +2633,15 @@ async function readOne(
     : result.hasMore
       ? `\n(more lines follow — continue from line ${visibleLastLine + 1})`
       : '';
-  let fileSha256: string | null = null;
-  if (info.bytes !== null && info.bytes <= 1024 * 1024) {
-    try {
-      const fullBytes = projectFs !== localFs ? await projectFs.readFile(resolved.real) : await fs.readFile(resolved.real);
-      fileSha256 = shortSha256(fullBytes);
-      const callerId = patchGuardCallerId();
-      recordReadObservation(
-        callerId,
-        resolved.real,
-        fileSha256,
-        result.firstLine,
-        visibleLastLine >= result.firstLine ? visibleLastLine : result.firstLine - 1
-      );
-    } catch {
-      fileSha256 = null;
-    }
+  const fileSha256 = result.sha256;
+  if (fileSha256 !== null) {
+    recordReadObservation(
+      patchGuardCallerId(),
+      resolved.real,
+      fileSha256,
+      result.firstLine,
+      visibleLastLine >= result.firstLine ? visibleLastLine : result.firstLine - 1
+    );
   }
   const shaNote = fileSha256 ? `, sha256 ${fileSha256}` : '';
   const header = `--- ${resolved.virtual} — ${range}, ${formatBytes(info.bytes)}, modified ${info.modified}${shaNote} ---`;

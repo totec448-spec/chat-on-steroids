@@ -23,6 +23,7 @@
  * decode and would turn every UTF-16 file this connector reads today into an error.
  */
 
+import { createHash } from 'node:crypto';
 import { MAX_WALK_DEPTH, MAX_WALK_DIRECTORIES, MAX_WALK_ENTRIES } from './filesystem.js';
 import { localFs, type ProjectFs } from '../remote/project-fs.js';
 import {
@@ -68,7 +69,11 @@ export interface ReadTextResult {
   totalLines: number | null;
   bytesReturned: number;
   fileBytes: number;
+  /** Whole-file compact sha256 (base64url, 22 chars) computed during streaming read when <= 1 MiB. */
+  sha256: string | null;
 }
+
+const MAX_READ_SHA256_BYTES = 1024 * 1024;
 
 function detectTextFormat(head: Buffer): TextFormat {
   if (head.length >= 2 && head[0] === 0xff && head[1] === 0xfe) return { encoding: 'utf-16le', bom: true };
@@ -262,6 +267,7 @@ export async function readTextFile(
   let sawAllLines = true;
   let decoder: TextDecoder | null = null;
   let bytesScanned = 0;
+  let hash = metadata.size <= MAX_READ_SHA256_BYTES ? createHash('sha256') : null;
   /** Set once a line beyond the requested range exists. Output-budget truncation is tracked separately. */
   let passedRange = false;
 
@@ -298,6 +304,10 @@ export async function readTextFile(
 
   for await (const chunk of fs.readFileStream(realPath)) {
     bytesScanned += chunk.length;
+    if (hash) {
+      if (bytesScanned <= MAX_READ_SHA256_BYTES) hash.update(chunk);
+      else hash = null;
+    }
     // The pre-open metadata is only a hint. A live log can grow after that stat, and without
     // this streamed high-water a 20-line range could keep reading gigabytes solely to compute
     // an advisory total. Once the actual read crosses the cheap-count budget, finish only the
@@ -356,6 +366,7 @@ export async function readTextFile(
     // is missing in one case: a range inside a file too big to be worth counting.
     totalLines: sawAllLines ? lineNo : null,
     bytesReturned,
-    fileBytes: metadata.size
+    fileBytes: metadata.size,
+    sha256: sawAllLines && hash ? hash.digest('base64url').slice(0, 22) : null
   };
 }
