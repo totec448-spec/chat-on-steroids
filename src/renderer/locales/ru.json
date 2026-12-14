@@ -4325,6 +4325,9 @@
   "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "Воркер {0}: фоновый процесс {1} завершён после более чем 30 минут сна. Чат воркера и его история остаются доступными.",
   "Compaction focus can be at most {0} characters.": "Фокус сжатия может содержать не более {0} символов.",
   "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "Страница этого чата какое-то время была отключена. Реплики за это время добавлены из истории страницы, поэтому их запись может быть неполной (могут отсутствовать вызовы инструментов и время).",
+  "Open in a browser tab": "Открыт во вкладке браузера",
+  "Show this chat's browser tab": "Показать вкладку браузера этого чата",
+  "Show browser tab": "Показать вкладку браузера",
   "Prime chats": "Основные чаты",
   "Search only the chats you started. Worker and sub-agent chats are left out.": "Искать только в чатах, которые вы начали. Чаты субагентов не учитываются."
 }

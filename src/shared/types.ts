@@ -680,6 +680,11 @@ export interface LogEntry {
 
 /** What the renderer needs to know about the extension bridge, without any secrets. */
 export interface BridgeStatus {
+  /**
+   * Conversation ids a browser that is still polling reports open (#1975), sorted. The chat list marks the
+   * rows whose chat is in it. Display only; ids of chats the app does not know are harmless and never shown.
+   */
+  openChats?: string[];
   /** "Chats working at once" (#1694): ChatGPT asked the app to slow down; automatic sends wait until then. Null otherwise. */
   automaticPauseUntil?: number | null;
   /** Effective environment override, independent of the saved Settings choice. */

@@ -1247,9 +1247,29 @@ function removeSessionTooltip(): void {
 /** Unsent text waits in this chat's composer. The open chat shows its draft itself, so it never counts. */
 function draftedChat(summary: SessionSummary): boolean { return summary.id !== selectedId && inputDrafts.has(summary.id); }
 
+/**
+ * Chats a browser that is still polling has open (#1975), as the app's main process last reported them. A row marks
+ * its chat with it, and the row's Open in browser item then says it shows that tab: the item already focuses an
+ * open tab and opens the chat otherwise. Display only; an older main process sends none and nothing is marked.
+ */
+let chatsOpenInBrowser: ReadonlySet<string> = new Set();
+function openInTab(summary: SessionSummary): boolean {
+  return !!summary.conversationId && chatsOpenInBrowser.has(summary.conversationId);
+}
+/**
+ * Whether the row's Open in browser item can promise to show the tab. The report merges every browser, but the
+ * action follows the selected one: with the CoS browser it opens the chat there, so a tab only another browser
+ * holds would not be shown. The mark still says the chat is open somewhere; the item keeps its generic text.
+ * An unset choice is Chrome, as in the main process.
+ */
+function showsOpenTab(summary: SessionSummary): boolean {
+  return openInTab(summary) && (deps.state()?.config.ui.chatBrowser ?? 'chrome') !== 'cos';
+}
+
 /** A row's tooltip: its name, then `state` when a card says more than its badges, then the badges and its age. */
 function sessionRowTitle(summary: SessionSummary, pinned: boolean, badges: Badge[], state: string[] = []): string {
   return [shownSessionTitle(summary), ...state, ...(pinned ? [t("Pinned")] : []), ...(draftedChat(summary) ? [t('Draft')] : []),
+    ...(openInTab(summary) ? [t('Open in a browser tab')] : []),
     ...badges.map((badge) => t(badge.text)), ago(summary.updatedAt)].join(' · ');
 }
 
@@ -1284,6 +1304,13 @@ function sessionRow(summary: SessionSummary): HTMLElement {
     const mark = icon('i-pencil', 'ico sess-draft-mark');
     mark.removeAttribute('aria-hidden'); mark.setAttribute('role', 'img');
     ui(mark, 'aria-label', () => t('Draft'));
+    top.append(mark);
+  }
+  if (openInTab(summary)) {
+    // Like the draft mark: the row's tooltip says it to a pointer; the mark says it to a screen reader.
+    const mark = icon('i-globe', 'ico sess-tab-mark');
+    mark.removeAttribute('aria-hidden'); mark.setAttribute('role', 'img');
+    ui(mark, 'aria-label', () => t('Open in a browser tab'));
     top.append(mark);
   }
   ui(row, 'title', () => sessionRowTitle(summary, pinned, badges));
@@ -1387,7 +1414,8 @@ function sessionRow(summary: SessionSummary): HTMLElement {
       { action: 'rename', icon: 'i-pencil', label: () => t('Rename'), title: () => deps.state()?.config.sessions.renameWebChatTitles
         ? t('When you rename a personal chat here, also rename it in its open ChatGPT tab if the previous title still matches.')
         : t("Rename this chat in the app. Its title in ChatGPT stays the same."), run: () => startRename(summary) },
-      { action: 'open', icon: 'i-out', label: () => t('Open in browser'), title: () => t("Open this chat in your browser"), run: () => void run(api.openSessionChat(summary.id)) },
+      { action: 'open', icon: 'i-out', label: () => showsOpenTab(summary) ? t('Show browser tab') : t('Open in browser'),
+        title: () => showsOpenTab(summary) ? t("Show this chat's browser tab") : t("Open this chat in your browser"), run: () => void run(api.openSessionChat(summary.id)) },
       // ChatGPT opens /c/<id> wherever the chat lives, a project included (#1107).
       { action: 'copy-link', icon: 'i-copy', label: () => t('Copy link'), title: () => t("Copy this chat's ChatGPT link"),
         run: async () => { if (await run(api.writeClipboard(`https://chatgpt.com/c/${summary.conversationId}`))) toast(t('Link copied')); } },
@@ -9263,6 +9291,13 @@ export function chatApply(state: AppState, previous?: Config): void {
   if (previous && JSON.stringify(previous.roots) !== JSON.stringify(config.roots)) reviewPanel?.invalidateChatEdits();
   applyRouteSettling(state.status.routeSettlingUntil ?? 0);
   if (bridgePresent !== bridge.present) { bridgePresent = bridge.present; paintPendingInputs(); }
+  const openChats = bridge.openChats ?? [];
+  if (openChats.length !== chatsOpenInBrowser.size || openChats.some(id => !chatsOpenInBrowser.has(id))) {
+    chatsOpenInBrowser = new Set(openChats);
+    paintSessions();
+    // An open row menu says what its Open in browser item does now (no-op when none is open).
+    refreshRowMenu();
+  }
   selectedTabFollow?.observe(sessions.find(row => row.id === selectedId));
   if (sendCheckConfigured !== !!config.ui.sendCheckUrl) { sendCheckConfigured = !!config.ui.sendCheckUrl; paintPendingInputs(); }
   if (visible && selectedId) void refreshSessionControls();

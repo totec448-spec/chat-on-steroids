@@ -1201,6 +1201,21 @@ the same `projects:color` owner; choices wait while a save is pending), Hide sec
 shows off and disabled while Settings turns the shield off everywhere) and Remove. A chat's
 menu: Rename and Open in browser, Block/Release and, in strict mode, Trust/Untrust, then Remove;
 the Unattributed row offers only its app-wide Block/Allow (never in strict mode) and Remove.
+A chat that a browser has open in a tab carries a quiet globe mark on its row (`sess-tab-mark`, an image with the label
+"Open in a browser tab", also in the row's tooltip), and its menu item is labelled "Show browser tab" (tooltip "Show this chat's browser tab") instead of
+"Open in browser", whose tooltip an unmarked row keeps (#1975, #1973). That label and tooltip apply only while the selected
+browser is not the CoS one (an unset choice is Chrome): `openChats` merges every browser, but with CoS selected the
+action opens the chat in CoS and cannot raise another browser's tab, so the item keeps its generic text and the mark stays.
+`refreshRowMenu` also re-reads every item's label and tooltip, in place (the same button nodes, so keyboard focus stays),
+so an open chat menu follows the mark when the open-tab set changes. The expiry check for a browser that went quiet is
+scheduled from the earliest counted browser's deadline, not from the last report, and membership and deadline use one clock
+sample. Stopping the bridge forgets every browser's report (and tells the app), so a restart never brings a stale inventory back; a `/status` report that began before a stop or restart (its body still arriving) is dropped, by the bridge lifecycle epoch captured at the very start of the request handler (before authentication). The action is unchanged: `openSessionChat` shows the chat's open tab through the extension and
+opens the chat when there is none, in the CoS browser or in the chosen external one. The mark's source is
+`BridgeStatus.openChats`: the conversation ids that browsers reported
+open on their last maintenance pass, if that report is within `OPENING_CUSTODY_MS` (`browserInventoryAt`, refreshed by an inventory report only, never by a GET or another request) (`browserChats`, the same report the repair and custody rules read), sorted and capped at
+2,000. The main process pushes state only when that set changes, and once more a minute after the last report so a
+browser that quit does not leave marks behind. It is display only and carries ids, never titles or page text; a main
+process that sends none marks nothing.
 Choosing an item gives focus back to the row's button before the action runs, so a color save's
 repaint keeps it there unless the user moved focus meanwhile; an action that moves focus
 (renaming, a new chat's field) still does.

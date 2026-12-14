@@ -4070,6 +4070,9 @@
   "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "子智能体 {0}：休眠超过 30 分钟，已结束后台进程 {1}。该子智能体的聊天和历史记录仍然可用。",
   "Compaction focus can be at most {0} characters.": "压缩重点最多只能包含 {0} 个字符。",
   "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "此聊天的页面曾断开一段时间。这段时间的对话是从页面历史中补充的，因此其记录可能不完整（可能缺少工具调用和时间信息）。",
+  "Open in a browser tab": "已在浏览器标签页中打开",
+  "Show this chat's browser tab": "显示此聊天的浏览器标签页",
+  "Show browser tab": "显示浏览器标签页",
   "Prime chats": "主聊天",
   "Search only the chats you started. Worker and sub-agent chats are left out.": "仅搜索你自己发起的聊天，不包括子智能体的聊天。"
 }
