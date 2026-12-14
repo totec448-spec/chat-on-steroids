@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { faultGate } from './helpers.js';
 import { flushDurable, initDurableStore, readDurable, resetDurableForTests, writeDurableNow } from '../src/main/durable.js';
 import {
   fileSilenceInput, deferSilenceInput, revokeSilenceInputs, pendingQueuedPickups, inputBeforeGoal, inputArgs, acknowledgeBrowserInput, cancelInput, claimBrowserInput, completeBrowserDecision, deliveryProof, enqueueInput, queuedInputOfferBlocker,
@@ -774,23 +775,37 @@ describe('durable user input ownership', () => {
     binding.finishEnabled = false;
     const { row, newChat } = await rebindDuringAuthorization(false);
     resetInputForTests();
+    const pickupStartedAt = now;
     const rename = fs.rename;
+    const gate = faultGate();
     const checkpoint = vi.spyOn(fs, 'rename').mockImplementationOnce(async (...args) => {
-      now += 65_000;
+      await gate.hold();
       await rename(...args);
     });
+    const offered = pendingBrowserInputs();
+    let flushing: Promise<void> | undefined;
     try {
-      expect(await pendingBrowserInputs()).toEqual([expect.objectContaining({ id: row.id, conversationId: newChat })]);
-      expect(checkpoint).not.toHaveBeenCalled();
+      expect(await Promise.race([offered, gate.entered.then(() => 'offer blocked by checkpoint')]))
+        .toEqual([expect.objectContaining({ id: row.id, conversationId: newChat })]);
+      flushing = flushDurable();
+      await gate.entered;
       expect((await readDurable<InputEntry[]>('session-input'))?.[0]?.rebindPickupAt).toBeNull();
+      now += 65_000;
+      gate.release();
+      await flushing;
+      expect(checkpoint).toHaveBeenCalledOnce();
+      expect((await readDurable<InputEntry[]>('session-input'))?.[0]?.rebindPickupAt).toBe(pickupStartedAt);
+
+      // The page was offered the row before the checkpoint. Time since that
+      // offer counts even while the separately queued checkpoint is stalled.
+      resetInputForTests();
+      expect(await claimBrowserInput(row.id, 'new-page', newChat, true)).toBeNull();
+      expect((await listInputs()).find(entry => entry.id === row.id)).toMatchObject({ state: 'failed', pickupFailedAt: now });
     } finally {
+      gate.release();
+      await Promise.allSettled([offered, flushing]);
       checkpoint.mockRestore();
     }
-    await flushDurable();
-    expect((await readDurable<InputEntry[]>('session-input'))?.[0]?.rebindPickupAt).toBe(now);
-    now += 59_999;
-    resetInputForTests();
-    expect(await claimBrowserInput(row.id, 'new-page', newChat, true)).toMatchObject({ id: row.id });
   });
 
   it('keeps an ambiguous durable Send authorization from replaying on restart', async () => {
