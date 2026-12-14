@@ -2,8 +2,21 @@ import { spawn } from 'node:child_process';
 import { existsSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { parseRemote, remoteCommand, remoteLoginShell, shellQuote, sshArgs, sshFailure, openSftp, closeRemoteSessions, sftpFor } from '../src/main/remote/ssh.js';
+import { parseRemote, remoteCommand, remoteLoginShell, shellQuote, sshArgs, sshFailure, openSftp, closeRemoteSessions, sftpFor, setSftpOpenerForTests } from '../src/main/remote/ssh.js';
 import { makeTempDir, removeTempDir } from './helpers.js';
+
+it('shares a single replacement when two directory reads find the same closed client', async () => {
+  const remote = { host: 'box', path: '/project' };
+  let opens = 0;
+  setSftpOpenerForTests(async () => ({ closed: ++opens === 1 } as Awaited<ReturnType<typeof sftpFor>>));
+  try {
+    await sftpFor(remote);
+    const [first, second] = await Promise.all([sftpFor(remote), sftpFor(remote)]);
+    expect(opens).toBe(2);
+    expect(first).toBe(second);
+    expect(await sftpFor(remote)).toBe(first);
+  } finally { setSftpOpenerForTests(null); }
+});
 
 describe('SSH project addresses', () => {
   it('accepts ssh config aliases, user@host, a port and an absolute path', () => {
