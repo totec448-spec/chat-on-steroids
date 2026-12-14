@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { faultGate } from './helpers.js';
 import { flushDurable, initDurableStore, readDurable, resetDurableForTests, writeDurableNow } from '../src/main/durable.js';
 import {
   fileSilenceInput, deferSilenceInput, revokeSilenceInputs, pendingQueuedPickups, inputBeforeGoal, inputArgs, acknowledgeBrowserInput, cancelInput, claimBrowserInput, completeBrowserDecision, deliveryProof, enqueueInput, queuedInputOfferBlocker,
@@ -691,6 +692,186 @@ describe('durable user input ownership', () => {
     expect(info.mock.calls.map(args => String(args[0]))).toContain(`input ${scheduled.id}: scheduled claim released before Send: the chat moved on or the browser may no longer take it`);
     expect((await listInputs()).find(row => row.id === scheduled.id)).toMatchObject({ state: 'queued', owner: null });
   });
+  async function rebindDuringAuthorization(scheduled: boolean, writeDuration = 0, fallbackDuration = 0) {
+    const row = await enqueueInput(input(scheduled ? {
+      scheduled: { scheduleId: randomUUID(), dueAt: 0, late: false }
+    } : {}));
+    const oldChat = binding.conversationId;
+    const newChat = 'conversation-moved-on';
+    if (scheduled && writeDuration > 0) {
+      expect(await pendingBrowserInputs()).toEqual([expect.objectContaining({ id: row.id })]);
+      now += 45_000;
+      expect((await listInputs()).find(entry => entry.id === row.id)).toMatchObject({ scheduledPickupMs: 45_000 });
+    }
+    expect(await claimBrowserInput(row.id, 'old-page', oldChat, true)).not.toBeNull();
+    await listInputs(); // Persist any scheduled clock cleanup before intercepting authorization.
+    const rename = fs.rename;
+    const swap = vi.spyOn(fs, 'rename').mockImplementationOnce(async (...args) => {
+      await rename(...args);
+      now += writeDuration;
+      binding.conversationId = newChat;
+    }).mockImplementationOnce(async (...args) => {
+      now += fallbackDuration;
+      await rename(...args);
+    });
+    try {
+      expect(await authorizeBrowserInput(row.id, 'old-page', oldChat)).toBe(false);
+      expect(swap).toHaveBeenCalled();
+    } finally {
+      swap.mockRestore();
+    }
+    return { row, oldChat, newChat };
+  }
+
+  it.each([false, true])('moves one Send to the new chat after a rebind during authorization (scheduled=%s)', async scheduled => {
+    const { row, oldChat, newChat } = await rebindDuringAuthorization(scheduled);
+    resetInputForTests();
+
+    expect(await pendingBrowserInputs()).toEqual([expect.objectContaining({ id: row.id, conversationId: newChat })]);
+    expect(await claimBrowserInput(row.id, 'old-page', oldChat, true)).toBeNull();
+    const claimed = await claimBrowserInput(row.id, 'new-page', newChat, true);
+    expect(claimed).toMatchObject({ id: row.id, text: expect.stringContaining(row.text) });
+    expect(await authorizeBrowserInput(row.id, 'new-page', newChat)).toBe(true);
+    expect(await authorizeBrowserInput(row.id, 'new-page', newChat)).toBe(false);
+    expect(await acknowledgeBrowserInput(row.id, 'new-page', newChat, 'native-message')).toBe(true);
+    expect(await acknowledgeBrowserInput(row.id, 'new-page', newChat, 'native-message')).toBe(true);
+    expect((await listInputs()).filter(input => input.id === row.id)).toEqual([
+      expect.objectContaining({ state: 'sent', conversationId: newChat, messageId: 'native-message' })
+    ]);
+    expect(await pendingBrowserInputs()).toEqual([]);
+  });
+
+  it.each([59_999, 60_000])('gives the new chat its own pickup window after a slow authorization write (%d ms)', async elapsed => {
+    binding.finishEnabled = false;
+    const { row, oldChat, newChat } = await rebindDuringAuthorization(false, 65_000);
+    const later = await seedLegacyInput(input({ text: 'A later message' }));
+    now += elapsed;
+    resetInputForTests();
+
+    if (elapsed < 60_000) {
+      expect((await pendingBrowserInputs()).map(entry => entry.id)).toEqual([row.id, later.id]);
+      expect(await claimBrowserInput(row.id, 'old-page', oldChat, true)).toBeNull();
+      expect(await claimBrowserInput(row.id, 'new-page', newChat, true)).toMatchObject({ id: row.id });
+    } else {
+      expect(await claimBrowserInput(row.id, 'new-page', newChat, true)).toBeNull();
+    }
+    expect((await listInputs()).find(entry => entry.id === row.id)).toMatchObject({
+      id: row.id, createdAt: row.createdAt, dueAt: row.dueAt, state: elapsed < 60_000 ? 'browser' : 'failed'
+    });
+  });
+
+  it('gives the replacement a full pickup minute after a slow fallback write', async () => {
+    binding.finishEnabled = false;
+    const { row, newChat } = await rebindDuringAuthorization(false, 0, 65_000);
+    resetInputForTests();
+    expect(await pendingBrowserInputs()).toEqual([expect.objectContaining({ id: row.id, conversationId: newChat })]);
+    await flushDurable();
+    now += 59_999;
+    resetInputForTests();
+    expect(await claimBrowserInput(row.id, 'new-page', newChat, true)).toMatchObject({ id: row.id });
+  });
+
+  it('offers the replacement before writing its pickup timestamp', async () => {
+    binding.finishEnabled = false;
+    const { row, newChat } = await rebindDuringAuthorization(false);
+    resetInputForTests();
+    const pickupStartedAt = now;
+    const rename = fs.rename;
+    const gate = faultGate();
+    const checkpoint = vi.spyOn(fs, 'rename').mockImplementationOnce(async (...args) => {
+      await gate.hold();
+      await rename(...args);
+    });
+    const offered = pendingBrowserInputs();
+    let flushing: Promise<void> | undefined;
+    try {
+      expect(await Promise.race([offered, gate.entered.then(() => 'offer blocked by checkpoint')]))
+        .toEqual([expect.objectContaining({ id: row.id, conversationId: newChat })]);
+      flushing = flushDurable();
+      await gate.entered;
+      expect((await readDurable<InputEntry[]>('session-input'))?.[0]?.rebindPickupAt).toBeNull();
+      now += 65_000;
+      gate.release();
+      await flushing;
+      expect(checkpoint).toHaveBeenCalledOnce();
+      expect((await readDurable<InputEntry[]>('session-input'))?.[0]?.rebindPickupAt).toBe(pickupStartedAt);
+
+      // The page was offered the row before the checkpoint. Time since that
+      // offer counts even while the separately queued checkpoint is stalled.
+      resetInputForTests();
+      expect(await claimBrowserInput(row.id, 'new-page', newChat, true)).toBeNull();
+      expect((await listInputs()).find(entry => entry.id === row.id)).toMatchObject({ state: 'failed', pickupFailedAt: now });
+    } finally {
+      gate.release();
+      await Promise.allSettled([offered, flushing]);
+      checkpoint.mockRestore();
+    }
+  });
+
+  it('keeps an ambiguous durable Send authorization from replaying on restart', async () => {
+    binding.finishEnabled = false;
+    const row = await enqueueInput(input());
+    const oldChat = binding.conversationId;
+    const newChat = 'conversation-moved-on';
+    expect(await claimBrowserInput(row.id, 'old-page', oldChat, true)).not.toBeNull();
+    const rename = fs.rename;
+    let beforeFallback: InputEntry[] | null = null;
+    const save = vi.spyOn(fs, 'rename').mockImplementationOnce(async (...args) => {
+      await rename(...args);
+      beforeFallback = await readDurable<InputEntry[]>('session-input');
+      binding.conversationId = newChat;
+    });
+    try {
+      expect(await authorizeBrowserInput(row.id, 'old-page', oldChat)).toBe(false);
+    } finally {
+      save.mockRestore();
+    }
+
+    expect(beforeFallback).toEqual([expect.objectContaining({ id: row.id, owner: 'old-page',
+      conversationId: oldChat, state: 'browser', sendAuthorizedAt: expect.any(Number) })]);
+    await writeDurableNow('session-input', beforeFallback);
+    resetInputForTests();
+    expect(await pendingBrowserInputs()).toEqual([]);
+    expect(await claimBrowserInput(row.id, 'new-page', newChat, true)).toBeNull();
+    expect((await listInputs()).find(entry => entry.id === row.id)).toMatchObject({
+      id: row.id, owner: 'old-page', conversationId: oldChat, sendAuthorizedAt: expect.any(Number)
+    });
+  });
+
+  it('starts a fresh scheduled pickup minute upon offering the requeued row', async () => {
+    const { row, newChat } = await rebindDuringAuthorization(true, 65_000);
+    resetInputForTests();
+    expect(await pendingBrowserInputs()).toEqual([expect.objectContaining({ id: row.id, conversationId: newChat })]);
+    expect((await listInputs()).find(entry => entry.id === row.id)?.scheduledPickupMs).toBeUndefined();
+    now += 59_999;
+    expect((await listInputs()).find(entry => entry.id === row.id)).toMatchObject({ state: 'queued', scheduledPickupMs: 59_999 });
+    expect(await claimBrowserInput(row.id, 'new-page', newChat, true)).toMatchObject({ id: row.id });
+  });
+
+  it('refuses to rewrite a durable outbox with a damaged rebind pickup timestamp', async () => {
+    const row = await enqueueInput(input());
+    const damaged = [{ ...row, rebindPickupAt: 'unknown' }];
+    await writeDurableNow('session-input', damaged);
+    resetInputForTests();
+    await expect(enqueueInput(input())).rejects.toThrow('The message outbox could not be read safely');
+    expect(await readDurable('session-input')).toEqual(damaged);
+  });
+
+  it.each([false, true])('ignores a late acknowledgment from the old chat after a rebind (scheduled=%s)', async scheduled => {
+    const { row, oldChat, newChat } = await rebindDuringAuthorization(scheduled);
+    expect(await acknowledgeBrowserInput(row.id, 'old-page', oldChat, 'stale-receipt')).toBe(false);
+    resetInputForTests();
+    expect(await pendingBrowserInputs()).toEqual([expect.objectContaining({ id: row.id, conversationId: newChat })]);
+    expect(await claimBrowserInput(row.id, 'new-page', newChat, true)).not.toBeNull();
+    expect(await authorizeBrowserInput(row.id, 'new-page', newChat)).toBe(true);
+    expect(await acknowledgeBrowserInput(row.id, 'old-page', oldChat, 'stale-receipt')).toBe(false);
+    expect(await acknowledgeBrowserInput(row.id, 'new-page', newChat, 'native-message')).toBe(true);
+    expect(await acknowledgeBrowserInput(row.id, 'old-page', oldChat, 'stale-receipt')).toBe(false);
+    expect((await listInputs()).filter(input => input.id === row.id)).toEqual([
+      expect.objectContaining({ state: 'sent', conversationId: newChat, messageId: 'native-message' })
+    ]);
+  });
+
   it('says a scheduled claim was released only once the release is saved (a failed write leaves the claim and no line)', async () => {
     const releaseLines = (info: { mock: { calls: unknown[][] } }) => info.mock.calls.map(args => String(args[0])).filter(line => line.includes('scheduled claim released'));
     // Authored work arrived first.
