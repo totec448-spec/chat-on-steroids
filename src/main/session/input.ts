@@ -143,6 +143,8 @@ const entrySchema = inputArgs.extend({
   toolTurnId: z.string().min(1).max(256).optional(),
   sendAuthorizedAt: z.number().optional(),
   requiresAuthorization: z.boolean().optional(),
+  /** Ordinary browser pickup restarts when a session moves during the old page's authorization write. */
+  rebindPickupAt: z.number().int().nonnegative().optional(),
   /** A browser pickup timeout is safely replayable only before Send authorization. */
   pickupFailedAt: z.number().optional(),
   /** One automatic retry is permitted for an exact, never-authorized browser pickup. */
@@ -868,7 +870,8 @@ async function expireQueued(current: InputEntry[]): Promise<InputEntry[]> {
         // Time the person's send check held it is not the browser's: its minute starts when the hold ends (#1794).
         // Nor is time a page held it until its own turn ended: that page has it (2026-11-03).
         // Nor time "Chats working at once" held it back: the app never offered it then (#1694, CodeRabbit on #2051).
-        Date.now() - Math.max(row.createdAt, row.dueAt, row.sendCheck?.nextAt ?? 0, await heldUntil(row), row.slotHold?.at ?? 0) >= 60_000)
+        Date.now() - Math.max(row.createdAt, row.dueAt, row.rebindPickupAt ?? 0, row.sendCheck?.nextAt ?? 0,
+          await heldUntil(row), row.slotHold?.at ?? 0) >= 60_000)
       return { ...row, state: 'failed', pickupFailedAt: Date.now(), error: 'Not sent: the browser did not pick up this message within 60 seconds.' };
     // Preparation can expire before Send. Once authorized, this exact claim owns
     // the uncertain outcome until receipt or explicit cancellation, regardless of
@@ -1873,11 +1876,14 @@ export function authorizeBrowserInput(id: string, owner: string, conversationId:
     const authorized = await commit(current.map(entry => sameDelivery(row, entry)
       ? { ...entry, sendAuthorizedAt: Date.now() } : entry), followsSession ? {
       stillCurrent: async () => (await getSession(sessionId))?.conversationId === conversationId,
-      onStale: () => current.map(entry => sameDelivery(row, entry)
-        ? { ...entry, state: 'queued', owner: null, offeredAt: undefined, requiresAuthorization: undefined,
-          completedTurnId: undefined, deliveryText: undefined, companionInputId: undefined,
-          scheduledPickupSince: undefined, error: undefined }
-        : entry)
+      onStale: () => {
+        const rebindPickupAt = Date.now();
+        return current.map(entry => sameDelivery(row, entry)
+          ? { ...entry, state: 'queued', owner: null, offeredAt: undefined, requiresAuthorization: undefined,
+            completedTurnId: undefined, deliveryText: undefined, companionInputId: undefined, error: undefined,
+            ...(entry.scheduled ? { scheduledPickupMs: undefined, scheduledPickupSince: undefined } : { rebindPickupAt }) }
+          : entry);
+      }
     } : {});
     if (!authorized) {
       logInfo(`input ${row.id}: Send authorization revoked: the session moved during the write; input requeued`);

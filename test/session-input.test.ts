@@ -691,16 +691,23 @@ describe('durable user input ownership', () => {
     expect(info.mock.calls.map(args => String(args[0]))).toContain(`input ${scheduled.id}: scheduled claim released before Send: the chat moved on or the browser may no longer take it`);
     expect((await listInputs()).find(row => row.id === scheduled.id)).toMatchObject({ state: 'queued', owner: null });
   });
-  async function rebindDuringAuthorization(scheduled: boolean) {
+  async function rebindDuringAuthorization(scheduled: boolean, writeDuration = 0) {
     const row = await enqueueInput(input(scheduled ? {
       scheduled: { scheduleId: randomUUID(), dueAt: 0, late: false }
     } : {}));
     const oldChat = binding.conversationId;
     const newChat = 'conversation-moved-on';
+    if (scheduled && writeDuration > 0) {
+      expect(await pendingBrowserInputs()).toEqual([expect.objectContaining({ id: row.id })]);
+      now += 45_000;
+      expect((await listInputs()).find(entry => entry.id === row.id)).toMatchObject({ scheduledPickupMs: 45_000 });
+    }
     expect(await claimBrowserInput(row.id, 'old-page', oldChat, true)).not.toBeNull();
+    await listInputs(); // Persist any scheduled clock cleanup before intercepting authorization.
     const rename = fs.rename;
     const swap = vi.spyOn(fs, 'rename').mockImplementationOnce(async (...args) => {
       await rename(...args);
+      now += writeDuration;
       binding.conversationId = newChat;
     });
     try {
@@ -728,6 +735,44 @@ describe('durable user input ownership', () => {
       expect.objectContaining({ state: 'sent', conversationId: newChat, messageId: 'native-message' })
     ]);
     expect(await pendingBrowserInputs()).toEqual([]);
+  });
+
+  it.each([59_999, 60_000])('gives the new chat its own pickup window after a slow authorization write (%d ms)', async elapsed => {
+    binding.finishEnabled = false;
+    const { row, oldChat, newChat } = await rebindDuringAuthorization(false, 65_000);
+    const later = await seedLegacyInput(input({ text: 'A later message' }));
+    now += elapsed;
+    resetInputForTests();
+
+    if (elapsed < 60_000) {
+      expect((await pendingBrowserInputs()).map(entry => entry.id)).toEqual([row.id, later.id]);
+      expect(await claimBrowserInput(row.id, 'old-page', oldChat, true)).toBeNull();
+      expect(await claimBrowserInput(row.id, 'new-page', newChat, true)).toMatchObject({ id: row.id });
+    } else {
+      expect(await claimBrowserInput(row.id, 'new-page', newChat, true)).toBeNull();
+    }
+    expect((await listInputs()).find(entry => entry.id === row.id)).toMatchObject({
+      id: row.id, createdAt: row.createdAt, dueAt: row.dueAt, state: elapsed < 60_000 ? 'browser' : 'failed'
+    });
+  });
+
+  it('starts a fresh scheduled pickup minute upon offering the requeued row', async () => {
+    const { row, newChat } = await rebindDuringAuthorization(true, 65_000);
+    resetInputForTests();
+    expect(await pendingBrowserInputs()).toEqual([expect.objectContaining({ id: row.id, conversationId: newChat })]);
+    expect((await listInputs()).find(entry => entry.id === row.id)?.scheduledPickupMs).toBeUndefined();
+    now += 59_999;
+    expect((await listInputs()).find(entry => entry.id === row.id)).toMatchObject({ state: 'queued', scheduledPickupMs: 59_999 });
+    expect(await claimBrowserInput(row.id, 'new-page', newChat, true)).toMatchObject({ id: row.id });
+  });
+
+  it('refuses to rewrite a durable outbox with a damaged rebind pickup timestamp', async () => {
+    const row = await enqueueInput(input());
+    const damaged = [{ ...row, rebindPickupAt: 'unknown' }];
+    await writeDurableNow('session-input', damaged);
+    resetInputForTests();
+    await expect(enqueueInput(input())).rejects.toThrow('The message outbox could not be read safely');
+    expect(await readDurable('session-input')).toEqual(damaged);
   });
 
   it.each([false, true])('ignores a late acknowledgment from the old chat after a rebind (scheduled=%s)', async scheduled => {

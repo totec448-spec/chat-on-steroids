@@ -3805,6 +3805,10 @@ the source chat still retires its obsolete ticket. Turning ordinary
 Continue off revokes it only if neither Goal nor Loop independently enables recovery. Drafts,
 attachments and exact document/epoch are checked before Stop and Send. Countdown presentation
 projects the existing waiting/pickup deadline; it owns no timer or delivery authority.
+If an ordinary queued Send moves to another chat during the authorization write, the same
+durable row gets a fresh pickup minute from its optional rebindPickupAt timestamp. Keep its ID,
+createdAt, dueAt and queue position. Scheduled rows instead reset their eligible pickup time
+and start counting when offered again.
 
 The recorder classifies new native tool/thinking-headline identities and real interim text as
 the same working activity for every model. That activity renews the shared deadline and retires
