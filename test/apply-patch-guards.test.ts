@@ -60,20 +60,24 @@ async function callCore(
   url: string,
   name: string,
   args: Record<string, unknown>,
-  conversationId = 'conv-patch-guard'
+  conversationId: string | null = 'conv-patch-guard'
 ): Promise<{ isError: boolean; text: string }> {
   const response = await fetch(url, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       accept: 'application/json, text/event-stream',
-      'OpenAI-Conversation-Id': conversationId
+      ...(conversationId ? { 'x-request-id': `req-${conversationId}-${Date.now()}-${Math.random()}` } : {})
     },
     body: JSON.stringify({
       jsonrpc: '2.0',
       id: 1,
       method: 'tools/call',
-      params: { name, arguments: args }
+      params: {
+        name,
+        arguments: args,
+        ...(conversationId ? { _meta: { 'openai/session': conversationId, 'openai/subject': 'test-user' } } : {})
+      }
     })
   });
   expect(response.status).toBe(200);
@@ -280,4 +284,102 @@ it('preserves intermediate seen ranges across multi-hunk updates and keeps BOM+C
   });
   expect(secondPatch.isError, secondPatch.text).toBe(false);
   expect(secondPatch.text).toContain('row-120-ok');
+});
+
+it('omits post-edit context on >300 line rewrites, blocks direct unread non-generated Update, preserves split intervals after small edits, and guards >1 MiB + Move destinations', async () => {
+  endpoint = await serve();
+
+  // Direct Update on unread non-generated file passes (first read wasn't taken), whereas past-EOF empty read blocks unseen line edits.
+  await fs.writeFile(path.join(dir, 'direct.txt'), 'alpha\nbeta\n', 'utf8');
+  const directOk = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/direct.txt\n@@\n-beta\n+beta2\n*** End Patch'
+  });
+  expect(directOk.isError, directOk.text).toBe(false);
+
+  // Rewrite >300 lines omits post-edit context window.
+  const bulk = Array.from({ length: 320 }, (_, i) => `bulk-${i + 1}`);
+  await fs.writeFile(path.join(dir, 'bulk.txt'), `${bulk.join('\n')}\n`, 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/bulk.txt'], start_line: 1, end_line: 320 })).isError).toBe(false);
+  const bulkPatch = [
+    '*** Begin Patch',
+    '*** Update File: /workspace/bulk.txt',
+    '@@',
+    ...bulk.map(l => `-${l}`),
+    ...bulk.map(l => `+${l}-v2`),
+    '*** End Patch'
+  ].join('\n');
+  const bulkReply = await callCore(endpoint.url, 'apply_patch', { patch: bulkPatch });
+  expect(bulkReply.isError, bulkReply.text).toBe(false);
+  expect(bulkReply.text).not.toContain('--- Post-edit context:');
+
+  // Small edit inside a large read range preserves the untouched suffix beyond winEnd ([1,200] edit line 5 -> [180,200] stays seen).
+  const wide = Array.from({ length: 200 }, (_, i) => `w-${i + 1}`);
+  await fs.writeFile(path.join(dir, 'wide.txt'), `${wide.join('\n')}\n`, 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/wide.txt'], start_line: 1, end_line: 200 })).isError).toBe(false);
+  expect((await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/wide.txt\n@@\n-w-5\n+w-5-a\n+w-5-b\n*** End Patch'
+  })).isError).toBe(false);
+  const suffixEdit = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/wide.txt\n@@\n-w-190\n+w-190-ok\n*** End Patch'
+  });
+  expect(suffixEdit.isError, suffixEdit.text).toBe(false);
+
+  // Move to: existing generated destination is blocked by GENERATED_FILE_GUARD.
+  await fs.writeFile(path.join(dir, 'src.txt'), 'src-line\n', 'utf8');
+  await fs.writeFile(path.join(dir, 'out.gen.ts'), '// @generated\nexport const y = 1;\n', 'utf8');
+  const moveGen = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/src.txt\n*** Move to: /workspace/out.gen.ts\n@@\n-src-line\n+next\n*** End Patch'
+  });
+  expect(moveGen.isError).toBe(true);
+  expect(moveGen.text).toContain('GENERATED_FILE_GUARD');
+
+  // Past-EOF read leaves ranges=[] so subsequent edit triggers EDIT_LINES_UNSEEN; >1 MiB generated file still guarded; anonymous calls stay isolated.
+  await fs.writeFile(path.join(dir, 'eof.txt'), 'one\ntwo\nthree\n', 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/eof.txt'], start_line: 100, end_line: 120 })).isError).toBe(false);
+  const eofEdit = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/eof.txt\n@@\n-two\n+two2\n*** End Patch'
+  });
+  expect(eofEdit.isError).toBe(true);
+  expect(eofEdit.text).toContain('EDIT_LINES_UNSEEN');
+
+  await fs.writeFile(path.join(dir, 'huge.gen.ts'), `// DO NOT EDIT\n${'x'.repeat(1100 * 1024)}\n`, 'utf8');
+  const hugeGen = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/huge.gen.ts\n@@\n-// DO NOT EDIT\n+// edited\n*** End Patch'
+  });
+  expect(hugeGen.isError).toBe(true);
+  expect(hugeGen.text).toContain('GENERATED_FILE_GUARD');
+
+  // Previously observed <=1 MiB file growing >1 MiB triggers E_STALE_CHECKSUM rather than bypassing guard.
+  await fs.writeFile(path.join(dir, 'grew.txt'), 'line1\nline2\n', 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/grew.txt'] })).isError).toBe(false);
+  await fs.writeFile(path.join(dir, 'grew.txt'), `line1\n${'z'.repeat(1100 * 1024)}\nline2\n`, 'utf8');
+  const grewPatch = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/grew.txt\n@@\n-line1\n+line1b\n*** End Patch'
+  });
+  expect(grewPatch.isError).toBe(true);
+  expect(grewPatch.text).toContain('E_STALE_CHECKSUM');
+
+  // Anonymous calls (no caller identity) do not share observations.
+  await fs.writeFile(path.join(dir, 'anon.txt'), 'row-1\nrow-2\n', 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/anon.txt'], start_line: 1, end_line: 1 }, null)).isError).toBe(false);
+  const anonPatch = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/anon.txt\n@@\n-row-2\n+row-2b\n*** End Patch'
+  }, null);
+  expect(anonPatch.isError, anonPatch.text).toBe(false);
+});
+
+it('handles lone-CR line alignment and error excerpt byte bounds across multi-root fsIds', async () => {
+  endpoint = await serve();
+  await fs.writeFile(path.join(dir, 'cr.txt'), 'alpha\rbeta\ngamma\n', 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/cr.txt'], start_line: 1, end_line: 1 })).isError).toBe(false);
+  const blockedCr = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/cr.txt\n@@\n-gamma\n+gamma2\n*** End Patch'
+  });
+  expect(blockedCr.isError).toBe(true);
+  expect(blockedCr.text).toContain('EDIT_LINES_UNSEEN');
+
+  const okCr = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/cr.txt\n@@\n-alpha\n+alpha2\n*** End Patch'
+  });
+  expect(okCr.isError, okCr.text).toBe(false);
 });

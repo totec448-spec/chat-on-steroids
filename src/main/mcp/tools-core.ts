@@ -63,8 +63,11 @@ import { maybeParseApplyPatchForExec } from '../codex/apply-patch/invocation.js'
 import { composeCommandBatch, parseCommandBatchSections } from '../codex/command-batch.js';
 import { formatExecOutputForModel, newStreamOutput } from '../codex/exec-output.js';
 import {
+  fsIdOfRoot,
   guardPatchBeforeVerify,
+  MAX_GUARD_FILE_BYTES,
   recordReadObservation,
+  shortSha256,
   syncPatchAndBuildPostEditContext
 } from '../codex/patch-guard.js';
 import { DEFAULT_TRUNCATION_POLICY, EXEC_OUTPUT_CEILING_POLICY, unifiedExecManager } from '../codex/manager.js';
@@ -1941,9 +1944,12 @@ async function rollbackFailedPatch(
 }
 
 /** Shared execution path for the standalone tool and exec_command's upstream apply_patch intercept. */
-function patchGuardCallerId(): string {
+function patchGuardCallerId(): string | null {
   const caller = currentCall()?.caller;
-  return caller?.conversationId || caller?.sessionId || '__default__';
+  if (caller?.conversationId) return `chat:${caller.conversationId}`;
+  if (caller?.sessionId) return `session:${caller.sessionId}`;
+  if (caller?.providerSessionKey) return `psk:${caller.providerSessionKey}`;
+  return null;
 }
 
 async function runParsedPatch(
@@ -2001,8 +2007,9 @@ async function runParsedPatch(
     }
   }
   const callerId = patchGuardCallerId();
-  const patchGuardError = await guardPatchBeforeVerify({
+  const guardOutcome = await guardPatchBeforeVerify({
     callerId,
+    fsId: resolution.fsId,
     hunks: effectiveArgs.hunks,
     cwd: effectiveBase.real,
     resolvePath: resolution.resolve,
@@ -2010,9 +2017,9 @@ async function runParsedPatch(
     fs: resolution.fs,
     includeSourceContext: caps?.read === true
   });
-  if (patchGuardError !== null) {
-    const safeReason = safePatchOutput(patchGuardError, resolution);
-    logInfo(`tool apply_patch blocked for ${callerId}: ${safeReason.split(/\r?\n/, 1)[0]}`);
+  if (guardOutcome.error !== null) {
+    const safeReason = safePatchOutput(guardOutcome.error, resolution);
+    logInfo(`tool apply_patch blocked for ${callerId ?? 'anonymous'}: ${safeReason.split(/\r?\n/, 1)[0]}`);
     return {
       result: fail(`apply_patch verification failed: ${safeReason}`),
       content: null,
@@ -2047,6 +2054,21 @@ async function runParsedPatch(
       rollbackSnapshots = await capturePatchRollbackSnapshots(resolution);
     } catch (error) {
       return { result: fail(friendlyError(error)), content: null, exitCode: null };
+    }
+  }
+
+  if (rollbackSnapshots !== null) {
+    for (const [real, expectedSha] of guardOutcome.checkedShas) {
+      const snap = rollbackSnapshots.get(real);
+      const actualSha = snap?.bytes && snap.bytes.length <= MAX_GUARD_FILE_BYTES ? shortSha256(snap.bytes) : null;
+      if (actualSha !== expectedSha) {
+        const vPath = resolution.virtualPaths.get(real) ?? real;
+        return {
+          result: fail(`apply_patch verification failed: E_STALE_CHECKSUM: ${vPath} changed on disk before patch execution (was ${expectedSha}, now ${actualSha ?? 'unavailable'}); inspect the updated file before patching.`),
+          content: null,
+          exitCode: null
+        };
+      }
     }
   }
 
@@ -2085,6 +2107,7 @@ async function runParsedPatch(
     ? safePatchOutput(
       await syncPatchAndBuildPostEditContext({
         callerId,
+        fsId: resolution.fsId,
         hunks: effectiveArgs.hunks,
         cwd: effectiveBase.real,
         resolvePath: resolution.resolve,
@@ -2190,6 +2213,7 @@ interface PatchResolution {
   displayRewrites: Map<string, string>;
   /** Where every path of the patch lives: this computer, or the one server folder (#1469). */
   fs: ProjectFs;
+  fsId: string;
 }
 
 function safePatchOutput(text: string, resolution: PatchResolution): string {
@@ -2281,7 +2305,7 @@ async function resolvePatchPaths(
     }
     return resolved;
   };
-  return { resolve, virtualPaths, displayRewrites, fs: remote ? fsForRoot(remote) : localFs };
+  return { resolve, virtualPaths, displayRewrites, fs: remote ? fsForRoot(remote) : localFs, fsId: remote ? fsIdOfRoot(remote) : 'local' };
 }
 
 function patchFileChanges(delta: AppliedPatchDelta, virtualPaths: ReadonlyMap<string, string>): Array<{ change: FileChange; before: string; after: string }> {
@@ -2637,6 +2661,7 @@ async function readOne(
   if (fileSha256 !== null) {
     recordReadObservation(
       patchGuardCallerId(),
+      fsIdOfRoot(resolved.root),
       resolved.real,
       fileSha256,
       result.firstLine,
