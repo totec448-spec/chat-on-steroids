@@ -3807,8 +3807,9 @@ attachments and exact document/epoch are checked before Stop and Send. Countdown
 projects the existing waiting/pickup deadline; it owns no timer or delivery authority.
 If an ordinary queued Send moves to another chat during the authorization write, the same
 durable row gets a fresh pickup minute. Its optional rebindPickupAt is null until the first
-pickup pass after the fallback write, and then records that pass's time. Keep its ID, createdAt,
-dueAt and queue position. Scheduled rows instead reset their eligible pickup time and start
+pickup pass after the fallback write, and then checkpoints that pass's time without blocking
+the offer. A restart before the checkpoint gets a fresh minute. Keep its ID, createdAt, dueAt
+and queue position. Scheduled rows instead reset their eligible pickup time and start
 counting when offered again. A restart with only the authorization on disk retains ambiguous
 receipt custody; without the durable fallback it cannot prove the old page did not Send.
 

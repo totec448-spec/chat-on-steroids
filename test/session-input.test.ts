@@ -764,6 +764,30 @@ describe('durable user input ownership', () => {
     const { row, newChat } = await rebindDuringAuthorization(false, 0, 65_000);
     resetInputForTests();
     expect(await pendingBrowserInputs()).toEqual([expect.objectContaining({ id: row.id, conversationId: newChat })]);
+    await flushDurable();
+    now += 59_999;
+    resetInputForTests();
+    expect(await claimBrowserInput(row.id, 'new-page', newChat, true)).toMatchObject({ id: row.id });
+  });
+
+  it('offers the replacement before writing its pickup timestamp', async () => {
+    binding.finishEnabled = false;
+    const { row, newChat } = await rebindDuringAuthorization(false);
+    resetInputForTests();
+    const rename = fs.rename;
+    const checkpoint = vi.spyOn(fs, 'rename').mockImplementationOnce(async (...args) => {
+      now += 65_000;
+      await rename(...args);
+    });
+    try {
+      expect(await pendingBrowserInputs()).toEqual([expect.objectContaining({ id: row.id, conversationId: newChat })]);
+      expect(checkpoint).not.toHaveBeenCalled();
+      expect((await readDurable<InputEntry[]>('session-input'))?.[0]?.rebindPickupAt).toBeNull();
+    } finally {
+      checkpoint.mockRestore();
+    }
+    await flushDurable();
+    expect((await readDurable<InputEntry[]>('session-input'))?.[0]?.rebindPickupAt).toBe(now);
     now += 59_999;
     resetInputForTests();
     expect(await claimBrowserInput(row.id, 'new-page', newChat, true)).toMatchObject({ id: row.id });
