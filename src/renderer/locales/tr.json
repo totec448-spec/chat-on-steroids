@@ -4187,5 +4187,12 @@
   "- {0} (pending)": "- {0} (beklemede)",
   "- and {0} more": "- ve {0} tane daha",
   "For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed (for example because the request changed).": "Her biri için ya adımı bitirip update_plan içinde tamamlandı olarak işaretleyin ya da tamamlandı olarak işaretleyip artık neden gerekmediğini (örneğin istek değiştiği için) tek satırda söyleyin.",
-  "If only I can do a step, say which one. Then give the final answer.": "Bir adımı yalnızca ben yapabiliyorsam hangisi olduğunu söyleyin. Ardından nihai yanıtı verin."
+  "If only I can do a step, say which one. Then give the final answer.": "Bir adımı yalnızca ben yapabiliyorsam hangisi olduğunu söyleyin. Ardından nihai yanıtı verin.",
+  "Waiting for an earlier message of this chat to go first": "Bu sohbetin önceki bir mesajının önce gitmesi bekleniyor",
+  "Waiting for ChatGPT's current turn to end": "ChatGPT'nin geçerli turunun bitmesi bekleniyor",
+  "Waiting for the automatic Continue of this chat to be ready": "Bu sohbetin otomatik Devam özelliğinin hazır olması bekleniyor",
+  "Waiting for this chat to be linked to a ChatGPT conversation": "Bu sohbetin bir ChatGPT konuşmasına bağlanması bekleniyor",
+  "Waiting: this chat's browser tab was closed": "Bekleniyor: bu sohbetin tarayıcı sekmesi kapatıldı",
+  "Waiting: this chat is blocked": "Bekleniyor: bu sohbet engellendi",
+  "Waiting for this chat to be restored from ChatGPT's archive": "Bu sohbetin ChatGPT arşivinden geri yüklenmesi bekleniyor"
 }

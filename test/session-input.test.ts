@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { faultGate } from './helpers.js';
 import { flushDurable, initDurableStore, readDurable, resetDurableForTests, writeDurableNow } from '../src/main/durable.js';
 import {
-  fileSilenceInput, deferSilenceInput, revokeSilenceInputs, pendingQueuedPickups, inputBeforeGoal, inputArgs, acknowledgeBrowserInput, cancelInput, claimBrowserInput, completeBrowserDecision, deliveryProof, enqueueInput, queuedInputOfferBlocker,
+  fileSilenceInput, deferSilenceInput, revokeSilenceInputs, pendingQueuedPickups, inputBeforeGoal, inputArgs, acknowledgeBrowserInput, cancelInput, claimBrowserInput, completeBrowserDecision, deliveryProof, enqueueInput, queuedInputOfferBlocker, queuedInputOfferWait,
   failBrowserInput, listInputs, offerToolInput as offerToolInputBatch, acknowledgeToolInput, pendingBrowserInputs, requestBrowserDecision, resetInputForTests, configureInputDelivery,
   authorizeBrowserHelperRetry, pausedBrowserHelpers, hasEligibleToolInput, editQueuedInput, reorderQueuedInputs, setInputAutomation, authorizeBrowserInput, sessionInputPolicy, retryUnclaimedInput,
   noteInputStartupError, fileRotationInput, failBranchInput, BRANCH_ERRORS, holdInputForSendCheck, ownUnsentTexts, noteInputHeld, withdrawOwnContinuesAfterStop, fileRotationContinueAfterStop
@@ -3226,5 +3226,73 @@ describe('withdrawing the app\'s own Continues after a Stop', () => {
     expect(after.get(mine.id)?.state).toBe('queued');
     expect(after.get(authorized.id)?.state).toBe('browser');
     expect(await withdrawOwnContinuesAfterStop(sessionId, 'ended-turn')).toBe(0);
+  });
+});
+
+describe('why a queued message waits', () => {
+  const running = () => {
+    binding.model = 'gpt-5.6-sol';
+    binding.finishEnabled = false;
+    binding.activeTurnId = 'busy-turn';
+    binding.end = { kind: 'turn_start', outcome: '', turnId: 'busy-turn', time: now };
+  };
+  const finished = () => {
+    binding.activeTurnId = null;
+    binding.end = { kind: 'turn_end', outcome: 'completed', turnId: 'busy-turn', time: now + 1 };
+    now += 2;
+  };
+
+  it('names the closed reason of every gate that holds a queued message, and none once it is offered', async () => {
+    running();
+    const first = await enqueueInput(input({ mode: 'after-turn', text: 'First' }));
+    const second = await enqueueInput(input({ mode: 'after-turn', text: 'Second' }));
+    const later = await enqueueInput(input({ mode: 'after-turn', text: 'Later', dueAt: now + 3_600_000 }));
+    expect((await queuedInputOfferWait(first.id))?.reason).toBe('turn-running');
+    expect((await queuedInputOfferWait(later.id))?.reason).toBe('not-due');
+    finished();
+    expect(await queuedInputOfferWait(first.id)).toBeNull();
+    expect(await queuedInputOfferWait(second.id)).toMatchObject({ reason: 'earlier-message', text: expect.stringContaining(first.id) });
+    expect(await claimBrowserInput(first.id, 'page', binding.conversationId, true)).toBeTruthy();
+    expect((await queuedInputOfferWait(second.id))?.reason).toBe('earlier-message');
+    expect((await queuedInputOfferWait(first.id))?.reason).toBe('not-queued');
+    // The text stays what it was, for the callers that only print it.
+    expect(await queuedInputOfferBlocker(second.id)).toBe(`another message of this chat (${first.id}) is still being sent`);
+  });
+
+  it('names a blocked chat and a chat with no ChatGPT conversation', async () => {
+    running();
+    const row = await enqueueInput(input({ mode: 'after-turn' }));
+    finished();
+    binding.blocked = true;
+    expect((await queuedInputOfferWait(row.id))?.reason).toBe('chat-blocked');
+    binding.blocked = false;
+    binding.conversationId = null as unknown as string;
+    expect((await queuedInputOfferWait(row.id))?.reason).toBe('chat-unresolved');
+  });
+
+  it('puts a visible reason on a waiting row in the list, and says it once in the log with its code', async () => {
+    running();
+    const row = await enqueueInput(input({ mode: 'after-turn' }));
+    const info = vi.spyOn(logger, 'logInfo');
+    // Read-only until the pass that offers messages to pages has looked at it.
+    expect((await listInputs()).find(item => item.id === row.id)?.waitReason).toBeUndefined();
+    expect(await pendingBrowserInputs()).toEqual([]);
+    expect(changed).toHaveBeenCalled();
+    expect((await listInputs()).find(item => item.id === row.id)?.waitReason).toBe('turn-running');
+    await pendingBrowserInputs();
+    await listInputs();
+    const said = info.mock.calls.map(call => String(call[0])).filter(line => line.includes(`input ${row.id}`) && line.includes('waits'));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain('[turn-running]');
+    finished();
+    expect(await pendingBrowserInputs()).toEqual([{ id: row.id, conversationId: binding.conversationId }]);
+    expect((await listInputs()).find(item => item.id === row.id)?.waitReason).toBeUndefined();
+  });
+
+  it('keeps reasons that already have their own line out of the list', async () => {
+    running();
+    const later = await enqueueInput(input({ mode: 'after-turn', dueAt: now + 3_600_000 }));
+    await pendingBrowserInputs();
+    expect((await listInputs()).find(item => item.id === later.id)?.waitReason).toBeUndefined();
   });
 });

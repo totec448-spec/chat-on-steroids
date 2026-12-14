@@ -261,6 +261,15 @@ export function readyForWake(conversationId: string, now = Date.now()): boolean 
   return false;
 }
 
+/**
+ * Whether a message for this chat is being held for its unarchive right now, without asking for one
+ * (unlike {@link readyForWake}, which starts the restore). For a display that must not act.
+ */
+export function wakeIsHeld(conversationId: string): boolean {
+  const id = cleanId(conversationId);
+  return !!id && held.has(id) && !gaveWay.has(id);
+}
+
 /** Called with a chat whose held wake may now go ahead. */
 export function onWorkerChatReady(listener: (conversationId: string) => void): () => void {
   readyListeners.add(listener);

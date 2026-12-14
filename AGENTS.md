@@ -1983,6 +1983,14 @@ plain names. ChatGPT records a connector's calls under the exact name typed (cal
 and renderer. A native upload converted from `auto` to `after-turn` retains `requestedMode=auto`:
 show its pending delivery and Cancel control, never a task editor that main would reject.
 
+**Why a queued message waits.** `shared/queue-wait.ts` is the closed list of reasons. `session/input.ts`
+`offerWait` names one at every gate `queuedInputOfferWait` checks (`queuedInputOfferBlocker` is its text
+alone); it only reports, the gates still decide when anything is sent. `pendingBrowserInputs` records
+the reason of each queued row it did not offer (read-only: the archive gate is only looked at, never asked
+to restore), and `listInputs`, a plain read, adds it as an unsaved `waitReason` for the reasons that have
+no line of their own. The queue row says it in the interface language (`queueGateText`, renderer). Each decision's log line carries the same code in
+brackets (`input <id> waits: [turn-running] …`; slot and send-check holds are told where they are decided).
+
 Browser delivery elects one exact tab/document/epoch and checks the right existing conversation
 or fresh-chat ownership. New-chat reuse requires a visible composer before election and after
 native preparation; unavailable surfaces are skipped so the first send can open one clean chat.

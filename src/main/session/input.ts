@@ -29,6 +29,7 @@ import { inFlightToolCalls } from '../mcp/call-context.js';
 import { automaticPauseRefusal, automaticSendRefusal } from '../chats-at-once.js';
 import { automaticFinishEnabled, goalDrivingMode, consumeGoalReplyForInputNow } from '../goal.js';
 import { finishInstruction } from '../../shared/finish.js';
+import { QUEUE_WAIT_REASONS, queueWaitLogText, visibleQueueWait, type QueueWaitReason } from '../../shared/queue-wait.js';
 import { CONVERSATION_DELETED } from '../../shared/chat-error.js';
 import { attachmentSchema, validateInputAttachments, normalizeInputAttachments } from './input-attachments.js';
 import { MAX_CHATGPT_MESSAGE_CHARS } from '../../shared/user-prompt.js';
@@ -39,7 +40,7 @@ import { SKILL_ID_PATTERN } from '../../shared/skills.js';
 import { autoSelectManagedSkills } from '../skill-routing.js';
 import { SEND_CHECK_RETRY_MS, type SendCheckKind } from '../send-check.js';
 import { asksForImage } from './image-request.js';
-import { readyForWake } from '../worker-archive.js';
+import { readyForWake, wakeIsHeld } from '../worker-archive.js';
 
 /** ChatGPT's own conversation and message ids; synthetic interim ids never name a branch point. */
 const NATIVE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -180,6 +181,8 @@ const entrySchema = inputArgs.extend({
   sendCheck: z.object({ attempt: z.number().int().positive(), nextAt: z.number(), reason: z.string().max(200), answered: z.boolean() }).optional(),
   /** Shown, never saved: this automatic send waits for a free slot or ChatGPT's pause (#1694). */
   slotWait: z.enum(['slots', 'paused']).optional(),
+  /** Shown, never saved: why this queued message is not on its way yet, when the queue can tell. */
+  waitReason: z.enum(QUEUE_WAIT_REASONS).optional(),
   /**
    * "Chats working at once" holds this message back (#1694): `at` is the last time it did (refreshed
    * while `open`) or when the hold ended. The app never offered it meanwhile, so the one-minute
@@ -234,7 +237,7 @@ function noteSlotWait(id: string, reason: string | null): void {
   slotWaits.set(id, reason);
   // Once per kind of wait (a slot, or ChatGPT's pause), not per poll or per count.
   const kind = (text: string) => text.startsWith('ChatGPT asked to slow down') ? 'paused' : 'slots';
-  if (before === undefined || kind(before) !== kind(reason)) logInfo(`input ${id} waits: ${reason}`);
+  if (before === undefined || kind(before) !== kind(reason)) logInfo(`input ${id} waits: ${queueWaitLogText('slot', reason)}`);
   deliveryHooks?.changed();
 }
 
@@ -412,14 +415,9 @@ async function browserInputAllowed(entry: InputEntry): Promise<boolean> {
 function typedAfterStop(entry: InputEntry, policy: { stoppedIdle?: boolean; stoppedWait?: string }): boolean {
   // The app's own continue after it stopped the turn to start a fresh one goes the same way.
   const typed = (manualInput(entry) && !entry.recovery) || (entry.purpose === 'rotation' && entry.afterStop === true);
-  if (typed && policy.stoppedWait && stoppedWaitTold.get(entry.id) !== policy.stoppedWait) {
-    stoppedWaitTold.set(entry.id, policy.stoppedWait);
-    if (stoppedWaitTold.size > 200) stoppedWaitTold.delete(stoppedWaitTold.keys().next().value!);
-    logInfo(`input ${entry.id}: waits after Stop: ${policy.stoppedWait}`);
-  }
+  if (typed && policy.stoppedWait) noteQueueWait(entry.id, waits('turn-running', `its chat was stopped and ${policy.stoppedWait}`));
   return policy.stoppedIdle === true && typed;
 }
-const stoppedWaitTold = new Map<string, string>();
 /** The last release reason said out loud per ticket, so a loop is visible without being noisy. */
 const recoveryReleaseTold = new Map<string, string>();
 
@@ -1530,6 +1528,41 @@ export function outboxRetainsAttachment(id: string): boolean {
   return ids.has(id);
 }
 
+/** Last reason said in the log per queued message, so a wait is told once and again only when it changes. */
+const waitTold = new Map<string, QueueWaitReason>();
+function noteQueueWait(id: string, wait: QueueWait | null): void {
+  if (!wait) { waitTold.delete(id); return; }
+  // A send-check hold and a slot wait are already told, once each, where they are decided.
+  if (waitTold.get(id) === wait.reason || wait.reason === 'slot' || wait.reason === 'send-check') return;
+  waitTold.set(id, wait.reason);
+  if (waitTold.size > 200) waitTold.delete(waitTold.keys().next().value!);
+  logInfo(`input ${id} waits: ${queueWaitLogText(wait.reason, wait.text)}`);
+}
+/**
+ * The reason each queued message was last found waiting by the pass that offers messages to pages,
+ * for `listInputs` to show; never saved. Filled there, where those gates are already read, so the
+ * list itself stays a plain read.
+ */
+const queueWaits = new Map<string, QueueWaitReason>();
+/** Looks at what the offer pass did not offer, and records why. Read-only: the gates decide, this reports. */
+async function recordQueueWaits(rows: InputEntry[], offeredIds: ReadonlySet<string>): Promise<void> {
+  let changedShown = false;
+  for (const entry of rows) {
+    if (entry.state !== 'queued' || entry.error || entry.dueAt > Date.now() || offeredIds.has(entry.id)) {
+      if (queueWaits.delete(entry.id)) changedShown = true;
+      waitTold.delete(entry.id);
+      continue;
+    }
+    let wait: QueueWait | null = null;
+    try { wait = await offerWait(entry, rows, true); } catch { /* an unreadable chat is shown by its own error */ }
+    noteQueueWait(entry.id, wait);
+    const before = queueWaits.get(entry.id);
+    if (wait) queueWaits.set(entry.id, wait.reason); else queueWaits.delete(entry.id);
+    if (visibleQueueWait(before) !== visibleQueueWait(wait?.reason)) changedShown = true;
+  }
+  for (const id of [...queueWaits.keys()]) if (!rows.some(row => row.id === id)) queueWaits.delete(id);
+  if (changedShown) deliveryHooks?.changed();
+}
 export function listInputs(): Promise<InputEntry[]> {
   return serial(async () => {
     const current = await retireRemovedSessionReceipts(await load(), true);
@@ -1547,7 +1580,9 @@ export function listInputs(): Promise<InputEntry[]> {
     await publishHistory();
     return ordered(await load()).map((entry) => {
       const slot = entry.state === 'queued' ? slotWaits.get(entry.id) : undefined;
-      return slot ? { ...entry, slotWait: slot.startsWith('ChatGPT asked to slow down') ? 'paused' as const : 'slots' as const } : { ...entry };
+      const waitReason = entry.state === 'queued' && !entry.error ? visibleQueueWait(queueWaits.get(entry.id)) : undefined;
+      return { ...entry, ...(slot ? { slotWait: slot.startsWith('ChatGPT asked to slow down') ? 'paused' as const : 'slots' as const } : {}),
+        ...(waitReason ? { waitReason } : {}) };
     });
   });
 }
@@ -2399,6 +2434,7 @@ export function pendingBrowserInputs(): Promise<Array<{ id: string; conversation
     const slotHeld = new Map<string, NonNullable<InputEntry['slotHold']>>();
     const scheduledPickupStarts = new Map<string, number>();
     const scheduledPickupPauses = new Set<string>();
+    const offeredIds = new Set<string>();
     for (const entry of ordered(current)) {
       const pauseScheduledPickup = () => {
         if (entry.scheduled && entry.scheduledPickupSince !== undefined) scheduledPickupPauses.add(entry.id);
@@ -2442,10 +2478,12 @@ export function pendingBrowserInputs(): Promise<Array<{ id: string; conversation
           ...(chatgptProject?.state === 'linked' ? { project: chatgptProject.id } : {}),
           ...(entry.branch && !conversationId ? { branch: { conversationId: entry.branch.conversationId, messageId: entry.branch.messageId } } : {}),
           ...(entry.edit && conversationId ? { edit: { messageId: entry.edit.messageId } } : {}) });
+        offeredIds.add(entry.id);
         if (entry.scheduled && entry.state === 'queued' && entry.scheduledPickupSince === undefined)
           scheduledPickupStarts.set(entry.id, Date.now());
       } catch { pauseScheduledPickup(); /* blocked/deleted stays user-visible */ }
     }
+    await recordQueueWaits(current, offeredIds);
     if (slotHeld.size || scheduledPickupStarts.size || scheduledPickupPauses.size) {
       const next = current.map(row => {
         let updated = row;
@@ -2461,72 +2499,87 @@ export function pendingBrowserInputs(): Promise<Array<{ id: string; conversation
     return result;
   });
 }
+export interface QueueWait { reason: QueueWaitReason; text: string }
+const waits = (reason: QueueWaitReason, text: string): QueueWait => ({ reason, text });
 /**
  * Why a queued message is not on the offer list, in the order `pendingBrowserInputs` checks; null
  * when it is offered. A page cannot claim a message the app itself withholds, so reloading the page
  * for it changes nothing (2026-10-31: an automatic Continue sat withheld after a silence reload, the
  * pickup reloaded the chat for it and then gave up, and nothing anywhere said which gate held it).
  */
+/** The text alone, for callers that only print it; `queuedInputOfferWait` also names the reason. */
 export function queuedInputOfferBlocker(id: string): Promise<string | null> {
+  return queuedInputOfferWait(id).then(wait => wait?.text ?? null);
+}
+export function queuedInputOfferWait(id: string): Promise<QueueWait | null> {
   return serial(async () => {
     const current = await load();
     const entry = current.find(row => row.id === id);
-    if (!entry || entry.state !== 'queued') return 'it is no longer queued';
-    if (!preparable(entry)) return 'it cannot be prepared for the browser';
-    if (entry.dueAt > Date.now()) return 'it is not due yet';
-    if (heldBySendCheck(entry)) return `the send check holds it (${entry.sendCheck?.reason ?? 'no answer yet'})`;
-    if (entry.scheduled && entry.sessionId && hasPendingUserInput(current, entry.sessionId)) {
-      const earlier = ordered(current).find(row => row.sessionId === entry.sessionId && !row.scheduled && row.purpose !== 'decision' &&
-        (row.state === 'browser' || row.state === 'tool' || (row.state === 'queued' && row.dueAt <= Date.now())));
-      return earlier ? `an earlier user message (${earlier.id}) goes first` : 'an earlier user message goes first';
-    }
-    if (queuedFollowup(entry) && !await completedStageBoundary(entry, current)) {
-      const first = ordered(current).find(row => row.sessionId === entry.sessionId && !!row.scheduled === !!entry.scheduled &&
-        queuedFollowup(row) && row.state === 'queued');
-      if (first && first.id !== entry.id) return `an earlier queued message of this chat (${first.id}) goes first`;
-      if (!await browserInputAllowed(entry)) return await notAllowedReason(entry);
-      const turnId = await eligibleStageEnd(entry);
-      if (!turnId) {
-        if (entry.recovery) {
-          const invalid = await recoveryInvalidReason(entry);
-          if (invalid) return `its automatic Continue no longer applies: ${invalid}`;
-          if (!['ready', 'resumed'].includes(entry.recovery.phase)) return `its recovery is still ${entry.recovery.phase}`;
-          if ((entry.silenceBoundary?.listenUntil ?? 0) > Date.now()) return 'it still listens for the turn to finish by itself';
-        }
-        return 'the turn it follows has not ended';
-      }
-      if (current.some(row => row !== entry && row.sessionId === entry.sessionId && row.state === 'queued' && row.silenceBoundary?.turnId === turnId))
-        return 'another queued message owns the same turn';
-      const other = current.find(row => row.sessionId === entry.sessionId && (consumedTurn(row, turnId) || row.state === 'tool' || row.state === 'browser'));
-      if (other) return other.state === 'browser' || other.state === 'tool'
-        ? `another message of this chat (${other.id}) is still being sent` : `another message (${other.id}) already continued this turn`;
-      return 'a message to send right away goes first';
-    }
-    if (!await browserInputAllowed(entry)) return await notAllowedReason(entry);
-    try {
-      const conversationId = await target(entry);
-      if (conversationId && !readyForWake(conversationId)) return 'its chat is being restored from ChatGPT\'s archive';
-    } catch { return 'its chat cannot be resolved'; }
-    const slot = slotGated(entry) ? slotWaits.get(entry.id) : undefined;
-    if (slot) return `it waits for a free slot: ${slot}`;
-    return null;
+    return entry ? offerWait(entry, current) : waits('not-queued', 'it is no longer queued');
   });
 }
+/**
+ * Inside the serialized step: why `entry` is not offered to a page, or null when it is. `observeOnly`
+ * is for the list shown to the person: it must change nothing, so it does not ask the archive gate to restore.
+ */
+async function offerWait(entry: InputEntry, current: InputEntry[], observeOnly = false): Promise<QueueWait | null> {
+  if (entry.state !== 'queued') return waits('not-queued', 'it is no longer queued');
+  if (!preparable(entry)) return waits('not-offerable', 'it cannot be prepared for the browser');
+  if (entry.dueAt > Date.now()) return waits('not-due', 'it is not due yet');
+  if (heldBySendCheck(entry)) return waits('send-check', `the send check holds it (${entry.sendCheck?.reason ?? 'no answer yet'})`);
+  if (entry.scheduled && entry.sessionId && hasPendingUserInput(current, entry.sessionId)) {
+    const earlier = ordered(current).find(row => row.sessionId === entry.sessionId && !row.scheduled && row.purpose !== 'decision' &&
+      (row.state === 'browser' || row.state === 'tool' || (row.state === 'queued' && row.dueAt <= Date.now())));
+    return waits('earlier-message', earlier ? `an earlier user message (${earlier.id}) goes first` : 'an earlier user message goes first');
+  }
+  if (queuedFollowup(entry) && !await completedStageBoundary(entry, current)) {
+    const first = ordered(current).find(row => row.sessionId === entry.sessionId && !!row.scheduled === !!entry.scheduled &&
+      queuedFollowup(row) && row.state === 'queued');
+    if (first && first.id !== entry.id) return waits('earlier-message', `an earlier queued message of this chat (${first.id}) goes first`);
+    if (!await browserInputAllowed(entry)) return await notAllowedWait(entry);
+    const turnId = await eligibleStageEnd(entry);
+    if (!turnId) {
+      if (entry.recovery) {
+        const invalid = await recoveryInvalidReason(entry);
+        if (invalid) return waits('recovery', `its automatic Continue no longer applies: ${invalid}`);
+        if (!['ready', 'resumed'].includes(entry.recovery.phase)) return waits('recovery', `its recovery is still ${entry.recovery.phase}`);
+        if ((entry.silenceBoundary?.listenUntil ?? 0) > Date.now()) return waits('recovery', 'it still listens for the turn to finish by itself');
+      }
+      return waits('turn-running', 'the turn it follows has not ended');
+    }
+    if (current.some(row => row !== entry && row.sessionId === entry.sessionId && row.state === 'queued' && row.silenceBoundary?.turnId === turnId))
+      return waits('earlier-message', 'another queued message owns the same turn');
+    const other = current.find(row => row.sessionId === entry.sessionId && (consumedTurn(row, turnId) || row.state === 'tool' || row.state === 'browser'));
+    if (other) return waits('earlier-message', other.state === 'browser' || other.state === 'tool'
+      ? `another message of this chat (${other.id}) is still being sent` : `another message (${other.id}) already continued this turn`);
+    return waits('earlier-message', 'a message to send right away goes first');
+  }
+  if (!await browserInputAllowed(entry)) return await notAllowedWait(entry);
+  try {
+    const conversationId = await target(entry);
+    // Asking the archive gate starts a restore; a display only looks at whether one already holds the message.
+    if (conversationId && !(observeOnly ? !wakeIsHeld(conversationId) : readyForWake(conversationId))) return waits('chat-restoring', 'its chat is being restored from ChatGPT\'s archive');
+  } catch { return waits('chat-unresolved', 'its chat cannot be resolved'); }
+  const slot = slotGated(entry) ? slotWaits.get(entry.id) : undefined;
+  if (slot) return waits('slot', `it waits for a free slot: ${slot}`);
+  return null;
+}
 
-async function notAllowedReason(entry: InputEntry): Promise<string> {
-  if (entry.error?.startsWith('Local chat setup failed:')) return 'its local chat setup failed';
-  if (entry.delivery === 'tool' || entry.attachmentDelivery === 'tool') return 'it goes out with a tool result, not through the page';
+async function notAllowedWait(entry: InputEntry): Promise<QueueWait> {
+  if (entry.error?.startsWith('Local chat setup failed:')) return waits('setup-failed', 'its local chat setup failed');
+  if (entry.delivery === 'tool' || entry.attachmentDelivery === 'tool') return waits('tool-result', 'it goes out with a tool result, not through the page');
   const session = entry.sessionId ? await getSession(entry.sessionId) : null;
-  if (session?.browserRecoveryDismissedAt !== undefined) return 'its chat\'s tab was closed';
-  if (entry.silenceBoundary) return 'the turn it continues is no longer the chat\'s open turn';
-  if (!session?.conversationId) return 'its chat has no ChatGPT conversation yet';
-  if (isChatBlocked(session.conversationId)) return 'its chat is blocked';
-  if (session.activeTurnId) return 'its chat\'s turn is still running';
-  if (entry.directTurn) return 'the turn it was typed into has ended';
+  if (session?.browserRecoveryDismissedAt !== undefined) return waits('tab-closed', 'its chat\'s tab was closed');
+  if (entry.silenceBoundary) return waits('recovery', 'the turn it continues is no longer the chat\'s open turn');
+  if (!session?.conversationId) return waits('chat-unresolved', 'its chat has no ChatGPT conversation yet');
+  if (isChatBlocked(session.conversationId)) return waits('chat-blocked', 'its chat is blocked');
+  // A message typed into a running turn goes with that turn's next tool result, or through the page when it ends.
+  if (session.activeTurnId) return waits(entry.transportIntent === 'tool' ? 'tool-result' : 'turn-running', 'its chat\'s turn is still running');
+  if (entry.directTurn) return waits('not-offerable', 'the turn it was typed into has ended');
   const policy = await sessionInputPolicy(entry.sessionId!);
-  if (policy.stoppedWait) return `its chat was stopped and ${policy.stoppedWait}`;
-  if (!policy.browserAllowed) return 'ChatGPT or a running tool call still shows work in its chat';
-  return 'it waits for a tool result, not for the page';
+  if (policy.stoppedWait) return waits('turn-running', `its chat was stopped and ${policy.stoppedWait}`);
+  if (!policy.browserAllowed) return waits('turn-running', 'ChatGPT or a running tool call still shows work in its chat');
+  return waits('tool-result', 'it waits for a tool result, not for the page');
 }
 
 /**
@@ -3156,7 +3209,7 @@ export function offerToolInput(sessionId: string | null | undefined, conversatio
 
 export function resetInputForTests(): void {
   ownSentStore = null; ownSentLoad = null; ownSentChain = Promise.resolve(); ownSentUnsaved = [];
-  if (ownSentPruneTimer) { clearInterval(ownSentPruneTimer); ownSentPruneTimer = null; } entries = null; chain = Promise.resolve(); offered.clear(); historyRetryLogged.clear(); decisionWaiters.clear(); declinedRotations.clear(); slotWaits.clear(); rotationAuthorities.clear(); unpublishedRotationSends.clear(); }
+  if (ownSentPruneTimer) { clearInterval(ownSentPruneTimer); ownSentPruneTimer = null; } entries = null; chain = Promise.resolve(); offered.clear(); waitTold.clear(); queueWaits.clear(); historyRetryLogged.clear(); decisionWaiters.clear(); declinedRotations.clear(); slotWaits.clear(); rotationAuthorities.clear(); unpublishedRotationSends.clear(); }
 
 export async function pausedBrowserHelpers(): Promise<Array<{ id: string; sourceSessionId: string }>> {
   return (await listInputs()).filter(row => row.purpose === 'decision' && row.state === 'cancelled' && row.cancelledByUser === true && !row.conversationId && row.decisionSourceSessionId)
