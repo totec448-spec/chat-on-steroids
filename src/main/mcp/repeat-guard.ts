@@ -41,10 +41,12 @@ export function repeatCallerKey(caller: {
   conversationId?: string | null;
   sessionId?: string | null;
   requestId?: string | null;
+  providerSessionKey?: string | null;
 }): string | null {
   if (caller.conversationId) return `chat:${caller.conversationId}`;
   if (caller.sessionId) return `session:${caller.sessionId}`;
   if (caller.requestId) return `req:${caller.requestId}`;
+  if (caller.providerSessionKey) return `psk:${caller.providerSessionKey}`;
   return null;
 }
 
@@ -84,11 +86,17 @@ function normalizePatchPath(raw: string): string {
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
-/** Extract target file paths from an `apply_patch` payload without requiring full parser recovery. */
-export function extractPatchTargetPaths(args: unknown): string[] {
+/** Extract target file paths from an `apply_patch` or intercepted shell-patch payload. */
+export function extractPatchTargetPaths(args: unknown, tool = 'apply_patch'): string[] {
   if (!args || typeof args !== 'object') return [];
-  const patch = (args as { patch?: unknown }).patch;
-  if (typeof patch !== 'string' || !patch) return [];
+  const obj = args as { patch?: unknown; cmd?: unknown };
+  const patch =
+    typeof obj.patch === 'string' && obj.patch
+      ? obj.patch
+      : tool === 'exec_command' && typeof obj.cmd === 'string' && obj.cmd.includes('*** Begin Patch')
+        ? obj.cmd
+        : null;
+  if (!patch) return [];
   const targets = new Set<string>();
   for (const line of patch.split(/\r?\n/)) {
     const match = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+)$/.exec(line);
@@ -148,6 +156,8 @@ export function checkRepeatBlock(
   if (!callerKey) return { blocked: false };
   const state = callerStates.get(callerKey);
   if (!state) return { blocked: false };
+  callerStates.delete(callerKey);
+  callerStates.set(callerKey, state);
 
   if (!isExemptFromExactRepeat(tool, args)) {
     const signature = toolCallSignature(surface, tool, args);
@@ -164,8 +174,8 @@ export function checkRepeatBlock(
     }
   }
 
-  if (tool === 'apply_patch') {
-    for (const target of extractPatchTargetPaths(args)) {
+  if (tool === 'apply_patch' || tool === 'exec_command') {
+    for (const target of extractPatchTargetPaths(args, tool)) {
       const count = state.patchFailuresByPath.get(target) ?? 0;
       if (count >= MAX_CONSECUTIVE_PATCH_PATH_FAILURES) {
         return {
@@ -200,8 +210,8 @@ export function recordRepeatOutcome(
       state.lastFailureSignature = null;
       state.identicalFailures = 0;
     }
-    if (tool === 'apply_patch') {
-      for (const target of extractPatchTargetPaths(args)) {
+    if (tool === 'apply_patch' || tool === 'exec_command') {
+      for (const target of extractPatchTargetPaths(args, tool)) {
         state.patchFailuresByPath.delete(target);
       }
     } else if (tool === 'read') {
@@ -225,8 +235,8 @@ export function recordRepeatOutcome(
     }
   }
 
-  if (tool === 'apply_patch') {
-    for (const target of extractPatchTargetPaths(args)) {
+  if (tool === 'apply_patch' || tool === 'exec_command') {
+    for (const target of extractPatchTargetPaths(args, tool)) {
       const next = (state.patchFailuresByPath.get(target) ?? 0) + 1;
       state.patchFailuresByPath.delete(target);
       state.patchFailuresByPath.set(target, next);

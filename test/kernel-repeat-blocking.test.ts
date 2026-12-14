@@ -133,3 +133,31 @@ it('blocks a 4th consecutive failed apply_patch on the same file until read insp
   });
   expect(applied.isError).not.toBe(true);
 });
+
+it('tracks providerSessionKey callers, keeps active callers via LRU, and counts shell-intercepted patches', async () => {
+  const { checkRepeatBlock, recordRepeatOutcome, repeatCallerKey } = await import('../src/main/mcp/repeat-guard.js');
+
+  const pskKey = repeatCallerKey({ providerSessionKey: 'psk-desktop-1' });
+  expect(pskKey).toBe('psk:psk-desktop-1');
+
+  for (const line of ['l1', 'l2', 'l3']) {
+    recordRepeatOutcome(pskKey, 'core', 'exec_command', {
+      cmd: `apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: /proj/src/index.ts\n@@\n-${line}\n+ok\n*** End Patch\nPATCH`
+    }, 'failed');
+  }
+
+  // Keep pskKey hot across >512 other callers via LRU refresh in checkRepeatBlock.
+  for (let i = 0; i < 600; i++) {
+    if (i === 300) {
+      const checkMid = checkRepeatBlock(pskKey, 'core', 'read', { paths: ['/proj/other.ts'] });
+      expect(checkMid.blocked).toBe(false);
+    }
+    recordRepeatOutcome(`chat:other-${i}`, 'core', 'exec_command', { cmd: `echo ${i}` }, 'failed');
+  }
+
+  const verdict = checkRepeatBlock(pskKey, 'core', 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /proj/src/index.ts\n@@\n-l4\n+ok\n*** End Patch'
+  });
+  expect(verdict.blocked).toBe(true);
+  if (verdict.blocked) expect(verdict.kind).toBe('patch_streak');
+});
