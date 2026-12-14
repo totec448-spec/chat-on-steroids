@@ -19,7 +19,7 @@ import { REASONING_EFFORTS, isReasoningEffort, isWorkerRolePreset } from '../sha
 import { getConfig } from './config.js';
 import { setWorkerSlotSource, workerSlotsRefusal } from './chats-at-once.js';
 import { liveConnectorName } from './mcp/surfaces.js';
-import { workerBrief, workerOwnTask } from '../shared/worker-brief.js';
+import { WORKER_ROLE_BRIEF_PREFIX, workerBrief, workerOwnTask } from '../shared/worker-brief.js';
 import { getChatModels, refreshForUnoffered } from './chat-models.js';
 import { resolveChatModel, type ChatModelOption } from '../shared/chat-models.js';
 import { logInfo, logWarn } from './logger.js';
@@ -1557,12 +1557,6 @@ export function identify(caller: Caller): AgentInfo {
  * instruction for everyone in the run, the task is this worker's job — and a worker that
  * cannot tell them apart is one that reports back on the house rules.
  */
-const WORKER_ROLE_BRIEF_PREFIX: Record<Exclude<WorkerRolePreset, 'general'>, string> = {
-  explorer: '[Role: explorer — Inspect files, symbols, and architecture read-only; do not edit files or run mutating commands.]',
-  reviewer: '[Role: reviewer — Inspect code, diffs, and tests critically for bugs or regressions; do not modify files or spawn workers.]',
-  'test-runner': '[Role: test-runner — Run targeted build, typecheck, and test commands and report pass/fail diagnostics without modifying files.]'
-};
-
 const WORKER_ROLE_DEFAULT_LABEL: Record<Exclude<WorkerRolePreset, 'general'>, string> = {
   explorer: 'Explorer',
   reviewer: 'Reviewer',
@@ -1585,7 +1579,7 @@ function makeWorker(
       ...(workerPreset && workerPreset !== 'general' ? { workerPreset } : {}),
       label,
       task,
-      jobTitle: (workerOwnTask(task).split(/[\r\n]/, 1)[0]?.trim() ?? '').slice(0, 160) || undefined,
+      jobTitle: (workerOwnTask(task, workerPreset ?? 'general').split(/[\r\n]/, 1)[0]?.trim() ?? '').slice(0, 160) || undefined,
       model,
       reasoningEffort,
       state: 'invited',

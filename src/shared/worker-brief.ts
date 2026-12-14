@@ -12,9 +12,26 @@ export function workerBrief(context: string, task: string): string {
 }
 
 /** The worker's own task from its brief: the shared context, the same for every worker, removed. */
-const ROLE_PREFIX_RE = /^\[Role:\s(?:explorer|reviewer|test-runner)\s—[^\n]+\]\r?\n{2}/;
+export const WORKER_ROLE_BRIEF_PREFIX = {
+  explorer: '[Role: explorer — Inspect files, symbols, and architecture read-only; do not edit files or run mutating commands.]',
+  reviewer: '[Role: reviewer — Inspect code, diffs, and tests critically for bugs or regressions; do not modify files or spawn workers.]',
+  'test-runner': '[Role: test-runner — Run targeted build, typecheck, and test commands and report pass/fail diagnostics without modifying files.]'
+} as const;
 
-export function workerOwnTask(brief: string): string {
+const GENERATED_ROLE_PREFIXES: readonly string[] = Object.values(WORKER_ROLE_BRIEF_PREFIX);
+
+export function stripGeneratedRolePrefix(text: string): string {
+  for (const prefix of GENERATED_ROLE_PREFIXES) {
+    if (text.startsWith(prefix)) {
+      const after = text.slice(prefix.length);
+      const nlMatch = /^\r?\n{2}/.exec(after);
+      if (nlMatch) return after.slice(nlMatch[0].length).trim() || text;
+    }
+  }
+  return text;
+}
+
+export function workerOwnTask(brief: string, preset?: 'general' | 'explorer' | 'reviewer' | 'test-runner'): string {
   let own = brief;
   if (brief.startsWith(CONTEXT_HEADING)) {
     const at = brief.indexOf(TASK_HEADING);
@@ -22,5 +39,14 @@ export function workerOwnTask(brief: string): string {
       own = brief.slice(at + TASK_HEADING.length).trim() || brief;
     }
   }
-  return own.replace(ROLE_PREFIX_RE, '').trim() || own;
+  if (preset === 'general') return own;
+  if (preset) {
+    const prefix = WORKER_ROLE_BRIEF_PREFIX[preset];
+    if (own.startsWith(prefix)) {
+      const nlMatch = /^\r?\n{2}/.exec(own.slice(prefix.length));
+      if (nlMatch) return own.slice(prefix.length + nlMatch[0].length).trim() || own;
+    }
+    return own;
+  }
+  return stripGeneratedRolePrefix(own);
 }

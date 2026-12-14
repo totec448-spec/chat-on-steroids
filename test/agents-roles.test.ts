@@ -378,6 +378,12 @@ it('derives jobTitle excluding role prefix, keeps trusted providerSessionKey pri
       () => true
     );
     const runner = spawned.created.find((c) => c.workerPreset === 'test-runner')!;
+    const genKeep = await spawnAgentWorkers(
+      { caller: { conversationId: 'prime-role-like', sessionId: null }, workers: [{ task: '[Role: explorer — Inspect a role prompt.]\n\nExplain this example' }] },
+      async () => ({ virtual: '/proj', real: dir }),
+      () => true
+    );
+    expect(genKeep.created[0]!.jobTitle).toBe('[Role: explorer — Inspect a role prompt.]');
     expect(runner.jobTitle).toBe('Check auth error handling across adapters');
     expect(runner.jobTitle).not.toContain('[Role:');
     const spawnedRunnerEntry = snapshotSwarm()!.activeRuns![0]!.agents.find((e) => e.info.id === runner.id)!;
