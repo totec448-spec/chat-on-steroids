@@ -19,7 +19,7 @@ interface FileObservation {
 }
 
 export const MAX_GUARD_FILE_BYTES = 1024 * 1024;
-const GENERATED_HEADER_PEEK_BYTES = 16 * 1024;
+const GENERATED_HEADER_PEEK_BYTES = 64 * 1024;
 const POST_EDIT_CONTEXT_RADIUS = 32;
 const MAX_POST_EDIT_FILES = 2;
 const MAX_POST_EDIT_WINDOWS_PER_FILE = 3;
@@ -38,13 +38,27 @@ export function fsIdOfRoot(root: Root): string {
   return root.remote ? `ssh:${root.remote.host}:${root.remote.port ?? 22}` : 'local';
 }
 
-function normalizeObsRealPath(realPath: string): string {
-  const normalized = path.posix.normalize(realPath.trim().replace(/\\/g, '/'));
-  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+export function patchGuardCallerIdFor(caller?: {
+  conversationId?: string | null;
+  sessionId?: string | null;
+  providerSessionKey?: string | null;
+} | null): string | null {
+  if (caller?.conversationId) return `chat:${caller.conversationId}`;
+  if (caller?.sessionId) return `session:${caller.sessionId}`;
+  if (caller?.providerSessionKey) return `psk:${caller.providerSessionKey}`;
+  return null;
+}
+
+export function normalizeObsRealPath(fsId: string, realPath: string): string {
+  const trimmed = realPath.trim();
+  if (fsId === 'local' && process.platform === 'win32') {
+    return path.win32.normalize(trimmed).replace(/\\/g, '/').toLowerCase();
+  }
+  return path.posix.normalize(trimmed);
 }
 
 function obsKey(callerId: string, fsId: string, realPath: string): string {
-  return `${callerId}\0${fsId}\0${normalizeObsRealPath(realPath)}`;
+  return `${callerId}\0${fsId}\0${normalizeObsRealPath(fsId, realPath)}`;
 }
 
 function getObservation(callerId: string | null, fsId: string, realPath: string): FileObservation | undefined {
@@ -66,6 +80,26 @@ function setObservation(callerId: string | null, fsId: string, realPath: string,
     const oldest = observations.keys().next().value as string | undefined;
     if (!oldest) break;
     observations.delete(oldest);
+  }
+}
+
+export function promotePatchGuardCaller(fromCallerId: string | null, toCallerId: string | null): void {
+  if (!fromCallerId || !toCallerId || fromCallerId === toCallerId) return;
+  const prefix = `${fromCallerId}\0`;
+  for (const [key, entry] of [...observations.entries()]) {
+    if (!key.startsWith(prefix)) continue;
+    observations.delete(key);
+    const rest = key.slice(prefix.length);
+    const destKey = `${toCallerId}\0${rest}`;
+    const existing = observations.get(destKey);
+    if (existing && existing.sha256 === entry.sha256) {
+      let merged = [...existing.ranges];
+      for (const r of entry.ranges) merged = mergeRanges(merged, r.start, r.end);
+      observations.delete(destKey);
+      observations.set(destKey, { sha256: existing.sha256, ranges: merged });
+    } else if (!existing) {
+      observations.set(destKey, entry);
+    }
   }
 }
 
@@ -128,6 +162,7 @@ function decodeGuardBytes(bytes: Buffer): string | null {
 type GuardDiskState =
   | { kind: 'ok'; text: string; sha256: string }
   | { kind: 'oversized'; size: number }
+  | { kind: 'read_error'; message: string }
   | { kind: 'binary_or_missing' };
 
 async function readGuardDiskState(realPath: string, projectFs: ProjectFs): Promise<GuardDiskState> {
@@ -148,27 +183,46 @@ async function readGuardDiskState(realPath: string, projectFs: ProjectFs): Promi
     const text = decodeGuardBytes(bytes);
     if (text === null) return { kind: 'binary_or_missing' };
     return { kind: 'ok', text, sha256: shortSha256(bytes) };
-  } catch {
-    return { kind: 'binary_or_missing' };
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code === 'ENOENT') return { kind: 'binary_or_missing' };
+    const msg = error instanceof Error ? error.message : String(error);
+    if (/too large|exceeds .*limit|max/i.test(msg)) {
+      return { kind: 'oversized', size: MAX_GUARD_FILE_BYTES + 1 };
+    }
+    return { kind: 'read_error', message: msg };
   }
 }
 
-async function readGeneratedHeaderLines(realPath: string, projectFs: ProjectFs): Promise<string[] | null> {
+async function readGeneratedHeaderLines(
+  realPath: string,
+  projectFs: ProjectFs
+): Promise<{ lines: string[]; incompleteBeforeLimit: boolean } | { readError: string } | null> {
   try {
     const chunks: Buffer[] = [];
     let total = 0;
+    let truncatedByBytes = false;
     for await (const chunk of projectFs.readFileStream(realPath)) {
+      if (total + chunk.length >= GENERATED_HEADER_PEEK_BYTES) {
+        chunks.push(chunk.subarray(0, GENERATED_HEADER_PEEK_BYTES - total));
+        total = GENERATED_HEADER_PEEK_BYTES;
+        truncatedByBytes = true;
+        break;
+      }
       chunks.push(chunk);
       total += chunk.length;
-      if (total >= GENERATED_HEADER_PEEK_BYTES) break;
     }
-    const buf = Buffer.concat(chunks, Math.min(total, GENERATED_HEADER_PEEK_BYTES));
-    if (buf.length === 0) return [];
+    const buf = Buffer.concat(chunks, total);
+    if (buf.length === 0) return { lines: [], incompleteBeforeLimit: false };
     const text = decodeGuardBytes(buf);
     if (text === null) return null;
-    return sourceLinesOf(text).slice(0, GENERATED_HEADER_LINES);
-  } catch {
-    return null;
+    const allLines = sourceLinesOf(text);
+    const lines = allLines.slice(0, GENERATED_HEADER_LINES);
+    return { lines, incompleteBeforeLimit: truncatedByBytes && allLines.length < GENERATED_HEADER_LINES };
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code === 'ENOENT') return null;
+    return { readError: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -183,8 +237,9 @@ function findGeneratedHeaderMatch(lines: readonly string[]): string | null {
   return null;
 }
 
-function clipExcerptLine(line: string): string {
-  return line.length > MAX_EXCERPT_LINE_CHARS ? `${line.slice(0, MAX_EXCERPT_LINE_CHARS - 1)}…` : line;
+function clipExcerptLine(line: string): { text: string; wasClipped: boolean } {
+  if (line.length <= MAX_EXCERPT_LINE_CHARS) return { text: line, wasClipped: false };
+  return { text: `${line.slice(0, MAX_EXCERPT_LINE_CHARS - 1)}…`, wasClipped: true };
 }
 
 function formatBoundedExcerpt(
@@ -192,29 +247,44 @@ function formatBoundedExcerpt(
   startLine: number,
   endLine: number,
   maxBytes = MAX_EXCERPT_BYTES
-): { text: string; lastRenderedLine: number } {
+): { text: string; lastRenderedLine: number; lastFullLine: number; clipped: boolean } {
   const from = Math.max(1, startLine);
   const to = Math.min(lines.length, endLine);
-  if (to < from || maxBytes <= 0) return { text: '', lastRenderedLine: from - 1 };
+  if (to < from || maxBytes <= 0) {
+    return { text: '', lastRenderedLine: from - 1, lastFullLine: from - 1, clipped: false };
+  }
   const width = String(to).length;
   const rows: string[] = [];
   let usedBytes = 0;
   let lastRenderedLine = from - 1;
+  let lastFullLine = from - 1;
+  let clipped = false;
+
   for (let line = from; line <= to; line++) {
-    const row = `${String(line).padStart(width, ' ')}: ${clipExcerptLine(lines[line - 1] ?? '')}`;
+    const lineClip = clipExcerptLine(lines[line - 1] ?? '');
+    const row = `${String(line).padStart(width, ' ')}: ${lineClip.text}`;
     const rowBytes = Buffer.byteLength(row, 'utf8') + (rows.length > 0 ? 1 : 0);
-    if (rows.length > 0 && usedBytes + rowBytes > maxBytes) break;
+    if (rows.length > 0 && usedBytes + rowBytes > maxBytes) {
+      clipped = true;
+      break;
+    }
     if (rows.length === 0 && rowBytes > maxBytes) {
       const budget = Math.max(16, maxBytes);
       rows.push(Buffer.from(row, 'utf8').subarray(0, budget).toString('utf8'));
       lastRenderedLine = line;
+      clipped = true;
       break;
     }
     rows.push(row);
     usedBytes += rowBytes;
     lastRenderedLine = line;
+    if (lineClip.wasClipped) {
+      clipped = true;
+    } else if (!clipped) {
+      lastFullLine = line;
+    }
   }
-  return { text: rows.join('\n'), lastRenderedLine };
+  return { text: rows.join('\n'), lastRenderedLine, lastFullLine, clipped };
 }
 
 function sourceLinesOf(text: string): string[] {
@@ -222,7 +292,7 @@ function sourceLinesOf(text: string): string[] {
   return SourceFile.parse(stripped).lineTexts();
 }
 
-/** Map 0-based `SourceFile.parse` line index -> 1-based `\n` read line number so lone `\r` aligns with `readTextFile`. */
+/** Map 0-based `SourceFile.parse` line index -> 1-based `\n` read line number. */
 function lfLineMapOf(text: string): number[] {
   const stripped = text.startsWith('\uFEFF') ? text.slice(1) : text;
   const out: number[] = [];
@@ -253,11 +323,39 @@ function lfLineMapOf(text: string): number[] {
   return out;
 }
 
-function toReadLineRange(lfMap: readonly number[], srcStart: number, srcEnd: number): LineRange {
-  if (lfMap.length === 0) return { start: srcStart, end: srcEnd };
-  const s = lfMap[Math.min(lfMap.length - 1, Math.max(0, srcStart - 1))] ?? srcStart;
-  const e = lfMap[Math.min(lfMap.length - 1, Math.max(0, srcEnd - 1))] ?? srcEnd;
-  return { start: s, end: Math.max(s, e) };
+/** Expand LF read ranges into contiguous SourceFile line ranges using exact LF->source grouping. */
+function lfRangesToSourceRanges(text: string, lfRanges: readonly LineRange[]): LineRange[] {
+  if (lfRanges.length === 0) return [];
+  const map = lfLineMapOf(text);
+  let out: LineRange[] = [];
+  for (let i = 0; i < map.length; i++) {
+    const lf = map[i]!;
+    if (lfRanges.some((r) => r.start <= lf && r.end >= lf)) {
+      out = mergeRanges(out, i + 1, i + 1);
+    }
+  }
+  return out;
+}
+
+/** Collapse SourceFile line ranges back to LF read ranges; marks an LF line seen only when all its SourceFile lines were seen. */
+function sourceRangesToLfRanges(text: string, srcRanges: readonly LineRange[]): LineRange[] {
+  if (srcRanges.length === 0) return [];
+  const map = lfLineMapOf(text);
+  const byLf = new Map<number, { startSrc: number; endSrc: number }>();
+  for (let i = 0; i < map.length; i++) {
+    const lf = map[i]!;
+    const src = i + 1;
+    const prev = byLf.get(lf);
+    if (!prev) byLf.set(lf, { startSrc: src, endSrc: src });
+    else prev.endSrc = src;
+  }
+  let out: LineRange[] = [];
+  for (const [lf, bounds] of byLf) {
+    if (isRangeCovered(srcRanges, bounds.startSrc, bounds.endSrc)) {
+      out = mergeRanges(out, lf, lf);
+    }
+  }
+  return out;
 }
 
 export interface PatchGuardResult {
@@ -278,27 +376,48 @@ export async function guardPatchBeforeVerify(options: {
   const checkedGenerated = new Set<string>();
   const checkedStale = new Set<string>();
   const checkedShas = new Map<string, string>();
-  const simulatedState = new Map<string, { text: string; ranges: LineRange[]; hasObs: boolean }>();
+  const simulatedState = new Map<string, { text: string; sourceRanges: LineRange[]; hasObs: boolean }>();
 
   const checkExistingTarget = async (
     realPath: string,
     virtual: string
   ): Promise<{ error: string } | { state: GuardDiskState }> => {
     const state = await readGuardDiskState(realPath, options.fs);
+    if (state.kind === 'read_error') {
+      return {
+        error: `E_READ_ERROR: could not inspect ${virtual} (${state.message}); retry before patching.`
+      };
+    }
     if (state.kind === 'binary_or_missing') return { state };
 
     if (!checkedGenerated.has(realPath)) {
       checkedGenerated.add(realPath);
-      const headerLines =
-        state.kind === 'ok'
-          ? sourceLinesOf(state.text)
-          : await readGeneratedHeaderLines(realPath, options.fs);
-      if (headerLines) {
-        const match = findGeneratedHeaderMatch(headerLines);
+      if (state.kind === 'ok') {
+        const match = findGeneratedHeaderMatch(sourceLinesOf(state.text));
         if (match) {
           return {
             error: `GENERATED_FILE_GUARD: ${virtual} appears to be auto-generated (${match}); edit its source or generator instead of patching generated output directly.`
           };
+        }
+      } else {
+        const headerScan = await readGeneratedHeaderLines(realPath, options.fs);
+        if (headerScan && 'readError' in headerScan) {
+          return {
+            error: `E_READ_ERROR: could not inspect ${virtual} (${headerScan.readError}); retry before patching.`
+          };
+        }
+        if (headerScan && 'lines' in headerScan) {
+          const match = findGeneratedHeaderMatch(headerScan.lines);
+          if (match) {
+            return {
+              error: `GENERATED_FILE_GUARD: ${virtual} appears to be auto-generated (${match}); edit its source or generator instead of patching generated output directly.`
+            };
+          }
+          if (headerScan.incompleteBeforeLimit) {
+            return {
+              error: `GENERATED_HEADER_SCAN_INCOMPLETE: ${virtual} exceeds ${MAX_GUARD_FILE_BYTES} bytes and its first ${headerScan.lines.length} line(s) fill ${GENERATED_HEADER_PEEK_BYTES} bytes before line ${GENERATED_HEADER_LINES}; cannot verify whether it is auto-generated.`
+            };
+          }
         }
       }
     }
@@ -319,14 +438,14 @@ export async function guardPatchBeforeVerify(options: {
     if (obs && !checkedStale.has(realPath) && state.sha256 !== obs.sha256) {
       checkedStale.add(realPath);
       const lines = sourceLinesOf(state.text);
-      const excerptBody = options.includeSourceContext && lines.length > 0
-        ? formatBoundedExcerpt(lines, 1, 40).text
-        : '';
-      const excerpt = excerptBody
-        ? `\n\nCurrent file head (lines 1-${Math.min(40, lines.length)} of ${lines.length}, sha256 ${state.sha256}):\n${excerptBody}`
+      const excerpt = options.includeSourceContext && lines.length > 0
+        ? formatBoundedExcerpt(lines, 1, 40)
+        : null;
+      const excerptBlock = excerpt && excerpt.text
+        ? `\n\nCurrent file head (lines 1-${excerpt.lastRenderedLine} of ${lines.length}${excerpt.clipped ? ', clipped' : ''}, sha256 ${state.sha256}):\n${excerpt.text}`
         : '';
       return {
-        error: `E_STALE_CHECKSUM: ${virtual} changed on disk since your last read (was ${obs.sha256}, now ${state.sha256}); inspect the updated file before patching.${excerpt}`
+        error: `E_STALE_CHECKSUM: ${virtual} changed on disk since your last read (was ${obs.sha256}, now ${state.sha256}); inspect the updated file before patching.${excerptBlock}`
       };
     }
 
@@ -337,6 +456,15 @@ export async function guardPatchBeforeVerify(options: {
     const targetRel = hunk.path;
     const realPath = options.resolvePath(targetRel, options.cwd);
     const virtual = options.virtualPaths.get(realPath) ?? targetRel;
+
+    if (hunk.kind === 'add_file') {
+      if (!simulatedState.has(realPath)) {
+        const check = await checkExistingTarget(realPath, virtual);
+        if ('error' in check) return { error: check.error, checkedShas };
+      }
+      simulatedState.set(realPath, { text: hunk.contents, sourceRanges: [], hasObs: false });
+      continue;
+    }
 
     if (hunk.kind === 'update_file' && hunk.movePath !== null) {
       const destReal = options.resolvePath(hunk.movePath, options.cwd);
@@ -352,7 +480,11 @@ export async function guardPatchBeforeVerify(options: {
       if (check.state.kind !== 'ok') continue;
       const obs = getObservation(options.callerId, options.fsId, realPath);
       if (!obs) continue;
-      sim = { text: check.state.text, ranges: [...obs.ranges], hasObs: true };
+      sim = {
+        text: check.state.text,
+        sourceRanges: lfRangesToSourceRanges(check.state.text, obs.ranges),
+        hasObs: true
+      };
       simulatedState.set(realPath, sim);
     }
 
@@ -364,22 +496,21 @@ export async function guardPatchBeforeVerify(options: {
         continue;
       }
 
-      const lfMap = lfLineMapOf(sim.text);
       if (located.lines.length > 0) {
         for (const [startIndex, oldLength] of located.replacements) {
           const reqStart =
             oldLength > 0 ? startIndex + 1 : Math.min(located.lines.length, Math.max(1, startIndex + 1));
           const reqEnd = oldLength > 0 ? startIndex + oldLength : reqStart;
-          const mapped = toReadLineRange(lfMap, reqStart, reqEnd);
-          if (!isRangeCovered(sim.ranges, mapped.start, mapped.end)) {
-            const excerptBody = options.includeSourceContext
-              ? formatBoundedExcerpt(located.lines, reqStart - 12, reqEnd + 12).text
-              : '';
-            const excerpt = excerptBody
-              ? `\n\nCurrent context (${virtual} lines ${Math.max(1, reqStart - 12)}-${Math.min(located.lines.length, reqEnd + 12)}):\n${excerptBody}`
+          if (!isRangeCovered(sim.sourceRanges, reqStart, reqEnd)) {
+            const fromLine = Math.max(1, reqStart - 12);
+            const excerpt = options.includeSourceContext
+              ? formatBoundedExcerpt(located.lines, fromLine, reqEnd + 12)
+              : null;
+            const excerptBlock = excerpt && excerpt.text
+              ? `\n\nCurrent context (${virtual} lines ${fromLine}-${excerpt.lastRenderedLine}${excerpt.clipped ? ', clipped' : ''}):\n${excerpt.text}`
               : '';
             return {
-              error: `EDIT_LINES_UNSEEN: ${virtual} lines ${reqStart}-${reqEnd} were outside your read ranges; inspect those lines with \`read\` before patching.${excerpt}`,
+              error: `EDIT_LINES_UNSEEN: ${virtual} lines ${reqStart}-${reqEnd} were outside your read ranges; inspect those lines with \`read\` before patching.${excerptBlock}`,
               checkedShas
             };
           }
@@ -389,9 +520,9 @@ export async function guardPatchBeforeVerify(options: {
       try {
         const next = await deriveNewContentsFromChunks(realPath, hunk.chunks, 'preserve_line_endings', sim.text, options.fs);
         const afterCount = sourceLinesOf(next.newContents).length;
-        const shifted = applyReplacementsToRanges(sim.ranges, located.replacements, afterCount, false);
+        const shifted = applyReplacementsToRanges(sim.sourceRanges, located.replacements, afterCount);
         sim.text = next.newContents;
-        sim.ranges = shifted.ranges;
+        sim.sourceRanges = shifted.ranges;
       } catch {
         // Let verifyApplyPatchArgs report any sequential error.
       }
@@ -434,8 +565,7 @@ function fallbackSpan(beforeText: string, afterText: string): LineRange {
 function applyReplacementsToRanges(
   prevRanges: readonly LineRange[],
   replacements: readonly Replacement[],
-  afterLineCount: number,
-  creditEditedRegions = false
+  afterLineCount: number
 ): { ranges: LineRange[]; editedRegions: LineRange[]; totalChanged: number } {
   const sorted = [...replacements].sort((a, b) => a[0] - b[0]);
   let ranges = prevRanges.map((r) => ({ ...r }));
@@ -482,13 +612,6 @@ function applyReplacementsToRanges(
       const e = Math.min(afterLineCount, r.end);
       if (e >= s) merged = mergeRanges(merged, s, e);
     }
-    if (creditEditedRegions) {
-      for (const region of editedRegions) {
-        const s = Math.max(1, region.start);
-        const e = Math.min(afterLineCount, region.end);
-        if (e >= s) merged = mergeRanges(merged, s, e);
-      }
-    }
   }
   const boundedRegions = afterLineCount > 0
     ? editedRegions
@@ -509,20 +632,25 @@ export async function syncPatchAndBuildPostEditContext(options: {
   fs: ProjectFs;
   includeSourceContext: boolean;
 }): Promise<string> {
-  const chunksByRealPath = new Map<string, Hunk[]>();
-  for (const hunk of options.hunks) {
-    if (hunk.kind !== 'update_file') continue;
-    const destRel = hunk.movePath ?? hunk.path;
-    const destReal = options.resolvePath(destRel, options.cwd);
-    const list = chunksByRealPath.get(destReal) ?? [];
-    list.push(hunk);
-    chunksByRealPath.set(destReal, list);
-  }
-
   const windows: string[] = [];
   let remainingBytes = MAX_POST_EDIT_BYTES;
+  let hunkCursor = 0;
 
   for (const { path: realPath, change } of options.delta.changes) {
+    const matchedHunk = (() => {
+      while (hunkCursor < options.hunks.length) {
+        const candidate = options.hunks[hunkCursor++]!;
+        if (
+          (change.kind === 'add' && (candidate.kind === 'add_file' || candidate.kind === 'update_file')) ||
+          (change.kind === 'delete' && candidate.kind === 'delete_file') ||
+          (change.kind === 'update' && candidate.kind === 'update_file')
+        ) {
+          return candidate;
+        }
+      }
+      return null;
+    })();
+
     if (change.kind === 'delete') {
       if (options.callerId) observations.delete(obsKey(options.callerId, options.fsId, realPath));
       continue;
@@ -534,20 +662,16 @@ export async function syncPatchAndBuildPostEditContext(options: {
     const virtual = options.virtualPaths.get(destReal) ?? '[patched file]';
 
     const afterLines = sourceLinesOf(afterText);
-    const afterLfMap = lfLineMapOf(afterText);
     const writtenBytes = Buffer.from(afterText, 'utf8');
     const withinGuardCap = writtenBytes.byteLength <= MAX_GUARD_FILE_BYTES;
     const sha256 = shortSha256(writtenBytes);
 
     let replacements: Replacement[] | null = null;
-    if (change.kind === 'update') {
-      const matchingHunks = chunksByRealPath.get(destReal);
-      if (matchingHunks && matchingHunks.length === 1 && matchingHunks[0]!.kind === 'update_file') {
-        try {
-          replacements = locatePatchReplacements(beforeText, virtual, matchingHunks[0]!.chunks).replacements;
-        } catch {
-          replacements = null;
-        }
+    if (change.kind === 'update' && matchedHunk?.kind === 'update_file') {
+      try {
+        replacements = locatePatchReplacements(beforeText, virtual, matchedHunk.chunks).replacements;
+      } catch {
+        replacements = null;
       }
     }
     if (!replacements) {
@@ -563,18 +687,36 @@ export async function syncPatchAndBuildPostEditContext(options: {
     if (destReal !== realPath && options.callerId) {
       observations.delete(obsKey(options.callerId, options.fsId, realPath));
     }
-    const shifted = applyReplacementsToRanges(prevObs?.ranges ?? [], replacements, afterLines.length, false);
-    let creditedRanges = shifted.ranges;
+
+    let totalChanged = 0;
+    let editedRegions: LineRange[] = [];
+    let creditedSrcRanges: LineRange[] = [];
+    let preserveConcurrentPostRead = false;
+
+    if (prevObs && prevObs.sha256 === sha256) {
+      // Concurrent read during multi-file patch already observed post-edit bytes & line numbers.
+      preserveConcurrentPostRead = true;
+      creditedSrcRanges = lfRangesToSourceRanges(afterText, prevObs.ranges);
+      const calc = applyReplacementsToRanges([], replacements, afterLines.length);
+      editedRegions = calc.editedRegions;
+      totalChanged = calc.totalChanged;
+    } else {
+      const prevSrcRanges = prevObs ? lfRangesToSourceRanges(beforeText, prevObs.ranges) : [];
+      const shifted = applyReplacementsToRanges(prevSrcRanges, replacements, afterLines.length);
+      creditedSrcRanges = shifted.ranges;
+      editedRegions = shifted.editedRegions;
+      totalChanged = shifted.totalChanged;
+    }
 
     if (
       options.includeSourceContext &&
       change.kind === 'update' &&
       windows.length < MAX_POST_EDIT_FILES &&
       afterLines.length > 0 &&
-      shifted.totalChanged <= MAX_CHANGED_LINES_FOR_WINDOW
+      totalChanged <= MAX_CHANGED_LINES_FOR_WINDOW
     ) {
       let mergedWindows: LineRange[] = [];
-      for (const region of shifted.editedRegions) {
+      for (const region of editedRegions) {
         const winStart = Math.max(1, region.start - POST_EDIT_CONTEXT_RADIUS);
         const winEnd = Math.min(afterLines.length, region.end + POST_EDIT_CONTEXT_RADIUS);
         mergedWindows = mergeRanges(mergedWindows, winStart, winEnd);
@@ -592,14 +734,18 @@ export async function syncPatchAndBuildPostEditContext(options: {
         if (bytes > remainingBytes) continue;
         remainingBytes -= bytes;
         windows.push(section);
-        const seenReadRange = toReadLineRange(afterLfMap, win.start, body.lastRenderedLine);
-        creditedRanges = mergeRanges(creditedRanges, seenReadRange.start, seenReadRange.end);
+        if (body.lastFullLine >= win.start) {
+          creditedSrcRanges = mergeRanges(creditedSrcRanges, win.start, body.lastFullLine);
+        }
       }
     }
 
     if (options.callerId) {
       if (withinGuardCap) {
-        setObservation(options.callerId, options.fsId, destReal, { sha256, ranges: creditedRanges });
+        const nextReadRanges = preserveConcurrentPostRead
+          ? sourceRangesToLfRanges(afterText, creditedSrcRanges)
+          : sourceRangesToLfRanges(afterText, creditedSrcRanges);
+        setObservation(options.callerId, options.fsId, destReal, { sha256, ranges: nextReadRanges });
       } else {
         observations.delete(obsKey(options.callerId, options.fsId, destReal));
       }

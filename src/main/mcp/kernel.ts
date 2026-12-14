@@ -4,7 +4,7 @@ import { noteConnectorUse } from '../connector-proof.js';
 import { beginPluginToolCall } from '../plugin-refresh.js';
 import { pluginManager } from '../plugins/manager.js';
 import { WINDOWS_COMPUTER_STATE_INPUT_METHODS } from '../../shared/windows-computer.js';
-import { resetPatchGuards } from '../codex/patch-guard.js';
+import { patchGuardCallerIdFor, promotePatchGuardCaller, resetPatchGuards } from '../codex/patch-guard.js';
 /**
  * The machinery every model-facing tool sits on, independent of which surface it lives on.
  *
@@ -458,10 +458,15 @@ function callerConversation(tool: string, startedAt: number, requestId: string |
 
 /** Publishes both halves of one exact request proof into the call context. */
 function setCallerConversation(context: CallContext, conversationId: string | null): void {
+  const prevCallerId = patchGuardCallerIdFor(context.caller);
   context.caller.conversationId = conversationId;
   const exact = conversationId ? requestCorrelation(context.caller.requestId) : null;
   context.caller.sessionId = exact?.conversationId === conversationId ? exact.sessionId : null;
   context.caller.providerSessionAnchor = exact?.conversationId === conversationId ? exact.providerSessionAnchor : undefined;
+  const nextCallerId = patchGuardCallerIdFor(context.caller);
+  if (prevCallerId?.startsWith('psk:') && nextCallerId && nextCallerId !== prevCallerId && exact?.conversationId === conversationId && context.caller.providerSessionAnchor) {
+    promotePatchGuardCaller(prevCallerId, nextCallerId);
+  }
 }
 
 /** The only SDK handler context field this layer consumes; request identity comes from ingress ALS. */

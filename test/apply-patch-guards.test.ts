@@ -82,10 +82,13 @@ async function callCore(
   });
   expect(response.status).toBe(200);
   const body = sseJson(await response.text()) as {
+    error?: unknown;
     result?: { content?: Array<{ type: string; text?: string }>; isError?: boolean };
   };
-  const text = (body.result?.content ?? []).map((part) => part.text ?? '').join('\n');
-  return { isError: body.result?.isError ?? false, text };
+  expect(body.error).toBeUndefined();
+  expect(body.result).toBeDefined();
+  const text = (body.result!.content ?? []).map((part) => part.text ?? '').join('\n');
+  return { isError: body.result!.isError ?? false, text };
 }
 
 it('records file sha256 on read and appends a ±32 post-edit context window after apply_patch', async () => {
@@ -295,6 +298,7 @@ it('omits post-edit context on >300 line rewrites, blocks direct unread non-gene
     patch: '*** Begin Patch\n*** Update File: /workspace/direct.txt\n@@\n-beta\n+beta2\n*** End Patch'
   });
   expect(directOk.isError, directOk.text).toBe(false);
+  expect(await fs.readFile(path.join(dir, 'direct.txt'), 'utf8')).toContain('beta2');
 
   // Rewrite >300 lines omits post-edit context window.
   const bulk = Array.from({ length: 320 }, (_, i) => `bulk-${i + 1}`);
@@ -310,6 +314,7 @@ it('omits post-edit context on >300 line rewrites, blocks direct unread non-gene
   ].join('\n');
   const bulkReply = await callCore(endpoint.url, 'apply_patch', { patch: bulkPatch });
   expect(bulkReply.isError, bulkReply.text).toBe(false);
+  expect(await fs.readFile(path.join(dir, 'bulk.txt'), 'utf8')).toContain('bulk-320-v2');
   expect(bulkReply.text).not.toContain('--- Post-edit context:');
 
   // Small edit inside a large read range preserves the untouched suffix beyond winEnd ([1,200] edit line 5 -> [180,200] stays seen).
@@ -366,6 +371,7 @@ it('omits post-edit context on >300 line rewrites, blocks direct unread non-gene
     patch: '*** Begin Patch\n*** Update File: /workspace/anon.txt\n@@\n-row-2\n+row-2b\n*** End Patch'
   }, null);
   expect(anonPatch.isError, anonPatch.text).toBe(false);
+  expect(await fs.readFile(path.join(dir, 'anon.txt'), 'utf8')).toContain('row-2b');
 });
 
 it('handles lone-CR line alignment and error excerpt byte bounds across multi-root fsIds', async () => {
@@ -426,4 +432,107 @@ it('caps post-edit context and error excerpts at 4 KiB without crediting unrende
   const excerptBody = unseenWide.text.slice(unseenWide.text.indexOf(':\n', ctxStart) + 2);
   expect(Buffer.byteLength(excerptBody, 'utf8')).toBeLessThanOrEqual(4096);
   expect(excerptBody).not.toContain('row-26-');
+});
+
+it('handles SFTP case-sensitive keys, CR-ending unseen line isolation, Add->Update preimage replacement, multi-hunk Updates, and clipped-row non-crediting', async () => {
+  const { normalizeObsRealPath, promotePatchGuardCaller, guardPatchBeforeVerify, recordReadObservation, resetPatchGuards, shortSha256 } = await import('../src/main/codex/patch-guard.js');
+  expect(normalizeObsRealPath('ssh:host:22', '/srv/App.ts')).not.toBe(normalizeObsRealPath('ssh:host:22', '/srv/app.ts'));
+
+  endpoint = await serve();
+
+  // CR replacement must not widen read range to unseen trailing text on same LF line.
+  await fs.writeFile(path.join(dir, 'cr-multi.txt'), 'a\rb\nc\n', 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/cr-multi.txt'], start_line: 1, end_line: 1 })).isError).toBe(false);
+  const crBlocked = await callCore(endpoint.url, 'apply_patch', {
+    patch: [
+      '*** Begin Patch',
+      '*** Update File: /workspace/cr-multi.txt',
+      '@@',
+      ' a',
+      '-b',
+      '+b1',
+      '*** Update File: /workspace/cr-multi.txt',
+      '@@',
+      ' b1',
+      '-c',
+      '+c1',
+      '*** End Patch'
+    ].join('\n')
+  });
+  expect(crBlocked.isError).toBe(true);
+  expect(crBlocked.text).toContain('EDIT_LINES_UNSEEN');
+
+  // Separate Add File -> Update File hunks in one patch resolve against the newly added text.
+  await fs.writeFile(path.join(dir, 'readd.txt'), 'keep\nold\n', 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/readd.txt'], start_line: 1, end_line: 1 })).isError).toBe(false);
+  const addThenUpdate = await callCore(endpoint.url, 'apply_patch', {
+    patch: [
+      '*** Begin Patch',
+      '*** Add File: /workspace/readd.txt',
+      '+old',
+      '*** Update File: /workspace/readd.txt',
+      '@@',
+      '-old',
+      '+fresh',
+      '*** End Patch'
+    ].join('\n')
+  });
+  expect(addThenUpdate.isError, addThenUpdate.text).toBe(false);
+  expect(await fs.readFile(path.join(dir, 'readd.txt'), 'utf8')).toBe('fresh\n');
+
+  // Two separate Update File headers touching lines 5, 220, and 230 preserve middle read line 120.
+  const multi = Array.from({ length: 240 }, (_, i) => `m-${i + 1}`);
+  await fs.writeFile(path.join(dir, 'two-updates.txt'), `${multi.join('\n')}\n`, 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/two-updates.txt'], start_line: 1, end_line: 240 })).isError).toBe(false);
+  expect((await callCore(endpoint.url, 'apply_patch', {
+    patch: [
+      '*** Begin Patch',
+      '*** Update File: /workspace/two-updates.txt',
+      '@@',
+      '-m-5',
+      '+m-5-x',
+      '@@',
+      '-m-220',
+      '+m-220-x',
+      '*** Update File: /workspace/two-updates.txt',
+      '@@',
+      '-m-230',
+      '+m-230-x',
+      '*** End Patch'
+    ].join('\n')
+  })).isError).toBe(false);
+  expect((await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/two-updates.txt\n@@\n-m-120\n+m-120-ok\n*** End Patch'
+  })).isError).toBe(false);
+
+  // Clipped >512-char neighboring line in post-edit context is NOT credited as fully read.
+  const hugeLine = 'q'.repeat(700);
+  await fs.writeFile(path.join(dir, 'clipped.txt'), `line1\nline2\n${hugeLine}\n`, 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/clipped.txt'], start_line: 1, end_line: 2 })).isError).toBe(false);
+  expect((await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/clipped.txt\n@@\n-line2\n+line2b\n*** End Patch'
+  })).isError).toBe(false);
+  const editClipped = await callCore(endpoint.url, 'apply_patch', {
+    patch: `*** Begin Patch\n*** Update File: /workspace/clipped.txt\n@@\n-${hugeLine}\n+short\n*** End Patch`
+  });
+  expect(editClipped.isError).toBe(true);
+  expect(editClipped.text).toContain('EDIT_LINES_UNSEEN');
+
+  // Promoted caller proof transfers psk: read observations cleanly to chat:.
+  resetPatchGuards();
+  const promoPath = path.join(dir, 'promo.txt');
+  await fs.writeFile(promoPath, 'x1\nx2\n', 'utf8');
+  recordReadObservation('psk:psk-promo', 'local', promoPath, shortSha256('x1\nx2\n'), 1, 1);
+  promotePatchGuardCaller('psk:psk-promo', 'chat:chat-promo');
+  const promoGuard = await guardPatchBeforeVerify({
+    callerId: 'chat:chat-promo',
+    fsId: 'local',
+    hunks: [{ kind: 'update_file', path: 'promo.txt', movePath: null, chunks: [{ changeContext: null, oldLines: ['x2'], newLines: ['x2b'], isEndOfFile: false }] }],
+    cwd: dir,
+    resolvePath: (rel) => path.resolve(dir, rel),
+    virtualPaths: new Map([[promoPath, '/workspace/promo.txt']]),
+    fs: (await import('../src/main/remote/project-fs.js')).localFs,
+    includeSourceContext: false
+  });
+  expect(promoGuard.error).toContain('EDIT_LINES_UNSEEN');
 });

@@ -66,6 +66,7 @@ import {
   fsIdOfRoot,
   guardPatchBeforeVerify,
   MAX_GUARD_FILE_BYTES,
+  patchGuardCallerIdFor,
   recordReadObservation,
   shortSha256,
   syncPatchAndBuildPostEditContext
@@ -1945,11 +1946,7 @@ async function rollbackFailedPatch(
 
 /** Shared execution path for the standalone tool and exec_command's upstream apply_patch intercept. */
 function patchGuardCallerId(): string | null {
-  const caller = currentCall()?.caller;
-  if (caller?.conversationId) return `chat:${caller.conversationId}`;
-  if (caller?.sessionId) return `session:${caller.sessionId}`;
-  if (caller?.providerSessionKey) return `psk:${caller.providerSessionKey}`;
-  return null;
+  return patchGuardCallerIdFor(currentCall()?.caller);
 }
 
 async function runParsedPatch(
