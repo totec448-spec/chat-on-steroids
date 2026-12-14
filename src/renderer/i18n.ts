@@ -117,7 +117,16 @@ export function ui<T extends Node>(node: T, property: Property, value: () => str
     bindings.set(node, properties = new Map());
   }
   const last = value();
-  properties.set(property, { read: value, last });
+  const previous = properties.get(property);
+  // A new closure may own the next translation even when today's label is
+  // unchanged. Also respect external changes and the removal of child markup.
+  if (previous) {
+    previous.read = value;
+    if (previous.last === last && (property !== 'textContent' || node.nodeType === 3 ||
+        !node.firstChild || (node.firstChild === node.lastChild && node.firstChild.nodeType === 3)) &&
+        read(node, property) === last) return node;
+    previous.last = last;
+  } else properties.set(property, { read: value, last });
   write(node, property, last);
   return node;
 }
