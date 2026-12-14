@@ -986,17 +986,26 @@ export function retryUnclaimedInput(id: string): Promise<InputEntry | null> {
     return next;
   });
 }
-type InputCommitOptions = { notify?: boolean; stillCurrent?: () => boolean };
+type InputCommitOptions = {
+  notify?: boolean;
+  stillCurrent?: () => boolean | Promise<boolean>;
+  onStale?: () => InputEntry[];
+};
 async function commit(next: InputEntry[], options: InputCommitOptions = {}): Promise<boolean> {
   // A temporary planner keeps only ownership metadata across restart, never its task or answer.
   const durableRows = (rows: InputEntry[]) => rows.map(row => row.lifetime === 'temporary-planner'
     ? { ...row, text: '[Temporary planner]', deliveryText: undefined, response: undefined } : row);
+  let accepted = true;
   try {
     await writeDurableNow(STATE, durableRows(next));
-    // A revoked rotation must not become claimable after its durable write.
-    if (options.stillCurrent && !options.stillCurrent()) {
-      await writeDurableNow(STATE, durableRows(entries ?? []));
-      return false;
+    // Repair a write whose authority changed before publishing any state to callers.
+    const validity = options.stillCurrent?.() ?? true;
+    if (!(typeof validity === 'boolean' ? validity : await validity)) {
+      const fallback = options.onStale?.();
+      await writeDurableNow(STATE, durableRows(fallback ?? entries ?? []));
+      if (!fallback) return false;
+      next = fallback;
+      accepted = false;
     }
   }
   catch (error) {
@@ -1019,7 +1028,7 @@ async function commit(next: InputEntry[], options: InputCommitOptions = {}): Pro
   if (options.notify !== false) {
     try { deliveryHooks?.changed(); } catch { /* a detached renderer does not undo a durable commit */ }
   }
-  return true;
+  return accepted;
 }
 /** Reserve the attempt durably before crossing into Goal's control ledger. The failed
  * row is the crash tombstone: an ambiguous settings write is never replayed after a
@@ -1858,7 +1867,22 @@ export function authorizeBrowserInput(id: string, owner: string, conversationId:
         throw error;
       }
     }
-    await commit(current.map(entry => sameDelivery(row, entry) ? { ...entry, sendAuthorizedAt: Date.now() } : entry));
+    const sessionId = row.sessionId;
+    const followsSession = sessionId && (manualInput(row) || row.scheduled) && row.purpose !== 'decision' &&
+      !row.opening && !row.branch && !row.edit && !row.directTurn && !row.silenceBoundary && !row.recovery;
+    const authorized = await commit(current.map(entry => sameDelivery(row, entry)
+      ? { ...entry, sendAuthorizedAt: Date.now() } : entry), followsSession ? {
+      stillCurrent: async () => (await getSession(sessionId))?.conversationId === conversationId,
+      onStale: () => current.map(entry => sameDelivery(row, entry)
+        ? { ...entry, state: 'queued', owner: null, offeredAt: undefined, requiresAuthorization: undefined,
+          completedTurnId: undefined, deliveryText: undefined, companionInputId: undefined,
+          scheduledPickupSince: undefined, error: undefined }
+        : entry)
+    } : {});
+    if (!authorized) {
+      logInfo(`input ${row.id}: Send authorization revoked: the session moved during the write; input requeued`);
+      return false;
+    }
     // Recorder work is serialized independently and can arrive during the durable
     // claim write. Keep the spent claim, but never publish stale Send permission.
     if (row.recovery && !await recoveryCurrent(row)) return false;
