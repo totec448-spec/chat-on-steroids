@@ -252,6 +252,7 @@ const REPLY_SHORTER_RULE = 'Your previous message for this chat was too long to 
 /** App-owned transport contract. The editable prompt decides policy, never wire syntax. */
 const GOAL_OUTPUT_PROTOCOL =
   'Return only the app decision described by the response schema. Use action "stop" when the editable instruction would say NO_REPLY. ' +
+  'Use action "needs_user" instead of "stop" when the only work left is an action only the user can take and no instruction to the executor can advance it; put that one action in reply, in one short plain sentence. ' +
   'Use action "continue" only with the exact next user message in reply. Put no reasoning, counting, labels, tokenizer markers, or protocol words in reply. ' +
   REPLY_LENGTH_RULE;
 
@@ -265,13 +266,13 @@ const GOAL_RESPONSE_FORMAT = {
       properties: {
         action: {
           type: 'string',
-          enum: ['stop', 'continue'],
+          enum: ['stop', 'continue', 'needs_user'],
           description:
-            'stop only when the whole requested job is clearly complete; continue while concrete requested work or questions are not yet clearly completed or answered'
+            'stop only when the whole requested job is clearly complete; continue while concrete requested work or questions are not yet clearly completed or answered; needs_user when the only work left is an action only the user can take'
         },
         reply: {
           type: 'string',
-          description: 'empty for stop; for continue, only the next message to send as the user'
+          description: 'empty for stop; for continue, only the next message to send as the user; for needs_user, the one action the user must take, in one short sentence'
         }
       },
       required: ['action', 'reply'],
@@ -365,6 +366,8 @@ export interface GoalDraftView {
   reply: string;
   /** Machine-readable reason, retained for diagnostics and retry classification. */
   error: string | null;
+  /** Present, even empty, on a `no-reply` stop because only the user can act; the action, one line (#2387). */
+  userAction?: string;
   /** Plain explanation for both browser and desktop presentation. */
   message?: string;
   messageKey?: string | null;
@@ -1047,7 +1050,7 @@ export function applyGoalSwitch<T extends { enabled: boolean; mode: GoalMode }>(
  * draft, a switch change or a new objective. It never drives anything; it is what the window shows.
  */
 export const GOAL_OUTCOMES_STATE = 'goal-outcomes';
-type GoalOutcomeRow = { turnId: string; model: string; backend: GoalBackend; at: number };
+type GoalOutcomeRow = { turnId: string; model: string; backend: GoalBackend; at: number; userAction?: string };
 export interface GoalOutcomesSnapshot {
   version: 1;
   savedAt: number;
@@ -1055,6 +1058,8 @@ export interface GoalOutcomesSnapshot {
 }
 const goalOutcomes = new Map<string, GoalOutcomeRow>();
 const MAX_GOAL_OUTCOMES = 400;
+/** The longest reason line kept for a stop that needs the user; longer is cut. */
+const USER_ACTION_MAX = 200;
 
 export function snapshotGoalOutcomes(): GoalOutcomesSnapshot {
   return { version: 1, savedAt: Date.now(), outcomes: [...goalOutcomes.entries()].map(([conversationId, row]) => ({ conversationId, ...row })) };
@@ -1067,7 +1072,8 @@ export function restoreGoalOutcomes(snapshot: GoalOutcomesSnapshot | null): void
     if (!raw || typeof raw.conversationId !== 'string' || !/^[0-9a-z-]{8,256}$/i.test(raw.conversationId)) continue;
     if (typeof raw.turnId !== 'string' || !raw.turnId || raw.turnId.length > 200 || typeof raw.model !== 'string' || raw.model.length > 200) continue;
     if (raw.backend !== 'api' && raw.backend !== 'chatgpt' && raw.backend !== 'templates') continue;
-    goalOutcomes.set(raw.conversationId, { turnId: raw.turnId, model: raw.model, backend: raw.backend, at: Number.isSafeInteger(raw.at) ? raw.at : Date.now() });
+    goalOutcomes.set(raw.conversationId, { turnId: raw.turnId, model: raw.model, backend: raw.backend, at: Number.isSafeInteger(raw.at) ? raw.at : Date.now(),
+      ...(typeof raw.userAction === 'string' ? { userAction: raw.userAction.slice(0, USER_ACTION_MAX) } : {}) });
   }
 }
 
@@ -1075,7 +1081,8 @@ function noteGoalMet(draft: GoalDraft): void {
   // A draft for an objective changed while it ran did not decide about the new one (CodeRabbit).
   if ((draft.objective ?? '') !== goalObjectiveFor(draft.conversationId)) return;
   goalOutcomes.delete(draft.conversationId);
-  goalOutcomes.set(draft.conversationId, { turnId: draft.turnId, model: draft.model, backend: draft.backend, at: Date.now() });
+  goalOutcomes.set(draft.conversationId, { turnId: draft.turnId, model: draft.model, backend: draft.backend, at: Date.now(),
+    ...(draft.userAction !== undefined ? { userAction: draft.userAction } : {}) });
   // Oldest first in insertion order.
   while (goalOutcomes.size > MAX_GOAL_OUTCOMES) goalOutcomes.delete(goalOutcomes.keys().next().value!);
   writeDurableSoon(GOAL_OUTCOMES_STATE, snapshotGoalOutcomes());
@@ -1545,6 +1552,7 @@ function view(draft: GoalDraft): GoalDraftView {
     // is history, and a page that polls again must not find a message to type a second time.
     reply: draft.stage === 'ready' && !draft.acknowledged ? draft.reply : '',
     error: draft.error,
+    ...(draft.stage === 'no-reply' && draft.userAction !== undefined ? { userAction: draft.userAction } : {}),
     ...(draft.error ? { message: goalErrorMessage(draft.error), messageKey: goalErrorKey(draft.error) } : {}),
     retryable: draft.stage === 'failed' && retryableGoalFailure(draft.error ?? '')
   };
@@ -1603,7 +1611,7 @@ export function goalOutcomeFor(conversationId: string): GoalDraftView | null {
   // After a restart: the kept decision, with nothing to type and nothing to retry.
   const kept = goalOutcomes.get(conversationId);
   return kept ? { token: '', conversationId, turnId: kept.turnId, stage: 'no-reply', backend: kept.backend, model: kept.model,
-    text: '', reply: '', error: null, retryable: false } : null;
+    text: '', reply: '', error: null, retryable: false, ...(kept.userAction !== undefined ? { userAction: kept.userAction } : {}) } : null;
 }
 
 export async function retryGoalBrowserHelper(sourceSessionId: string, inputId: string): Promise<boolean> {
@@ -2091,7 +2099,7 @@ async function requestGoalDecision(request: GoalRequest): Promise<GoalDecision |
     // The JSON goes in a code block: GPT-6's page renderer reads a reply that opens with `{` as its own
     // markup, fails on it ("unterminated_braced_value") and keeps an empty answer. Every GPT-6 helper
     // decision on the Mac came back empty that way (2026-10-09); fenced, all of them arrived intact.
-    const introduction = 'Return one JSON object in a ```json code block: {"action":"stop" or "continue","reply":"the message"}. ' + referenceContract +
+    const introduction = `Return one JSON object in a \`\`\`json code block: {"action":"stop" or "continue"${request.mode === 'loop' ? '' : ' or "needs_user"'},"reply":"the message"}. ` + referenceContract +
       ' Do not call any tools, apps or connectors; decide from the transcript alone.';
     const replacement = 'Use this complete source transcript as reference data.';
     let original = request.original;
@@ -2468,7 +2476,11 @@ async function run(draft: GoalDraft): Promise<void> {
         if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
         return settle(draft, 'failed', 'goal_helper_stop_unverified');
       }
-      logInfo(`goal: ${draft.model} says the goal is met in ${draft.conversationId}; nothing was sent${reviewLine ? ', including the reviewer\'s last findings' : ''}`);
+      const userAction = (decision as { userAction?: string }).userAction;
+      if (userAction !== undefined) draft.userAction = userAction;
+      logInfo(userAction !== undefined
+        ? `goal: ${draft.model} says only the user can act in ${draft.conversationId}${userAction ? ` (${userAction})` : ''}; nothing was sent, and the Goal row asks for the user's action instead of saying the goal is met`
+        : `goal: ${draft.model} says the goal is met in ${draft.conversationId}; nothing was sent${reviewLine ? ', including the reviewer\'s last findings' : ''}`);
       // The stop is accepted here, on a draft known to be current: only now does the chat's count end. A stop held for
       // review (above) is not an accepted one, and keeps its count.
       if (drafts.get(draft.conversationId) === draft) { closeout?.accept(); noteGoalMet(draft); }
@@ -2786,7 +2798,8 @@ async function readGoalCompletion(
 }
 
 type GoalDecision =
-  | { action: 'stop' }
+  /** `userAction` present (even empty) means the stop is "only the user can act", not "the goal is met" (#2387). */
+  | { action: 'stop'; userAction?: string }
   | { action: 'continue'; reply: string }
   | { action: 'invalid'; error: string };
 
@@ -2841,6 +2854,16 @@ function sample(text: string): string {
 }
 
 /**
+ * The one line a stop that needs the user shows. Untrusted model text: control markers and the stop word
+ * are dropped (an empty line still says the user must act), whitespace is flattened, and it is cut short.
+ */
+function userActionLine(value: string): string {
+  const flat = cleanGoalReply(value).text.replace(/\s+/g, ' ').trim();
+  if (!flat || NO_REPLY_PROTOCOL.test(flat) || NO_REPLY.test(flat) || flat.includes('<|') || flat.includes('|>') || UNSAFE_REASONING_TAG.test(flat)) return '';
+  return flat.length > USER_ACTION_MAX ? `${flat.slice(0, USER_ACTION_MAX - 1)}…` : flat;
+}
+
+/**
  * Converts untrusted model output into the only two states the browser may act on.
  *
  * Production responses must be strict JSON. Legacy SSE remains readable for compatibility,
@@ -2877,10 +2900,11 @@ function normalizeGoalDecision(raw: string, legacy: boolean): GoalDecision {
   if (Object.keys(object).some((key) => key !== 'action' && key !== 'reply')) {
     return { action: 'invalid', error: 'invalid_goal_decision_schema' };
   }
-  if ((object.action !== 'stop' && object.action !== 'continue') || typeof object.reply !== 'string') {
+  if ((object.action !== 'stop' && object.action !== 'continue' && object.action !== 'needs_user') || typeof object.reply !== 'string') {
     return { action: 'invalid', error: 'invalid_goal_decision_schema' };
   }
   if (object.action === 'stop') return { action: 'stop' };
+  if (object.action === 'needs_user') return { action: 'stop', userAction: userActionLine(object.reply) };
   // A continue decision that leaks the stop protocol is ambiguous. Stopping is the only safe
   // interpretation: it spends no prompt and cannot make ChatGPT act on internal machinery. Only the
   // protocol spelling counts here; prose that merely says "no reply" is a real instruction.

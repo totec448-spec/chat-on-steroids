@@ -573,6 +573,7 @@
   "Opening message cancelled": "最初のメッセージをキャンセルしました",
   "Automation paused · task text preserved": "自動化を一時停止しました · タスクの内容は保持しています",
   "Goal reached": "目標を達成しました",
+  "Goal needs your action": "目標にはあなたの操作が必要です",
   "Provider busy · retry {0}{1}": "プロバイダーが混雑しています · 再試行 {0}{1}",
   "Stop requested": "停止を要求しました",
   "Stop turn": "ターンを停止",

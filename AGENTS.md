@@ -2421,6 +2421,9 @@ TTL. A typed continuation stays owed until the page acknowledges it. Once
 the page acknowledges it, `goalViewFor()` hides it from the page, while `goalOutcomeFor()` keeps it
 in the window's session controls until a newer turn replaces it: the Goal row then reads
 "Goal reached · <objective>" instead of "Pursuing goal", and the lifecycle row does not repeat it.
+A Goal helper that finds only a user-only action left answers `needs_user` (reply: that one action, one line).
+It settles exactly like a stop, with `userAction` set (empty when no reason was given), and the same field is kept
+in `goal-outcomes`; the Goal row then reads "Goal needs your action · <action>" instead of "Goal reached" (#2387).
 Implicit or explicit Off remains notification-only; the legacy global finish action grants no
 authority. Mode/objective changes revoke a pending decision before it can enqueue work, including
 Goal-to-Loop-to-Goal while the provider is running. A generated finish input retains its mode;

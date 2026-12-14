@@ -752,6 +752,7 @@
   "Opening message cancelled": "第一則訊息已取消",
   "Automation paused · task text preserved": "自動化已暫停 · 任務文字已保留",
   "Goal reached": "目標已達成",
+  "Goal needs your action": "目標需要你來操作",
   "Provider busy · retry {0}{1}": "供應商繁忙 · 重試 {0}{1}",
   "Stop requested": "已請求停止",
   "Stop turn": "停止本回合",

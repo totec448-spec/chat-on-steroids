@@ -569,6 +569,7 @@
   "Opening message cancelled": "İlk mesaj iptal edildi",
   "Automation paused · task text preserved": "Otomasyon duraklatıldı · görev metni korundu",
   "Goal reached": "Hedefe ulaşıldı",
+  "Goal needs your action": "Hedef için işleminiz gerekiyor",
   "Provider busy · retry {0}{1}": "Sağlayıcı meşgul · yeniden deneme {0}{1}",
   "Stop requested": "Durdurma istendi",
   "Stop turn": "Turu durdur",

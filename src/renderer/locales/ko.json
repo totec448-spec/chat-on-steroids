@@ -546,6 +546,7 @@
   "Opening message cancelled": "첫 메시지 취소됨",
   "Automation paused · task text preserved": "자동화 일시중지 · 작업 내용은 유지됨",
   "Goal reached": "Goal 달성",
+  "Goal needs your action": "Goal에 사용자의 조치가 필요합니다",
   "Provider busy · retry {0}{1}": "공급자 사용 중 · 재시도 {0}{1}",
   "Stop requested": "중지 요청됨",
   "Stop turn": "턴 중지",

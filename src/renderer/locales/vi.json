@@ -552,6 +552,7 @@
   "Opening message cancelled": "Đã hủy tin nhắn mở đầu",
   "Automation paused · task text preserved": "Tự động hóa đã tạm dừng · nội dung tác vụ được giữ nguyên",
   "Goal reached": "Đã đạt Goal",
+  "Goal needs your action": "Goal cần bạn thực hiện hành động",
   "Provider busy · retry {0}{1}": "Nhà cung cấp đang bận · thử lại {0}{1}",
   "Stop requested": "Đã yêu cầu dừng",
   "Stop turn": "Dừng lượt",

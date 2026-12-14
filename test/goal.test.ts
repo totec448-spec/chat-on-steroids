@@ -62,7 +62,7 @@ function stream(chunks: string[]): Response {
 const delta = (text: string): string => `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n`;
 
 /** The non-streaming strict response shape requested from OpenRouter in production. */
-function decision(action: 'stop' | 'continue', reply = ''): Response {
+function decision(action: 'stop' | 'continue' | 'needs_user', reply = ''): Response {
   return Response.json({
     choices: [{ message: { content: JSON.stringify({ action, reply }) } }]
   });
@@ -1367,6 +1367,50 @@ describe('the reply', () => {
     expect(goal.goalViewFor('c-met')).toBeNull();
     // ...but the window still learns that this run ended with the goal met.
     expect(goal.goalOutcomeFor('c-met')).toMatchObject({ stage: 'no-reply', turnId: 'g-1', reply: '' });
+  });
+
+  // #2387: a stop because only the person can act is not "Goal reached"; the row names the action instead.
+  it('keeps a stop because only the user can act apart from "the goal is met", with its reason', async () => {
+    const sessionId = await seed('c-needs-user');
+    globalThis.fetch = (async () => decision('needs_user', '  Turn on the switch\nin the dashboard  ')) as never;
+    goal.startGoalDraft({ sessionId, conversationId: 'c-needs-user', turnId: 'g-1' });
+    const view = await settled('c-needs-user');
+    expect(view).toMatchObject({ stage: 'no-reply', reply: '', error: null, userAction: 'Turn on the switch in the dashboard' });
+    expect(getLog().some(entry => entry.message.includes('only the user can act in c-needs-user') &&
+      entry.message.includes('Turn on the switch in the dashboard'))).toBe(true);
+    // The window's outcome and a restart keep the same distinction.
+    expect(goal.ackGoalDraft('c-needs-user', view.token)).toBe(true);
+    expect(goal.goalOutcomeFor('c-needs-user')).toMatchObject({ stage: 'no-reply', userAction: 'Turn on the switch in the dashboard' });
+    const saved = goal.snapshotGoalOutcomes();
+    goal.resetGoalStateForTests();
+    goal.restoreGoalOutcomes(saved);
+    expect(goal.goalOutcomeFor('c-needs-user')).toMatchObject({ stage: 'no-reply', userAction: 'Turn on the switch in the dashboard' });
+  });
+
+  it('shows the needs-your-action state even when the helper gives no reason, and never for a plain stop', async () => {
+    const sessionId = await seed('c-needs-user-bare');
+    globalThis.fetch = (async () => decision('needs_user')) as never;
+    goal.startGoalDraft({ sessionId, conversationId: 'c-needs-user-bare', turnId: 'g-1' });
+    expect(await settled('c-needs-user-bare')).toMatchObject({ stage: 'no-reply', reply: '', userAction: '' });
+    const plain = await seed('c-plain-stop');
+    globalThis.fetch = (async () => decision('stop')) as never;
+    goal.startGoalDraft({ sessionId: plain, conversationId: 'c-plain-stop', turnId: 'g-1' });
+    expect(await settled('c-plain-stop')).not.toHaveProperty('userAction');
+    // A tokenizer marker or the stop word is not a reason a person should read.
+    const marker = await seed('c-needs-user-marker');
+    globalThis.fetch = (async () => decision('needs_user', 'NO_REPLY')) as never;
+    goal.startGoalDraft({ sessionId: marker, conversationId: 'c-needs-user-marker', turnId: 'g-1' });
+    expect(await settled('c-needs-user-marker')).toMatchObject({ stage: 'no-reply', userAction: '' });
+  });
+
+  it('offers needs_user to a Goal helper, not a Loop one', async () => {
+    const bodies: Array<{ response_format: { json_schema: { schema: { properties: { action: { enum: string[] } } } } }; messages: Array<{ content: string }> }> = [];
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => { bodies.push(JSON.parse(String(init?.body))); return decision('continue', 'next step'); }) as never;
+    const goalSession = await seed('c-offer-goal');
+    goal.startGoalDraft({ sessionId: goalSession, conversationId: 'c-offer-goal', turnId: 'g-1' });
+    await settled('c-offer-goal');
+    expect(bodies[0]!.response_format.json_schema.schema.properties.action.enum).toEqual(['stop', 'continue', 'needs_user']);
+    expect(bodies[0]!.messages.some(message => message.content.includes('needs_user'))).toBe(true);
   });
 
   it('does not record "the goal is met" from a draft whose objective changed while it ran (CodeRabbit)', async () => {
@@ -3341,7 +3385,7 @@ describe('the loop that never stops', () => {
     // Stopping is available again, and it was asked exactly once.
     expect(view.stage).toBe('no-reply');
     expect(body.messages[0].content).toBe(goal.goalObjectivePrompt());
-    expect(body.response_format.json_schema.schema.properties.action.enum).toEqual(['stop', 'continue']);
+    expect(body.response_format.json_schema.schema.properties.action.enum).toEqual(['stop', 'continue', 'needs_user']);
   });
 
   /**
