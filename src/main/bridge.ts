@@ -3508,6 +3508,9 @@ const goalSendSlotWaits = new Map<string, boolean>();
 
 async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const receivedAt = Date.now();
+  // The bridge this request began under, taken before any await (authentication included): a stop or restart that
+  // arrives while it waits ends its say over what browsers reported (the /status inventory).
+  const lifecycle = bridgeLifecycleEpoch;
   const { ok: originAllowed, origin } = originOf(req);
   const url = new URL(req.url ?? '/', 'http://127.0.0.1');
   const route = url.pathname;
@@ -3850,8 +3853,6 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   }
 
   if (route === '/status') {
-    // The bridge this request began under: a stop or restart while the body is still arriving ends its say over the inventory.
-    const lifecycle = bridgeLifecycleEpoch;
     const live = liveConversations();
     let openConversations: string[] = [];
     let stalledConversations: string[] = [];

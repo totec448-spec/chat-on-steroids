@@ -1364,6 +1364,38 @@ describe('who is allowed to talk to it', () => {
     } finally { listen.mockRestore(); info.mockRestore(); }
   });
 
+  // Review of #2511: the stop can also arrive while the request is still being authenticated, before its body is read.
+  it('drops an open-chat report whose authentication was still pending when the bridge stopped', async () => {
+    await pair();
+    const logger = await import('../src/main/logger.js');
+    const secrets = await import('../src/main/secrets.js');
+    const info = vi.spyOn(logger, 'logInfo');
+    const original = secrets.getSecret;
+    let release!: () => void, reached!: () => void, armed = false, held = false;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const inHandler = new Promise<void>(resolve => { reached = resolve; });
+    // The first token read after arming is the handler's own authentication; holding it proves the handler started.
+    const spy = vi.spyOn(secrets, 'getSecret').mockImplementation((async (...args: Parameters<typeof original>) => {
+      if (armed && !held && args[0] === 'bridgeToken') { held = true; reached(); await gate; }
+      return original(...args);
+    }) as typeof original);
+    try {
+      const chat = randomUUID();
+      armed = true;
+      const reply = request('POST', '/status', { host: 'browser', browser: 'a7'.repeat(16), body: { openConversations: [chat] } });
+      await inHandler;
+      const stopping = stopBridge();
+      release();
+      await reply.catch(() => undefined);
+      await stopping;
+      expect(info.mock.calls.some(call => /dropped a browser report of open chats/.test(String(call[0])))).toBe(true);
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      await startBridge();
+      base = `http://127.0.0.1:${bridgePort()}`;
+      expect((await bridgeStatus()).openChats).toEqual([]);
+    } finally { release(); spy.mockRestore(); info.mockRestore(); }
+  });
+
   // Review of #2511: only an inventory report keeps a browser's chats counted. A later GET /status (a repair receipt)
   // renews the browser's presence, but must not bring back chats whose inventory had expired, with no timer to end them.
   it('does not restore expired open chats when the same browser only polls with a GET afterwards', async () => {
