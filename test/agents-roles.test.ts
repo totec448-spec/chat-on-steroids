@@ -332,3 +332,99 @@ it('fails closed on unattributed non-read-only calls when restricted presets exi
     await removeTempDir(dir);
   }
 });
+
+it('derives jobTitle excluding role prefix, keeps trusted providerSessionKey prime status access, and blocks shell-intercepted apply_patch for test-runner and Goal step reviewer', async () => {
+  const { resetWorkspaces } = await import('../src/main/workspace.js');
+  const { initConfigPath } = await import('../src/main/config.js');
+  const { initSessionStore, resetSessionStoreForTests, unsetSessionRootForTests } = await import('../src/main/session/store.js');
+  const { initDurableStore, resetDurableForTests } = await import('../src/main/durable.js');
+  const { validateNewRoot } = await import('../src/main/sandbox.js');
+  const { runInCallContext } = await import('../src/main/mcp/call-context.js');
+  const { createRegistrar, reviewerRefusal } = await import('../src/main/mcp/kernel.js');
+  const { withInboundRequestId } = await import('../src/main/mcp/inbound.js');
+  const { registerCoreTools } = await import('../src/main/mcp/tools-core.js');
+
+  resetAgentsForTests();
+  resetWorkspaces();
+  onSwarmPersistNow(async () => undefined);
+
+  const dir = await validateNewRoot(await fs.mkdtemp(path.join(os.tmpdir(), 'cos-role-full-')), []);
+  await fs.writeFile(path.join(dir, 'b.txt'), 'keep\n', 'utf8');
+  initConfigPath(dir);
+  initSessionStore(dir);
+  initDurableStore(dir);
+  const cfg = defaultConfig();
+  await saveConfig({
+    ...cfg,
+    roots: [{ name: 'proj', path: dir }],
+    multiAgent: { ...cfg.multiAgent, enabled: true, maxWorkers: 6, autoWorktrees: false }
+  });
+
+  try {
+    const spawned = await spawnAgentWorkers(
+      {
+        caller: { conversationId: null, sessionId: null, providerSessionKey: 'a'.repeat(64) },
+        workers: [
+          { task: 'Check auth error handling across adapters', role: 'test-runner' },
+          { task: 'Goal step review with preset', role: 'explorer', reviewer: true }
+        ]
+      },
+      async () => ({ virtual: '/proj', real: dir }),
+      () => true
+    );
+    const runner = spawned.created.find((c) => c.workerPreset === 'test-runner')!;
+    expect(runner.jobTitle).toBe('Check auth error handling across adapters');
+    expect(runner.jobTitle).not.toContain('[Role:');
+
+    const snap = snapshotSwarm()!;
+    const goalRev = snap.activeRuns![0]!.agents.find((entry) => entry.info.reviewer === true)!;
+    const runnerEntry = snap.activeRuns![0]!.agents.find((entry) => entry.info.id === runner.id)!;
+    goalRev.info.conversationId = 'chat-goal-rev';
+    runnerEntry.info.conversationId = 'chat-runner-shell';
+    resetAgentsForTests();
+    restoreSwarm(snap);
+
+    // Goal step reviewer takes precedence over explorer preset for exec_command.
+    const revExec = await runInCallContext(
+      { caller: { conversationId: 'chat-goal-rev', sessionId: null }, requestId: 'req-gr', startedAt: Date.now() } as never,
+      async () => reviewerRefusal('exec_command', false, { cmd: 'git diff' })
+    );
+    expect(revExec).toBeNull();
+
+    // Validated providerSessionKey owner can query agents status without conversationId while unknown key fails closed.
+    const ownerStatus = await runInCallContext(
+      { caller: { conversationId: null, sessionId: null, providerSessionKey: 'a'.repeat(64) }, requestId: 'req-psk-ok', startedAt: Date.now() } as never,
+      async () => reviewerRefusal('agents', false, { action: 'status' })
+    );
+    expect(ownerStatus).toBeNull();
+    const unknownKey = await runInCallContext(
+      { caller: { conversationId: null, sessionId: null, providerSessionKey: 'b'.repeat(64) }, requestId: 'req-psk-bad', startedAt: Date.now() } as never,
+      async () => reviewerRefusal('agents', false, { action: 'status' })
+    );
+    expect(unknownKey?.isError).toBe(true);
+
+    // Shell-intercepted apply_patch blocked for both test-runner and Goal step reviewer.
+    const handlers = new Map<string, (args: object) => Promise<{ isError?: boolean; content: Array<{ text?: string }> }>>();
+    const server = { registerTool: (name: string, _cfg: unknown, cb: (args: object) => Promise<never>) => { handlers.set(name, cb); } };
+    registerCoreTools(createRegistrar(server as never, { roots: [{ name: 'proj', path: dir }], caps: { ...cfg.capabilities, read: true, edit: true, create: true, command: true }, readOnly: false, sessionTools: false, agentTools: false }, 'core'));
+    const runnerShell = await withInboundRequestId('req-chat-runner-shell', () => handlers.get('exec_command')!({
+      workdir: '/proj',
+      cmd: "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: b.txt\n@@\n-keep\n+bad\n*** End Patch\nPATCH"
+    }));
+    expect(runnerShell.isError).toBe(true);
+    expect((runnerShell.content[0] as { text?: string } | undefined)?.text).toContain('TOOL_DISABLED: apply_patch is not available to a test-runner worker');
+
+    const revShell = await withInboundRequestId('req-chat-goal-rev', () => handlers.get('exec_command')!({
+      workdir: '/proj',
+      cmd: "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: b.txt\n@@\n-keep\n+bad\n*** End Patch\nPATCH"
+    }));
+    expect(revShell.isError).toBe(true);
+    expect((revShell.content[0] as { text?: string } | undefined)?.text).toContain('Goal step reviewer');
+  } finally {
+    resetSessionStoreForTests();
+    unsetSessionRootForTests();
+    resetDurableForTests();
+    resetWorkspaces();
+    await removeTempDir(dir);
+  }
+});

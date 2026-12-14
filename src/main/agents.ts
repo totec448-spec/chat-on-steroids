@@ -5963,10 +5963,15 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number)
         managedWorktree: entry.info.managedWorktree === true,
         managedWorktreeCleaned: entry.info.managedWorktree === true && cleanupAcknowledged(entry.info),
         jobTitle: typeof entry.info.jobTitle === 'string' && entry.info.jobTitle ? entry.info.jobTitle.slice(0, 160) : undefined,
-        workerPreset:
-          isWorkerRolePreset(entry.info.workerPreset) && entry.info.workerPreset !== 'general'
-            ? entry.info.workerPreset
-            : undefined,
+        workerPreset: (() => {
+          if (entry.info.workerPreset === undefined) return undefined;
+          if (isWorkerRolePreset(entry.info.workerPreset) && entry.info.workerPreset !== 'general') {
+            return entry.info.workerPreset;
+          }
+          repaired = true;
+          logWarn(`multi-agent: stripped invalid or disallowed workerPreset on restore for worker ${entry.info.id}`);
+          return undefined;
+        })(),
         model: isModelSlug(entry.info.model) ? entry.info.model : null,
         reasoningEffort: isReasoningEffort(entry.info.reasoningEffort) ? entry.info.reasoningEffort : null,
         sleptAt: typeof entry.info.sleptAt === 'number' ? entry.info.sleptAt : null,

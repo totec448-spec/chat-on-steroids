@@ -88,6 +88,7 @@ import {
   swarmRunning,
   hasRestrictedPresetWorkers,
   isReviewerConversation,
+  validProviderSessionKey,
   workerPresetForConversation
 } from '../agents.js';
 import type { SurfaceId } from './surfaces.js';
@@ -118,7 +119,7 @@ import {
   recordProgress,
   recordToolCall
 } from '../session/recorder.js';
-import { requestCorrelation } from '../session/correlation.js';
+import { providerSessionConflicting, requestCorrelation } from '../session/correlation.js';
 import { summarizeRunningCall } from '../session/summarize.js';
 import { anyChatBlocked, BLOCKED_CHAT_REFUSAL, isChatBlocked } from '../session/blocked-chats.js';
 import { ROTATION_FENCE_REFUSAL, rotationFenced } from '../rotation-fence.js';
@@ -1692,10 +1693,19 @@ export function reviewerRefusal(name: string, readOnly: boolean, args?: unknown)
   }
 
   if (!conversationId && hasRestrictedPresetWorkers()) {
-    logInfo(`agent preset guard: ${what} refused for unattributed call while restricted worker presets exist`);
-    return failIdentity(
-      `CALLER_IDENTITY_REQUIRED: ${what} cannot run without a proven conversation identity while restricted worker role presets are active. Retry after the extension reconnects.`
-    );
+    const caller = currentCall()?.caller;
+    const providerKey = caller?.providerSessionKey ?? null;
+    const trustedProviderPrime =
+      name === 'agents' &&
+      validProviderSessionKey(providerKey) &&
+      !providerSessionConflicting(providerKey) &&
+      agentFamiliesForCaller({ conversationId: null, sessionId: null, providerSessionKey: providerKey }).length > 0;
+    if (!trustedProviderPrime) {
+      logInfo(`agent preset guard: ${what} refused for unattributed call while restricted worker presets exist`);
+      return failIdentity(
+        `CALLER_IDENTITY_REQUIRED: ${what} cannot run without a proven conversation identity while restricted worker role presets are active. Retry after the extension reconnects.`
+      );
+    }
   }
 
   const preset = workerPresetForConversation(conversationId);
