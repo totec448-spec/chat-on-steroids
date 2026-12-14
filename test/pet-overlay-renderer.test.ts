@@ -77,6 +77,7 @@ it('uses one spritesheet body per pet while preserving specials, multi-pet tasks
     listPets: () => ok(library),
     petAsset: (id: string) => ok({ id, kind: 'cos' as const, atlasDataUrl: 'data:image/png;base64,YXRsYXM=', manifest: authoredManifest }),
     hidePet, setInteractive, focusOwner, releaseFocus, openLibrary, openActivity,
+    petPositions: () => ok({} as Record<string, { x: number; y: number }>), savePetPosition: vi.fn(),
     onSnapshot: (listener: (snapshot: PetOverlaySnapshot) => void) => { snapshotListener = listener; return vi.fn(); },
     onLibraryChanged: () => vi.fn(),
     onPointer: (listener: (point: PetOverlayPointer) => void) => { pointerListener = listener; return vi.fn(); },
@@ -229,6 +230,7 @@ it('sleeps between authored deadlines and uses display frames only for continuou
     listPets: () => ok(library),
     petAsset: () => Promise.resolve({ ok: false as const, error: 'not used' }),
     hidePet: vi.fn(), setInteractive: vi.fn(), focusOwner: vi.fn(), openLibrary: vi.fn(), openActivity: vi.fn(),
+    petPositions: () => ok({} as Record<string, { x: number; y: number }>), savePetPosition: vi.fn(),
     onSnapshot: (listener: (snapshot: PetOverlaySnapshot) => void) => { snapshotListener = listener; return vi.fn(); },
     onLibraryChanged: () => vi.fn(), onPointer: () => vi.fn(), onBounds: () => vi.fn()
   };
@@ -273,4 +275,215 @@ it('sleeps between authored deadlines and uses display frames only for continuou
   dom.window.dispatchEvent(new dom.window.Event('pagehide'));
   expect(rafCallbacks.size).toBe(0);
   expect(timerCallbacks.size).toBe(0);
+});
+
+it('restores a pet where the app saved it and saves a drop through the app, not the browser profile', async () => {
+  const library: PetLibraryState = { pets: [
+    { id: 'tur-tur-sahur', displayName: 'Tur Tur Sahur', description: '', kind: 'builtin', builtin: true, enabled: true, favorite: false }
+  ] };
+  let boundsListener: ((bounds: PetOverlayBounds) => void) | null = null;
+  let snapshotListener: ((snapshot: PetOverlaySnapshot) => void) | null = null;
+  const savePetPosition = vi.fn();
+  const petApi = {
+    listPets: () => ok(library),
+    petPositions: () => ok({ 'tur-tur-sahur': { x: 300, y: 200 }, gone: { x: 5, y: 5 } }),
+    savePetPosition,
+    petAsset: (id: string) => ok({ id, kind: 'cos' as const, atlasDataUrl: 'data:image/png;base64,YXRsYXM=', manifest: authoredManifest }),
+    hidePet: vi.fn(), setInteractive: vi.fn(), focusOwner: vi.fn(), releaseFocus: vi.fn(), openLibrary: vi.fn(), openActivity: vi.fn(),
+    onSnapshot: (listener: (snapshot: PetOverlaySnapshot) => void) => { snapshotListener = listener; return vi.fn(); }, onLibraryChanged: () => vi.fn(), onPointer: () => vi.fn(),
+    onBounds: (listener: (bounds: PetOverlayBounds) => void) => { boundsListener = listener; return vi.fn(); }
+  };
+  Object.defineProperty(dom.window, 'petApi', { configurable: true, value: petApi });
+  const storage = vi.spyOn(dom.window.Storage.prototype, 'getItem');
+  await import('../src/renderer/pet-overlay.js');
+  await flushOverlay();
+  boundsListener!({ width: 1000, height: 800, scaleFactor: 1, boundedIdleShape: true });
+  snapshotListener!({
+    visible: true, dismissedPetIds: [], level: 'idle', activities: [], theme: 'dark',
+    appearance: {
+      light: { background: '#f4f4f5', sidebar: '#e9edf2', accent: '#486f9d', contrast: 45 },
+      dark: { background: '#181818', sidebar: '#1a2129', accent: '#b0cbed', contrast: 60 },
+      font: 'system', fontSize: 14, lineSpacing: 100, translucentSidebar: true, sidebarLayout: 'projects'
+    }
+  });
+  await flushOverlay();
+  const tur = dom.window.document.querySelector<HTMLElement>('.pet-shell[data-pet-id="tur-tur-sahur"]')!;
+  expect(tur.style.transform).toContain('translate3d(300px, 200px');
+  expect(storage.mock.calls.some(([key]) => String(key).includes('petDesktop'))).toBe(false);
+  pointer(tur, 'pointerdown', 320, 220, 3);
+  pointer(tur, 'pointermove', 420, 260, 3);
+  pointer(tur, 'pointerup', 420, 260, 3);
+  expect(savePetPosition).toHaveBeenCalledWith('tur-tur-sahur', expect.any(Number), expect.any(Number));
+  const [, x] = savePetPosition.mock.calls.at(-1)!;
+  expect(x).toBeGreaterThan(300);
+});
+
+it('still shows the pets at their default place when the saved positions cannot be read', async () => {
+  const library: PetLibraryState = { pets: [
+    { id: 'tur-tur-sahur', displayName: 'Tur Tur Sahur', description: '', kind: 'builtin', builtin: true, enabled: true, favorite: false }
+  ] };
+  let boundsListener: ((bounds: PetOverlayBounds) => void) | null = null;
+  let snapshotListener: ((snapshot: PetOverlaySnapshot) => void) | null = null;
+  const petApi = {
+    listPets: () => ok(library),
+    petPositions: () => Promise.reject(new Error('ipc closed')),
+    savePetPosition: vi.fn(),
+    petAsset: (id: string) => ok({ id, kind: 'cos' as const, atlasDataUrl: 'data:image/png;base64,YXRsYXM=', manifest: authoredManifest }),
+    hidePet: vi.fn(), setInteractive: vi.fn(), focusOwner: vi.fn(), releaseFocus: vi.fn(), openLibrary: vi.fn(), openActivity: vi.fn(),
+    onSnapshot: (listener: (snapshot: PetOverlaySnapshot) => void) => { snapshotListener = listener; return vi.fn(); },
+    onLibraryChanged: () => vi.fn(), onPointer: () => vi.fn(),
+    onBounds: (listener: (bounds: PetOverlayBounds) => void) => { boundsListener = listener; return vi.fn(); }
+  };
+  Object.defineProperty(dom.window, 'petApi', { configurable: true, value: petApi });
+  await import('../src/renderer/pet-overlay.js');
+  await flushOverlay();
+  boundsListener!({ width: 1000, height: 800, scaleFactor: 1, boundedIdleShape: true });
+  snapshotListener!({
+    visible: true, dismissedPetIds: [], level: 'idle', activities: [], theme: 'dark',
+    appearance: {
+      light: { background: '#f4f4f5', sidebar: '#e9edf2', accent: '#486f9d', contrast: 45 },
+      dark: { background: '#181818', sidebar: '#1a2129', accent: '#b0cbed', contrast: 60 },
+      font: 'system', fontSize: 14, lineSpacing: 100, translucentSidebar: true, sidebarLayout: 'projects'
+    }
+  });
+  await flushOverlay();
+  expect(dom.window.document.querySelector('.pet-shell[data-pet-id="tur-tur-sahur"]')).not.toBeNull();
+});
+
+const idleSnapshot = (): PetOverlaySnapshot => ({
+  visible: true, dismissedPetIds: [], level: 'idle', activities: [], theme: 'dark',
+  appearance: {
+    light: { background: '#f4f4f5', sidebar: '#e9edf2', accent: '#486f9d', contrast: 45 },
+    dark: { background: '#181818', sidebar: '#1a2129', accent: '#b0cbed', contrast: 60 },
+    font: 'system', fontSize: 14, lineSpacing: 100, translucentSidebar: true, sidebarLayout: 'projects'
+  }
+});
+const turRecord = { id: 'tur-tur-sahur', displayName: 'Tur Tur Sahur', description: '', kind: 'builtin' as const, builtin: true as const, enabled: true, favorite: false };
+const willowRecord = { id: 'willow', displayName: 'Willow', description: '', kind: 'cos' as const, enabled: true, favorite: false };
+
+interface Mounted {
+  savePetPosition: ReturnType<typeof vi.fn>;
+  pushLibrary: (state: PetLibraryState) => void;
+  pushSnapshot: () => void;
+  bounds: () => void;
+}
+async function mountOverlay(
+  library: PetLibraryState,
+  positions: () => Promise<{ ok: true; data: Record<string, { x: number; y: number }> }>,
+  list: () => Promise<{ ok: true; data: PetLibraryState }> = () => ok(library)
+): Promise<Mounted> {
+  let libraryListener: ((state: PetLibraryState) => void) | null = null;
+  let snapshotListener: ((snapshot: PetOverlaySnapshot) => void) | null = null;
+  let boundsListener: ((bounds: PetOverlayBounds) => void) | null = null;
+  const savePetPosition = vi.fn();
+  Object.defineProperty(dom.window, 'petApi', { configurable: true, value: {
+    listPets: list,
+    petPositions: positions,
+    savePetPosition,
+    petAsset: (id: string) => ok({ id, kind: 'cos' as const, atlasDataUrl: 'data:image/png;base64,YXRsYXM=', manifest: authoredManifest }),
+    hidePet: vi.fn(), setInteractive: vi.fn(), focusOwner: vi.fn(), releaseFocus: vi.fn(), openLibrary: vi.fn(), openActivity: vi.fn(),
+    onSnapshot: (listener: (snapshot: PetOverlaySnapshot) => void) => { snapshotListener = listener; return vi.fn(); },
+    onLibraryChanged: (listener: (state: PetLibraryState) => void) => { libraryListener = listener; return vi.fn(); },
+    onPointer: () => vi.fn(),
+    onBounds: (listener: (bounds: PetOverlayBounds) => void) => { boundsListener = listener; return vi.fn(); }
+  } });
+  await import('../src/renderer/pet-overlay.js');
+  await flushOverlay();
+  return {
+    savePetPosition,
+    pushLibrary: state => libraryListener!(state),
+    pushSnapshot: () => snapshotListener!(idleSnapshot()),
+    bounds: () => boundsListener!({ width: 1000, height: 800, scaleFactor: 1, boundedIdleShape: true })
+  };
+}
+const shellOf = (id: string): HTMLElement | null => dom.window.document.querySelector<HTMLElement>(`.pet-shell[data-pet-id="${id}"]`);
+
+it('clamps a restored position that lies outside the visible area', async () => {
+  const overlay = await mountOverlay({ pets: [turRecord] }, () => ok({ 'tur-tur-sahur': { x: 5000, y: -50 } }));
+  overlay.bounds(); overlay.pushSnapshot(); await flushOverlay();
+  expect(shellOf('tur-tur-sahur')!.style.transform).toContain('translate3d(836px, 4px');
+});
+
+it('forgets a deleted pet\'s position so a reimported pet with the same id starts at its default place', async () => {
+  const overlay = await mountOverlay({ pets: [turRecord, willowRecord] }, () => ok({ willow: { x: 300, y: 200 } }));
+  overlay.bounds(); overlay.pushSnapshot(); await flushOverlay();
+  expect(shellOf('willow')!.style.transform).toContain('translate3d(300px, 200px');
+  overlay.pushLibrary({ pets: [turRecord] }); await flushOverlay();
+  expect(shellOf('willow')).toBeNull();
+  overlay.pushLibrary({ pets: [turRecord, willowRecord] }); await flushOverlay();
+  expect(shellOf('willow')).not.toBeNull();
+  expect(shellOf('willow')!.style.transform).not.toContain('translate3d(300px, 200px');
+  expect(overlay.savePetPosition.mock.calls.some(([id]) => id === 'willow')).toBe(false);
+});
+
+it('moves pets drawn before the saved positions arrived, and saves nothing until they have', async () => {
+  let release!: (positions: Record<string, { x: number; y: number }>) => void;
+  const overlay = await mountOverlay({ pets: [turRecord] }, () => new Promise(resolve => { release = data => resolve({ ok: true, data }); }));
+  overlay.bounds();
+  overlay.pushLibrary({ pets: [turRecord] }); overlay.pushSnapshot(); await flushOverlay();
+  release({ 'tur-tur-sahur': { x: 300, y: 200 } });
+  await flushOverlay();
+  expect(shellOf('tur-tur-sahur')!.style.transform).toContain('translate3d(300px, 200px');
+  expect(overlay.savePetPosition).not.toHaveBeenCalled();
+});
+
+it('never saves a pet position while the saved positions are still loading', async () => {
+  const overlay = await mountOverlay({ pets: [turRecord] }, () => new Promise(() => undefined));
+  overlay.bounds();
+  overlay.pushLibrary({ pets: [turRecord] }); overlay.pushSnapshot(); await flushOverlay();
+  dom.window.dispatchEvent(new dom.window.Event('pagehide'));
+  expect(overlay.savePetPosition).not.toHaveBeenCalled();
+});
+
+it('shows pets at their default place when the saved positions cannot be read, and saves only a real drag', async () => {
+  const overlay = await mountOverlay({ pets: [turRecord] }, () => Promise.reject(new Error('ipc closed')) as never);
+  overlay.bounds(); overlay.pushSnapshot(); await flushOverlay();
+  const tur = shellOf('tur-tur-sahur')!;
+  expect(tur.style.transform).not.toContain('translate3d(300px, 200px');
+  pointer(tur, 'pointerdown', 700, 600, 5);
+  pointer(tur, 'pointerup', 700, 600, 5);
+  await flushOverlay();
+  expect(overlay.savePetPosition).not.toHaveBeenCalled();
+  dom.window.dispatchEvent(new dom.window.Event('pagehide'));
+  expect(overlay.savePetPosition).not.toHaveBeenCalled();
+});
+
+it('saves a pet the user dragged even when the saved positions could not be read', async () => {
+  const overlay = await mountOverlay({ pets: [turRecord] }, () => Promise.reject(new Error('ipc closed')) as never);
+  overlay.bounds(); overlay.pushSnapshot(); await flushOverlay();
+  const tur = shellOf('tur-tur-sahur')!;
+  pointer(tur, 'pointerdown', 700, 600, 6);
+  pointer(tur, 'pointermove', 600, 500, 6);
+  pointer(tur, 'pointerup', 600, 500, 6);
+  expect(overlay.savePetPosition).toHaveBeenCalledWith('tur-tur-sahur', expect.any(Number), expect.any(Number));
+});
+
+it('keeps a library change that arrived while the first library and positions were still loading', async () => {
+  let release!: (positions: Record<string, { x: number; y: number }>) => void;
+  const overlay = await mountOverlay(
+    { pets: [turRecord, willowRecord] },
+    () => new Promise(resolve => { release = data => resolve({ ok: true, data }); }),
+    () => ok({ pets: [turRecord, willowRecord] })
+  );
+  overlay.bounds(); overlay.pushSnapshot();
+  overlay.pushLibrary({ pets: [turRecord, { ...willowRecord, enabled: false }] });
+  release({ willow: { x: 300, y: 200 } });
+  await flushOverlay();
+  expect(shellOf('tur-tur-sahur')).not.toBeNull();
+  expect(shellOf('willow')).toBeNull();
+});
+
+it('does not bring back the saved position of a pet a library change removed before the positions arrived', async () => {
+  let release!: (positions: Record<string, { x: number; y: number }>) => void;
+  const overlay = await mountOverlay(
+    { pets: [turRecord, willowRecord] },
+    () => new Promise(resolve => { release = data => resolve({ ok: true, data }); }),
+    () => ok({ pets: [turRecord, willowRecord] })
+  );
+  overlay.bounds(); overlay.pushSnapshot();
+  overlay.pushLibrary({ pets: [turRecord] });
+  release({ willow: { x: 300, y: 200 } });
+  await flushOverlay();
+  overlay.pushLibrary({ pets: [turRecord, willowRecord] }); await flushOverlay();
+  expect(shellOf('willow')!.style.transform).not.toContain('translate3d(300px, 200px');
 });

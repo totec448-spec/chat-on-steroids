@@ -26,6 +26,8 @@ if (!reusing) {
     goal: { enabled: false }
   })));
 }
+// Test runs never touch the real macOS Keychain, even if a future change adds a saved-data session.
+app.commandLine.appendSwitch('use-mock-keychain');
 app.setName('CoS Pets Render Probe');
 app.setPath('userData', userData);
 app.setAppPath(root);
@@ -277,7 +279,7 @@ function attachOverlay(win) {
         assert.ok(taskStack.height <= 206, `Many tasks must not grow beyond the compact tray: ${JSON.stringify(taskStack)}`);
         assert.ok(taskStack.scrollHeight > taskStack.clientHeight, `Many tasks must remain reachable by scrolling: ${JSON.stringify(taskStack)}`);
         if (!reusing) {
-          // Move the actual PetMachine; pagehide persists its position on normal shutdown.
+          // Move the actual PetMachine; its drop is saved by the app (pets:position).
           win.setIgnoreMouseEvents(false);
           const fromX = Math.round(geometry.shell.x + 80);
           const fromY = Math.round(geometry.shell.y + 80);
@@ -288,9 +290,10 @@ function attachOverlay(win) {
           win.webContents.sendInputEvent({ type: 'mouseMove', x: toX, y: toY, movementX: toX - fromX, movementY: toY - fromY });
           win.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', x: toX, y: toY, clickCount: 1 });
           await new Promise(resolve => setTimeout(resolve, 100));
-          const moved = await win.webContents.executeJavaScript(`(() => {
+          const moved = await win.webContents.executeJavaScript(`(async () => {
             const rect = document.querySelector('.pet-shell').getBoundingClientRect();
-            return { x: rect.x, y: rect.y, saved: localStorage.getItem('cos.ui.petDesktop.capy.v1') };
+            const saved = await window.petApi.petPositions();
+            return { x: rect.x, y: rect.y, saved: saved.ok ? saved.data.capy ?? null : null };
           })()`);
           assert.ok(Math.abs(moved.x - 333) < 2 && Math.abs(moved.y - 444) < 2,
             `Electron input drag did not move the pet: ${JSON.stringify(moved)}`);

@@ -2658,6 +2658,7 @@
   "atlas.png is empty or too large.": "atlas.png가 비어 있거나 너무 큽니다.",
   "atlas.png could not be decoded.": "atlas.png를 디코딩할 수 없습니다.",
   "Invalid pet id.": "펫 ID가 잘못되었습니다.",
+  "Invalid pet position.": "펫 위치가 잘못되었습니다.",
   "Pet package escapes the library.": "펫 패키지가 라이브러리 밖을 가리킵니다.",
   "Pet is not installed.": "이 펫은 설치되어 있지 않습니다.",
   "Bundled pets cannot be deleted. Turn them off instead.": "기본 제공 펫은 삭제할 수 없습니다. 대신 끄세요.",

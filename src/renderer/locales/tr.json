@@ -2695,6 +2695,7 @@
   "atlas.png is empty or too large.": "atlas.png boş veya çok büyük.",
   "atlas.png could not be decoded.": "atlas.png çözülemedi.",
   "Invalid pet id.": "Geçersiz maskot kimliği.",
+  "Invalid pet position.": "Geçersiz maskot konumu.",
   "Pet package escapes the library.": "Maskot paketi kitaplığın dışına çıkıyor.",
   "Pet is not installed.": "Bu maskot yüklü değil.",
   "Bundled pets cannot be deleted. Turn them off instead.": "Hazır gelen maskotlar silinemez. Bunun yerine kapatın.",

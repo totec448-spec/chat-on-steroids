@@ -89,7 +89,7 @@ for (const name of scripts) {
   }
   // The app starts in the system language on a first start. Checks assert English text, so pin the
   // locale; otherwise they fail on any machine whose system language the app also speaks.
-  const how = special[name] ?? { command: electron, args: ['--lang=en-US'] };
+  const how = special[name] ?? { command: electron, args: ['--lang=en-US', '--use-mock-keychain'] };
   const started = Date.now();
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
   const run = () => runUiCheck(how.command,

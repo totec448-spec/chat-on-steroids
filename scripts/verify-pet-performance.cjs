@@ -46,6 +46,7 @@ async function buildAndRun() {
         kind: 'builtin', builtin: true, enabled: true, favorite: true
       }] } }),
       petAsset: async () => ({ ok: false, error: 'No imported pet in this fixture.' }),
+      petPositions: async () => ({ ok: true, data: {} }), savePetPosition() {},
       setInteractive() {}, focusOwner() {}, openLibrary() {}, openActivity() {},
       onSnapshot(listener: typeof publishSnapshot) { publishSnapshot = listener; listener(snapshot); return () => {}; },
       onLibraryChanged() { return () => {}; },

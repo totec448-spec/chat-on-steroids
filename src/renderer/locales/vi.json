@@ -2658,6 +2658,7 @@
   "atlas.png is empty or too large.": "atlas.png trống hoặc quá lớn.",
   "atlas.png could not be decoded.": "Không thể giải mã atlas.png.",
   "Invalid pet id.": "ID thú cưng không hợp lệ.",
+  "Invalid pet position.": "Vị trí thú cưng không hợp lệ.",
   "Pet package escapes the library.": "Gói thú cưng nằm ngoài thư viện.",
   "Pet is not installed.": "Thú cưng này chưa được cài đặt.",
   "Bundled pets cannot be deleted. Turn them off instead.": "Không thể xóa thú cưng đi kèm. Hãy tắt chúng thay vì xóa.",
