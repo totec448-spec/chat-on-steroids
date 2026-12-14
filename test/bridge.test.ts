@@ -6079,7 +6079,7 @@ describe('capturing a sent handoff from the recorder', () => {
     });
     const capture = request('POST', '/events', { body: { conversationId, events: generation('handoff-turn', 'assistant-final', SAMPLE_BRIEF) } });
     try {
-      await gate.entered;
+      expect(await Promise.race([gate.entered.then(() => 'preparing'), capture.then(() => 'returned')])).toBe('preparing');
       expect((await request('POST', '/events', { body: { conversationId, events: [
         { kind: 'user_message', time: Date.now(), messageId: 'new-question', text: 'Do a different task now.' }
       ] } })).status).toBe(200);
