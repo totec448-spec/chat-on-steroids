@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { nativeImage } from 'electron';
 import { readDurable, writeDurableSoon } from './durable.js';
+import { logInfo, logWarn } from './logger.js';
 import {
   COS_PET_ANIMATION_NAMES,
   COS_PET_ATLAS,
@@ -24,6 +25,8 @@ const MAX_ATLAS_BYTES = 12 * 1024 * 1024;
 const MAX_PACKAGES = 100;
 /** A pet can stand anywhere on any display; this only rejects values that are not a screen position at all. */
 const MAX_POSITION = 100_000;
+/** The built-in pet, up to MAX_PACKAGES bundled pets and up to MAX_PACKAGES imports can each stand somewhere. */
+const MAX_POSITIONS = MAX_PACKAGES * 2 + 1;
 
 /** Where a desktop pet stands in the overlay, in overlay pixels. */
 export interface PetPosition { x: number; y: number }
@@ -70,7 +73,7 @@ function validPositions(values: unknown): Record<string, PetPosition> {
   const out: Record<string, PetPosition> = {};
   if (!values || typeof values !== 'object' || Array.isArray(values)) return out;
   for (const [id, value] of Object.entries(values as Record<string, unknown>)) {
-    if (Object.keys(out).length >= MAX_PACKAGES + 1) break;
+    if (Object.keys(out).length >= MAX_POSITIONS) break;
     if (id !== BUILTIN_PET_ID && !PET_ID_PATTERN.test(id)) continue;
     if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
     const position = validPosition((value as Record<string, unknown>).x, (value as Record<string, unknown>).y);
@@ -119,11 +122,17 @@ export function petPositions(): Record<string, PetPosition> {
 /** Remembers where a pet was dropped. Throws on an id or position that cannot be real. */
 export function setPetPosition(id: string, x: number, y: number): void {
   if (id !== BUILTIN_PET_ID && !PET_ID_PATTERN.test(id)) throw new Error('Invalid pet id.');
-  if (!exists(id)) throw new Error('Pet is not installed.');
   const position = validPosition(x, y);
-  if (!position) throw new Error('Invalid pet position.');
+  if (!position) {
+    logWarn('pet position save refused: the position is not a usable screen position');
+    throw new Error('Invalid pet position.');
+  }
+  if (!isInstalledId(id)) throw new Error('Pet is not installed.');
   const current = stored.positions?.[id];
-  if (current && current.x === position.x && current.y === position.y) return;
+  if (current && current.x === position.x && current.y === position.y) {
+    logInfo('pet position save skipped: the pet already stands there');
+    return;
+  }
   stored = { ...stored, positions: { ...validPositions(stored.positions), [id]: position } };
   persist();
 }
@@ -282,6 +291,14 @@ function installedPet(id: string): InspectedPet {
   const realFolder = fs.realpathSync(folder);
   if (!realFolder.startsWith(realRoot + path.sep)) throw new Error('Pet package escapes the library.');
   return inspectPackage(realFolder, id);
+}
+
+/** Folder-level check for callers that must not read or decode a package (a drop saves many times). */
+function isInstalledId(id: string): boolean {
+  if (id === BUILTIN_PET_ID || isBundled(id)) return true;
+  if (!directory) return false;
+  const info = fs.lstatSync(path.join(directory, id), { throwIfNoEntry: false });
+  return !!info && info.isDirectory() && !info.isSymbolicLink();
 }
 
 function exists(id: string): boolean {

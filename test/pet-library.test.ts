@@ -5,6 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import authoredManifest from '../src/renderer/pet-assets/animations.json';
 
 const durable = vi.hoisted(() => ({ value: null as unknown }));
+const probe = vi.hoisted(() => ({ decoded: 0, info: [] as string[], warn: [] as string[] }));
+vi.mock('../src/main/logger.js', () => ({
+  logInfo: (message: string) => { probe.info.push(message); },
+  logWarn: (message: string) => { probe.warn.push(message); }
+}));
 vi.mock('../src/main/durable.js', () => ({
   readDurable: async () => durable.value,
   writeDurableSoon: (_name: string, value: unknown) => { durable.value = structuredClone(value); }
@@ -12,6 +17,7 @@ vi.mock('../src/main/durable.js', () => ({
 vi.mock('electron', () => ({
   nativeImage: {
     createFromBuffer: (bytes: Buffer) => {
+      probe.decoded += 1;
       const size = JSON.parse(bytes.toString()) as { width: number; height: number };
       return {
         isEmpty: () => !size.width || !size.height,
@@ -145,5 +151,35 @@ describe('simple compatible pet library', () => {
     setPetPosition('willow', 10, 10);
     deletePet('willow');
     expect(petPositions()).toEqual({});
+  });
+
+  it('keeps a saved position for the built-in pet, every bundled pet and every import', async () => {
+    const ids = [BUILTIN_PET_ID, ...Array.from({ length: 100 }, (_, n) => `bundled-${n}`), ...Array.from({ length: 100 }, (_, n) => `import-${n}`)];
+    durable.value = { version: 1, enabled: [], favorites: [], positions: Object.fromEntries([...ids, 'one-too-many'].map((id, n) => [id, { x: n, y: n }])) };
+    await initPetLibrary(temporary);
+    expect(Object.keys(petPositions())).toEqual(ids);
+  });
+
+  it('saves a position without reading or decoding the pet package', () => {
+    importPet(packagePet('willow'));
+    probe.decoded = 0;
+    setPetPosition('willow', 40, 50);
+    expect(probe.decoded).toBe(0);
+    expect(petPositions().willow).toEqual({ x: 40, y: 50 });
+    expect(() => setPetPosition('ghost', 1, 1)).toThrow('not installed');
+    fs.mkdirSync(path.join(temporary, 'pets', 'plain-folder'));
+    expect(() => setPetPosition('plain-folder', 1, 1)).not.toThrow();
+    expect(probe.decoded).toBe(0);
+  });
+
+  it('writes one log line for a refused position and one for a position that did not change', () => {
+    importPet(packagePet('willow'));
+    probe.info.length = 0; probe.warn.length = 0;
+    expect(() => setPetPosition('willow', 1e9, 0)).toThrow('position');
+    expect(probe.warn).toEqual(['pet position save refused: the position is not a usable screen position']);
+    setPetPosition('willow', 7, 8);
+    expect(probe.info).toEqual([]);
+    setPetPosition('willow', 7, 8);
+    expect(probe.info).toEqual(['pet position save skipped: the pet already stands there']);
   });
 });
