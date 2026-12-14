@@ -1154,8 +1154,21 @@ var CLF_DOM = (() => {
         term = null;
       }
       if (term) push(term.line);
-      return { node, lines, allow: approvalButton(node, 'allow') !== null };
+      return { node, lines, allow: approvalButton(node, 'allow') !== null, more: approvalHidesDetail(node) };
     }, null);
+  }
+
+  /**
+   * Whether the card holds anything besides Deny, Allow once and the options menu beside it (a
+   * "Details" button, a disclosure): then part of the request is not in the text the app shows, and
+   * the app must not allow it for a whole chat (#2393). No label is read: the buttons are told
+   * apart by their key hints and `aria-haspopup`, so every language counts.
+   */
+  function approvalHidesDetail(card) {
+    const hinted = new Set(['Esc', '\u23CE']);
+    return [...card.querySelectorAll('button, summary, details, [role="button"]')].some(control =>
+      control.tagName !== 'BUTTON' || (control.getAttribute('aria-haspopup') !== 'menu' &&
+        ![...control.querySelectorAll('kbd')].some(kbd => hinted.has(kbd.textContent.trim()))));
   }
 
   /** Deny carries an Esc key hint and Allow once a Return hint (2026-10-14); no label is read. */

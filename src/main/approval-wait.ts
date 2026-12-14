@@ -16,9 +16,13 @@
  * A click in the app files one answer for that card id, which the same page's next poll carries
  * back; the page presses the button only if the card it shows is still that card. A replaced card,
  * a second click or an answer nobody took within `APPROVAL_ANSWER_MS` sends nothing.
+ *
+ * The one exception to "the app never answers" is the chat scope (#2393): the person clicks
+ * "Allow in this chat" on a card, and from then on an identical card in that chat is answered Allow
+ * once for them. See `grantApprovalScope` for exactly what that covers and when it ends.
  */
 import { randomUUID } from 'node:crypto';
-import { APPROVAL_ANSWERED_TEXT, APPROVAL_PROGRESS_PREFIX, APPROVAL_WAITING_TEXT, type ApprovalCardView } from '../shared/approval-wait.js';
+import { APPROVAL_ANSWERED_TEXT, APPROVAL_SCOPE_IDLE_MS, APPROVAL_SCOPE_MAX_USES, APPROVAL_PROGRESS_PREFIX, APPROVAL_WAITING_TEXT, type ApprovalCardView, type ApprovalScopeView } from '../shared/approval-wait.js';
 
 /** Hidden idle tabs poll every 30 s; two missed polls end the episode. */
 export const APPROVAL_FRESH_MS = 75_000;
@@ -32,8 +36,17 @@ export const APPROVAL_ANSWER_MS = 30_000;
  */
 export const APPROVAL_GONE_MS = 4_000;
 
+export { APPROVAL_SCOPE_IDLE_MS, APPROVAL_SCOPE_MAX_USES };
+/** The page keeps 8 lines of 300 characters; a card that reached either limit may have been cut. */
+const SCOPE_MAX_LINES = 7;
+const SCOPE_MAX_LINE = 299;
+
 /** What the page reports about the card it shows. */
-export interface ApprovalCardFacts { id: string; lines: string[]; allow: boolean }
+export interface ApprovalCardFacts {
+  id: string; lines: string[]; allow: boolean;
+  /** The card hides part of its request behind a button (older pages omit this, which counts as hidden). */
+  more?: boolean;
+}
 export type ApprovalChoice = 'allow' | 'deny';
 export type ApprovalOutcome = 'clicked' | 'card_changed' | 'unavailable' | 'expired';
 interface ApprovalAnswer { token: string; cardId: string; choice: ApprovalChoice; at: number; outcome: ApprovalOutcome | null }
@@ -60,11 +73,19 @@ interface Wait {
   row: Promise<{ seq: number; time: number } | null> | null;
   card: ApprovalCardFacts | null;
   answer: ApprovalAnswer | null;
+  /** The card id the chat scope has already decided on, so a redrawn poll neither answers nor counts twice. */
+  scopeDecidedFor: string | null;
   /** Fires when no poll has refreshed the wait for `APPROVAL_FRESH_MS`: nothing else would say so. */
   stale: NodeJS.Timeout | null;
 }
 
 const waits = new Map<string, Wait>();
+/**
+ * Chat scopes by conversation id, in memory only: a restart, a new chat or a reset starts with none.
+ * A scope holds the exact words of the card the person chose it on, never a tool, plugin or folder.
+ */
+interface ScopeGrant { lines: string[]; since: number; lastUsed: number; uses: number }
+const grants = new Map<string, ScopeGrant>();
 /** The episode a page last reported answered, kept for `APPROVAL_GONE_MS` in case the card was only redrawn. */
 const answered = new Map<string, { wait: Wait; at: number; anchor: { seq: number; time: number } | null }>();
 
@@ -125,7 +146,7 @@ export async function noteApprovalCard(
     if (before.anchor && wait.sessionId) await deps.record(wait.sessionId, wait.progressId, APPROVAL_WAITING_TEXT, before.anchor).catch(() => null);
   }
   if (!wait) {
-    wait = { since: now, seenAt: now, noticed: false, progressId: `${APPROVAL_PROGRESS_PREFIX}${conversationId}:${now}`, sessionId: null, row: null, card: null, answer: null, stale: null };
+    wait = { since: now, seenAt: now, noticed: false, progressId: `${APPROVAL_PROGRESS_PREFIX}${conversationId}:${now}`, sessionId: null, row: null, card: null, answer: null, scopeDecidedFor: null, stale: null };
     waits.set(conversationId, wait);
     deps.log(`bridge: ${conversationId} waits for the user to answer ChatGPT's tool approval card`);
     try { deps.changed?.(); } catch { /* The list is reread on the next push. */ }
@@ -153,6 +174,7 @@ export async function noteApprovalCard(
     // Another card replaces this one: an answer filed for the old card must never reach it.
     if (wait.card && wait.card.id !== card.id) wait.answer = null;
     wait.card = card;
+    answerByScope(conversationId, wait, card, now, deps.log);
   }
   if (sessionId && !wait.sessionId) {
     wait.sessionId = sessionId;
@@ -180,7 +202,87 @@ export function approvalCardView(conversationId: string, now = Date.now()): Appr
   const wait = waits.get(conversationId);
   if (!wait?.card || now - wait.seenAt >= APPROVAL_FRESH_MS) return null;
   expire(wait, now);
-  return { ...wait.card, lines: [...wait.card.lines], answer: wait.answer ? { choice: wait.answer.choice, outcome: wait.answer.outcome } : null };
+  return { id: wait.card.id, lines: [...wait.card.lines], allow: wait.card.allow, scopeOffer: scopeOffered(wait.card),
+    answer: wait.answer ? { choice: wait.answer.choice, outcome: wait.answer.outcome } : null };
+}
+
+/**
+ * A card can be allowed for its chat only when the app holds its whole request: ChatGPT lets Allow
+ * once be pressed, nothing sits behind a Details button, and the words were not cut by the page's
+ * limits. The exact words then stand for the exact request the person saw.
+ */
+function scopeOffered(card: ApprovalCardFacts): boolean {
+  return card.allow && card.more === false && card.lines.length >= 1 && card.lines.length <= SCOPE_MAX_LINES &&
+    card.lines.every(line => line.length <= SCOPE_MAX_LINE);
+}
+
+/** The chat's scope if it still stands; one that went idle is dropped here, with its log line. */
+function liveGrant(conversationId: string, now: number, log?: (message: string) => void): ScopeGrant | null {
+  const grant = grants.get(conversationId);
+  if (!grant) return null;
+  if (now - grant.lastUsed >= APPROVAL_SCOPE_IDLE_MS) {
+    grants.delete(conversationId);
+    log?.(`approval card: the chat scope for ${conversationId} ended after ${Math.round(APPROVAL_SCOPE_IDLE_MS / 60_000)} idle minutes (${grant.uses} used); the next card asks`);
+    return null;
+  }
+  return grant;
+}
+
+/** The chat scope's state for the app to show and revoke; null when the chat has none. */
+export function approvalScopeFor(conversationId: string, now = Date.now(), log?: (message: string) => void): ApprovalScopeView | null {
+  const grant = liveGrant(conversationId, now, log);
+  return grant ? { uses: grant.uses, max: APPROVAL_SCOPE_MAX_USES, idleMinutes: Math.round(APPROVAL_SCOPE_IDLE_MS / 60_000) } : null;
+}
+
+/**
+ * The person's click on "Allow in this chat": Allow once for this exact card, and the same for later
+ * cards of this chat whose words are identical, up to `APPROVAL_SCOPE_MAX_USES` times, until
+ * `revokeApprovalScope`, `APPROVAL_SCOPE_IDLE_MS` without a use, or the app closes. Another chat, other
+ * words, a card that hides details or that ChatGPT disabled Allow on is never covered. Deny is never
+ * answered for the person.
+ */
+export function grantApprovalScope(conversationId: string, cardId: string, now: number, log: (message: string) => void):
+  { ok: true; token: string } | { ok: false; error: 'no_card' | 'card_changed' | 'allow_unavailable' | 'answer_pending' | 'bad_choice' | 'scope_unavailable' } {
+  const wait = waits.get(conversationId);
+  if (!wait?.card || now - wait.seenAt >= APPROVAL_FRESH_MS) return { ok: false, error: 'no_card' };
+  if (wait.card.id !== cardId) return { ok: false, error: 'card_changed' };
+  if (!scopeOffered(wait.card)) return { ok: false, error: 'scope_unavailable' };
+  const answered = requestApprovalAnswer(conversationId, cardId, 'allow', now);
+  if (!answered.ok) return answered;
+  grants.set(conversationId, { lines: [...wait.card.lines], since: now, lastUsed: now, uses: 0 });
+  wait.scopeDecidedFor = cardId;
+  log(`approval card: the user allowed identical requests in chat ${conversationId} (up to ${APPROVAL_SCOPE_MAX_USES}, ended by revoke, ${Math.round(APPROVAL_SCOPE_IDLE_MS / 60_000)} idle minutes or a restart)`);
+  return answered;
+}
+
+/** One click ends the chat's scope. */
+export function revokeApprovalScope(conversationId: string, log: (message: string) => void): boolean {
+  const grant = grants.get(conversationId);
+  if (!grant) return false;
+  grants.delete(conversationId);
+  log(`approval card: the user revoked the chat scope for ${conversationId} (${grant.uses} used); the next card asks`);
+  return true;
+}
+
+/** A standing scope answers a new card with exactly the words it was chosen on; any other card asks the person. */
+function answerByScope(conversationId: string, wait: Wait, card: ApprovalCardFacts, now: number, log: (message: string) => void): void {
+  if (wait.scopeDecidedFor === card.id || wait.answer) return;
+  const grant = liveGrant(conversationId, now, log);
+  if (!grant) return;
+  wait.scopeDecidedFor = card.id;
+  const same = scopeOffered(card) && card.lines.length === grant.lines.length && card.lines.every((line, index) => line === grant.lines[index]);
+  if (!same) {
+    log(`approval card: the chat scope for ${conversationId} does not cover this card (other words, or it hides details); it asks the user`);
+    return;
+  }
+  grant.uses += 1;
+  grant.lastUsed = now;
+  wait.answer = { token: randomUUID(), cardId: card.id, choice: 'allow', at: now, outcome: null };
+  log(`approval card: allowed it by the chat scope the user chose for chat ${conversationId} (use ${grant.uses} of ${APPROVAL_SCOPE_MAX_USES})`);
+  if (grant.uses >= APPROVAL_SCOPE_MAX_USES) {
+    grants.delete(conversationId);
+    log(`approval card: the chat scope for ${conversationId} ended after ${grant.uses} used; the next card asks`);
+  }
 }
 
 /** A person's click in the app: one answer for exactly the card they were shown. */
@@ -222,7 +324,7 @@ export function parseApprovalCard(raw: string | null): ApprovalCardFacts | null 
     if (typeof value?.id !== 'string' || !/^[A-Za-z0-9-]{8,64}$/.test(value.id) || typeof value.allow !== 'boolean' || !Array.isArray(value.lines)) return null;
     const lines = value.lines.filter((line): line is string => typeof line === 'string')
       .map(line => line.replace(/\s+/g, ' ').trim().slice(0, 300)).filter(Boolean).slice(0, 8);
-    return { id: value.id, lines, allow: value.allow };
+    return { id: value.id, lines, allow: value.allow, more: value.more === true ? true : value.more === false ? false : undefined };
   } catch { return null; }
 }
 
@@ -245,4 +347,5 @@ export function resetApprovalWaits(): void {
   for (const wait of waits.values()) if (wait.stale) clearTimeout(wait.stale);
   waits.clear();
   answered.clear();
+  grants.clear();
 }

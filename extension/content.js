@@ -7453,7 +7453,7 @@
     const card = CLF_DOM.approvalCard();
     if (!card) return null;
     if (!approvalCardIds.has(card.node)) approvalCardIds.set(card.node, crypto.randomUUID());
-    return { id: approvalCardIds.get(card.node), lines: card.lines, allow: card.allow, node: card.node };
+    return { id: approvalCardIds.get(card.node), lines: card.lines, allow: card.allow, more: card.more === true, node: card.node };
   }
   function answerApproval(answer) {
     if (!answer || typeof answer.token !== 'string' || approvalTokensDone.has(answer.token)) return;
@@ -7494,7 +7494,7 @@
         // ChatGPT's own approval card: the turn waits for a person, so the app tells them and
         // shows its words, and an answer given in the app comes back on this same feed.
         approval: Boolean(approvalCard),
-        ...(approvalCard ? { approvalCard: { id: approvalCard.id, lines: approvalCard.lines, allow: approvalCard.allow } } : {}),
+        ...(approvalCard ? { approvalCard: { id: approvalCard.id, lines: approvalCard.lines, allow: approvalCard.allow, more: approvalCard.more } } : {}),
         ...(sentResult ? { approvalResult: sentResult } : {})
       });
       if (sentResult && reply && reply.ok === true && approvalResult === sentResult) approvalResult = null;

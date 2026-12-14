@@ -118,7 +118,7 @@ import {
 import { DEFAULT_HANDOFF_LENGTH, DEFAULT_HANDOFF_PROMPT, HANDOFF_LENGTHS, MAX_COMPACT_FOCUS_CHARS, MAX_HANDOFF_PROMPT_CHARS, type HandoffLength } from '../shared/handoff.js';
 import { browserExtensionRequired, type AppState, type Config } from '../shared/types.js';
 import { $, ago, clockTime, compactAgeText, compactNumber, disclosureChevron, el, elapsedDurationText, icon, rowTime, run, setIcon, toast } from './dom.js';
-import { APPROVAL_ANSWERED_TEXT, APPROVAL_PROGRESS_PREFIX, APPROVAL_REPAIR_DEFERRED_TEXT, APPROVAL_WAITING_TEXT, type ApprovalCardView } from '../shared/approval-wait.js';
+import { APPROVAL_ANSWERED_TEXT, APPROVAL_PROGRESS_PREFIX, APPROVAL_REPAIR_DEFERRED_TEXT, APPROVAL_SCOPE_IDLE_MS, APPROVAL_SCOPE_MAX_USES, APPROVAL_WAITING_TEXT, type ApprovalCardView } from '../shared/approval-wait.js';
 import { STRICT_REFUSAL_PROGRESS_PREFIX, UNPROVEN_WORKER_NOTICE, UNTRUSTED_NOTICE, UNTRUSTED_WORKER_NOTICE } from '../shared/trust-notices.js';
 import { closeRowMenu, onRowMenuChange, openRowMenu, rowMenuOpenFor, refreshRowMenu, toggleRowMenu, type RowMenuItem, type RowMenuOptions } from './row-menu.js';
 import { createSearchPopup } from './search-popup.js';
@@ -5342,9 +5342,15 @@ function approvalCardPanel(sessionId: string): HTMLElement {
   status.hidden = true;
   const deny = el('button', 'btn btn-solid', () => t('Deny')) as HTMLButtonElement;
   const allow = el('button', 'btn btn-solid is-primary', () => t('Allow once')) as HTMLButtonElement;
-  deny.type = allow.type = 'button';
+  // #2393: one more explicit choice. It answers Allow once for this card and for an identical card
+  // in this chat later; the hint says exactly what that covers, and the strip below revokes it.
+  const scope = el('button', 'btn btn-solid', () => t('Allow in this chat')) as HTMLButtonElement;
+  const scopeHint = el('p', 'approval-card-status', () => t('Also answers Allow once for a later card with exactly these words in this chat, up to {0} times. It ends when you revoke it, after {1} idle minutes, or when the app closes.', [String(APPROVAL_SCOPE_MAX_USES), String(APPROVAL_SCOPE_IDLE_MS / 60_000)]));
+  const scopeNo = el('p', 'approval-card-status', () => t('Allow in this chat is not offered here: this card hides part of its request or is too long to be read in full.'));
+  deny.type = allow.type = scope.type = 'button';
+  scopeHint.hidden = scopeNo.hidden = true;
   actions.append(deny, allow);
-  panel.append(words, actions, status);
+  panel.append(words, actions, scopeHint, scopeNo, status);
   let card: ApprovalCardView | null = null;
   const say = (text: () => string): void => { status.hidden = false; ui(status, 'textContent', text); };
   const show = (next: ApprovalCardView | null): void => {
@@ -5355,6 +5361,11 @@ function approvalCardPanel(sessionId: string): HTMLElement {
     const pending = next.answer !== null && next.answer.outcome === null;
     deny.disabled = pending;
     allow.disabled = pending || !next.allow;
+    // Offered only for a card whose whole request the app shows; otherwise the button is not there at all.
+    if (next.scopeOffer) actions.append(scope); else scope.remove();
+    scopeHint.hidden = !next.scopeOffer;
+    scope.disabled = pending;
+    scopeNo.hidden = next.scopeOffer || !next.allow;
     const outcome = next.answer?.outcome;
     if (pending) say(() => t('Sending your answer to ChatGPT…'));
     else if (outcome === 'card_changed') say(() => t('ChatGPT showed a different card by then. Nothing was pressed; answer the new one.'));
@@ -5369,10 +5380,10 @@ function approvalCardPanel(sessionId: string): HTMLElement {
     if (panel.isConnected || next) show(next);
     return next;
   };
-  const answer = async (choice: 'allow' | 'deny'): Promise<void> => {
+  const answer = async (choice: 'allow' | 'deny', wide = false): Promise<void> => {
     if (!card) return;
-    deny.disabled = allow.disabled = true;
-    const reply = await api.answerApproval(sessionId, card.id, choice);
+    deny.disabled = allow.disabled = scope.disabled = true;
+    const reply = await api.answerApproval(sessionId, card.id, choice, wide ? 'chat' : undefined);
     if (!reply.ok || !reply.data.ok) {
       await refresh();
       if (!card || (reply.ok && !reply.data.ok && reply.data.error === 'card_changed'))
@@ -5389,8 +5400,31 @@ function approvalCardPanel(sessionId: string): HTMLElement {
   };
   deny.addEventListener('click', () => void answer('deny'));
   allow.addEventListener('click', () => void answer('allow'));
+  scope.addEventListener('click', () => void answer('allow', true));
   void refresh();
   return panel;
+}
+
+/**
+ * The chat's standing "Allow in this chat" choice with the one click that ends it (#2393). Hidden
+ * while the chat has none. Asked once when its row is drawn and again after a revoke.
+ */
+function approvalScopeStrip(sessionId: string): HTMLElement {
+  const strip = el('p', 'approval-card-status approval-scope');
+  strip.hidden = true;
+  const text = el('span', '');
+  const revoke = el('button', 'btn', () => t('Revoke')) as HTMLButtonElement;
+  revoke.type = 'button';
+  strip.append(text, revoke);
+  const refresh = async (): Promise<void> => {
+    const reply = await api.approvalScope(sessionId);
+    const scope = reply.ok ? reply.data : null;
+    strip.hidden = !scope;
+    if (scope) ui(text, 'textContent', () => t('Allow in this chat is on: cards with exactly the words you allowed are answered for you ({0} of {1} used).', [String(scope.uses), String(scope.max)]));
+  };
+  revoke.addEventListener('click', () => void (async () => { revoke.disabled = true; await api.revokeApprovalScope(sessionId); revoke.disabled = false; await refresh(); })());
+  void refresh();
+  return strip;
 }
 
 /**
@@ -6155,7 +6189,12 @@ function eventBody(event: SessionEvent, context?: { id: string; current: () => b
         open.addEventListener('click', () => void run(api.openSessionChat(owner)));
         line.append(open);
         const box = el('div', 'approval-wait-box');
-        box.append(line, approvalCardPanel(owner));
+        box.append(line, approvalCardPanel(owner), approvalScopeStrip(owner));
+        return box;
+      }
+      if (owner && !later) {
+        const box = el('div', 'approval-wait-box');
+        box.append(line, approvalScopeStrip(owner));
         return box;
       }
       return line;

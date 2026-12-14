@@ -4658,7 +4658,7 @@ function approvalQuery(message) {
   const card = message.approvalCard;
   if (card && typeof card === 'object' && typeof card.id === 'string' && Array.isArray(card.lines)) {
     const lines = card.lines.filter(line => typeof line === 'string').slice(0, 8).map(line => line.slice(0, 300));
-    query += `&approvalCard=${encodeURIComponent(JSON.stringify({ id: card.id.slice(0, 64), lines, allow: card.allow === true }))}`;
+    query += `&approvalCard=${encodeURIComponent(JSON.stringify({ id: card.id.slice(0, 64), lines, allow: card.allow === true, ...(typeof card.more === 'boolean' ? { more: card.more } : {}) }))}`;
   }
   const result = message.approvalResult;
   if (result && typeof result === 'object' && typeof result.token === 'string' && typeof result.outcome === 'string')

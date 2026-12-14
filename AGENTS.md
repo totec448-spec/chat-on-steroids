@@ -2123,7 +2123,7 @@ Fiber terminal check), since the turn goes on once the person answers (#1977: 2.
 meanwhile (the recorder closes a turn on a final), nor for 10 s after the card goes (`APPROVAL_SETTLE_MS`: the old final can still be on the page while the turn goes on), and the app's Stop still ends it as stopped. The chat gets one `approval-wait:` progress row (texts in
 `src/shared/approval-wait.ts`, translated by the renderer, with Open in browser) and, after 30 s, one
 stop-notice-style desktop notice whose click opens the chat in the app. The app never answers the
-card on its own. The session list carries every waiting chat as `approval`; a catalog-only
+card on its own, except as the next paragraph says (#2393). The session list carries every waiting chat as `approval`; a catalog-only
 `session:changed` fires when a wait starts, ends, or goes stale with no poll left to say so.
 
 Since 2.1.38 the person can answer it in the app. With `approval=1` the page also sends
@@ -2141,6 +2141,22 @@ the page carries each token out once and reports `approvalResult` (`clicked`, `c
 `unavailable`) on its next poll. A new card drops an unsent answer; one nobody took within 30 s is
 `expired`. A standing card polls at the active cadence (2 s) even in a hidden tab.
 `sessions:approvalCard { id }` gives the panel the card and the last answer's outcome.
+
+"Allow in this chat" (#2393) is a third, explicit button on that card and the only way the app answers
+for the person. The page also reports `more` on `approvalCard` (true when the card holds anything besides
+Deny, Allow once and the options menu beside it, found by key hints and `aria-haspopup`, never by a
+label; a page that omits it counts as true). The button is offered only when `scopeOffer` is true:
+Allow once enabled, `more === false`, 1 to 7 lines, each under 300 characters (the page cuts at 8 and
+300, so a card at a limit may have been cut). The click (`sessions:answerApproval` with `scope: 'chat'`,
+only with `allow`) answers Allow once for that card and keeps the card's exact words for that
+conversation id, in memory only (`grantApprovalScope` in `approval-wait.ts`). A later card in the same
+conversation whose lines are identical word for word is answered Allow once by the same path as a click,
+once per card id. It never covers another chat, other words, a card with `more` or without Allow, or
+Deny. It ends on `sessions:revokeApprovalScope`, after `APPROVAL_SCOPE_IDLE_MS` (10 minutes) without a
+use, after `APPROVAL_SCOPE_MAX_USES` (10) uses, and on restart (nothing is saved). The row's strip
+(`sessions:approvalScope`) shows the uses and the Revoke button. Every grant, automatic answer, refusal
+to cover a card, revoke and end writes one log line naming the chat. The scope is the exact request, not a
+plugin or tool: the card carries no structured tool or target, so a wider scope needs the page to report one.
 
 At ordinary silence recovery, a never-offered immediate correction takes priority over generated
 Goal/Loop work and is sent as a normal native user message. Include at most the next eligible
