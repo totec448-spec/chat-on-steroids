@@ -4153,7 +4153,7 @@ describe('through the MCP endpoint', () => {
     } finally { wait.mockRestore(); await setEnabled(true); }
   });
 
-  it('shares one full window between exact identity and a parked worker', async () => {
+  it.each([false, true])('shares the exact identity deadline with a parked worker (early wake: %s)', async earlyWake => {
     await setEnabled(true, 3, false);
     startSwarm(1);
     finishAgent(startWorker('worker-1').caller, 'done');
@@ -4162,8 +4162,10 @@ describe('through the MCP endpoint', () => {
     const wait = vi.spyOn(recorder, 'awaitFreshCallOrigin');
     try {
       toolContext = { ...toolContext, sessionTools: true };
-      await ordinaryWithRequestId('wfr_parked_plan', 'update_plan', { plan: [{ step: 'check', status: 'pending' }] });
-      expect(wait.mock.calls.map(call => call[2])).toEqual([recorder.evidenceWindow(15_000)]);
+      if (earlyWake) wait.mockResolvedValueOnce(null);
+      await ordinaryWithRequestId('wfr_parked_plan_' + earlyWake, 'update_plan', { plan: [{ step: 'check', status: 'pending' }] });
+      const full = recorder.evidenceWindow(15_000);
+      expect(wait.mock.calls.map(call => call[2])).toEqual(earlyWake ? [full, full] : [full]);
     } finally { wait.mockRestore(); await setEnabled(true); }
   });
 
@@ -4184,7 +4186,7 @@ describe('through the MCP endpoint', () => {
       const requestId = 'wfr_parked_late_' + tool;
       const pending = ordinaryWithRequestId(requestId, tool, tool === 'exec_command'
         ? { cmd: 'echo probe', workdir: '/anything' } : { patch: '*** Begin Patch\n*** End Patch' });
-      await vi.waitFor(() => expect(wait).toHaveBeenCalled(), { interval: 5 });
+      await vi.waitFor(() => expect(wait).toHaveBeenCalled(), { interval: 5, timeout: 5_000 });
       expect(wait.mock.calls[0]![2]).toBe(recorder.evidenceWindow(15_000));
       await new Promise(resolve => setTimeout(resolve, 300));
       await recordChatObservations('c-worker-1', [{

@@ -812,24 +812,26 @@ async function dispatchTracked(
   // The recorder shares a deadline per request ID. Don't repeat a lookup that
   // already covered the required window. Recheck leases after each await in case
   // a worker started or parked in the meantime.
-  let waited = -1;
+  let covered = -1;
+  async function resolveIdentity(requestId: string, requested: number): Promise<void> {
+    const within = identityWindow(requested);
+    if (within <= covered) return;
+    // Refused evidence can wake a waiter without proving ownership or exhausting its deadline.
+    setCallerConversation(context, await awaitFreshCallOrigin(name, startedAt, within, {
+      requestId,
+      onTimeout: () => { covered = within; }
+    }));
+  }
   if (!context.caller.conversationId && needsExactIdentity && requestId) {
-    waited = name === 'session_finish' || (workerStarting() && !desktopContext && !stepForPerson)
+    await resolveIdentity(requestId, name === 'session_finish' || (workerStarting() && !desktopContext && !stepForPerson)
       ? SPAWN_EVIDENCE_MS
-      : desktopContext && allowUnattributed ? UNATTRIBUTED_DESKTOP_EVIDENCE_MS : IDENTITY_EVIDENCE_MS;
-    setCallerConversation(context, await awaitFreshCallOrigin(name, startedAt, identityWindow(waited), { requestId }));
+      : desktopContext && allowUnattributed ? UNATTRIBUTED_DESKTOP_EVIDENCE_MS : IDENTITY_EVIDENCE_MS);
   }
-  if (!context.caller.conversationId && requestId && waited < IDENTITY_EVIDENCE_MS && hasRetiredWorkerLeases()) {
-    waited = IDENTITY_EVIDENCE_MS;
-    setCallerConversation(context, await awaitFreshCallOrigin(name, startedAt, identityWindow(waited), { requestId }));
+  if (!context.caller.conversationId && requestId && hasRetiredWorkerLeases()) {
+    await resolveIdentity(requestId, IDENTITY_EVIDENCE_MS);
   }
-  // Old and terminal workers still need the full window. Allowing unattributed
-  // calls is not evidence that the caller has no browser.
   if (!context.caller.conversationId && requestId && hasDormantWorkerLeases()) {
-    const required = workerStarting() ? SPAWN_EVIDENCE_MS : IDENTITY_EVIDENCE_MS;
-    if (waited < required) {
-      setCallerConversation(context, await awaitFreshCallOrigin(name, startedAt, identityWindow(required), { requestId }));
-    }
+    await resolveIdentity(requestId, workerStarting() ? SPAWN_EVIDENCE_MS : IDENTITY_EVIDENCE_MS);
   }
   // And the user's own block, which needs identity resolved to the same depth as everything
   // above and used to be the one rule here that read it without ever waiting.
