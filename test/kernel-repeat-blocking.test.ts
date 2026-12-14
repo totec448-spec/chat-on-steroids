@@ -314,3 +314,24 @@ it('isolates patch streaks by resolved workdir, allows Add File after missing Up
     await fsp.rm(dir, { recursive: true, force: true });
   }
 });
+
+it('preserves remote POSIX path case/backslashes and ignores recovery refusals for innocent co-targets', async () => {
+  const { canonicalRepeatTargetKey, checkResolvedPatchStreak, recordRepeatOutcome } = await import('../src/main/mcp/repeat-guard.js');
+  const { failRepeatRecovery } = await import('../src/main/mcp/kernel.js');
+
+  expect(canonicalRepeatTargetKey('ssh:srv:22', '/srv/App.ts')).not.toBe(canonicalRepeatTargetKey('ssh:srv:22', '/srv/app.ts'));
+  expect(canonicalRepeatTargetKey('ssh:srv:22', '/srv/a\\b')).not.toBe(canonicalRepeatTargetKey('ssh:srv:22', '/srv/a/b'));
+
+  const targetA = { key: canonicalRepeatTargetKey('local', '/proj/a.ts'), displayPath: '/proj/a.ts', kind: 'mutate' as const };
+  const targetB = { key: canonicalRepeatTargetKey('local', '/proj/b.ts'), displayPath: '/proj/b.ts', kind: 'mutate' as const };
+  const caller = 'chat:mix-ignore';
+  for (let i = 0; i < 3; i++) {
+    recordRepeatOutcome(caller, 'core', 'apply_patch', {}, 'failed', { resolvedPatchTargets: [targetA] });
+  }
+  expect(checkResolvedPatchStreak(caller, [targetA, targetB]).blocked).toBe(true);
+  for (let i = 0; i < 3; i++) {
+    recordRepeatOutcome(caller, 'core', 'apply_patch', {}, 'ignored', { resolvedPatchTargets: [targetA, targetB] });
+  }
+  expect(checkResolvedPatchStreak(caller, [targetB]).blocked).toBe(false);
+  expect(failRepeatRecovery('MUTATION_RECOVERY_REQUIRED').isError).toBe(true);
+});

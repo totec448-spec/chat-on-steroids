@@ -61,13 +61,19 @@ export function fsIdOfRoot(root: Root): string {
   return root.remote ? `ssh:${root.remote.host}:${root.remote.port ?? 22}` : 'local';
 }
 
-function normalizeTargetPath(raw: string): string {
-  const normalized = path.posix.normalize(raw.trim().replace(/\\/g, '/'));
-  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+function normalizeTargetPath(fsId: string, raw: string): string {
+  const trimmed = raw.trim();
+  if (fsId === 'local' && process.platform === 'win32') {
+    return path.win32.normalize(trimmed).replace(/\\/g, '/').toLowerCase();
+  }
+  if (fsId === 'raw') {
+    return path.posix.normalize(trimmed.replace(/\\/g, '/'));
+  }
+  return path.posix.normalize(trimmed);
 }
 
 export function canonicalRepeatTargetKey(fsId: string, realPath: string): string {
-  return `${fsId}\0${normalizeTargetPath(realPath)}`;
+  return `${fsId}\0${normalizeTargetPath(fsId, realPath)}`;
 }
 
 /** Merge/transfer provisional streak into the proven caller bucket when late identity resolves. */

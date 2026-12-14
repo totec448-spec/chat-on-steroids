@@ -277,6 +277,13 @@ export function failIdentity(text: string): ToolResult {
   return result;
 }
 
+const recoveryRefusals = new WeakSet<ToolResult>();
+export function failRepeatRecovery(text: string): ToolResult {
+  const result = fail(text);
+  recoveryRefusals.add(result);
+  return result;
+}
+
 // Advisory, process-local history; never ownership or permission. Exact correlation
 // remains the only join, including when late proof belongs to an earlier request.
 const identityRecovery = new Map<string, { tools: Set<string>; offer?: CallContext['publication'] }>();
@@ -872,7 +879,11 @@ async function dispatchTracked(
       await awaitFreshCallOrigin(name, startedAt, identityWindow(REQUEST_ID_GRACE_MS), { requestId })
     );
   }
-  const supersededConversation = context.caller.conversationId
+  if (!context.caller.conversationId) {
+    const resolved = callerConversation(name, startedAt, requestId);
+    if (resolved) setCallerConversation(context, resolved);
+  }
+    const supersededConversation = context.caller.conversationId
     ? (await conversationAttachment(context.caller.conversationId, context.caller.sessionId ?? null)) === 'superseded'
     : false;
   // Named so ChatGPT can send the person on: without it, a replaced chat only learns it is dead (#1688).
@@ -1063,10 +1074,6 @@ async function dispatchTracked(
   if (admissionRefusal === STRICT_CHAT_REFUSAL) await recordUntrustedRefusalNotice(context);
   let handlerRan = false;
   markTiming('identity');
-  if (!context.caller.conversationId) {
-    const resolved = callerConversation(name, startedAt, requestId);
-    if (resolved) setCallerConversation(context, resolved);
-  }
   const preRepeatKey = repeatCallerKey(context.caller);
   const repeatVerdict = checkRepeatBlock(preRepeatKey, surface, name, args);
   const invokeHandler = (): Promise<ToolResult> => {
@@ -1168,7 +1175,7 @@ async function dispatchTracked(
       result.isError ||
       context.outcome === 'process_exit_nonzero' ||
       context.outcome === 'tool_internal_error';
-    const repeatOutcome = providerIdentityChanged || identityRefusals.has(result)
+    const repeatOutcome = providerIdentityChanged || identityRefusals.has(result) || recoveryRefusals.has(result)
       ? 'ignored'
       : outcomeFailed ? 'failed' : 'ok';
     recordRepeatOutcome(postRepeatKey, surface, name, args, repeatOutcome, {

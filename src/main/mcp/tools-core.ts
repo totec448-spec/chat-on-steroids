@@ -168,6 +168,7 @@ import {
   adoptAgent,
   fail,
   failIdentity,
+  failRepeatRecovery,
   validatedWorkspace,
   formatFileInfo,
   friendlyError,
@@ -2019,7 +2020,7 @@ async function runParsedPatch(
     const streak = checkResolvedPatchStreak(patchCaller, repeatTargets);
     if (streak.blocked && streak.kind === 'patch_streak') {
       logInfo(`mcp: mutation-recovery blocked apply_patch for ${patchCaller} after ${streak.count} consecutive failures on ${streak.path}`);
-      return { result: fail(streak.message), content: null, exitCode: null };
+      return { result: failRepeatRecovery(streak.message), content: null, exitCode: null };
     }
   }
 
