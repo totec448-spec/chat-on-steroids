@@ -1873,6 +1873,22 @@ describe('settings writes from more than one UI', () => {
     expect(getConfig().multiAgent.recoverAgentTabs).toBe(false);
   });
 
+  it('saves the idle page closer time, and keeps a newer one across an unrelated stale renderer save (#2303)', async () => {
+    const base = defaultConfig();
+    await saveConfig(base);
+    const chosen = await save({ ...base, ui: { ...base.ui, idlePageCloseMinutes: 60 } }, base);
+    expect(chosen.ok, chosen.error).toBe(true);
+    expect(getConfig().ui.idlePageCloseMinutes).toBe(60);
+
+    const stale = await save({ ...base, ui: { ...base.ui, minimizeToTray: !base.ui.minimizeToTray } }, base);
+    expect(stale.ok, stale.error).toBe(true);
+    expect(getConfig().ui.idlePageCloseMinutes).toBe(60);
+
+    const bad = await save({ ...base, ui: { ...base.ui, idlePageCloseMinutes: 5000 } }, base);
+    expect(bad.ok).toBe(false);
+    expect(getConfig().ui.idlePageCloseMinutes).toBe(60);
+  });
+
   it('round-trips showTrayIcon through settings save and invokes syncTrayVisibility on change', async () => {
     let synced = 0;
     registerIpc(() => currentWindow as any, () => { quitToInstallCalls += 1; }, () => { synced += 1; });

@@ -4084,5 +4084,12 @@
   "Undelivered messages are visible": "未配信のメッセージが見える",
   "A message ChatGPT has not received carries a Queued or Failed badge.": "ChatGPT が受け取っていないメッセージには「キューに追加済み」または「失敗」のバッジが付きます。",
   "A fuller Compact & Resume": "より充実した「圧縮して再開」",
-  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "引き継ぎには検証済みのファイルとコマンドのスナップショットが入り、/compact でフォーカスを指定できます。"
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "引き継ぎには検証済みのファイルとコマンドのスナップショットが入り、/compact でフォーカスを指定できます。",
+  "Close idle chat pages": "非アクティブなチャットのページを閉じる",
+  "After a chat has been idle this long, its ChatGPT page is closed to free the browser's memory. The chat and its history stay here, and your next message opens it again. A page stays open while a turn runs, a message is queued, an approval card waits, Goal or Loop drives the chat, there is an unsent draft, or you are looking at it.": "チャットがこの時間だけ操作されなかった場合、ブラウザーのメモリを空けるために、その ChatGPT のページを閉じます。チャットとその履歴はこのアプリに残り、次にメッセージを送ると再び開きます。ターンの実行中、メッセージの待機中、承認カードの応答待ち、ゴールまたはループがチャットを進めている間、未送信の下書きがある間、またはそのページを見ている間は、ページは開いたままです。",
+  "15 minutes": "15分",
+  "2 hours": "2時間",
+  "4 hours": "4時間",
+  "8 hours": "8時間",
+  "24 hours": "24時間"
 }

@@ -308,6 +308,7 @@ const settingsPatch = z.object({
     turnNotifications: z.boolean().optional(),
     sounds: z.boolean().optional(),
     rotateTurnMinutes: z.number().int().min(0).max(120).optional(),
+    idlePageCloseMinutes: z.number().int().min(0).max(1440).optional(),
     rotateStopFallback: z.boolean().optional(),
     localAppUsage: z.boolean().optional(),
     keepAwake: z.boolean().optional(),
@@ -567,6 +568,7 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
       turnNotifications: pick(current.ui.turnNotifications, base.ui.turnNotifications, wanted.ui.turnNotifications),
       sounds: pick(current.ui.sounds === true, base.ui.sounds === true, wanted.ui.sounds ?? current.ui.sounds === true),
       rotateTurnMinutes: pick(current.ui.rotateTurnMinutes, base.ui.rotateTurnMinutes, wanted.ui.rotateTurnMinutes),
+      idlePageCloseMinutes: pick(current.ui.idlePageCloseMinutes ?? 0, base.ui.idlePageCloseMinutes ?? 0, wanted.ui.idlePageCloseMinutes ?? 0),
       // On unless false (2.1.49): a missing value is the default, on.
       rotateStopFallback: pick(current.ui.rotateStopFallback !== false, base.ui.rotateStopFallback !== false, wanted.ui.rotateStopFallback ?? current.ui.rotateStopFallback !== false),
       localAppUsage: pick(current.ui.localAppUsage, base.ui.localAppUsage, wanted.ui.localAppUsage),

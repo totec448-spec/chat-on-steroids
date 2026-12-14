@@ -173,6 +173,7 @@ import {
   requestTurnOwnershipCutoff
 } from './session/store.js';
 import { inFlightMcpRequests, inFlightToolCalls, onRunningToolChange, runningToolCalls, runningToolConversations, runningToolProgress, sentResults, settlingToolCalls } from './mcp/call-context.js';
+import { idlePageCloseAfterMs, selectIdlePages, type IdlePageFacts } from './idle-page-close.js';
 import { automaticSendRefusal, chatsAtOnceStatus, noteChatLimit, restoreChatsAtOnce, setWorkingChatsSource } from './chats-at-once.js';
 import { nativeHandoffPrompt } from './session/handoff-prompt.js';
 import { DEFAULT_HANDOFF_PROMPT, MAX_COMPACT_FOCUS_CHARS } from '../shared/handoff.js';
@@ -10763,13 +10764,14 @@ async function browserTabPolicy(openConversations: Set<string>) {
   for (const row of cancelledDecisionClaims) managed.add(row.conversationId!);
   for (const row of inputs) if (!row.sessionId && row.purpose !== 'decision' && row.deliveredAt !== undefined && row.conversationId && openConversations.has(row.conversationId)) managed.add(row.conversationId);
   for (const id of managed) if (runningToolCalls(id) > 0 || goalActiveFor(id)) protectedChats.add(id);
+  const queuedTargets = new Set<string>();
   for (const row of inputs) {
     if (!['queued', 'browser', 'decision'].includes(row.state)) continue;
     // Queued text follows the durable session; a handed-out claim still protects
     // its exact document until its send outcome is known.
     const target = row.state === 'queued' && row.sessionId && row.purpose !== 'decision'
       ? (await getSession(row.sessionId))?.conversationId : row.conversationId;
-    if (target) protectedChats.add(target);
+    if (target) { protectedChats.add(target); queuedTargets.add(target); }
   }
   const lastActivity = new Map<string, number>();
   const note = (id: string | null | undefined, at: number | null | undefined) => {
@@ -10831,9 +10833,18 @@ async function browserTabPolicy(openConversations: Set<string>) {
   });
   const quietFor = (id: string, ms: number) => Date.now() - lastActivity.get(id)! >= ms;
   const idlePages = available.filter(id => quietFor(id, 300_000));
+  // Opt-in (#2303): the user's own recorded chats, which the five-minute rule above never touches.
+  const userIdle = selectIdlePages(
+    idlePageFacts(openConversations, managed, summaries, lastActivity, protectedChats, queuedTargets),
+    idlePageCloseAfterMs(getConfig().ui.idlePageCloseMinutes), Date.now(), logInfo,
+    new Set([...openConversations, ...[...browserChats.values()].flatMap(chats => [...chats])])
+  ).sort();
   return {
     idleReuseAfterMs: 120_000,
     idleCloseAfterMs: 300_000,
+    // The extension keeps a page the user looked at within this long, for the chats listed below.
+    userIdleCloseAfterMs: idlePageCloseAfterMs(getConfig().ui.idlePageCloseMinutes) ?? 0,
+    userIdleConversations: userIdle,
     cancelledDecisionClaims: cancelledDecisionClaims.map(row => ({ id: row.id, owner: row.owner, conversationId: row.conversationId })),
     // Only terminal/blocked helpers and superseded sources grant close authority.
     retiredConversations: [...new Set([...idle, ...supersededSourceConversations()])]
@@ -10844,8 +10855,34 @@ async function browserTabPolicy(openConversations: Set<string>) {
       !supersededSourceConversations().includes(id)).sort(),
     nonDiscardableConversations: [...protectedChats].sort(),
     blockedConversations: blocked.sort(),
-    closableConversations: [...new Set([...idlePages, ...idle, ...supersededSourceConversations().filter(id => openConversations.has(id) && !protectedChats.has(id))])].sort()
+    closableConversations: [...new Set([...idlePages, ...idle, ...userIdle, ...supersededSourceConversations().filter(id => openConversations.has(id) && !protectedChats.has(id))])].sort()
   };
+}
+
+/** What the idle page closer needs to know about each open chat the app recorded but does not own. */
+function idlePageFacts(
+  openConversations: Set<string>, managed: Set<string>, summaries: SessionSummary[], lastActivity: Map<string, number>,
+  protectedChats: Set<string>, queuedTargets: Set<string>
+): IdlePageFacts[] {
+  const storedTurnOpen = new Set<string>();
+  const recorded = new Set<string>();
+  for (const row of summaries) {
+    if (!row.conversationId || !openConversations.has(row.conversationId) || managed.has(row.conversationId)) continue;
+    recorded.add(row.conversationId);
+    if (row.activeTurnId) storedTurnOpen.add(row.conversationId);
+  }
+  const liveTurnOpen = new Set(liveConversations()
+    .filter(entry => entry.generating || Boolean(entry.activeTurnId)).map(entry => entry.conversationId));
+  return [...recorded].map(id => ({
+    conversationId: id,
+    lastWorkAt: lastActivity.get(id) ?? null,
+    turnOpen: storedTurnOpen.has(id) || liveTurnOpen.has(id),
+    runningToolCalls: runningToolCalls(id),
+    queuedInput: queuedTargets.has(id),
+    approvalWaiting: approvalCardWaiting(id),
+    goalActive: goalActiveFor(id),
+    appHold: protectedChats.has(id)
+  }));
 }
 
 /**

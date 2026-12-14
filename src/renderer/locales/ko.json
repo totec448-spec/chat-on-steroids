@@ -4084,5 +4084,12 @@
   "Undelivered messages are visible": "전달되지 않은 메시지가 보임",
   "A message ChatGPT has not received carries a Queued or Failed badge.": "ChatGPT가 받지 못한 메시지에는 대기열에 추가됨 또는 실패 배지가 붙습니다.",
   "A fuller Compact & Resume": "더 충실한 압축 후 계속",
-  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "인계 내용에 검증된 파일과 명령의 스냅샷이 담기고 /compact에 초점을 지정할 수 있습니다."
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "인계 내용에 검증된 파일과 명령의 스냅샷이 담기고 /compact에 초점을 지정할 수 있습니다.",
+  "Close idle chat pages": "유휴 채팅 페이지 닫기",
+  "After a chat has been idle this long, its ChatGPT page is closed to free the browser's memory. The chat and its history stay here, and your next message opens it again. A page stays open while a turn runs, a message is queued, an approval card waits, Goal or Loop drives the chat, there is an unsent draft, or you are looking at it.": "채팅이 이 시간 동안 사용되지 않으면 브라우저 메모리를 확보하기 위해 해당 ChatGPT 페이지를 닫습니다. 채팅과 기록은 이 앱에 그대로 남고, 다음 메시지를 보내면 다시 열립니다. 턴이 실행 중이거나, 메시지가 대기열에 있거나, 승인 카드가 응답을 기다리거나, Goal 또는 Loop가 채팅을 진행하거나, 보내지 않은 초안이 있거나, 해당 페이지를 보고 있는 동안에는 페이지가 열려 있습니다.",
+  "15 minutes": "15분",
+  "2 hours": "2시간",
+  "4 hours": "4시간",
+  "8 hours": "8시간",
+  "24 hours": "24시간"
 }

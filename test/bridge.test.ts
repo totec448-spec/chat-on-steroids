@@ -6360,6 +6360,130 @@ describe('delivering a bootstrap', () => {
     } finally { clock.mockRestore(); }
   });
 
+  describe('opt-in idle page closer (#2303)', () => {
+    const turn = async (id: string, open = false) => {
+      await request('POST', '/events', { body: { conversationId: id, events: [
+        { kind: 'turn_start', time: Date.now(), turnId: `turn-${id}` },
+        ...(open ? [] : [{ kind: 'turn_end', time: Date.now(), turnId: `turn-${id}`, outcome: 'completed' }])
+      ] } });
+    };
+    const withSetting = async (minutes: number, work: () => Promise<void>) => {
+      const previous = getConfig();
+      await saveConfig({ ...previous, ui: { ...previous.ui, idlePageCloseMinutes: minutes } });
+      try { await work(); } finally { await saveConfig(previous); }
+    };
+    const open = async (ids: string[]) => (await request('POST', '/status', { body: { openConversations: ids } })).body;
+    const chat = (n: number) => `bbbbbbbb-2303-4222-8333-${String(n).padStart(12, '0')}`;
+
+    it('is off by default: an hour-idle chat of the user keeps its page', async () => {
+      await pair();
+      const id = chat(1);
+      await turn(id);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3_600_000);
+      try {
+        const status = await open([id]);
+        expect(status.closableConversations).not.toContain(id);
+        expect(status.userIdleConversations).toEqual([]);
+        expect(status.userIdleCloseAfterMs).toBe(0);
+      } finally { clock.mockRestore(); }
+    });
+
+    it('grants a quiet chat only after the chosen time, and a chat the user resumed into too', async () => {
+      await pair();
+      const quiet = chat(2);
+      const resumed = chat(3);
+      await turn(quiet);
+      const session = await createSession({ conversationId: resumed, title: 'Long project' });
+      const { setSessionOrigin } = await import('../src/main/session/store.js');
+      await setSessionOrigin(session.id, { kind: 'resume', fromSessionId: session.id, agentId: null, task: '' }, 'Resumed: Long project');
+      await turn(resumed);
+      await withSetting(30, async () => {
+        const now = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 29 * 60_000);
+        try {
+          const early = await open([quiet, resumed]);
+          expect(early.closableConversations).toEqual([]);
+          clock.mockReturnValue(now + 31 * 60_000);
+          const late = await open([quiet, resumed]);
+          expect(late.userIdleCloseAfterMs).toBe(30 * 60_000);
+          expect(late.userIdleConversations).toEqual([quiet, resumed].sort());
+          expect(late.closableConversations).toEqual([quiet, resumed].sort());
+          expect(late.managedConversations).not.toContain(quiet);
+          // A chat no browser shows, and one the app never recorded, are not this feature's business.
+          expect((await open([chat(99)])).closableConversations).toEqual([]);
+        } finally { clock.mockRestore(); }
+      });
+    });
+
+    it('keeps the page of a chat whose turn is still open, however long ago it started', async () => {
+      await pair();
+      const running = chat(4);
+      await turn(running, true);
+      await withSetting(30, async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * 3_600_000);
+        try {
+          const status = await open([running]);
+          expect(status.closableConversations).not.toContain(running);
+          expect(status.userIdleConversations).not.toContain(running);
+        } finally { clock.mockRestore(); }
+      });
+    });
+
+    it('keeps the page of a chat with a queued message, and grants it again once the queue is empty', async () => {
+      await pair();
+      const input = await import('../src/main/session/input.js');
+      input.resetInputForTests();
+      await writeDurableNow('session-input', []);
+      const id = chat(5);
+      await turn(id);
+      const session = (await findSessionByConversation(id))!;
+      try {
+        await input.enqueueInput({ id: randomUUID(), sessionId: session.id, text: 'Next step', mode: 'after-turn',
+          dueAt: Date.now() + 3_600_000, model: null, reasoningEffort: null });
+        await withSetting(30, async () => {
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 3_600_000);
+          try {
+            expect((await open([id])).userIdleConversations).not.toContain(id);
+            input.resetInputForTests();
+            await writeDurableNow('session-input', []);
+            expect((await open([id])).userIdleConversations).toContain(id);
+          } finally { clock.mockRestore(); }
+        });
+      } finally { input.resetInputForTests(); await writeDurableNow('session-input', []); }
+    });
+
+    it("keeps the page that shows ChatGPT's approval card", async () => {
+      await pair();
+      const id = chat(6);
+      await turn(id);
+      await withSetting(30, async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 3_600_000);
+        try {
+          expect((await request('GET', `/activity?conversationId=${id}&generating=0&approval=1`)).status).toBe(200);
+          expect((await open([id])).userIdleConversations).not.toContain(id);
+        } finally { clock.mockRestore(); }
+      });
+    });
+
+    it('says once in the log why an idle page stays open and once that it may close', async () => {
+      await pair();
+      const closing = chat(7);
+      const kept = chat(8);
+      await turn(closing);
+      await turn(kept, true);
+      await withSetting(30, async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 3_600_000);
+        try {
+          for (let poll = 0; poll < 3; poll++) await open([closing, kept]);
+          const lines = getLog().map(entry => entry.message).filter(message => message.startsWith('idle pages:'));
+          expect(lines.filter(line => line.includes(closing))).toHaveLength(1);
+          expect(lines.filter(line => line.includes(kept))).toHaveLength(1);
+          expect(lines.find(line => line.includes(kept))).toMatch(/turn of it is still open/);
+        } finally { clock.mockRestore(); }
+      });
+    });
+  });
+
   it('projects the proven worker opening even beyond the activity cursor, never a later visible question', async () => {
     await pair();
     const worker = '66666666-3333-2222-1111-000000000081';

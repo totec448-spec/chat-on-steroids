@@ -102,6 +102,18 @@ losing the project, history, workers or queued instructions when a chat grows to
   separate authority. Unknown/personal ownership, live work and pending delivery are not idle.
   A Compact & Resume destination (origin `resume`) is the user's own chat moved forward, never an
   app-owned page: it is excluded from `managedConversations` (#1012).
+- Opt-in idle page closer (#2303, `ui.idlePageCloseMinutes`: 0 off and the default; 15/30/60/120/240/480/1440 in the
+  settings Browser page; any other whole number is clamped to 5–1440, a damaged value is off). When on, the
+  user's own recorded chats that the five-minute rule above never owns (`src/main/idle-page-close.ts`) are also granted
+  for closure through `/status`: `closableConversations` plus `userIdleConversations` and `userIdleCloseAfterMs`.
+  A chat is granted only when its page is open, its last recorded work (turn, tool call, delivered message) is
+  at least the chosen time old, and nothing is running, queued, waiting or held: no open turn (stored or live), no running
+  tool call, no queued, handed-out or deciding message, no ChatGPT approval card, no Goal/Loop, no continuation,
+  live-work grant or waking worker. A chat with no recorded work is never granted. The decision is logged once per
+  chat and reason (`idle pages: ...`); waiting out the time is silent. The extension still keeps the selected tab,
+  any tab read within the chosen time, every pinned tab, any unsent draft or generation (`clf-tab-close-check`) and any
+  unsent journal. A closed chat keeps its session, history and queue; a later message reopens its page through the
+  ordinary outbox. Chats the app never recorded are untouched. Off, nothing changes.
 - Unknown identity fails closed where a wrong choice could mutate, attribute or message the
   wrong owner. Presentation can degrade visibly; execution must not guess.
 - Every async result proves its original owner and epoch still apply. A → B → A navigation

@@ -4084,5 +4084,12 @@
   "Undelivered messages are visible": "未送達的訊息一目了然",
   "A message ChatGPT has not received carries a Queued or Failed badge.": "ChatGPT 尚未收到的訊息會帶「已排隊」或「失敗」徽章。",
   "A fuller Compact & Resume": "更完整的壓縮並繼續",
-  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "交接摘要包含經過驗證的檔案與指令快照，/compact 可指定重點。"
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "交接摘要包含經過驗證的檔案與指令快照，/compact 可指定重點。",
+  "Close idle chat pages": "關閉閒置的聊天頁面",
+  "After a chat has been idle this long, its ChatGPT page is closed to free the browser's memory. The chat and its history stay here, and your next message opens it again. A page stays open while a turn runs, a message is queued, an approval card waits, Goal or Loop drives the chat, there is an unsent draft, or you are looking at it.": "聊天閒置達到此時間後，會關閉其 ChatGPT 頁面以釋放瀏覽器記憶體。聊天及其記錄仍保留在此處，你傳送下一則訊息時會重新開啟。當一輪正在執行、有訊息在排隊、有核准卡片在等待、目標或循環正在驅動該聊天、有未傳送的草稿，或你正在檢視該頁面時，頁面會保持開啟。",
+  "15 minutes": "15 分鐘",
+  "2 hours": "2 小時",
+  "4 hours": "4 小時",
+  "8 hours": "8 小時",
+  "24 hours": "24 小時"
 }

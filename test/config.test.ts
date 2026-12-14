@@ -1453,6 +1453,18 @@ it('defaults native Web renaming off for new, old and damaged settings', async (
   expect((await loadConfig()).sessions.renameWebChatTitles).toBe(true);
 });
 
+it('keeps the idle page closer off for new, old and damaged settings, and keeps a chosen time (#2303)', async () => {
+  const fresh = defaultConfig();
+  expect(fresh.ui.idlePageCloseMinutes).toBe(0);
+  const { idlePageCloseMinutes: _setting, ...legacy } = fresh.ui;
+  for (const ui of [legacy, { ...legacy, idlePageCloseMinutes: '30' }, { ...legacy, idlePageCloseMinutes: -3 }, { ...legacy, idlePageCloseMinutes: 99999 }, { ...legacy, idlePageCloseMinutes: 2.5 }]) {
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...fresh, ui }), 'utf8');
+    expect((await loadConfig()).ui.idlePageCloseMinutes).toBe(0);
+  }
+  await saveConfig({ ...fresh, ui: { ...fresh.ui, idlePageCloseMinutes: 120 } });
+  expect((await loadConfig()).ui.idlePageCloseMinutes).toBe(120);
+});
+
 it('loads showTrayIcon as on by default and falls back to true when damaged', async () => {
   for (const [saved, loadedAs] of [[true, true], [false, false], [undefined, true]]) {
     await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...defaultConfig(), ui: { ...defaultConfig().ui, showTrayIcon: saved } }), 'utf8');

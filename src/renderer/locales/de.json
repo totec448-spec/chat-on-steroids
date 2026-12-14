@@ -4169,5 +4169,12 @@
   "Undelivered messages are visible": "Nicht zugestellte Nachrichten sind sichtbar",
   "A message ChatGPT has not received carries a Queued or Failed badge.": "Eine Nachricht, die ChatGPT nicht erhalten hat, trägt ein Abzeichen „Eingereiht“ oder „Fehlgeschlagen“.",
   "A fuller Compact & Resume": "Ein vollständigeres Komprimieren & Fortsetzen",
-  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "Die Übergabe enthält einen geprüften Schnappschuss von Dateien und Befehlen, und /compact nimmt einen Fokus an."
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "Die Übergabe enthält einen geprüften Schnappschuss von Dateien und Befehlen, und /compact nimmt einen Fokus an.",
+  "Close idle chat pages": "Inaktive Chat-Seiten schließen",
+  "After a chat has been idle this long, its ChatGPT page is closed to free the browser's memory. The chat and its history stay here, and your next message opens it again. A page stays open while a turn runs, a message is queued, an approval card waits, Goal or Loop drives the chat, there is an unsent draft, or you are looking at it.": "Wenn ein Chat so lange inaktiv war, wird seine ChatGPT-Seite geschlossen, um den Speicher des Browsers freizugeben. Der Chat und sein Verlauf bleiben hier, und deine nächste Nachricht öffnet ihn wieder. Eine Seite bleibt offen, solange ein Turn läuft, eine Nachricht in der Warteschlange steht, eine Freigabekarte wartet, Goal oder Loop den Chat steuert, ein ungesendeter Entwurf vorhanden ist oder du sie ansiehst.",
+  "15 minutes": "15 Minuten",
+  "2 hours": "2 Stunden",
+  "4 hours": "4 Stunden",
+  "8 hours": "8 Stunden",
+  "24 hours": "24 Stunden"
 }

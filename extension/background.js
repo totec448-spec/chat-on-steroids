@@ -3282,11 +3282,16 @@ async function pruneManagedTabs(tabs, policy, protectedChats, closable) {
   const activity = policy.conversationActivityAt || {};
   // Order by model work. Recent user access separately vetoes ordinary idle closure;
   // reading an old chat must not make its model work look active or change reuse policy.
+  // Chats the person chose to have closed after a longer quiet time (#2303) keep a page they
+  // read within that time, not only within the app-owned five minutes.
+  const userIdle = new Set((Array.isArray(policy.userIdleConversations) ? policy.userIdleConversations : []).map(cleanConversationId).filter(Boolean));
+  const userIdleAfterMs = Number.isFinite(policy.userIdleCloseAfterMs) && policy.userIdleCloseAfterMs > 0 ? policy.userIdleCloseAfterMs : 0;
   const reading = tab => {
     if (tab.active) return true;
     const age = Date.now() - tab.lastAccessed;
-    return Number.isFinite(tab.lastAccessed) && tab.lastAccessed > 0 && age >= 0 &&
-      Number.isFinite(policy.idleCloseAfterMs) && policy.idleCloseAfterMs > 0 && age < policy.idleCloseAfterMs;
+    const veto = Math.max(Number.isFinite(policy.idleCloseAfterMs) ? policy.idleCloseAfterMs : 0,
+      userIdle.has(conversationForTab(tab)) ? userIdleAfterMs : 0);
+    return Number.isFinite(tab.lastAccessed) && tab.lastAccessed > 0 && age >= 0 && veto > 0 && age < veto;
   };
   const candidates = ordered.filter(owned).sort((a, b) =>
     Number(keeper.get(conversationForTab(b)) !== b.id) - Number(keeper.get(conversationForTab(a)) !== a.id) ||

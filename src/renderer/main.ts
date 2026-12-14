@@ -952,6 +952,7 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
       planBackend: $<HTMLSelectElement>('planBackend').value as 'chatgpt' | 'api',
       finishLeadMinutes: Number($<HTMLSelectElement>('finishLeadMinutes').value),
       rotateTurnMinutes: Number($<HTMLSelectElement>('rotateTurnMinutes').value),
+      idlePageCloseMinutes: Number($<HTMLSelectElement>('idlePageCloseMinutes').value) || 0,
       rotateStopFallback: $<HTMLInputElement>('rotateStopFallback').checked,
       backgroundChats: $<HTMLInputElement>('backgroundChats').checked,
       backgroundPlacement: $<HTMLSelectElement>('backgroundPlacement').value === 'group' ? 'group' : 'window',
@@ -1972,6 +1973,16 @@ function apply(next: AppState): void {
     rotate.add(option);
   }
   applyValue(rotate, rotateMinutes, previousState ? String(previousState.config.ui.rotateTurnMinutes ?? 30) : undefined);
+  // Same rule as above: a configured value the list does not offer keeps its own option, so a save of any other setting never turns the closer Off.
+  const idleClose = $<HTMLSelectElement>('idlePageCloseMinutes');
+  const idleCloseMinutes = String(config.ui.idlePageCloseMinutes ?? 0);
+  if (![...idleClose.options].some(option => option.value === idleCloseMinutes)) {
+    idleClose.querySelector('option[data-configured]')?.remove();
+    const option = document.createElement('option');
+    option.value = idleCloseMinutes; option.textContent = t("{0} min", [idleCloseMinutes]); option.dataset.configured = '';
+    idleClose.add(option);
+  }
+  applyValue(idleClose, idleCloseMinutes, previousState ? String(previousState.config.ui.idlePageCloseMinutes ?? 0) : undefined);
   applyChecked($<HTMLInputElement>('rotateStopFallback'), config.ui.rotateStopFallback !== false, previousState?.config.ui.rotateStopFallback);
   $<HTMLInputElement>('rotateStopFallback').disabled = (config.ui.rotateTurnMinutes ?? 30) === 0;
   applyChecked($<HTMLInputElement>('backgroundChats'), config.ui.backgroundChats === true, previousState?.config.ui.backgroundChats);

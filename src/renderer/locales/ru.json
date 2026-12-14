@@ -4339,5 +4339,12 @@
   "Undelivered messages are visible": "Недоставленные сообщения видны",
   "A message ChatGPT has not received carries a Queued or Failed badge.": "Сообщение, которое ChatGPT не получил, получает значок «В очереди» или «Сбой».",
   "A fuller Compact & Resume": "Более полное Сжать и продолжить",
-  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "Передача содержит проверенный снимок файлов и команд, а /compact принимает фокус."
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "Передача содержит проверенный снимок файлов и команд, а /compact принимает фокус.",
+  "Close idle chat pages": "Закрывать страницы неактивных чатов",
+  "After a chat has been idle this long, its ChatGPT page is closed to free the browser's memory. The chat and its history stay here, and your next message opens it again. A page stays open while a turn runs, a message is queued, an approval card waits, Goal or Loop drives the chat, there is an unsent draft, or you are looking at it.": "Если чат не использовался так долго, его страница ChatGPT закрывается, чтобы освободить память браузера. Чат и его история остаются здесь, а ваше следующее сообщение откроет его снова. Страница остаётся открытой, пока идёт ход, сообщение стоит в очереди, ждёт карточка подтверждения, чатом управляет Цель или Цикл, есть неотправленный черновик или вы смотрите на эту страницу.",
+  "15 minutes": "15 минут",
+  "2 hours": "2 часа",
+  "4 hours": "4 часа",
+  "8 hours": "8 часов",
+  "24 hours": "24 часа"
 }

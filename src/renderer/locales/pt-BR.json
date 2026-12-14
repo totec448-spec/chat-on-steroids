@@ -4254,5 +4254,12 @@
   "Undelivered messages are visible": "Mensagens não entregues ficam visíveis",
   "A message ChatGPT has not received carries a Queued or Failed badge.": "Uma mensagem que o ChatGPT não recebeu leva um selo Na fila ou Falhou.",
   "A fuller Compact & Resume": "Um Compactar e retomar mais completo",
-  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "O resumo traz um retrato verificado de arquivos e comandos, e /compact aceita um foco."
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "O resumo traz um retrato verificado de arquivos e comandos, e /compact aceita um foco.",
+  "Close idle chat pages": "Fechar páginas de chats inativos",
+  "After a chat has been idle this long, its ChatGPT page is closed to free the browser's memory. The chat and its history stay here, and your next message opens it again. A page stays open while a turn runs, a message is queued, an approval card waits, Goal or Loop drives the chat, there is an unsent draft, or you are looking at it.": "Quando um chat fica inativo por esse tempo, a página dele no ChatGPT é fechada para liberar a memória do navegador. O chat e o histórico continuam aqui, e sua próxima mensagem o abre de novo. Uma página continua aberta enquanto um turno é executado, há uma mensagem na fila, um cartão de aprovação aguarda, Goal ou Loop conduz o chat, há um rascunho não enviado ou você está olhando para ela.",
+  "15 minutes": "15 minutos",
+  "2 hours": "2 horas",
+  "4 hours": "4 horas",
+  "8 hours": "8 horas",
+  "24 hours": "24 horas"
 }
