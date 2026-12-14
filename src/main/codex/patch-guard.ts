@@ -413,11 +413,6 @@ export async function guardPatchBeforeVerify(options: {
               error: `GENERATED_FILE_GUARD: ${virtual} appears to be auto-generated (${match}); edit its source or generator instead of patching generated output directly.`
             };
           }
-          if (headerScan.incompleteBeforeLimit) {
-            return {
-              error: `GENERATED_HEADER_SCAN_INCOMPLETE: ${virtual} exceeds ${MAX_GUARD_FILE_BYTES} bytes and its first ${headerScan.lines.length} line(s) fill ${GENERATED_HEADER_PEEK_BYTES} bytes before line ${GENERATED_HEADER_LINES}; cannot verify whether it is auto-generated.`
-            };
-          }
         }
       }
     }
@@ -428,6 +423,12 @@ export async function guardPatchBeforeVerify(options: {
         checkedStale.add(realPath);
         return {
           error: `E_STALE_CHECKSUM: ${virtual} grew past ${MAX_GUARD_FILE_BYTES} bytes since your last read (was ${obs.sha256}, now ${state.size} bytes); inspect the updated file before patching.`
+        };
+      }
+      const headerRecheck = await readGeneratedHeaderLines(realPath, options.fs);
+      if (headerRecheck && 'lines' in headerRecheck && headerRecheck.incompleteBeforeLimit) {
+        return {
+          error: `GENERATED_HEADER_SCAN_INCOMPLETE: ${virtual} exceeds ${MAX_GUARD_FILE_BYTES} bytes and its first ${headerRecheck.lines.length} line(s) fill ${GENERATED_HEADER_PEEK_BYTES} bytes before line ${GENERATED_HEADER_LINES}; cannot verify whether it is auto-generated.`
         };
       }
       return { state };

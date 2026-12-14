@@ -364,6 +364,14 @@ it('omits post-edit context on >300 line rewrites, blocks direct unread non-gene
   expect(grewPatch.isError).toBe(true);
   expect(grewPatch.text).toContain('E_STALE_CHECKSUM');
 
+  // Unread >1 MiB file whose header lines exceed 64 KiB before line 30 surfaces GENERATED_HEADER_SCAN_INCOMPLETE.
+  await fs.writeFile(path.join(dir, 'long-hdr.txt'), `// license\n${'h'.repeat(1100 * 1024)}\nline3\n`, 'utf8');
+  const incompleteHdr = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/long-hdr.txt\n@@\n-line3\n+line3b\n*** End Patch'
+  });
+  expect(incompleteHdr.isError).toBe(true);
+  expect(incompleteHdr.text).toContain('GENERATED_HEADER_SCAN_INCOMPLETE');
+
   // Anonymous calls (no caller identity) do not share observations.
   await fs.writeFile(path.join(dir, 'anon.txt'), 'row-1\nrow-2\n', 'utf8');
   expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/anon.txt'], start_line: 1, end_line: 1 }, null)).isError).toBe(false);
@@ -527,7 +535,7 @@ it('handles SFTP case-sensitive keys, CR-ending unseen line isolation, Add->Upda
   const promoGuard = await guardPatchBeforeVerify({
     callerId: 'chat:chat-promo',
     fsId: 'local',
-    hunks: [{ kind: 'update_file', path: 'promo.txt', movePath: null, chunks: [{ changeContext: null, oldLines: ['x2'], newLines: ['x2b'], isEndOfFile: false }] }],
+    hunks: [{ kind: 'update_file', path: 'promo.txt', movePath: null, chunks: [{ changeContext: null, oldLines: ['x2'], newLines: ['x2b'], isEndOfFile: false, contextLineIndices: [] }] }],
     cwd: dir,
     resolvePath: (rel) => path.resolve(dir, rel),
     virtualPaths: new Map([[promoPath, '/workspace/promo.txt']]),
