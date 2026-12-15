@@ -259,6 +259,63 @@ it('puts the secrets shield switch back after a save that was refused, so a late
   expect(saves.at(-1).ui.secretsShield).toBe(true);
 });
 
+it('puts the idle page closer choice back after a save that was refused (#2303)', async () => {
+  let refuse = true;
+  const saves: any[] = [];
+  const mounted = await mountChat({}, [], { saveSettings: (patch: any) => {
+    saves.push(structuredClone(patch));
+    if (refuse) return Promise.resolve({ ok: false, error: 'Settings could not be saved.' });
+    return Promise.resolve({ ok: true, data: mounted.state });
+  } });
+  const doc = mounted.window.document;
+  const select = doc.getElementById('idlePageCloseMinutes') as HTMLSelectElement;
+  select.focus();
+  select.value = '60';
+  select.dispatchEvent(new mounted.window.Event('change', { bubbles: true }));
+  await waitFor(() => expect(saves.at(-1)?.ui.idlePageCloseMinutes).toBe(60));
+  // The refusal leaves Off, as saved, even though the select still has focus.
+  await waitFor(() => expect(select.value).toBe('0'));
+  refuse = false;
+  const follow = doc.getElementById('followOutput') as HTMLInputElement;
+  follow.checked = !follow.checked;
+  follow.dispatchEvent(new mounted.window.Event('change', { bubbles: true }));
+  await waitFor(() => expect(saves.length).toBeGreaterThan(1));
+  expect(saves.at(-1).ui.idlePageCloseMinutes).toBe(0);
+});
+
+it('keeps the newer idle page closer choice while an older save is still pending (#2303)', async () => {
+  const pending: Array<() => void> = [];
+  const calls: any[] = [];
+  const mounted = await mountChat({}, [], { saveSettings: (patch: any) => {
+    calls.push(structuredClone(patch));
+    return new Promise(resolve => pending.push(() => {
+      resolve({ ok: true, data: { ...mounted.state, config: { ...mounted.state.config, ...structuredClone(patch) } } });
+    }));
+  } });
+  const w = mounted.window;
+  const select = w.document.getElementById('idlePageCloseMinutes') as HTMLSelectElement;
+  expect(select.value).toBe('0');
+  select.value = '60';
+  select.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(calls).toHaveLength(1));
+  select.value = '0';
+  select.dispatchEvent(new w.Event('change', { bubbles: true }));
+  pending.shift()!();
+  await waitFor(() => expect(calls).toHaveLength(2));
+  // The first save came back with 60; the person's newer choice is Off and must not be repainted over.
+  expect(select.value).toBe('0');
+  expect(calls[1].ui.idlePageCloseMinutes).toBe(0);
+  const developer = w.document.getElementById('developerMode') as HTMLInputElement;
+  developer.checked = !developer.checked;
+  developer.dispatchEvent(new w.Event('change', { bubbles: true }));
+  pending.shift()!();
+  await waitFor(() => expect(calls).toHaveLength(3));
+  expect(calls[2].ui.idlePageCloseMinutes).toBe(0);
+  pending.shift()!();
+  await settle();
+  expect(select.value).toBe('0');
+});
+
 it('puts the Play sounds switch back after a save that was refused (#1830)', async () => {
   let refuse = true;
   const saves: any[] = [];

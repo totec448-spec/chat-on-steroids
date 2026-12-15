@@ -4169,5 +4169,12 @@
   "Undelivered messages are visible": "İletilmeyen mesajlar görünür",
   "A message ChatGPT has not received carries a Queued or Failed badge.": "ChatGPT'nin almadığı bir mesajda Sırada veya Başarısız rozeti bulunur.",
   "A fuller Compact & Resume": "Daha eksiksiz Sıkıştır ve sürdür",
-  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "Devir özeti dosyaların ve komutların doğrulanmış bir anlık görüntüsünü taşır ve /compact bir odak alır."
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "Devir özeti dosyaların ve komutların doğrulanmış bir anlık görüntüsünü taşır ve /compact bir odak alır.",
+  "Close idle chat pages": "Boşta kalan sohbet sayfalarını kapat",
+  "After a chat has been idle this long, its ChatGPT page is closed to free the browser's memory. The chat and its history stay here, and your next message opens it again. A page stays open while a turn runs, a message is queued, an approval card waits, Goal or Loop drives the chat, there is an unsent draft, or you are looking at it.": "Bir sohbet bu süre boyunca boşta kaldığında, tarayıcının belleğini boşaltmak için ChatGPT sayfası kapatılır. Sohbet ve geçmişi burada kalır, bir sonraki mesajınız sayfayı yeniden açar. Bir tur çalışırken, bir mesaj sıradayken, bir onay kartı beklerken, Hedef veya Döngü sohbeti yürütürken, gönderilmemiş bir taslak varken ya da sayfaya bakarken sayfa açık kalır.",
+  "15 minutes": "15 dakika",
+  "2 hours": "2 saat",
+  "4 hours": "4 saat",
+  "8 hours": "8 saat",
+  "24 hours": "24 saat"
 }

@@ -223,6 +223,11 @@ export interface UiPrefs {
    */
   rotateTurnMinutes?: number;
   /**
+   * #2303: minutes of quiet after which the browser page of a chat may be closed (0 = off, the
+   * default; the app clamps a small value to 5). The chat and its history stay; the next message reopens it.
+   */
+  idlePageCloseMinutes?: number;
+  /**
    * Opt-in: where ChatGPT offers no Send for a fresh-turn continue at a tool result (it shows only
    * Stop there), stop the turn right after a result instead and send the continue as an ordinary
    * message once the stop shows. Missing means off.

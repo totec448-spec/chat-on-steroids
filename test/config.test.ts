@@ -1453,6 +1453,39 @@ it('defaults native Web renaming off for new, old and damaged settings', async (
   expect((await loadConfig()).sessions.renameWebChatTitles).toBe(true);
 });
 
+it('keeps the idle page closer off for new, old and damaged settings, and keeps a chosen time (#2303)', async () => {
+  const fresh = defaultConfig();
+  expect(fresh.ui.idlePageCloseMinutes).toBe(0);
+  const { idlePageCloseMinutes: _setting, ...legacy } = fresh.ui;
+  for (const ui of [legacy, { ...legacy, idlePageCloseMinutes: '30' }, { ...legacy, idlePageCloseMinutes: -3 }, { ...legacy, idlePageCloseMinutes: 99999 }, { ...legacy, idlePageCloseMinutes: 2.5 }]) {
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...fresh, ui }), 'utf8');
+    expect((await loadConfig()).ui.idlePageCloseMinutes).toBe(0);
+  }
+  await saveConfig({ ...fresh, ui: { ...fresh.ui, idlePageCloseMinutes: 120 } });
+  expect((await loadConfig()).ui.idlePageCloseMinutes).toBe(120);
+});
+
+it('says in the log when a damaged idle page closer time loads as off, and stays silent for a missing or valid one (#2303)', async () => {
+  const logger = await import('../src/main/logger.js');
+  const warn = vi.spyOn(logger, 'logWarn');
+  const lines = () => warn.mock.calls.map(call => String(call[0])).filter(line => line.includes('idlePageCloseMinutes'));
+  const fresh = defaultConfig();
+  const { idlePageCloseMinutes: _setting, ...legacy } = fresh.ui;
+  for (const ui of [legacy, { ...legacy, idlePageCloseMinutes: 0 }, { ...legacy, idlePageCloseMinutes: 60 }]) {
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...fresh, ui }), 'utf8');
+    warn.mockClear();
+    await loadConfig();
+    expect(lines()).toEqual([]);
+  }
+  for (const damaged of ['30', -3, 99999, 2.5, null]) {
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...fresh, ui: { ...legacy, idlePageCloseMinutes: damaged } }), 'utf8');
+    warn.mockClear();
+    expect((await loadConfig()).ui.idlePageCloseMinutes).toBe(0);
+    expect(lines().length, String(damaged)).toBeGreaterThan(0);
+  }
+  warn.mockRestore();
+});
+
 it('loads showTrayIcon as on by default and falls back to true when damaged', async () => {
   for (const [saved, loadedAs] of [[true, true], [false, false], [undefined, true]]) {
     await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...defaultConfig(), ui: { ...defaultConfig().ui, showTrayIcon: saved } }), 'utf8');

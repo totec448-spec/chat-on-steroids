@@ -4084,5 +4084,12 @@
   "Undelivered messages are visible": "Tin nhắn chưa gửi đến được hiển thị",
   "A message ChatGPT has not received carries a Queued or Failed badge.": "Tin nhắn mà ChatGPT chưa nhận có huy hiệu Đã xếp hàng hoặc Thất bại.",
   "A fuller Compact & Resume": "Compact & Resume đầy đủ hơn",
-  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "Bản bàn giao có ảnh chụp đã xác minh của tệp và lệnh, và /compact nhận một trọng tâm."
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "Bản bàn giao có ảnh chụp đã xác minh của tệp và lệnh, và /compact nhận một trọng tâm.",
+  "Close idle chat pages": "Đóng trang của các cuộc trò chuyện không hoạt động",
+  "After a chat has been idle this long, its ChatGPT page is closed to free the browser's memory. The chat and its history stay here, and your next message opens it again. A page stays open while a turn runs, a message is queued, an approval card waits, Goal or Loop drives the chat, there is an unsent draft, or you are looking at it.": "Khi một cuộc trò chuyện không hoạt động trong khoảng thời gian này, trang ChatGPT của nó sẽ được đóng để giải phóng bộ nhớ của trình duyệt. Cuộc trò chuyện và lịch sử vẫn ở lại đây, và tin nhắn tiếp theo của bạn sẽ mở lại trang. Trang vẫn mở khi một lượt đang chạy, có tin nhắn đang xếp hàng, thẻ phê duyệt đang chờ, Goal hoặc Loop đang điều khiển cuộc trò chuyện, có bản nháp chưa gửi hoặc bạn đang xem trang đó.",
+  "15 minutes": "15 phút",
+  "2 hours": "2 giờ",
+  "4 hours": "4 giờ",
+  "8 hours": "8 giờ",
+  "24 hours": "24 giờ"
 }

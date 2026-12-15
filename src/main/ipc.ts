@@ -308,6 +308,7 @@ const settingsPatch = z.object({
     turnNotifications: z.boolean().optional(),
     sounds: z.boolean().optional(),
     rotateTurnMinutes: z.number().int().min(0).max(120).optional(),
+    idlePageCloseMinutes: z.number().int().min(0).max(1440).optional(),
     rotateStopFallback: z.boolean().optional(),
     localAppUsage: z.boolean().optional(),
     keepAwake: z.boolean().optional(),
@@ -567,6 +568,7 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
       turnNotifications: pick(current.ui.turnNotifications, base.ui.turnNotifications, wanted.ui.turnNotifications),
       sounds: pick(current.ui.sounds === true, base.ui.sounds === true, wanted.ui.sounds ?? current.ui.sounds === true),
       rotateTurnMinutes: pick(current.ui.rotateTurnMinutes, base.ui.rotateTurnMinutes, wanted.ui.rotateTurnMinutes),
+      idlePageCloseMinutes: pick(current.ui.idlePageCloseMinutes ?? 0, base.ui.idlePageCloseMinutes ?? 0, wanted.ui.idlePageCloseMinutes ?? 0),
       // On unless false (2.1.49): a missing value is the default, on.
       rotateStopFallback: pick(current.ui.rotateStopFallback !== false, base.ui.rotateStopFallback !== false, wanted.ui.rotateStopFallback ?? current.ui.rotateStopFallback !== false),
       localAppUsage: pick(current.ui.localAppUsage, base.ui.localAppUsage, wanted.ui.localAppUsage),
@@ -1133,7 +1135,17 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     if (lateError) throw lateError;
     return state;
   };
-  handle('settings:save', async payload => saveSettings(settingsSave.parse(payload)));
+  handle('settings:save', async payload => {
+    const parsed = settingsSave.safeParse(payload);
+    if (!parsed.success) {
+      // A refusal the person caused by an out-of-range time is the app's decision; say which field and that the saved value stays.
+      if (parsed.error.issues.some(issue => issue.path.includes('idlePageCloseMinutes'))) {
+        logWarn('settings: refused the idle page closer time because it is not a whole number from 0 to 1440; the saved time is unchanged');
+      }
+      throw parsed.error;
+    }
+    return saveSettings(parsed.data);
+  });
 
   // Settings backup. The file is read and checked in the main process; the renderer sees only a
   // summary and a token, and saved keys never cross to it. Errors are sentences it translates.

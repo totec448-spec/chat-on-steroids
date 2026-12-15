@@ -1873,6 +1873,27 @@ describe('settings writes from more than one UI', () => {
     expect(getConfig().multiAgent.recoverAgentTabs).toBe(false);
   });
 
+  it('saves the idle page closer time, and keeps a newer one across an unrelated stale renderer save (#2303)', async () => {
+    const base = defaultConfig();
+    await saveConfig(base);
+    const chosen = await save({ ...base, ui: { ...base.ui, idlePageCloseMinutes: 60 } }, base);
+    expect(chosen.ok, chosen.error).toBe(true);
+    expect(getConfig().ui.idlePageCloseMinutes).toBe(60);
+
+    const stale = await save({ ...base, ui: { ...base.ui, minimizeToTray: !base.ui.minimizeToTray } }, base);
+    expect(stale.ok, stale.error).toBe(true);
+    expect(getConfig().ui.idlePageCloseMinutes).toBe(60);
+
+    const { getLog } = await import('../src/main/logger.js');
+    const before = getLog().filter(entry => entry.message.includes('idle page closer time')).length;
+    const bad = await save({ ...base, ui: { ...base.ui, idlePageCloseMinutes: 5000 } }, base);
+    expect(bad.ok).toBe(false);
+    expect(getConfig().ui.idlePageCloseMinutes).toBe(60);
+    const refusals = getLog().filter(entry => entry.message.includes('idle page closer time'));
+    expect(refusals.length - before).toBe(1);
+    expect(refusals.at(-1)!.message).toMatch(/refused.*0 to 1440.*unchanged/);
+  });
+
   it('round-trips showTrayIcon through settings save and invokes syncTrayVisibility on change', async () => {
     let synced = 0;
     registerIpc(() => currentWindow as any, () => { quitToInstallCalls += 1; }, () => { synced += 1; });
