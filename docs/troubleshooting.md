@@ -7,8 +7,8 @@ Everything here was checked against the code on `main` (version 2.1.60 plus late
 ## Before you open an issue
 
 1. **Version.** Settings → Activity → Update status → Component details lists **Chat On Steroids** with `Version N`, for example `2.1.60`. The first lines of the Diagnostics report carry it too. "latest" is not enough ([Contributing](../CONTRIBUTING.md#issues)).
-2. **Diagnostics report.** In Settings, open Activity and click **Diagnostics report**, or use **Save report…** in **Send feedback**. It is one plain-text file with versions, settings (on/off values and numbers), the connection state, memory use, pending work and the app log. Your user name, folder and file names, chat titles, tasks, email addresses and keys are replaced in it. Read it before you attach it.
-3. **The log, when the app does not open.** The file is `app.log` in the app's data folder: `~/Library/Application Support/chat-on-steroids` (macOS), `%APPDATA%\chat-on-steroids` (Windows), `~/.config/chat-on-steroids` (Linux; `$XDG_CONFIG_HOME/chat-on-steroids` when that variable is set). **The raw `app.log` is not scrubbed like the Diagnostics report:** it only masks anything shaped like a key or token, so names and the folder names you approved are written as they are. Read it before you attach it, and prefer the Diagnostics report when the app opens.
+2. **Diagnostics report.** In Settings, open Activity and click **Diagnostics report**, or use **Save report…** in **Send feedback**. It is one plain-text file with versions, settings (on/off values and numbers), the connection state, memory use, pending work and the app log. It replaces absolute paths, email addresses, keys, and the names, folders and chat titles the app knows about. It cannot know every word: a bare file name that the app only quotes (for example an entry name from a plugin bundle, such as `../report.pdf`) can stay in it. Read it before you attach it.
+3. **The log, when the app does not open.** The file is `app.log` in the app's data folder: `~/Library/Application Support/chat-on-steroids` (macOS), `%APPDATA%\chat-on-steroids` (Windows), `~/.config/chat-on-steroids` (Linux; `$XDG_CONFIG_HOME/chat-on-steroids` when that variable is set). **The raw `app.log` is not scrubbed like the Diagnostics report:** it only masks anything shaped like a key or token, so names and the folder names you approved are written as they are. Read it before you attach it, and prefer the Diagnostics report when the app opens. **If the report cannot be saved** (saving it needs the saved keys, so it waits behind an unanswered macOS password dialog, see below), open the issue with the `app.log` lines around the problem instead, after reading them for private names.
 4. **Send:** the version, your system, the Diagnostics report, and the log lines around the problem. **Do not send:** chat text, project paths, screenshots that show private content, tunnel IDs or keys. A note about an account limit or policy warning stays private as well ([setup](setup.md#troubleshooting)).
 
 ## The app stops at "window loaded" after an update (macOS)
@@ -23,7 +23,7 @@ Everything here was checked against the code on `main` (version 2.1.60 plus late
 - Enter your login password and choose **Always Allow**. The app window shows a notice about this when it can.
 - After you answer, a start that waited a second or more logs `Keychain: saved keys unlocked after N s`; a read that failed logs `stayed locked`.
 
-**If there was no dialog,** or the log stays at `window loaded` after you answered, wait about a minute and open an issue with the Diagnostics report. Its Memory section also says whether the window page is busy.
+**If there was no dialog,** or the log stays at `window loaded` after you answered, wait about a minute and open an issue with the Diagnostics report. Its Memory section also says whether the window page is busy. Saving the report also reads the saved keys, so while the password dialog is unanswered the report may not save: open the issue with the `app.log` lines around `window loaded` instead (read them first; the raw log is not scrubbed, see "Before you open an issue").
 
 ## Calls wait 15 to 20 seconds, with `request attribution` in the log
 
@@ -41,12 +41,13 @@ It ends either with `page proved the request after N ms` or with `no page eviden
 
 | `reason=` | Why the call waits | Limit |
 | --- | --- | --- |
-| `chat_blocked`, `compact_open`, `strict_allowlist` (joined with `+` when several apply) | A chat is blocked, a Compact & Resume is open, or **Trust only selected chats** is on. Every call without proof waits so a block cannot be bypassed. | 20 s |
+| `chat_blocked`, `compact_open`, `strict_allowlist` (joined with `+` when several apply) | A chat is blocked, a Compact & Resume is open, or **Trust only selected chats** is on. Every call without proof waits so a block cannot be bypassed. | 20 s (less for `session_finish` and steps for you: their own cap covers all their waits together) |
 | `exec_unattributed_off`, `update_plan_unattributed_off` | The tool needs its exact chat and **Allow unattributed calls** is off. | 15 s (30 s while a worker starts) |
-| `swarm_workspace` | A tool that needs the chat's workspace while workers run, with **Allow unattributed calls** off. | 15 s |
-| `step_for_person`, `desktop_state` | A step for you, or a desktop observation, needs its exact chat. | 15 s (desktop: 250 ms when unattributed calls are allowed) |
-| `session_finish` | Session finish needs its exact chat. | up to 30 s |
-| `retired_worker_leases`, `dormant_worker_leases` | A retired or parked worker chat still holds a lease, so each call waits for its own proof. | 15 s (30 s while a worker starts) |
+| `swarm_workspace` | A tool that needs the chat's workspace while workers run, with **Allow unattributed calls** off. | 15 s (30 s while a worker starts) |
+| `step_for_person` | A step for you needs its exact chat. | 15 s in total from the start of the call, also while a worker starts |
+| `desktop_state` | A desktop observation or input needs its exact chat. | 15 s; 250 ms when **Allow unattributed calls** is on |
+| `session_finish` | Session finish needs its exact chat. | up to 25 s from the start of the call |
+| `retired_worker_leases`, `dormant_worker_leases` | A retired or parked worker chat still holds a lease, so each call waits for its own proof. | `retired_worker_leases`: 15 s. `dormant_worker_leases`: 15 s, 30 s while a worker starts |
 
 The limit shown in the line is the one in force for that call. Keeping the chat open in the app's own browser window, with the extension connected, is what lets the page prove the request. If you see a long hold, send the `request attribution: held` line and the lines around it.
 
