@@ -44,7 +44,7 @@ const SCOPE_MAX_LINE = 299;
 /** What the page reports about the card it shows. */
 export interface ApprovalCardFacts {
   id: string; lines: string[]; allow: boolean;
-  /** The card hides part of its request behind a button (older pages omit this, which counts as hidden). */
+  /** The card hides part of its request behind a button, or a line changed when the page normalized its whitespace (older pages omit this, which counts as hidden). */
   more?: boolean;
 }
 export type ApprovalChoice = 'allow' | 'deny';
@@ -339,6 +339,9 @@ export function parseApprovalCard(raw: string | null): ApprovalCardFacts | null 
     let cut = false;
     const lines = value.lines.filter((line): line is string => typeof line === 'string')
       .map(line => {
+        // Whitespace inside a line can be part of a command (`a  b.txt` is not `a b.txt`); collapsing it
+        // below would make different requests equal, so such a card counts as not fully shown.
+        if (/[^\S ]| {2}/.test(line.trim())) cut = true;
         const text = line.replace(/\s+/g, ' ').replace(/^ /, '');
         if (text.length >= 300) cut = true;
         return text.slice(0, 300).trim();

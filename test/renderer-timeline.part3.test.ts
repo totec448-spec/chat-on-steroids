@@ -233,6 +233,35 @@ describe('ChatGPT\'s approval card in the timeline', () => {
     expect(rows().at(-1)!.querySelector('.approval-scope')).not.toBeNull();
   });
 
+  // The Revoke button disables itself and its strip then hides: focus must not fall to the page body.
+  it('keeps keyboard focus after Revoke hides the strip, on a remaining approval action or the composer', async () => {
+    let scope: any = { uses: 1, max: 10, idleMinutes: 10 };
+    const card: any = { id: 'card-1234567', lines: ['Allow ChatGPT to use Core?', 'Command: echo test'], allow: true, scopeOffer: true, answer: null };
+    const { w } = await boot([waitingRow], true, [], [], {
+      approvalCard: () => card, approvalScope: () => scope, revokeApprovalScope: () => { scope = null; return true; }
+    });
+    const timeline = w.document.getElementById('timeline')!;
+    const revoke = () => timeline.querySelector<HTMLButtonElement>('.approval-scope button')!;
+    await waitFor(() => expect(timeline.querySelectorAll('.approval-card button')).toHaveLength(3));
+    await waitFor(() => expect(timeline.querySelector<HTMLElement>('.approval-scope')!.hidden).toBe(false));
+    revoke().focus();
+    expect(w.document.activeElement).toBe(revoke());
+    revoke().click();
+    await waitFor(() => expect(timeline.querySelector<HTMLElement>('.approval-scope')!.hidden).toBe(true));
+    expect(w.document.activeElement).toBe(timeline.querySelector('.approval-card button'));
+  }, 20000);
+
+  it('moves focus on when the scope ends by itself while its strip holds focus', async () => {
+    let scope: any = { uses: 1, max: 10, idleMinutes: 10 };
+    const { w } = await boot([waitingRow], true, [], [], { approvalCard: () => null, approvalScope: () => scope });
+    const timeline = w.document.getElementById('timeline')!;
+    await waitFor(() => expect(timeline.querySelector<HTMLElement>('.approval-scope')!.hidden).toBe(false));
+    timeline.querySelector<HTMLButtonElement>('.approval-scope button')!.focus();
+    scope = null;
+    await waitFor(() => expect(timeline.querySelector<HTMLElement>('.approval-scope')!.hidden).toBe(true), { timeout: 8000 });
+    expect(w.document.activeElement).toBe(w.document.getElementById('chatInput'));
+  }, 20000);
+
   it('offers only Deny where ChatGPT itself disabled Allow once', async () => {
     const { w } = await boot([waitingRow], true, [], [], {
       approvalCard: () => ({ id: 'card-7654321', lines: ['Gmail', 'Allow ChatGPT to use Gmail?', 'External app access is unavailable in this conversation'], allow: false, answer: null })

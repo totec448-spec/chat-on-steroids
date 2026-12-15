@@ -305,6 +305,27 @@ describe('allowing an identical request in one chat', () => {
     expect(grantApprovalScope('cutchat', 'card-cut-1', 1_100, () => undefined)).toMatchObject({ ok: false, error: 'scope_unavailable' });
   });
 
+  it('never treats a command with a different run of spaces as the same request', async () => {
+    // `cat 'a b.txt'` and `cat 'a  b.txt'` name different files; whitespace normalization would make them equal.
+    const raw = (id: string, command: string) => JSON.stringify({ id, allow: true, more: false, lines: ['Allow ChatGPT to use Core?', command] });
+    const first = parseApprovalCard(raw('card-space-1', "Command: cat 'a b.txt'"));
+    expect(first?.more).toBe(false);
+    await noteApprovalCard('spaces', true, 'session', deps, 1_000, first);
+    expect(grantApprovalScope('spaces', 'card-space-1', 1_100, message => logs.push(message))).toMatchObject({ ok: true });
+    await noteApprovalCard('spaces', false, 'session', deps, 2_000);
+    for (const [index, command] of ["Command: cat 'a  b.txt'", "Command: cat 'a\tb.txt'", "Command: cat 'a\u00a0b.txt'", "Command: cat 'a\nb.txt'"].entries()) {
+      const other = parseApprovalCard(raw(`card-space-${index + 2}`, command));
+      expect(other?.more, command).toBe(true);
+      await noteApprovalCard('spaces', true, 'session', deps, 3_000 + index * 2_000, other);
+      expect(approvalAnswerFor('spaces', 3_000 + index * 2_000), command).toBeNull();
+      expect(approvalCardView('spaces', 3_000 + index * 2_000)?.scopeOffer, command).toBe(false);
+      await noteApprovalCard('spaces', false, 'session', deps, 4_000 + index * 2_000);
+    }
+    expect(approvalScopeFor('spaces', 12_000)?.uses).toBe(0);
+    // Edge whitespace is only layout.
+    expect(parseApprovalCard(raw('card-space-9', "  Command: cat 'a b.txt' \n"))?.more).toBe(false);
+  });
+
   it('counts a card once even when two tabs of the chat report A, B, A', async () => {
     await grant();
     await noteApprovalCard('chat', true, 'session', deps, 2_000, card('c2'));
@@ -484,6 +505,22 @@ describe('the page detector', () => {
     main.innerHTML = `<div data-codex-approval-surface="true"><div role="alert">Text</div><button>Ablehnen<kbd>Esc</kbd></button>
       <button>Einmal zulassen<kbd>⏎</kbd></button><button>Anzeigen</button></div>`;
     expect(api.approvalCard()?.more).toBe(true);
+  });
+
+  // #2393: the page joins a card's text with whitespace collapsed, so `cat 'a  b.txt'` and
+  // `cat 'a b.txt'` would read alike; a line that normalization changed counts as not fully shown.
+  it('flags a card whose words changed when whitespace was normalized', () => {
+    const main = dom.window.document.querySelector('main')!;
+    const shell = (command: string) => `<div data-codex-approval-surface="true"><div role="alert"><dl><div><dt>Befehl</dt><dd>${command}</dd></div></dl></div>
+      <button>Ablehnen<kbd>Esc</kbd></button><div><button>Einmal zulassen<kbd>⏎</kbd></button><button aria-haspopup="menu" aria-label="Optionen"></button></div></div>`;
+    main.innerHTML = shell("cat 'a b.txt'");
+    expect(api.approvalCard()).toMatchObject({ lines: ["Befehl: cat 'a b.txt'"], more: false });
+    for (const command of ["cat 'a  b.txt'", "cat 'a\tb.txt'", "cat 'a\u00a0b.txt'", "cat 'a\nb.txt'", "cat 'a <span>x</span>\n  b'"]) {
+      main.innerHTML = shell(command);
+      expect(api.approvalCard()?.more, command).toBe(true);
+    }
+    main.innerHTML = shell("  cat 'a b.txt'  ");
+    expect(api.approvalCard()?.more).toBe(false);
   });
 
   it('presses Deny or Allow once by their key hints, never the options menu, and only on that card', () => {

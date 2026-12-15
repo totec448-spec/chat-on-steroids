@@ -5410,6 +5410,15 @@ function approvalCardPanel(sessionId: string): HTMLElement {
   return panel;
 }
 
+/** Where focus goes when a strip that held it hides: an approval action still on screen, else the composer. */
+function approvalFocusTarget(strip: HTMLElement): HTMLElement | null {
+  const action = [...(strip.closest('.approval-wait-box') ?? document).querySelectorAll<HTMLButtonElement>('.approval-card button')]
+    .find(button => !button.disabled && !button.hidden && !button.closest('[hidden]'));
+  if (action) return action;
+  const composer = document.getElementById('chatInput');
+  return composer && !composer.closest('[hidden]') ? composer : null;
+}
+
 /** Strips on screen, so a grant or a revoke refreshes every one without waiting for the timer. */
 const approvalScopeStrips = new Set<() => Promise<void>>();
 /** How often a strip on screen asks again, so uses and an idle end show without a redraw. */
@@ -5427,13 +5436,29 @@ function approvalScopeStrip(sessionId: string): HTMLElement {
   const revoke = el('button', 'btn', () => t('Revoke')) as HTMLButtonElement;
   revoke.type = 'button';
   strip.append(text, revoke);
+  // A keyboard user who pressed Revoke (or whose strip ends by idle time while focused) must not lose
+  // their place when the strip hides: focus goes to a remaining approval action or the composer.
+  let held = false;
   const refresh = async (): Promise<void> => {
+    const generation = selectionGeneration;
     const reply = await api.approvalScope(sessionId);
     const scope = reply.ok ? reply.data : null;
+    held = held || (!strip.hidden && strip.contains(document.activeElement));
     strip.hidden = !scope;
     if (scope) ui(text, 'textContent', () => t('Allow in this chat is on: cards with exactly the words you allowed are answered for you ({0} of {1} used).', [String(scope.uses), String(scope.max)]));
+    else if (held) {
+      held = false;
+      // Only for the chat still on screen; another chat's strip must not pull focus away.
+      if (sessionId === selectedId && generation === selectionGeneration) approvalFocusTarget(strip)?.focus();
+    }
   };
-  revoke.addEventListener('click', () => void (async () => { revoke.disabled = true; await api.revokeApprovalScope(sessionId); revoke.disabled = false; await refreshApprovalScopeStrips(); })());
+  revoke.addEventListener('click', () => void (async () => {
+    held = strip.contains(document.activeElement);
+    revoke.disabled = true;
+    await api.revokeApprovalScope(sessionId);
+    revoke.disabled = false;
+    await refreshApprovalScopeStrips();
+  })());
   const current = (): Promise<void> => strip.isConnected ? refresh() : Promise.resolve();
   approvalScopeStrips.add(current);
   const tick = (): void => {

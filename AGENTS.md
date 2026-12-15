@@ -2145,7 +2145,9 @@ the page carries each token out once and reports `approvalResult` (`clicked`, `c
 "Allow in this chat" (#2393) is a third, explicit button on that card and the only way the app answers
 for the person. The page also reports `more` on `approvalCard` (true when the card holds anything besides
 Deny, Allow once and the options menu beside it, found by key hints and `aria-haspopup`, never by a
-label; a page that omits it counts as true). The button is offered only when `scopeOffer` is true:
+label, or when whitespace collapsing changed a line: `a  b` and `a b` must never read alike, so the
+page and `parseApprovalCard` both set it for a run of spaces, a tab, a newline or a no-break space
+inside a line; a page that omits it counts as true). The button is offered only when `scopeOffer` is true:
 Allow once enabled, `more === false`, 1 to 7 lines, each under 300 characters (the page cuts at 8 and
 300, so a card at a limit may have been cut). The click (`sessions:answerApproval` with `scope: 'chat'`,
 only with `allow`) answers Allow once for that card and keeps the card's exact words for that
