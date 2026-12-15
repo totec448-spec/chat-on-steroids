@@ -97,17 +97,18 @@ it('serves spilled MCP exec_command logs natively via read without writing to te
   initSessionStore(dir);
   initDurableStore(dir);
   const cfg = defaultConfig();
+  let allowRead = true;
   await saveConfig({ ...cfg, roots: [{ name: 'probe', path: dir }], readOnly: false });
   endpoint = await startMcpServer(() => ({
     roots: [{ name: 'probe', path: dir }],
-    caps: cfg.capabilities,
+    caps: { ...cfg.capabilities, read: allowRead },
     readOnly: false,
     sessionTools: false,
     agentTools: false
   }));
 
   const cmd = process.platform === 'win32'
-    ? "Get-Content -Raw -LiteralPath 'big.log'"
+    ? `& '${process.execPath.replace(/'/g, "''")}' -e "process.stdout.write(require('fs').readFileSync('big.log'))"`
     : "cat 'big.log'";
   const execRes = await fetch(endpoint.url, {
     method: 'POST',
@@ -177,6 +178,36 @@ it('serves spilled MCP exec_command logs natively via read without writing to te
   const readText = readBody.result?.content?.[0]?.text ?? '';
   expect(readText).toContain(`--- ${logPath!} — lines 5999-6001 of 6001`);
   expect(readText).toContain('6001\tError: simulated boom');
+
+  const tightRes = await fetch(endpoint.url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-request-id': 'req-spill-tight' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'read', arguments: { paths: [logPath!], start_line: 1, end_line: 2, max_bytes: 16 }, _meta: { 'openai/session': 'psk-spill', 'openai/subject': 'u1' } }
+    })
+  });
+  const tightBody = sseJson(await tightRes.text()) as { result?: { content?: Array<{ text?: string }>; isError?: boolean } };
+  expect(tightBody.result?.isError).toBe(true);
+  expect(tightBody.result?.content?.[0]?.text).toContain('larger than max_bytes=16');
+
+  allowRead = false;
+  const disabledReadRes = await fetch(endpoint.url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-request-id': 'req-spill-disabled' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'tools/call',
+      params: { name: 'read', arguments: { paths: [logPath!], start_line: 1, end_line: 5 }, _meta: { 'openai/session': 'psk-spill', 'openai/subject': 'u1' } }
+    })
+  });
+  const disabledReadBody = sseJson(await disabledReadRes.text()) as { result?: { content?: Array<{ text?: string }>; isError?: boolean } };
+  expect(disabledReadBody.result?.isError).not.toBe(true);
+  expect(disabledReadBody.result?.content?.[0]?.text).toContain('(file contents need the Read files permission)');
+  expect(disabledReadBody.result?.content?.[0]?.text).not.toContain('row-0-');
 });
 
 it('counts trailing-newline lines consistently between supplemental note and virtual read', async () => {

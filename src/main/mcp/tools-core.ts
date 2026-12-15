@@ -66,6 +66,7 @@ import {
   execLogOwnerKey,
   formatPlanStateFooter,
   isVirtualExecLogPath,
+  normalizeVirtualExecLogPath,
   readVirtualExecLog,
   spillOversizedExecOutput
 } from '../codex/exec-spill.js';
@@ -2491,19 +2492,20 @@ async function readOne(
     return { text, bytes: Buffer.byteLength(text, 'utf8') };
   }
   if (isVirtualExecLogPath(requested)) {
+    const canonicalVirtual = normalizeVirtualExecLogPath(requested);
     if (!options.canRead) {
-      logInfo(`tool read refused virtual exec log ${requested} because Read files permission is disabled`);
-      const text = `--- ${requested} ---\n(file contents need the Read files permission)`;
+      logInfo(`tool read refused virtual exec log ${canonicalVirtual} because Read files permission is disabled`);
+      const text = `--- ${canonicalVirtual} ---\n(file contents need the Read files permission)`;
       return { text, bytes: Buffer.byteLength(text, 'utf8') };
     }
     const ownerKey = execLogOwnerKey(currentCall()?.caller);
-    const slice = readVirtualExecLog(requested, ownerKey, {
+    const slice = readVirtualExecLog(canonicalVirtual, ownerKey, {
       startLine: options.startLine,
       endLine: options.endLine
     });
     if (!slice) {
-      logInfo(`tool read refused virtual exec log ${requested} for ${ownerKey ?? 'anonymous'} (missing, expired, or unowned)`);
-      throw new SandboxError(`Not found: ${requested} (retained only for recent oversized commands in the current session)`);
+      logInfo(`tool read refused virtual exec log ${canonicalVirtual} for ${ownerKey ?? 'anonymous'} (missing, expired, or unowned)`);
+      throw new SandboxError(`Not found: ${canonicalVirtual} (retained only for recent oversized commands in the current session)`);
     }
     if (slice.lastLine >= slice.firstLine) {
       const firstLineText = slice.text.split('\n', 1)[0] ?? '';
