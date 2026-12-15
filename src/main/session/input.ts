@@ -2585,9 +2585,10 @@ async function notAllowedWait(entry: InputEntry): Promise<QueueWait> {
   if (isChatBlocked(session.conversationId)) return waits('chat-blocked', 'its chat is blocked');
   // A message typed into a running turn goes with that turn's next tool result, or through the page when it ends.
   if (session.activeTurnId) return waits(entry.transportIntent === 'tool' ? 'tool-result' : 'turn-running', 'its chat\'s turn is still running');
-  if (entry.directTurn) return waits('not-offerable', 'the turn it was typed into has ended');
   const policy = await sessionInputPolicy(entry.sessionId!);
+  // The stopped wait first: the same unchanged wait must not be told as two reasons.
   if (policy.stoppedWait) return waits('turn-running', `its chat was stopped and ${policy.stoppedWait}`);
+  if (entry.directTurn) return waits('not-offerable', 'the turn it was typed into has ended');
   if (!policy.browserAllowed) return waits('turn-running', 'ChatGPT or a running tool call still shows work in its chat');
   return waits('tool-result', 'it waits for a tool result, not for the page');
 }

@@ -3370,6 +3370,23 @@ describe('why a queued message waits', () => {
     expect(said(info, row.id)).toEqual([]);
   });
 
+  it('names the stopped wait, once, for a direct-turn message whose turn ended while a tool still runs', async () => {
+    binding.model = 'gpt-5.6-sol'; binding.activeTurnId = 'plain-turn';
+    binding.end = { kind: 'turn_start', outcome: '', turnId: 'plain-turn', time: 900 };
+    const row = await enqueueInput(input());
+    expect(row.directTurn).toMatchObject({ id: 'plain-turn' });
+    binding.activeTurnId = null;
+    binding.end = { kind: 'turn_end', outcome: 'stopped', turnId: 'plain-turn', time: 1001 };
+    const info = vi.spyOn(logger, 'logInfo');
+    await trackInFlight({ startedAt: now + 2, transportKey: null, agent: null, outcome: null, evidence: emptyEvidence(),
+      caller: { requestId: 'still-running', conversationId: binding.conversationId, transportKey: null } }, async () => {
+      await pendingBrowserInputs(); await pendingBrowserInputs();
+      expect(await queuedInputOfferWait(row.id)).toMatchObject({ reason: 'turn-running', text: expect.stringContaining('a tool call still runs') });
+    });
+    expect(said(info, row.id)).toHaveLength(1);
+    expect(said(info, row.id)[0]).toContain('[turn-running]');
+  });
+
   it('only looks at the archive gate when it shows a reason, never asking for a restore', async () => {
     binding.wakeHeld = true;
     const row = await enqueueInput(input());
