@@ -2658,6 +2658,7 @@
   "atlas.png is empty or too large.": "atlas.png が空か、大きすぎます。",
   "atlas.png could not be decoded.": "atlas.png をデコードできませんでした。",
   "Invalid pet id.": "ペット ID が無効です。",
+  "Invalid pet position.": "ペットの位置が無効です。",
   "Pet package escapes the library.": "ペットパッケージがライブラリの外を指しています。",
   "Pet is not installed.": "このペットはインストールされていません。",
   "Bundled pets cannot be deleted. Turn them off instead.": "同梱のペットは削除できません。代わりにオフにしてください。",
@@ -4069,5 +4070,19 @@
   "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "ゴールを一時停止しました: ChatGPT が同じ回答を3回続けて返しました (\"{0}\")。ゴールが見るのは回答でありツールの結果ではないため、もう一度尋ねても繰り返すだけです。チャットを確認してから、メッセージを送るかゴールを再びオンにしてください。",
   "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "ワーカー {0}: 30分以上スリープしていたため、バックグラウンドプロセス {1} を終了しました。ワーカーのチャットと履歴はそのまま残っています。",
   "Compaction focus can be at most {0} characters.": "圧縮フォーカスは最大 {0} 文字までです。",
-  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "このチャットのページはしばらく切断されていました。その間のやり取りはページの履歴から追加されたため、記録が不完全な場合があります（ツール呼び出しや時刻が欠けている可能性があります）。"
+  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "このチャットのページはしばらく切断されていました。その間のやり取りはページの履歴から追加されたため、記録が不完全な場合があります（ツール呼び出しや時刻が欠けている可能性があります）。",
+  "Open in a browser tab": "ブラウザーのタブで開いています",
+  "Show this chat's browser tab": "このチャットのブラウザータブを表示",
+  "Show browser tab": "ブラウザータブを表示",
+  "Prime chats": "メインのチャット",
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "自分で開始したチャットだけを検索します。サブエージェントのワーカーのチャットは含まれません。",
+  "Search by pasted address and Prime chats only, chats open in a browser tab marked, undelivered messages shown as such, and a fuller Compact & Resume.": "貼り付けたアドレスでの検索と Prime チャットのみの検索、ブラウザータブで開いているチャットの目印、未配信メッセージの表示、より充実した「圧縮して再開」。",
+  "Find chats faster": "チャットをすばやく見つける",
+  "Paste a ChatGPT address to find its chat, or limit search to Prime chats.": "ChatGPT のアドレスを貼り付けてそのチャットを探すか、検索を Prime チャットに限定できます。",
+  "See which chats are open": "開いているチャットが分かる",
+  "A globe marks a chat that is open in a browser tab, and its menu offers Show browser tab.": "ブラウザータブで開いているチャットには地球儀のマークが付き、メニューに「ブラウザータブを表示」が出ます。",
+  "Undelivered messages are visible": "未配信のメッセージが見える",
+  "A message ChatGPT has not received carries a Queued or Failed badge.": "ChatGPT が受け取っていないメッセージには「キューに追加済み」または「失敗」のバッジが付きます。",
+  "A fuller Compact & Resume": "より充実した「圧縮して再開」",
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "引き継ぎには検証済みのファイルとコマンドのスナップショットが入り、/compact でフォーカスを指定できます。"
 }

@@ -63,7 +63,7 @@
     "message": "lệnh không cấp quyền vào Dự án; không có gì được gửi"
   },
   "content_bootstrap_project_open_failed": {
-    "message": "ChatGPT không thể mở Dự án nguồn qua liên kết gốc của nó; không có gì được gửi"
+    "message": "ChatGPT không thể mở Dự án nguồn; không có gì được gửi"
   },
   "content_bootstrap_project_source_changed": {
     "message": "mục Dự án không còn khớp với cuộc trò chuyện nguồn; không có gì được gửi"

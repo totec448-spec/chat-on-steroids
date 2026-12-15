@@ -413,6 +413,8 @@
   const seenErrors = new WeakMap();
   /** The generation an error node was first seen in, so an old banner cannot fail a later turn. */
   const errorFirstSeen = new WeakMap();
+  /** The navigation epoch in which each standing notice card was first seen (#2284). */
+  const noticeSeenInEpoch = new WeakMap();
   /** The last label sent for each identified ChatGPT-native tool row of this generation. */
   const pageToolsReported = new Map();
   /** The last round outline sent for each local turn, newest last (`turnTraceOf`). */
@@ -2499,6 +2501,12 @@
   }
 
   /**
+   * Outcomes that rest on nothing but the maximum-length notice (#2284). They are not
+   * generation-owned failures, so an answer that shows up before the turn settles replaces them.
+   */
+  const noticeOnlyOutcomes = new WeakSet();
+
+  /**
    * Why a turn stopped.
    *
    * Deliberately conservative. "The model hit its output limit" is a claim this page
@@ -2525,6 +2533,21 @@
       const failure = failures.find(error => error.reason !== 'thinking_failed') || failures[0];
       return { outcome: 'failed', detail: failure.text,
         ...(failure.reason === 'thinking_failed' ? { reason: 'thinking_failed' } : {}) };
+    }
+    // A question sent into a conversation ChatGPT has closed at its maximum length is never
+    // answered (#2284). The notice is a standing card: it was on the page before this send, so it
+    // is not this generation's by first sight (above), and nothing else ends the turn. With no
+    // answer text, no native final and no running Stop, the card is the reason the turn ended.
+    // A card left mounted by the chat before is not this chat's (it is bound to the epoch it was
+    // first seen in), and a running or approval-held generation is not over, so a steering message
+    // sent into it is not failed by a card.
+    const fullNotice = nativeFinal || Boolean(fiberTurnFor(turn)?.endMessageId) || answerText(turn).length > 0 || CLF_DOM.generating() || CLF_DOM.approvalWaiting() ? null :
+      CLF_DOM.errors().find((error) => error.fullConversation === true && !isStale(error.node) &&
+        noticeSeenInEpoch.get(error.node) === epoch);
+    if (fullNotice) {
+      const outcome = { outcome: 'failed', detail: fullNotice.text };
+      noticeOnlyOutcomes.add(outcome);
+      return outcome;
     }
     if (turn && CLF_DOM.interrupted(turn)) {
       return {
@@ -3115,9 +3138,10 @@
       const nextQuestion = unwitnessedGeneration ? observedTurns.findIndex(turn =>
         turn.role === 'user' && CLF_DOM.messagesIn(turn).some(message => message.id === newUserMessage)) : -1;
       const closingTurns = unwitnessedGeneration ? observedTurns.slice(0, Math.max(0, nextQuestion)) : observedTurns;
-      const ended = quietTurn || generationTurn(closingTurns);
+      const noticeOnlyQuiet = Boolean(quietOutcome && noticeOnlyOutcomes.has(quietOutcome));
+      const ended = noticeOnlyQuiet ? generationTurn(closingTurns) || quietTurn : quietTurn || generationTurn(closingTurns);
       const fresh = endOutcome(ended);
-      const result = quietOutcome && quietOutcome.outcome !== 'unknown' ? quietOutcome : fresh;
+      const result = quietOutcome && quietOutcome.outcome !== 'unknown' && !noticeOnlyOutcomes.has(quietOutcome) ? quietOutcome : fresh;
       const endedFinal = ended && fiberTurnFor(ended)?.endMessageId;
       const endedTerminal = Boolean(endedFinal && !settledFinals.has(endedFinal) && !approvalHolding());
       if (endedTerminal) {
@@ -3242,6 +3266,7 @@
     const visibleErrors = CLF_DOM.errors();
     for (const error of visibleErrors) {
       if (!errorFirstSeen.has(error.node)) errorFirstSeen.set(error.node, turnId);
+      if (error.fullConversation === true && !noticeSeenInEpoch.has(error.node)) noticeSeenInEpoch.set(error.node, epoch);
     }
 
     const turn = generating ? generationTurn(observedTurns) : currentAssistantTurn(observedTurns);
@@ -3367,6 +3392,19 @@
         quietTurn = turn || null;
         quietOutcome = endOutcome(turn);
       }
+      // The full-conversation notice was only the best reading of a turn with no answer. Read again.
+      // Read the turn this generation owns now: an answer can land in a sibling section of the same
+      // page turn that the section captured at the first quiet observation does not hold.
+      if (quietOutcome && noticeOnlyOutcomes.has(quietOutcome)) {
+        const current = turn || quietTurn;
+        const reread = endOutcome(current);
+        if (!noticeOnlyOutcomes.has(reread)) {
+          quietOutcome = reread;
+          quietTurn = current;
+        }
+      }
+      // Read after the reread above, so a notice-only failure computed from the old section cannot
+      // be restored over an answer that has just landed.
       const freshOutcome = endOutcome(quietTurn || turn);
       // An error discovered after an earlier quiet/unknown observation starts its
       // own grace. All subsequent real progress uses the existing lastChangeAt.
@@ -12613,7 +12651,7 @@
       ))) {
         return void (await fail(t(
           'content_bootstrap_project_open_failed',
-          'ChatGPT could not open the source Project through its native link; nothing was sent'
+          'ChatGPT could not open the source Project; nothing was sent'
         ), 'project-entry:' + projectEntryFailure));
       }
       // The provider's own SPA link consumes the opening URL. Carry this claimed command
@@ -14857,6 +14895,7 @@
     const schemaKey = tools => Array.isArray(tools) ? canonical(tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })).sort((a, b) => a.name.localeCompare(b.name))) : null;
     try {
       const current = () => ownsRequest() && CLF_DOM.pluginManagementIdle();
+      const manualRecreation = request.observeOnly === true && request.manualRecreation === true && !!request.appId;
       const listUrl = new URL(location.href);
       const pathList = listUrl.pathname === '/settings/plugins-settings' && !listUrl.hash;
       if (pathList || (listUrl.pathname === '/' && listUrl.hash === '#settings/Plugins')) {
@@ -14870,8 +14909,10 @@
           location.assign(url.href); return true;
         }
         let linkHref = null, unavailableInstalled = false;
+        const installedButtons = () => CLF_DOM.pluginInstalledButtons(request.connectorName, installedAppId, installedSurface, true,
+          ...(manualRecreation ? [true] : []));
         const buttons = await waitPageView(() => {
-          const found = CLF_DOM.pluginInstalledButtons(request.connectorName, installedAppId, installedSurface, true);
+          const found = installedButtons();
           // Native discovery distinguishes no observed row from an installed target that
           // cannot be used. Let hydration resolve it within the existing wait, then report
           // the known failure rather than leaving the request silently pending forever.
@@ -14893,11 +14934,11 @@
           // The native installed link already names an exact management route. Recheck
           // the same visible owner across the await and carry custody into navigation;
           // reading the destination's schema is a later step, not a prerequisite here.
-          const found = CLF_DOM.pluginInstalledButtons(request.connectorName, installedAppId, installedSurface, true);
+          const found = installedButtons();
           if (!current() || !button.isConnected || found?.length !== 1 || found[0] !== button || button.href !== linkHref) return false;
           const url = new URL(linkHref, requestHref);
           const route = /^\/settings\/plugins-settings\/plugin_(asdk_app_[a-zA-Z0-9_-]+)$/.exec(url.pathname);
-          if (url.origin !== listUrl.origin || !route || url.hash || (installedAppId && route[1] !== installedAppId)) return false;
+          if (url.origin !== listUrl.origin || !route || url.hash || (installedAppId && route[1] !== installedAppId && !manualRecreation)) return false;
           url.searchParams.set('cos-plugin-refresh', request.id);
           location.assign(url.href); return true;
         }
@@ -14920,8 +14961,10 @@
       // DOM observer and polling, with the same one-minute bound as post-refresh reads.
       // Slow native settings hydration can exceed 12 seconds; no click is claimed yet.
       const settle = settledPluginView();
+      const recreationRoute = manualRecreation && /^\/settings\/plugins-settings\/plugin_asdk_app_[a-zA-Z0-9_-]+$/.test(location.pathname) &&
+        pluginViewAppId(location.href) !== request.appId;
       const view = await waitPageView(async () => {
-        const next = await CLF_DOM.pluginRefreshView(request.connectorName, request.tools, request.appId, request.surface, onDiagnostic);
+        const next = await CLF_DOM.pluginRefreshView(request.connectorName, request.tools, recreationRoute ? null : request.appId, request.surface, onDiagnostic);
         const appId = pluginViewAppId(location.href);
         return settle(appId && next?.appId === appId && Array.isArray(next.tools) && (next.tools.length > 0 || next.settled === true) ? next : null);
       }, current, 60000, 250);
@@ -14945,7 +14988,7 @@
         return false;
       }
       if (!current()) return false;
-      if (request.appId && view.appId !== request.appId) {
+      if (request.appId && view.appId !== request.appId && !recreationRoute) {
         await fail(t(
           'content_connector_settings_unverified',
           'Exact plugin settings could not be verified'

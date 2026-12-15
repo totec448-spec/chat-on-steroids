@@ -63,7 +63,7 @@
     "message": "команда не разрешила вход в Project; ничего не отправлено"
   },
   "content_bootstrap_project_open_failed": {
-    "message": "ChatGPT не смог открыть исходный Project по встроенной ссылке; ничего не отправлено"
+    "message": "ChatGPT не смог открыть исходный Project; ничего не отправлено"
   },
   "content_bootstrap_project_source_changed": {
     "message": "запись Project больше не соответствует исходному диалогу; ничего не отправлено"

@@ -745,6 +745,40 @@ export const COMPACTION_IN_PROGRESS_REFUSAL =
   'user message asks for the handoff brief: write that brief now, as plain text, and then stop. ' +
   'Work continues in the replacement chat.';
 
+/** A wait shorter than this is a registry lookup, not a hold worth a log line. */
+const HOLD_LOG_MIN_MS = 5;
+
+/**
+ * Waits for the page to prove which chat a request belongs to, and says in one line why the
+ * call was held and how it ended. The wait itself is unchanged: this only names the condition
+ * that caused it (the log used to show only the 20 s warning after the fact) and never carries
+ * a request id, a chat id or any argument.
+ */
+async function holdForPageEvidence(
+  reason: string,
+  hint: string,
+  name: string,
+  surface: SurfaceId,
+  startedAt: number,
+  windowMs: number,
+  requestId: string,
+  onTimeout?: () => void
+): Promise<string | null> {
+  const began = Date.now();
+  const conversationId = await awaitFreshCallOrigin(name, startedAt, windowMs, { requestId, onTimeout });
+  const waited = Date.now() - began;
+  if (waited < HOLD_LOG_MIN_MS) return conversationId;
+  const head = `request attribution: held ${name} on ${surface} for page evidence (reason=${reason}, limit ${windowMs}ms); `;
+  if (conversationId) logInfo(`${head}page proved the request after ${waited}ms. ${hint}`);
+  else {
+    logWarn(
+      `${head}no page evidence after ${waited}ms, so the call goes on without a proven chat. ${hint} ` +
+        'To get proof: keep the chat open in the app\'s own browser window with the extension connected.'
+    );
+  }
+  return conversationId;
+}
+
 async function dispatchTracked(
   context: CallContext,
   name: string,
@@ -813,25 +847,32 @@ async function dispatchTracked(
   // already covered the required window. Recheck leases after each await in case
   // a worker started or parked in the meantime.
   let covered = -1;
-  async function resolveIdentity(requestId: string, requested: number): Promise<void> {
+  async function resolveIdentity(requestId: string, requested: number, reason: string, hint: string): Promise<void> {
     const within = identityWindow(requested);
     if (within <= covered) return;
     // Refused evidence can wake a waiter without proving ownership or exhausting its deadline.
-    setCallerConversation(context, await awaitFreshCallOrigin(name, startedAt, within, {
-      requestId,
-      onTimeout: () => { covered = within; }
-    }));
+    setCallerConversation(context, await holdForPageEvidence(
+      reason, hint, name, surface, startedAt, within, requestId, () => { covered = within; }
+    ));
   }
   if (!context.caller.conversationId && needsExactIdentity && requestId) {
-    await resolveIdentity(requestId, name === 'session_finish' || (workerStarting() && !desktopContext && !stepForPerson)
+    // A step for the person keeps the ordinary identity window, also while a worker starts (CodeRabbit on #2088).
+    const wait = name === 'session_finish' || (workerStarting() && !desktopContext && !stepForPerson)
       ? SPAWN_EVIDENCE_MS
-      : desktopContext && allowUnattributed ? UNATTRIBUTED_DESKTOP_EVIDENCE_MS : IDENTITY_EVIDENCE_MS);
+      : desktopContext && allowUnattributed
+      ? UNATTRIBUTED_DESKTOP_EVIDENCE_MS
+      : IDENTITY_EVIDENCE_MS;
+    const exactReason = name === 'session_finish' ? 'session_finish' : stepForPerson ? 'step_for_person'
+      : desktopContext ? 'desktop_state' : name === 'exec' || name === 'update_plan' ? `${name}_unattributed_off` : 'swarm_workspace';
+    await resolveIdentity(requestId, wait, exactReason, 'This tool needs its exact chat before it runs.');
   }
   if (!context.caller.conversationId && requestId && hasRetiredWorkerLeases()) {
-    await resolveIdentity(requestId, IDENTITY_EVIDENCE_MS);
+    await resolveIdentity(requestId, IDENTITY_EVIDENCE_MS, 'retired_worker_leases',
+      'A retired worker chat still holds a lease, so each call waits for its own proof.');
   }
   if (!context.caller.conversationId && requestId && hasDormantWorkerLeases()) {
-    await resolveIdentity(requestId, workerStarting() ? SPAWN_EVIDENCE_MS : IDENTITY_EVIDENCE_MS);
+    await resolveIdentity(requestId, workerStarting() ? SPAWN_EVIDENCE_MS : IDENTITY_EVIDENCE_MS, 'dormant_worker_leases',
+      'A parked worker chat still holds a lease, so each call waits for its own proof.');
   }
   // And the user's own block, which needs identity resolved to the same depth as everything
   // above and used to be the one rule here that read it without ever waiting.
@@ -857,9 +898,15 @@ async function dispatchTracked(
     (strictChatAllowlistEnabled() || anyChatBlocked() || anyContinuationOpen()) &&
     requestId
   ) {
+    const blockReason = [
+      anyChatBlocked() ? 'chat_blocked' : '', anyContinuationOpen() ? 'compact_open' : '',
+      strictChatAllowlistEnabled() ? 'strict_allowlist' : ''
+    ].filter(Boolean).join('+');
     setCallerConversation(
       context,
-      await awaitFreshCallOrigin(name, startedAt, identityWindow(REQUEST_ID_GRACE_MS), { requestId })
+      await holdForPageEvidence(blockReason,
+        'While a chat is blocked, a Compact & Resume is open or the strict chat allowlist is on, every call without proof waits so a block cannot be bypassed.',
+        name, surface, startedAt, identityWindow(REQUEST_ID_GRACE_MS), requestId)
     );
   }
   const supersededConversation = context.caller.conversationId

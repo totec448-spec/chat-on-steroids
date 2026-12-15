@@ -13404,6 +13404,152 @@ describe('how a turn is recorded as having ended', () => {
       expect.objectContaining({ turnId: id, outcome: 'failed', reason: 'thinking_failed' })]);
     expect(emitted(live.sent, 'assistant_message').some(row => row.event.final)).toBe(false);
   });
+  // ChatGPT's notice for a conversation at its maximum length (#2284): a full-width card with a
+  // "Start new chat" button, outside any turn. The chat takes no more messages, so a question sent
+  // into it can never be answered.
+  const FULL_NOTICE = 'You’ve reached the maximum length for this conversation, but you can keep talking by starting a new chat.';
+  function maximumLengthCard(): HTMLElement {
+    const card = live!.document.createElement('div');
+    const copy = live!.document.createElement('p');
+    copy.textContent = FULL_NOTICE;
+    const button = live!.document.createElement('button');
+    button.textContent = 'Start new chat';
+    card.append(copy, button);
+    for (const element of [card, copy, button]) {
+      Object.defineProperty(element, 'getClientRects', { value: () => [{ width: 300, height: 40 }] });
+    }
+    live!.document.body.append(card);
+    return card;
+  }
+  it.each([['already on the page when the question is sent', true], ['shown after the question is sent', false]])(
+    'ends a question sent into a full conversation as failed with the notice, once (#2284): notice %s', async (_name, before) => {
+      live = await harness();
+      let clock = live.window.Date.now();
+      live.window.Date.now = () => clock;
+      live.advance = ms => { clock += ms; };
+      if (before) { maximumLengthCard(); live.hook.observe(); await settle(); }
+      userTurn(live.document, 'full-chat-question', 'one more thing');
+      if (!before) maximumLengthCard();
+      live.hook.observe(); await settle();
+      const [started] = emitted(live.sent, 'turn_start').map(row => row.event);
+      expect(started).toBeDefined();
+      live.advance(live.hook.TURN_SETTLE_MS + 1000); live.hook.observe(); await settle();
+      expect(emitted(live.sent, 'turn_end').map(row => row.event)).toEqual([
+        expect.objectContaining({ turnId: started.turnId, outcome: 'failed', detail: FULL_NOTICE })]);
+      live.advance(330_000); live.hook.observe(); await settle();
+      expect(emitted(live.sent, 'turn_end')).toHaveLength(1);
+    });
+  it('does not fail a question on a maximum-length card that CSS hides (#2284)', async () => {
+    live = await harness();
+    let clock = live.window.Date.now();
+    live.window.Date.now = () => clock;
+    live.advance = ms => { clock += ms; };
+    maximumLengthCard().style.visibility = 'hidden';
+    live.hook.observe(); await settle();
+    userTurn(live.document, 'hidden-card-question', 'one more thing');
+    live.hook.observe(); await settle();
+    live.advance(live.hook.TURN_SETTLE_MS + 1000); live.hook.observe(); await settle();
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
+    expect(emitted(live.sent, 'turn_end').filter(row => row.event.outcome === 'failed')).toHaveLength(0);
+  });
+  it('lets an answer that appears while a full-conversation turn settles end it as completed (#2284)', async () => {
+    live = await harness();
+    (live.window as any).CLF_DOM.visibleModelSelection = () => ({ model: 'GPT-5.6 Sol', reasoningEffort: 'high' });
+    let clock = live.window.Date.now();
+    live.window.Date.now = () => clock;
+    live.advance = ms => { clock += ms; };
+    maximumLengthCard();
+    live.hook.observe(); await settle();
+    userTurn(live.document, 'answered-full-question', 'one more thing');
+    live.hook.observe(); await settle();
+    live.advance(1000); live.hook.observe(); await settle();
+    const section = assistantTurn(live.document, 'answered-after-notice', []);
+    prose(live.document, section, 'answered-final', 'Here is the answer.');
+    live.advance(1000); live.hook.observe(); await settle();
+    live.advance(live.hook.TURN_SETTLE_MS * 2); live.hook.observe(); await settle();
+    expect(emitted(live.sent, 'turn_end').map(row => row.event.outcome)).toEqual(['completed']);
+  });
+  it('does not fail the question of the next chat on a maximum-length card left mounted by the chat before (#2284)', async () => {
+    live = await harness();
+    let clock = live.window.Date.now();
+    live.window.Date.now = () => clock;
+    live.advance = ms => { clock += ms; };
+    live.window.history.pushState({}, '', '/c/aaaaaaaa-1111-2222-3333-444444444444');
+    live.hook.observe(); await settle();
+    maximumLengthCard();
+    live.hook.observe(); await settle();
+    live.window.history.pushState({}, '', '/c/bbbbbbbb-1111-2222-3333-444444444444');
+    live.hook.observe(); await settle();
+    userTurn(live.document, 'next-chat-question', 'hello');
+    live.hook.observe(); await settle();
+    live.advance(live.hook.TURN_SETTLE_MS + 1000); live.hook.observe(); await settle();
+    expect(emitted(live.sent, 'turn_end').filter(row => row.event.outcome === 'failed')).toHaveLength(0);
+  });
+  it('does not turn a steering message sent while ChatGPT still runs into a failure on a standing notice (#2284)', async () => {
+    live = await harness();
+    maximumLengthCard();
+    live.hook.observe(); await settle();
+    startGenerating(live.document);
+    assistantTurn(live.document, 'steered-full', []);
+    live.hook.observe(); await settle();
+    userTurn(live.document, 'steering-message', 'and also this');
+    live.hook.observe(); await settle();
+    const ends = emitted(live.sent, 'turn_end').map(row => row.event);
+    expect(ends.filter(end => end.outcome === 'failed')).toHaveLength(0);
+  });
+  it('reads the answer in a sibling section that lands after an empty one when a full-conversation turn settles (#2284)', async () => {
+    live = await harness();
+    (live.window as any).CLF_DOM.visibleModelSelection = () => ({ model: 'GPT-5.6 Sol', reasoningEffort: 'high' });
+    let clock = live.window.Date.now();
+    live.window.Date.now = () => clock;
+    live.advance = ms => { clock += ms; };
+    maximumLengthCard();
+    live.hook.observe(); await settle();
+    userTurn(live.document, 'sibling-question', 'one more thing');
+    assistantTurn(live.document, 'sibling-turn', []);
+    live.hook.observe(); await settle();
+    const second = assistantTurn(live.document, 'sibling-turn', []);
+    prose(live.document, second, 'sibling-final', 'Here is the answer.');
+    live.advance(1000); live.hook.observe(); await settle();
+    live.advance(live.hook.TURN_SETTLE_MS * 2); live.hook.observe(); await settle();
+    expect(emitted(live.sent, 'turn_end').map(row => row.event.outcome)).toEqual(['completed']);
+  });
+  it('completes a full-conversation turn whose sibling answer first appears on the settle deadline (#2284)', async () => {
+    live = await harness();
+    (live.window as any).CLF_DOM.visibleModelSelection = () => ({ model: 'GPT-5.6 Sol', reasoningEffort: 'high' });
+    let clock = live.window.Date.now();
+    live.window.Date.now = () => clock;
+    live.advance = ms => { clock += ms; };
+    maximumLengthCard();
+    live.hook.observe(); await settle();
+    userTurn(live.document, 'deadline-question', 'one more thing');
+    assistantTurn(live.document, 'deadline-turn', []);
+    live.hook.observe(); await settle();
+    const second = assistantTurn(live.document, 'deadline-turn', []);
+    prose(live.document, second, 'deadline-final', 'Here is the answer.');
+    live.advance(live.hook.TURN_SETTLE_MS); live.hook.observe(); await settle();
+    expect(emitted(live.sent, 'turn_end').map(row => row.event.outcome)).toEqual(['completed']);
+  });
+  it('does not fail a full-conversation turn whose native final is cached without text when it settles (#2284)', async () => {
+    live = await harness();
+    (live.window as any).CLF_DOM.visibleModelSelection = () => ({ model: 'GPT-5.6 Sol', reasoningEffort: 'high' });
+    let clock = live.window.Date.now();
+    live.window.Date.now = () => clock;
+    live.advance = ms => { clock += ms; };
+    maximumLengthCard();
+    live.hook.observe(); await settle();
+    userTurn(live.document, 'native-final-question', 'draw it');
+    const section = assistantTurn(live.document, 'native-final-turn', []);
+    live.hook.observe(); await settle();
+    section.setAttribute('data-clf-fiber-turn', '0');
+    await replyFiber([], [{ index: 0, conversationId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', calls: [], activities: [],
+      turnId: 'native-final-turn', endMessageId: 'native-image-final',
+      messages: [{ role: 'assistant', stable: true, messageId: 'native-image-final', rawMessageId: 'native-image-final', rawText: '' }] }],
+    null, true, null, false, new Set(), true);
+    await settle();
+    live.advance(live.hook.TURN_SETTLE_MS); live.hook.observe(); await settle();
+    expect(emitted(live.sent, 'turn_end').filter(row => row.event.outcome === 'failed')).toHaveLength(0);
+  });
   it('does not publish HTML-only interim hydration as fresh work after Thinking failed', async () => {
     live = await harness();
     startGenerating(live.document);
@@ -18251,8 +18397,9 @@ describe('the fresh chat the app opened', () => {
    */
   // ChatGPT keeps the same editor element into the Project home (2026-10-01), so 'kept-editor'
   // enters too; only the source chat still on screen after the click does not.
-  it.each(['success', 'kept-editor', 'wrong-link', 'retarget', 'source-still-shown'])(
-    'Project resume enters through the source native link and fences the send: %s', async outcome => {
+  it.each(['success', 'kept-editor', 'wrong-link', 'retarget', 'source-still-shown',
+    'sidebar-new-chat', 'sidebar-wrong-project', 'sidebar-retarget'])(
+    'Project resume enters through the exact native Project control and fences the send: %s', async outcome => {
     const project = 'g-p-11111111222233334444555555555555';
     const source = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
     const destination = '77777777-6666-5555-4444-333333333333';
@@ -18263,19 +18410,27 @@ describe('the fresh chat the app opened', () => {
         projectEntry: { id: project, sourceConversationId: source }, agent: null } }),
       ack: () => ({ ok: true })
     }, (document, dom) => {
-      const header = document.createElement('header');
-      header.innerHTML = `<a href="/g/${outcome === 'wrong-link' ? 'g-p-99999999222233334444555555555555' : project}-name/project"><span data-testid="project-folder-icon"></span>Project</a>`;
-      document.body.prepend(header);
-      header.querySelector('a')!.addEventListener('click', event => {
+      const sidebar = outcome.startsWith('sidebar-');
+      const wrongProject = outcome === 'wrong-link' || outcome === 'sidebar-wrong-project';
+      const targetProject = wrongProject ? 'g-p-99999999222233334444555555555555' : project;
+      const surface = document.createElement(sidebar ? 'nav' : 'header');
+      surface.innerHTML = sidebar
+        ? `<div data-sidebar-project-mode="chatgpt" data-app-action-sidebar-project-row data-app-action-sidebar-project-id="${targetProject}" data-app-action-sidebar-project-label="Academy" role="button" aria-expanded="true">
+             <button type="button" data-uniform aria-haspopup="menu" aria-label="Projektaktionen für Academy"></button>
+             <button type="button" data-uniform aria-label="Neuer Chat in Academy"></button>
+           </div>`
+        : `<a href="/g/${targetProject}-name/project"><span data-testid="project-folder-icon"></span>Project</a>`;
+      document.body.prepend(surface);
+      surface.querySelector(sidebar ? 'button:not([aria-haspopup])' : 'a')!.addEventListener('click', event => {
         event.preventDefault(); clicks++;
         expect(composerText(document)).toBe('');
-        dom.reconfigure({ url: outcome === 'retarget' ? 'https://chatgpt.com/c/bbbbbbbb-1111-4222-8333-444444444444' : `https://chatgpt.com/g/${project}-name/project` });
+        dom.reconfigure({ url: outcome === 'retarget' || outcome === 'sidebar-retarget' ? 'https://chatgpt.com/c/bbbbbbbb-1111-4222-8333-444444444444' : `https://chatgpt.com/g/${project}-name/project` });
         if (outcome === 'success') {
           const editor = document.getElementById('prompt-textarea')!;
           editor.replaceWith(editor.cloneNode(true));
         }
         if (outcome === 'source-still-shown') userTurn(document, 'source-turn', 'An earlier turn of the source chat');
-        header.remove();
+        surface.remove();
       });
       document.querySelector('[data-testid="send-button"]')!.addEventListener('click', () => {
         sends++;
@@ -18288,16 +18443,16 @@ describe('the fresh chat the app opened', () => {
     expect(live.sent.filter(message => message.type === 'redeem')).toEqual([
       expect.objectContaining({ conversationId: source, projectEntry: true })
     ]);
-    expect(clicks).toBe(outcome === 'wrong-link' ? 0 : 1);
-    const enters = outcome === 'success' || outcome === 'kept-editor';
+    expect(clicks).toBe(outcome === 'wrong-link' || outcome === 'sidebar-wrong-project' ? 0 : 1);
+    const enters = outcome === 'success' || outcome === 'kept-editor' || outcome === 'sidebar-new-chat';
     expect(sends, JSON.stringify(live.sent.filter(message => ['ack', 'compact'].includes(String(message.type))))).toBe(enters ? 1 : 0);
     const acks = live.sent.filter(message => message.type === 'ack');
     expect(acks).toEqual([
       expect.objectContaining(enters ? { status: 'sent', conversationId: destination } : { status: 'failed' })
     ]);
     if (!enters) {
-      const expectedReason = outcome === 'wrong-link' ? 'source-ready-timeout:last=candidate-count-0'
-        : outcome === 'retarget' ? 'wrong-route-after-click' : null;
+      const expectedReason = outcome === 'wrong-link' || outcome === 'sidebar-wrong-project' ? 'source-ready-timeout:last=candidate-count-0'
+        : outcome === 'retarget' || outcome === 'sidebar-retarget' ? 'wrong-route-after-click' : null;
       const error = String(acks[0]?.error);
       const detail = String(acks[0]?.detail);
       if (expectedReason) expect(detail).toBe(`project-entry:${expectedReason}`);
@@ -18306,7 +18461,7 @@ describe('the fresh chat the app opened', () => {
         expect(detail).toContain('last=source-turns-remain');
       }
       expect(error).not.toContain('[project-entry:');
-      expect(error).toContain('ChatGPT could not open the source Project through its native link; nothing was sent');
+      expect(error).toContain('ChatGPT could not open the source Project; nothing was sent');
     }
   });
 

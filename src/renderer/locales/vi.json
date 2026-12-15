@@ -2658,6 +2658,7 @@
   "atlas.png is empty or too large.": "atlas.png trống hoặc quá lớn.",
   "atlas.png could not be decoded.": "Không thể giải mã atlas.png.",
   "Invalid pet id.": "ID thú cưng không hợp lệ.",
+  "Invalid pet position.": "Vị trí thú cưng không hợp lệ.",
   "Pet package escapes the library.": "Gói thú cưng nằm ngoài thư viện.",
   "Pet is not installed.": "Thú cưng này chưa được cài đặt.",
   "Bundled pets cannot be deleted. Turn them off instead.": "Không thể xóa thú cưng đi kèm. Hãy tắt chúng thay vì xóa.",
@@ -4069,5 +4070,19 @@
   "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "Goal đã tạm dừng: ChatGPT đã đưa ra cùng một câu trả lời ba lần liên tiếp (\"{0}\"). Goal chỉ thấy câu trả lời chứ không thấy kết quả công cụ, nên hỏi lại chỉ lặp lại. Hãy kiểm tra cuộc trò chuyện, rồi gửi một tin nhắn hoặc bật lại Goal.",
   "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "Worker {0}: đã kết thúc tiến trình nền {1} sau hơn 30 phút ngủ. Cuộc trò chuyện và lịch sử của worker vẫn còn.",
   "Compaction focus can be at most {0} characters.": "Trọng tâm nén có thể dài tối đa {0} ký tự.",
-  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "Trang của cuộc trò chuyện này đã bị ngắt kết nối một lúc. Các lượt trong thời gian đó được bổ sung từ lịch sử của trang, nên bản ghi của chúng có thể chưa đầy đủ (có thể thiếu lệnh gọi công cụ và thời gian)."
+  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "Trang của cuộc trò chuyện này đã bị ngắt kết nối một lúc. Các lượt trong thời gian đó được bổ sung từ lịch sử của trang, nên bản ghi của chúng có thể chưa đầy đủ (có thể thiếu lệnh gọi công cụ và thời gian).",
+  "Open in a browser tab": "Đang mở trong một tab trình duyệt",
+  "Show this chat's browser tab": "Hiện tab trình duyệt của cuộc trò chuyện này",
+  "Show browser tab": "Hiện tab trình duyệt",
+  "Prime chats": "Cuộc trò chuyện chính",
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "Chỉ tìm trong các cuộc trò chuyện do bạn bắt đầu. Cuộc trò chuyện của worker tác nhân phụ bị loại ra.",
+  "Search by pasted address and Prime chats only, chats open in a browser tab marked, undelivered messages shown as such, and a fuller Compact & Resume.": "Tìm theo địa chỉ đã dán và chỉ trong các cuộc trò chuyện Prime, đánh dấu cuộc trò chuyện đang mở trong tab trình duyệt, hiện rõ tin nhắn chưa được gửi đến và Compact & Resume đầy đủ hơn.",
+  "Find chats faster": "Tìm cuộc trò chuyện nhanh hơn",
+  "Paste a ChatGPT address to find its chat, or limit search to Prime chats.": "Dán địa chỉ ChatGPT để tìm cuộc trò chuyện của nó, hoặc giới hạn tìm kiếm trong các cuộc trò chuyện Prime.",
+  "See which chats are open": "Biết cuộc trò chuyện nào đang mở",
+  "A globe marks a chat that is open in a browser tab, and its menu offers Show browser tab.": "Biểu tượng quả địa cầu đánh dấu cuộc trò chuyện đang mở trong tab trình duyệt, và menu của nó có mục Hiện tab trình duyệt.",
+  "Undelivered messages are visible": "Tin nhắn chưa gửi đến được hiển thị",
+  "A message ChatGPT has not received carries a Queued or Failed badge.": "Tin nhắn mà ChatGPT chưa nhận có huy hiệu Đã xếp hàng hoặc Thất bại.",
+  "A fuller Compact & Resume": "Compact & Resume đầy đủ hơn",
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "Bản bàn giao có ảnh chụp đã xác minh của tệp và lệnh, và /compact nhận một trọng tâm."
 }

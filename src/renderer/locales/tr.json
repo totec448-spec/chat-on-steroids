@@ -2695,6 +2695,7 @@
   "atlas.png is empty or too large.": "atlas.png boş veya çok büyük.",
   "atlas.png could not be decoded.": "atlas.png çözülemedi.",
   "Invalid pet id.": "Geçersiz maskot kimliği.",
+  "Invalid pet position.": "Geçersiz maskot konumu.",
   "Pet package escapes the library.": "Maskot paketi kitaplığın dışına çıkıyor.",
   "Pet is not installed.": "Bu maskot yüklü değil.",
   "Bundled pets cannot be deleted. Turn them off instead.": "Hazır gelen maskotlar silinemez. Bunun yerine kapatın.",
@@ -4154,5 +4155,19 @@
   "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "Hedef duraklatıldı: ChatGPT art arda üç kez aynı yanıtı verdi (\"{0}\"). Hedef araç sonuçlarını değil yanıtları görür, bu yüzden yeniden sormak yalnızca aynı şeyi tekrarlar. Sohbeti kontrol edin, ardından bir mesaj gönderin ya da Hedef'i yeniden açın.",
   "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "Yardımcı ajan {0}: arka plan işlemi {1}, 30 dakikadan uzun süre uykuda kaldığı için sonlandırıldı. Yardımcı ajanın sohbeti ve geçmişi kullanılabilir durumda.",
   "Compaction focus can be at most {0} characters.": "Sıkıştırma odağı en fazla {0} karakter olabilir.",
-  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "Bu sohbetin sayfası bir süre bağlı değildi. O süredeki turlar sayfanın geçmişinden eklendi, bu yüzden kayıtları eksik olabilir (araç çağrıları ve zamanlama eksik olabilir)."
+  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "Bu sohbetin sayfası bir süre bağlı değildi. O süredeki turlar sayfanın geçmişinden eklendi, bu yüzden kayıtları eksik olabilir (araç çağrıları ve zamanlama eksik olabilir).",
+  "Open in a browser tab": "Bir tarayıcı sekmesinde açık",
+  "Show this chat's browser tab": "Bu sohbetin tarayıcı sekmesini göster",
+  "Show browser tab": "Tarayıcı sekmesini göster",
+  "Prime chats": "Ana sohbetler",
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "Yalnızca kendi başlattığınız sohbetlerde ara. Yardımcı ajanların sohbetleri dışarıda kalır.",
+  "Search by pasted address and Prime chats only, chats open in a browser tab marked, undelivered messages shown as such, and a fuller Compact & Resume.": "Yapıştırılan adresle ve yalnızca Prime sohbetlerinde arama, tarayıcı sekmesinde açık sohbetlerin işaretlenmesi, iletilmeyen mesajların öyle gösterilmesi ve daha eksiksiz Sıkıştır ve sürdür.",
+  "Find chats faster": "Sohbetleri daha hızlı bulun",
+  "Paste a ChatGPT address to find its chat, or limit search to Prime chats.": "Sohbetini bulmak için bir ChatGPT adresi yapıştırın veya aramayı Prime sohbetleriyle sınırlayın.",
+  "See which chats are open": "Hangi sohbetlerin açık olduğunu görün",
+  "A globe marks a chat that is open in a browser tab, and its menu offers Show browser tab.": "Bir dünya simgesi tarayıcı sekmesinde açık sohbeti işaretler ve menüsü Tarayıcı sekmesini göster seçeneğini sunar.",
+  "Undelivered messages are visible": "İletilmeyen mesajlar görünür",
+  "A message ChatGPT has not received carries a Queued or Failed badge.": "ChatGPT'nin almadığı bir mesajda Sırada veya Başarısız rozeti bulunur.",
+  "A fuller Compact & Resume": "Daha eksiksiz Sıkıştır ve sürdür",
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "Devir özeti dosyaların ve komutların doğrulanmış bir anlık görüntüsünü taşır ve /compact bir odak alır."
 }

@@ -2732,6 +2732,7 @@
   "atlas.png is empty or too large.": "atlas.png est vide ou trop volumineux.",
   "atlas.png could not be decoded.": "Impossible de décoder atlas.png.",
   "Invalid pet id.": "ID de mascotte non valide.",
+  "Invalid pet position.": "Position de mascotte non valide.",
   "Pet package escapes the library.": "Le paquet de mascotte sort de la bibliothèque.",
   "Pet is not installed.": "Cette mascotte n’est pas installée.",
   "Bundled pets cannot be deleted. Turn them off instead.": "Les mascottes fournies ne peuvent pas être supprimées. Désactivez-les plutôt.",
@@ -4239,5 +4240,19 @@
   "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "Goal en pause : ChatGPT a donné trois fois de suite la même réponse (\"{0}\"). Goal voit des réponses, pas des résultats d'outils, donc redemander ne ferait que se répéter. Vérifiez le chat, puis envoyez un message ou réactivez Goal.",
   "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "Agent de travail {0} : le processus en arrière-plan {1} a été arrêté après plus de 30 minutes de veille. Le chat de l'agent et son historique restent disponibles.",
   "Compaction focus can be at most {0} characters.": "L’objectif de compactage peut contenir au maximum {0} caractères.",
-  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "La page de ce chat est restée déconnectée un moment. Les tours de cette période ont été ajoutés depuis l'historique de la page, donc leur enregistrement peut être incomplet (appels d'outils et horaires peuvent manquer)."
+  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "La page de ce chat est restée déconnectée un moment. Les tours de cette période ont été ajoutés depuis l'historique de la page, donc leur enregistrement peut être incomplet (appels d'outils et horaires peuvent manquer).",
+  "Open in a browser tab": "Ouvert dans un onglet du navigateur",
+  "Show this chat's browser tab": "Afficher l'onglet du navigateur de ce chat",
+  "Show browser tab": "Afficher l'onglet du navigateur",
+  "Prime chats": "Chats principaux",
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "Rechercher uniquement dans les chats que vous avez lancés. Les chats des agents sous-traitants sont exclus.",
+  "Search by pasted address and Prime chats only, chats open in a browser tab marked, undelivered messages shown as such, and a fuller Compact & Resume.": "Recherche par adresse collée et dans les seuls chats Prime, chats ouverts dans un onglet du navigateur marqués, messages non remis signalés comme tels et un Compacter et reprendre plus complet.",
+  "Find chats faster": "Trouver les chats plus vite",
+  "Paste a ChatGPT address to find its chat, or limit search to Prime chats.": "Collez une adresse ChatGPT pour trouver son chat, ou limitez la recherche aux chats Prime.",
+  "See which chats are open": "Voir quels chats sont ouverts",
+  "A globe marks a chat that is open in a browser tab, and its menu offers Show browser tab.": "Un globe marque un chat ouvert dans un onglet du navigateur, et son menu propose Afficher l'onglet du navigateur.",
+  "Undelivered messages are visible": "Les messages non remis se voient",
+  "A message ChatGPT has not received carries a Queued or Failed badge.": "Un message que ChatGPT n'a pas reçu porte un badge En file ou Échec.",
+  "A fuller Compact & Resume": "Un Compacter et reprendre plus complet",
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "Le résumé contient un instantané vérifié des fichiers et des commandes, et /compact accepte un focus."
 }

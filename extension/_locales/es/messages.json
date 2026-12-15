@@ -63,7 +63,7 @@
     "message": "el comando no autorizó la entrada al Proyecto; no se envió nada"
   },
   "content_bootstrap_project_open_failed": {
-    "message": "ChatGPT no pudo abrir el Proyecto de origen mediante su enlace nativo; no se envió nada"
+    "message": "ChatGPT no pudo abrir el Proyecto de origen; no se envió nada"
   },
   "content_bootstrap_project_source_changed": {
     "message": "la entrada del Proyecto ya no coincide con la conversación de origen; no se envió nada"

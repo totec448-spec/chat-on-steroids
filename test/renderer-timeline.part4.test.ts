@@ -710,6 +710,115 @@ it('preserves composer drafts across chat and settings navigation without forcin
   expect(input.style.height).toBe('');
 });
 
+// #1975 and #1973: a chat with a live ChatGPT page open in a browser says so on its row, and the row's existing
+// "Open in browser" item then says it shows that tab (the action already focuses an open tab, else opens the chat).
+it('marks chats that are open in a browser tab, and lets the mark go when the tab closes', async () => {
+  const first = summary([]), second = { ...first, id: 'second-chat', title: 'Second chat', conversationId: 'chat-other' };
+  const { w } = await boot([], false, [], [], { sessions: [first, second] });
+  const chat = await import('../src/renderer/chat.js');
+  const state = (await (w as any).api.getState()).data;
+  const row = (id: string) => w.document.querySelector<HTMLElement>(`#sessionList .sess[data-id="${id}"]`)!;
+  const open = (ids: string[] | undefined) => chat.chatApply({ ...state, bridge: { ...state.bridge, ...(ids ? { openChats: ids } : {}) } });
+  expect(row(first.id).querySelector('.sess-tab-mark')).toBeNull();
+  open([first.conversationId!]);
+  await settle();
+  const mark = row(first.id).querySelector<HTMLElement>('[data-session-select] .sess-tab-mark')!;
+  expect(mark).not.toBeNull();
+  expect(mark.getAttribute('aria-label')).toBe('Open in a browser tab');
+  expect(mark.getAttribute('role')).toBe('img');
+  expect(row(first.id).title).toContain('Open in a browser tab');
+  expect(row(second.id).querySelector('.sess-tab-mark')).toBeNull();
+  expect(row(second.id).title).not.toContain('Open in a browser tab');
+  // The same report again repaints nothing new: exactly one mark.
+  open([first.conversationId!]);
+  await settle();
+  expect(row(first.id).querySelectorAll('.sess-tab-mark')).toHaveLength(1);
+  // The row's menu item that already shows an open tab (else opens the chat) is labelled for what it does: "Show
+  // browser tab" for an open chat, "Open in browser" otherwise. Same action either way.
+  const openItem = (id: string) => {
+    row(id).dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    const item = w.document.querySelector<HTMLElement>('.row-menu [data-row-action="open"]')!;
+    const shown = { label: item.textContent?.trim() ?? '', title: item.title || item.getAttribute('aria-label') || '' };
+    w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    return shown;
+  };
+  expect(openItem(first.id)).toEqual({ label: 'Show browser tab', title: "Show this chat's browser tab" });
+  expect(openItem(second.id)).toEqual({ label: 'Open in browser', title: 'Open this chat in your browser' });
+  // Both chats, then none; an older main process that sends no list marks nothing.
+  open([first.conversationId!, 'chat-other']);
+  await settle();
+  expect(row(second.id).querySelector('.sess-tab-mark')).not.toBeNull();
+  open([]);
+  await settle();
+  expect(w.document.querySelectorAll('#sessionList .sess-tab-mark')).toHaveLength(0);
+  open([first.conversationId!]);
+  await settle();
+  open(undefined);
+  await settle();
+  expect(w.document.querySelectorAll('#sessionList .sess-tab-mark')).toHaveLength(0);
+  expect(openItem(first.id).label).toBe('Open in browser');
+});
+
+// Review of #2511: with the CoS browser selected the action opens the chat in CoS (it cannot raise a tab another
+// browser reported), so the row keeps its globe mark but the menu item keeps the generic text. Unset means Chrome.
+it('keeps the generic menu text while the CoS browser is selected, and shows the tab text for an external browser', async () => {
+  const first = summary([]);
+  const { w } = await boot([], false, [], [], { sessions: [first] });
+  const chat = await import('../src/renderer/chat.js');
+  const state = (await (w as any).api.getState()).data;
+  const row = () => w.document.querySelector<HTMLElement>(`#sessionList .sess[data-id="${first.id}"]`)!;
+  const item = () => {
+    row().dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    const found = w.document.querySelector<HTMLElement>('.row-menu [data-row-action="open"]')!;
+    const shown = `${found.textContent?.trim()} | ${found.title || found.getAttribute('aria-label')}`;
+    w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    return shown;
+  };
+  const generic = 'Open in browser | Open this chat in your browser', tab = "Show browser tab | Show this chat's browser tab";
+  state.config.ui.chatBrowser = 'cos';
+  chat.chatApply({ ...state, bridge: { ...state.bridge, openChats: [first.conversationId!] } });
+  await settle();
+  expect(row().querySelector('.sess-tab-mark')).not.toBeNull();
+  expect(item()).toBe(generic);
+  for (const browser of ['chrome', 'edge', 'firefox', undefined]) {
+    state.config.ui.chatBrowser = browser;
+    expect(item(), String(browser)).toBe(tab);
+  }
+});
+
+// Review of #2511: a menu that is open when the chat's tab goes away (or appears) follows the mark, in place.
+it('updates the label and tooltip of an open row menu when the chat leaves or enters the open tabs, keeping focus', async () => {
+  const first = summary([]);
+  const { w } = await boot([], false, [], [], { sessions: [first] });
+  const chat = await import('../src/renderer/chat.js');
+  const state = (await (w as any).api.getState()).data;
+  const row = w.document.querySelector<HTMLElement>(`#sessionList .sess[data-id="${first.id}"]`)!;
+  const open = (ids: string[]) => chat.chatApply({ ...state, bridge: { ...state.bridge, openChats: ids } });
+  const item = () => w.document.querySelector<HTMLButtonElement>('.row-menu [data-row-action="open"]')!;
+  const shown = () => `${item().textContent?.trim()} | ${item().title}`;
+  open([first.conversationId!]);
+  await settle();
+  row.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  const button = item();
+  button.focus();
+  expect(shown()).toBe("Show browser tab | Show this chat's browser tab");
+  // The tab closes while the menu is open: the same button says what the action now does, and keeps focus.
+  open([]);
+  await settle();
+  expect(item()).toBe(button);
+  expect(shown()).toBe('Open in browser | Open this chat in your browser');
+  expect(w.document.activeElement).toBe(button);
+  open([first.conversationId!]);
+  await settle();
+  expect(item()).toBe(button);
+  expect(shown()).toBe("Show browser tab | Show this chat's browser tab");
+  expect(w.document.activeElement).toBe(button);
+  // The label span itself carries the text.
+  open([]);
+  await settle();
+  expect(button.querySelector('.row-menu-label')!.textContent).toBe('Open in browser');
+});
+
 it('marks chats that hold an unsent draft, and gives drafts back after a restart', async () => {
   const first = summary([]), second = { ...first, id: 'second-chat', title: 'Second chat' };
   const sessions = [first, second];

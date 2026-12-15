@@ -79,6 +79,7 @@ const {
   sessionControlsFor,
   cancelAssistantRecovery,
   onBridgeChange,
+  announceOpenChats,
   compactSession,
   resumeFromSavedSummary,
   setSessionAutomation,
@@ -1261,6 +1262,222 @@ describe('who is allowed to talk to it', () => {
     } finally { unsubscribe(); }
   });
 
+  // #1975: the app already learns which chats each browser has open on every maintenance pass; the chat list
+  // can show it. Only a browser that keeps polling holds a chat, and the app is told only when the set changes.
+  it('reports the chats the polling browsers hold, tells the app when that set changes, and lets go of a quiet browser', async () => {
+    await pair();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const changed = vi.fn(); const unsubscribe = onBridgeChange(changed);
+    const chrome = 'c'.repeat(32), firefox = 'd'.repeat(32);
+    const one = randomUUID(), two = randomUUID(), three = randomUUID();
+    const ask = (browser: string, openConversations: string[]) =>
+      request('POST', '/status', { host: 'browser', browser, extensionVersion: APP_VERSION, body: { openConversations } });
+    try {
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      // What an unchanged report costs on its own (presence and the like), to tell it from a changed set.
+      await ask(chrome, []);
+      const beforeIdle = changed.mock.calls.length;
+      await ask(chrome, []);
+      const idle = changed.mock.calls.length - beforeIdle;
+      const calls = async (run: () => Promise<unknown>) => { const before = changed.mock.calls.length; await run(); return changed.mock.calls.length - before; };
+      expect(await calls(() => ask(chrome, [one, two]))).toBeGreaterThan(idle);
+      expect([...(await bridgeStatus()).openChats!].sort()).toEqual([one, two].sort());
+      // The same report again (in another order) changes nothing, so it must not push the state for it.
+      expect(await calls(() => ask(chrome, [two, one]))).toBe(idle);
+      // A second browser adds its own chats; a chat both hold is listed once.
+      expect(await calls(() => ask(firefox, [two, three]))).toBeGreaterThan(idle);
+      expect([...(await bridgeStatus()).openChats!].sort()).toEqual([one, two, three].sort());
+      // A closed tab leaves the next report, and the app hears of it.
+      expect(await calls(() => ask(chrome, []))).toBeGreaterThan(idle);
+      expect([...(await bridgeStatus()).openChats!].sort()).toEqual([two, three].sort());
+      // A browser that stops polling is not holding anything any more, with nobody asking again.
+      expect(await calls(() => vi.advanceTimersByTimeAsync(61_000))).toBeGreaterThan(0);
+      expect((await bridgeStatus()).openChats).toEqual([]);
+    } finally { unsubscribe(); vi.useRealTimers(); }
+  });
+
+  // Review of #2511: the window of one browser can end between the membership read and the deadline read. Both now
+  // use one clock sample, so the browser whose window is about to end still gets its expiry check.
+  it('keeps an expiry check for a browser whose window ends right after the clock was sampled', async () => {
+    await pair();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const logger = await import('../src/main/logger.js');
+    const info = vi.spyOn(logger, 'logInfo');
+    const browser = 'a1'.repeat(16), chat = randomUUID();
+    const base = Date.now();
+    let reads = 0;
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(base);
+      await request('POST', '/status', { host: 'browser', browser, extensionVersion: APP_VERSION, body: { openConversations: [chat] } });
+      expect((await bridgeStatus()).openChats).toEqual([chat]);
+      const said = () => info.mock.calls.filter(call => /open in a browser tab/.test(String(call[0]))).length;
+      const before = said();
+      // The first sample is 50 ms inside the window; any later one is 50 ms past it.
+      clock.mockImplementation(() => base + (reads++ === 0 ? 59_950 : 60_050));
+      announceOpenChats();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(said()).toBe(before + 1);
+      expect((await bridgeStatus()).openChats).toEqual([]);
+    } finally { clock.mockRestore(); info.mockRestore(); vi.useRealTimers(); }
+  });
+
+  // Review of #2511: a report still arriving when the bridge stops must not put its inventory back after the stop cleared it.
+  it('drops an open-chat report that was still arriving when the bridge stopped', async () => {
+    await pair();
+    const logger = await import('../src/main/logger.js');
+    const info = vi.spyOn(logger, 'logInfo');
+    const chat = randomUUID(), browser = 'e5'.repeat(16);
+    const payload = JSON.stringify({ openConversations: [chat] });
+    const half = Math.floor(payload.length / 2);
+    // Server side: readBody starts by listening for the request's 'data'. Seeing that listener on this browser's
+    // request proves the handler is inside readBody and waiting for the rest of the body.
+    let reading!: () => void;
+    const started = new Promise<void>(resolve => { reading = resolve; });
+    const real = http.IncomingMessage.prototype.on;
+    const listen = vi.spyOn(http.IncomingMessage.prototype, 'on').mockImplementation(function (this: http.IncomingMessage, event: string, handler: never) {
+      if (event === 'data' && this.headers['x-extension-browser'] === browser && this.method === 'POST') reading();
+      return real.call(this, event, handler);
+    } as never);
+    try {
+      const url = new URL('/status', base);
+      let req!: http.ClientRequest;
+      const reply = new Promise<{ status: number }>((resolve, reject) => {
+        req = http.request({ hostname: url.hostname, port: url.port, path: url.pathname, method: 'POST', headers: {
+          'x-extension-version': APP_VERSION, 'x-extension-protocol': String(BRIDGE_PROTOCOL), 'x-extension-host': 'browser',
+          'x-extension-browser': browser, origin: EXTENSION_ORIGIN, authorization: `Bearer ${token}`,
+          'content-type': 'application/json', 'content-length': String(Buffer.byteLength(payload)) } },
+        res => { res.resume(); res.on('end', () => resolve({ status: res.statusCode ?? 0 })); });
+        req.on('error', reject);
+      });
+      req.write(payload.slice(0, half));
+      await started;
+      const stopping = stopBridge();
+      req.end(payload.slice(half));
+      expect((await reply).status).toBe(200);
+      await stopping;
+      expect(info.mock.calls.some(call => /dropped a browser report of open chats/.test(String(call[0])))).toBe(true);
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      await startBridge();
+      base = `http://127.0.0.1:${bridgePort()}`;
+      expect((await bridgeStatus()).openChats).toEqual([]);
+    } finally { listen.mockRestore(); info.mockRestore(); }
+  });
+
+  // Review of #2511: the stop can also arrive while the request is still being authenticated, before its body is read.
+  it('drops an open-chat report whose authentication was still pending when the bridge stopped', async () => {
+    await pair();
+    const logger = await import('../src/main/logger.js');
+    const secrets = await import('../src/main/secrets.js');
+    const info = vi.spyOn(logger, 'logInfo');
+    const original = secrets.getSecret;
+    let release!: () => void, reached!: () => void, armed = false, held = false;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const inHandler = new Promise<void>(resolve => { reached = resolve; });
+    // The first token read after arming is the handler's own authentication; holding it proves the handler started.
+    const spy = vi.spyOn(secrets, 'getSecret').mockImplementation((async (...args: Parameters<typeof original>) => {
+      if (armed && !held && args[0] === 'bridgeToken') { held = true; reached(); await gate; }
+      return original(...args);
+    }) as typeof original);
+    try {
+      const chat = randomUUID();
+      armed = true;
+      const reply = request('POST', '/status', { host: 'browser', browser: 'a7'.repeat(16), body: { openConversations: [chat] } });
+      await inHandler;
+      const stopping = stopBridge();
+      release();
+      await reply.catch(() => undefined);
+      await stopping;
+      expect(info.mock.calls.some(call => /dropped a browser report of open chats/.test(String(call[0])))).toBe(true);
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      await startBridge();
+      base = `http://127.0.0.1:${bridgePort()}`;
+      expect((await bridgeStatus()).openChats).toEqual([]);
+    } finally { release(); spy.mockRestore(); info.mockRestore(); }
+  });
+
+  // Review of #2511: only an inventory report keeps a browser's chats counted. A later GET /status (a repair receipt)
+  // renews the browser's presence, but must not bring back chats whose inventory had expired, with no timer to end them.
+  it('does not restore expired open chats when the same browser only polls with a GET afterwards', async () => {
+    await pair();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const logger = await import('../src/main/logger.js');
+    const info = vi.spyOn(logger, 'logInfo');
+    const browser = 'f6'.repeat(16), chat = randomUUID();
+    const said = () => info.mock.calls.filter(call => /open in a browser tab/.test(String(call[0]))).length;
+    try {
+      await request('POST', '/status', { host: 'browser', browser, extensionVersion: APP_VERSION, body: { openConversations: [chat] } });
+      expect((await bridgeStatus()).openChats).toEqual([chat]);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      const before = said();
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect((await request('GET', '/status', { host: 'browser', browser, extensionVersion: APP_VERSION })).status).toBe(200);
+      // The GET renewed the browser's presence, not its inventory: nothing comes back, and nothing is left unannounced.
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      expect(said()).toBe(before);
+    } finally { info.mockRestore(); vi.useRealTimers(); }
+  });
+
+  // Review of #2511: what is published is sorted and capped, whatever the browser reported.
+  it('publishes at most 2,000 chats, the first 2,000 in sorted order', async () => {
+    await pair();
+    const ids = Array.from({ length: 2_300 }, () => randomUUID());
+    await request('POST', '/status', { host: 'browser', browser: 'b2'.repeat(16), extensionVersion: APP_VERSION, body: { openConversations: ids } });
+    const published = (await bridgeStatus()).openChats!;
+    expect(published).toHaveLength(2_000);
+    expect(published).toEqual([...ids].sort().slice(0, 2_000));
+  });
+
+  // Review of #2511: a bridge restart forgets what browsers reported; nothing stale comes back, and the app is told.
+  it('forgets the open chats when the bridge restarts, and a stale report does not return', async () => {
+    await pair();
+    const changed = vi.fn(); const unsubscribe = onBridgeChange(changed);
+    const chat = randomUUID();
+    try {
+      await request('POST', '/status', { host: 'browser', browser: 'c3'.repeat(16), extensionVersion: APP_VERSION, body: { openConversations: [chat] } });
+      expect((await bridgeStatus()).openChats).toEqual([chat]);
+      const before = changed.mock.calls.length;
+      await stopBridge(); await startBridge();
+      base = `http://127.0.0.1:${bridgePort()}`;
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      expect(changed.mock.calls.length).toBeGreaterThan(before);
+      await pair();
+      // Another browser reporting nothing does not bring the old inventory back.
+      await request('POST', '/status', { host: 'browser', browser: 'd4'.repeat(16), extensionVersion: APP_VERSION, body: { openConversations: [] } });
+      expect((await bridgeStatus()).openChats).toEqual([]);
+    } finally { unsubscribe(); }
+  });
+
+  // Review of #2511: an unchanged report from browser B must not push back when browser A's chats expire.
+  it('lets browser A\'s chats go when A goes quiet, although browser B kept reporting the same chats', async () => {
+    await pair();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const unsubscribe = onBridgeChange(() => undefined);
+    const logger = await import('../src/main/logger.js');
+    const info = vi.spyOn(logger, 'logInfo');
+    const a = 'e'.repeat(32), b = 'f'.repeat(32);
+    const mine = randomUUID(), theirs = randomUUID();
+    const ask = (browser: string, openConversations: string[]) =>
+      request('POST', '/status', { host: 'browser', browser, extensionVersion: APP_VERSION, body: { openConversations } });
+    try {
+      await ask(a, [mine]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await ask(b, [theirs]);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await ask(b, [theirs]);
+      expect([...(await bridgeStatus()).openChats!].sort()).toEqual([mine, theirs].sort());
+      // 61 s after A's only report, with B still polling: A's chat is gone and the app was told, with nobody asking.
+      const said = () => info.mock.calls.filter(call => /open in a browser tab/.test(String(call[0]))).length;
+      const before = said();
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect((await bridgeStatus()).openChats).toEqual([theirs]);
+      expect(said()).toBe(before + 1);
+    } finally { unsubscribe(); info.mockRestore(); vi.useRealTimers(); }
+  });
+
   // 2.1.41 bug hunt: with Chrome current and Firefox still on the add-on it had not updated yet, the one
   // reported version followed whichever browser asked last, and the update notice came and went.
   it('reports the oldest extension among connected browsers, with its engine, until that browser goes quiet', async () => {
@@ -2202,6 +2419,60 @@ describe('observations', () => {
     const reply = await request('POST', '/events', { raw: 'x'.repeat(3 * 1024 * 1024) });
     expect(reply.status).toBe(413);
     expect(reply.body.error).toBe('body_too_large');
+  });
+
+  it('retries a parked Plugins inspection only for the matching shipped extension build over paired HTTP', async () => {
+    const refresh = await import('../src/main/plugin-refresh.js');
+    const prior = await readDurable('plugin-refresh');
+    const oldBuild = '111111111111', newBuild = '222222222222';
+    refresh.resetPluginRefreshForTests();
+    refresh.setPluginRefreshTunnelGraceForTests(0);
+    try {
+      await writeDurableNow('plugin-refresh', []);
+      await pair();
+      setShippedExtensionBuildForTest(oldBuild);
+      const connectorName = 'Chat On Steroids Plugins', appId = 'asdk_app_retry_fixture';
+      const tools = [{ name: 'fixture_read', description: 'Current', inputSchema: { type: 'object' as const } }];
+      const stale = [{ ...tools[0]!, description: 'Old' }];
+      refresh.publishPluginSurface('plugins', connectorName, APP_VERSION, '', tools);
+      const pending = (extensionBuild?: string, auth?: string | null) =>
+        request('POST', '/plugin-refresh', { body: { action: 'pending' }, extensionBuild, auth });
+      const diagnostics = () => getLog().filter(entry => entry.message.includes('plugin refresh surface=plugins: schema read refused (schema_bound)')).length;
+      const diagnosticBefore = diagnostics();
+      const first = (await pending(oldBuild)).body.requests[0];
+      expect(first).toBeDefined();
+      const fail = (id: string, extensionBuild: string) =>
+        request('POST', '/plugin-refresh', { body: { action: 'fail', id, error: 'Inspection failed', diagnostic: 'schema_bound' }, extensionBuild });
+      for (let i = 0; i < refresh.PLUGIN_REFRESH_FAILURE_LIMIT; i++) expect((await fail(first.id, oldBuild)).status).toBe(200);
+      expect(diagnostics()).toBe(diagnosticBefore + refresh.PLUGIN_REFRESH_FAILURE_LIMIT);
+      expect((await pending(oldBuild)).body.requests).toEqual([]);
+      expect((await pending(newBuild)).body.requests).toEqual([]);
+      setShippedExtensionBuildForTest(newBuild);
+      expect((await pending(newBuild, null)).status).toBe(401);
+      expect((await pending(oldBuild)).body.requests).toEqual([]);
+      expect((await pending()).body.requests).toEqual([]);
+      const next = (await pending(newBuild)).body.requests[0];
+      expect(next).toMatchObject({ schemaId: first.schemaId });
+      expect(next.id).not.toBe(first.id);
+      const claim = { action: 'claim', id: first.id, appId, connectorName, tools: stale };
+      expect((await request('POST', '/plugin-refresh', { body: claim, extensionBuild: newBuild })).status).toBe(409);
+      expect((await fail(first.id, oldBuild)).status).toBe(409);
+      expect(diagnostics()).toBe(diagnosticBefore + refresh.PLUGIN_REFRESH_FAILURE_LIMIT);
+      // Even a late old companion inspecting the new round cannot restore its retry budget.
+      for (let i = 0; i < refresh.PLUGIN_REFRESH_FAILURE_LIMIT; i++) expect((await fail(next.id, oldBuild)).status).toBe(200);
+      expect((await pending(newBuild)).body.requests).toEqual([]);
+      expect((await readDurable('plugin-refresh') as any[])[0]).toMatchObject({ parked: true, parkedByBuild: newBuild });
+      expect(await refresh.rearmPluginRefresh('plugins')).toBe(true);
+      const retry = (await pending(newBuild)).body.requests[0];
+      expect((await request('POST', '/plugin-refresh', { body: { ...claim, id: retry.id }, extensionBuild: newBuild })).status).toBe(200);
+      expect((await request('POST', '/plugin-refresh', { body: { action: 'complete', id: retry.id, appId, tools }, extensionBuild: newBuild })).status).toBe(200);
+      expect((await pending(newBuild)).body.requests).toEqual([]);
+    } finally {
+      setShippedExtensionBuildForTest();
+      refresh.resetPluginRefreshForTests();
+      refresh.setPluginRefreshTunnelGraceForTests(refresh.PLUGIN_REFRESH_TUNNEL_GRACE_MS);
+      await writeDurableNow('plugin-refresh', prior ?? []);
+    }
   });
 
   // CodeRabbit on #2327: a route that reads its body without its own handler answered an over-sized one with 500.

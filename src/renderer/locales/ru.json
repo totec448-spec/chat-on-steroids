@@ -2772,6 +2772,7 @@
   "atlas.png is empty or too large.": "atlas.png пуст или слишком велик.",
   "atlas.png could not be decoded.": "Не удалось декодировать atlas.png.",
   "Invalid pet id.": "Недопустимый ID питомца.",
+  "Invalid pet position.": "Недопустимая позиция питомца.",
   "Pet package escapes the library.": "Пакет питомца выходит за пределы библиотеки.",
   "Pet is not installed.": "Этот питомец не установлен.",
   "Bundled pets cannot be deleted. Turn them off instead.": "Встроенных питомцев нельзя удалить. Вместо этого отключите их.",
@@ -4324,5 +4325,19 @@
   "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "Цель приостановлена: ChatGPT трижды подряд дал один и тот же ответ (\"{0}\"). Цель видит ответы, а не результаты инструментов, поэтому повторный вопрос лишь повторит то же. Проверьте чат, затем отправьте сообщение или снова включите Цель.",
   "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "Воркер {0}: фоновый процесс {1} завершён после более чем 30 минут сна. Чат воркера и его история остаются доступными.",
   "Compaction focus can be at most {0} characters.": "Фокус сжатия может содержать не более {0} символов.",
-  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "Страница этого чата какое-то время была отключена. Реплики за это время добавлены из истории страницы, поэтому их запись может быть неполной (могут отсутствовать вызовы инструментов и время)."
+  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "Страница этого чата какое-то время была отключена. Реплики за это время добавлены из истории страницы, поэтому их запись может быть неполной (могут отсутствовать вызовы инструментов и время).",
+  "Open in a browser tab": "Открыт во вкладке браузера",
+  "Show this chat's browser tab": "Показать вкладку браузера этого чата",
+  "Show browser tab": "Показать вкладку браузера",
+  "Prime chats": "Основные чаты",
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "Искать только в чатах, которые вы начали. Чаты субагентов не учитываются.",
+  "Search by pasted address and Prime chats only, chats open in a browser tab marked, undelivered messages shown as such, and a fuller Compact & Resume.": "Поиск по вставленному адресу и только по чатам Prime, отметка чатов, открытых во вкладке браузера, показ недоставленных сообщений и более полное Сжать и продолжить.",
+  "Find chats faster": "Находите чаты быстрее",
+  "Paste a ChatGPT address to find its chat, or limit search to Prime chats.": "Вставьте адрес ChatGPT, чтобы найти его чат, или ограничьте поиск чатами Prime.",
+  "See which chats are open": "Видно, какие чаты открыты",
+  "A globe marks a chat that is open in a browser tab, and its menu offers Show browser tab.": "Глобус отмечает чат, открытый во вкладке браузера, а в его меню есть пункт «Показать вкладку браузера».",
+  "Undelivered messages are visible": "Недоставленные сообщения видны",
+  "A message ChatGPT has not received carries a Queued or Failed badge.": "Сообщение, которое ChatGPT не получил, получает значок «В очереди» или «Сбой».",
+  "A fuller Compact & Resume": "Более полное Сжать и продолжить",
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "Передача содержит проверенный снимок файлов и команд, а /compact принимает фокус."
 }

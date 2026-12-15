@@ -2658,6 +2658,7 @@
   "atlas.png is empty or too large.": "atlas.png가 비어 있거나 너무 큽니다.",
   "atlas.png could not be decoded.": "atlas.png를 디코딩할 수 없습니다.",
   "Invalid pet id.": "펫 ID가 잘못되었습니다.",
+  "Invalid pet position.": "펫 위치가 잘못되었습니다.",
   "Pet package escapes the library.": "펫 패키지가 라이브러리 밖을 가리킵니다.",
   "Pet is not installed.": "이 펫은 설치되어 있지 않습니다.",
   "Bundled pets cannot be deleted. Turn them off instead.": "기본 제공 펫은 삭제할 수 없습니다. 대신 끄세요.",
@@ -4069,5 +4070,19 @@
   "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "Goal 일시 중지됨: ChatGPT가 같은 답변을 세 번 연속 내놓았습니다 (\"{0}\"). Goal은 도구 결과가 아니라 답변만 보므로 다시 물어도 같은 답이 반복될 뿐입니다. 채팅을 확인한 뒤 메시지를 보내거나 Goal을 다시 켜세요.",
   "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "워커 {0}: 30분 넘게 잠든 상태여서 백그라운드 프로세스 {1}을(를) 종료했습니다. 워커 채팅과 기록은 그대로 남아 있습니다.",
   "Compaction focus can be at most {0} characters.": "압축 포커스는 최대 {0}자까지 입력할 수 있습니다.",
-  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "이 채팅의 페이지가 한동안 연결되어 있지 않았습니다. 그 시간의 대화는 페이지 기록에서 추가되었으므로 기록이 불완전할 수 있습니다(도구 호출과 시간 정보가 없을 수 있습니다)."
+  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "이 채팅의 페이지가 한동안 연결되어 있지 않았습니다. 그 시간의 대화는 페이지 기록에서 추가되었으므로 기록이 불완전할 수 있습니다(도구 호출과 시간 정보가 없을 수 있습니다).",
+  "Open in a browser tab": "브라우저 탭에서 열려 있음",
+  "Show this chat's browser tab": "이 채팅의 브라우저 탭 표시",
+  "Show browser tab": "브라우저 탭 표시",
+  "Prime chats": "메인 채팅",
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "직접 시작한 채팅만 검색합니다. 서브에이전트 워커의 채팅은 제외됩니다.",
+  "Search by pasted address and Prime chats only, chats open in a browser tab marked, undelivered messages shown as such, and a fuller Compact & Resume.": "붙여넣은 주소로 검색하고 Prime 채팅만 검색하며, 브라우저 탭에 열린 채팅 표시, 전달되지 않은 메시지 표시, 더 충실한 압축 후 계속.",
+  "Find chats faster": "채팅을 더 빨리 찾기",
+  "Paste a ChatGPT address to find its chat, or limit search to Prime chats.": "ChatGPT 주소를 붙여넣어 해당 채팅을 찾거나 검색을 Prime 채팅으로 한정할 수 있습니다.",
+  "See which chats are open": "열려 있는 채팅 확인",
+  "A globe marks a chat that is open in a browser tab, and its menu offers Show browser tab.": "브라우저 탭에 열린 채팅에는 지구본 표시가 붙고 메뉴에 브라우저 탭 표시가 나타납니다.",
+  "Undelivered messages are visible": "전달되지 않은 메시지가 보임",
+  "A message ChatGPT has not received carries a Queued or Failed badge.": "ChatGPT가 받지 못한 메시지에는 대기열에 추가됨 또는 실패 배지가 붙습니다.",
+  "A fuller Compact & Resume": "더 충실한 압축 후 계속",
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "인계 내용에 검증된 파일과 명령의 스냅샷이 담기고 /compact에 초점을 지정할 수 있습니다."
 }

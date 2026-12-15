@@ -2732,6 +2732,7 @@
   "atlas.png is empty or too large.": "atlas.png está vazio ou é grande demais.",
   "atlas.png could not be decoded.": "Não foi possível decodificar atlas.png.",
   "Invalid pet id.": "ID de mascote inválido.",
+  "Invalid pet position.": "Posição de mascote inválida.",
   "Pet package escapes the library.": "O pacote de mascote sai da biblioteca.",
   "Pet is not installed.": "O mascote não está instalado.",
   "Bundled pets cannot be deleted. Turn them off instead.": "Mascotes incluídos não podem ser excluídos. Desative-os em vez disso.",
@@ -4239,5 +4240,19 @@
   "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "Goal pausado: o ChatGPT deu a mesma resposta três vezes seguidas (\"{0}\"). O Goal vê respostas, não resultados de ferramentas, então perguntar de novo só se repetiria. Verifique o chat e depois envie uma mensagem ou ligue o Goal de novo.",
   "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "Worker {0}: processo em segundo plano {1} encerrado após mais de 30 minutos adormecido. O chat do worker e o histórico continuam disponíveis.",
   "Compaction focus can be at most {0} characters.": "O foco de compactação pode ter no máximo {0} caracteres.",
-  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "A página deste chat ficou desconectada por um tempo. Os turnos desse período foram adicionados a partir do histórico da página, então o registro deles pode estar incompleto (chamadas de ferramentas e horários podem faltar)."
+  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "A página deste chat ficou desconectada por um tempo. Os turnos desse período foram adicionados a partir do histórico da página, então o registro deles pode estar incompleto (chamadas de ferramentas e horários podem faltar).",
+  "Open in a browser tab": "Aberto em uma aba do navegador",
+  "Show this chat's browser tab": "Mostrar a aba do navegador deste chat",
+  "Show browser tab": "Mostrar aba do navegador",
+  "Prime chats": "Chats principais",
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "Pesquisar só nos chats que você iniciou. Os chats dos workers dos subagentes ficam de fora.",
+  "Search by pasted address and Prime chats only, chats open in a browser tab marked, undelivered messages shown as such, and a fuller Compact & Resume.": "Busca por endereço colado e só em chats Prime, chats abertos em uma aba do navegador marcados, mensagens não entregues mostradas como tais e um Compactar e retomar mais completo.",
+  "Find chats faster": "Encontre chats mais rápido",
+  "Paste a ChatGPT address to find its chat, or limit search to Prime chats.": "Cole um endereço do ChatGPT para achar o chat dele, ou limite a busca aos chats Prime.",
+  "See which chats are open": "Veja quais chats estão abertos",
+  "A globe marks a chat that is open in a browser tab, and its menu offers Show browser tab.": "Um globo marca um chat aberto em uma aba do navegador, e o menu dele oferece Mostrar aba do navegador.",
+  "Undelivered messages are visible": "Mensagens não entregues ficam visíveis",
+  "A message ChatGPT has not received carries a Queued or Failed badge.": "Uma mensagem que o ChatGPT não recebeu leva um selo Na fila ou Falhou.",
+  "A fuller Compact & Resume": "Um Compactar e retomar mais completo",
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "O resumo traz um retrato verificado de arquivos e comandos, e /compact aceita um foco."
 }

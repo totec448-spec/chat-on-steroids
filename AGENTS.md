@@ -1201,6 +1201,21 @@ the same `projects:color` owner; choices wait while a save is pending), Hide sec
 shows off and disabled while Settings turns the shield off everywhere) and Remove. A chat's
 menu: Rename and Open in browser, Block/Release and, in strict mode, Trust/Untrust, then Remove;
 the Unattributed row offers only its app-wide Block/Allow (never in strict mode) and Remove.
+A chat that a browser has open in a tab carries a quiet globe mark on its row (`sess-tab-mark`, an image with the label
+"Open in a browser tab", also in the row's tooltip), and its menu item is labelled "Show browser tab" (tooltip "Show this chat's browser tab") instead of
+"Open in browser", whose tooltip an unmarked row keeps (#1975, #1973). That label and tooltip apply only while the selected
+browser is not the CoS one (an unset choice is Chrome): `openChats` merges every browser, but with CoS selected the
+action opens the chat in CoS and cannot raise another browser's tab, so the item keeps its generic text and the mark stays.
+`refreshRowMenu` also re-reads every item's label and tooltip, in place (the same button nodes, so keyboard focus stays),
+so an open chat menu follows the mark when the open-tab set changes. The expiry check for a browser that went quiet is
+scheduled from the earliest counted browser's deadline, not from the last report, and membership and deadline use one clock
+sample. Stopping the bridge forgets every browser's report (and tells the app), so a restart never brings a stale inventory back; a `/status` report that began before a stop or restart (its body still arriving) is dropped, by the bridge lifecycle epoch captured at the very start of the request handler (before authentication). The action is unchanged: `openSessionChat` shows the chat's open tab through the extension and
+opens the chat when there is none, in the CoS browser or in the chosen external one. The mark's source is
+`BridgeStatus.openChats`: the conversation ids that browsers reported
+open on their last maintenance pass, if that report is within `OPENING_CUSTODY_MS` (`browserInventoryAt`, refreshed by an inventory report only, never by a GET or another request) (`browserChats`, the same report the repair and custody rules read), sorted and capped at
+2,000. The main process pushes state only when that set changes, and once more a minute after the last report so a
+browser that quit does not leave marks behind. It is display only and carries ids, never titles or page text; a main
+process that sends none marks nothing.
 Choosing an item gives focus back to the row's button before the action runs, so a color save's
 repaint keeps it there unless the user moved focus meanwhile; an action that moves focus
 (renaming, a new chat's field) still does.
@@ -3790,6 +3805,13 @@ the source chat still retires its obsolete ticket. Turning ordinary
 Continue off revokes it only if neither Goal nor Loop independently enables recovery. Drafts,
 attachments and exact document/epoch are checked before Stop and Send. Countdown presentation
 projects the existing waiting/pickup deadline; it owns no timer or delivery authority.
+If an ordinary queued Send moves to another chat during the authorization write, the same
+durable row gets a fresh pickup minute. Its optional rebindPickupAt is null until the first
+pickup pass after the fallback write, and then checkpoints that pass's time without blocking
+the offer. A restart before the checkpoint gets a fresh minute. Keep its ID, createdAt, dueAt
+and queue position. Scheduled rows instead reset their eligible pickup time and start
+counting when offered again. A restart with only the authorization on disk retains ambiguous
+receipt custody; without the durable fallback it cannot prove the old page did not Send.
 
 The recorder classifies new native tool/thinking-headline identities and real interim text as
 the same working activity for every model. That activity renews the shared deadline and retires
@@ -4434,11 +4456,14 @@ The browser says writing only with current generation proof for the marked summa
 a sent checkpoint alone means waiting. Bootstrap folds require the app's exact recorded opening
 message id plus current route/epoch. Retired folds unwrap all native children and controls.
 
-Native ChatGPT Project destinations enter through the source chat's exact native Project-home
-link. The provider may move that control between top-level shells, so
-`chatgpt-dom.js::enterProject` identifies it by exact same-origin Project target rather than a
-header/banner wrapper, excludes transcript/extension/hidden-kept-page links and requires one
-visible candidate. The link alone is not readiness: the source editor must be mounted, empty,
+Native ChatGPT Project destinations enter through the source chat's exact native Project control.
+`chatgpt-dom.js::enterProject` prefers a unique same-origin Project-home link, independent of its
+header/banner wrapper. In the December shell without that link it finds the visible ChatGPT
+sidebar row by exact provider Project ID and requires its unique named non-menu new-chat action.
+The Project name only associates that action with its row, never identifies a Project.
+It excludes transcript/extension/hidden-kept-page controls, preserves ambiguity refusals and
+reveals a collapsed sidebar and Projects section once when needed within the same readiness
+budget. A control alone is not readiness: the source editor must be mounted, empty,
 idle and attachment-free before the one click. Source readiness has a bounded 60-second phase;
 the native transition then gets its own bounded 12-second phase. Destination proof requires the
 exact Project home, a connected ready editor and no displayed source turns. ChatGPT keeps the text of a
@@ -4485,7 +4510,7 @@ ticket owns nothing and the chat's next automatic ticket files as after any ende
 One exception, measured: a replacement tab opens the source at `/c/<id>` and ChatGPT rewrites that
 route twice (`/g/<project>/c/<id>`, then with the Project's name). A click between the two is
 taken and then dropped by the second rewrite (8 of 14 handoffs in a Project timed out on
-2026-10-10). The source route changing under the click is that drop, so the same single link is
+2026-10-10). The source route changing under the click is that drop, so the same exact Project's control is
 clicked again, at most twice (`PROJECT_RECLICKS`); a 250 ms watch sees `replaceState`, which
 mutates no DOM. On a failed entry the worker retires that source tab (`?clf=<id>&clf_project=1`)
 after the page proves it idle and empty (`retireFailedCommandTab`, `failedEntry` in content.js).
@@ -5260,6 +5285,13 @@ On Windows the desktop Pets host must receive a bounded native shape before it i
 shown, and it stays bounded to the visible pet/tray/menu regions while click-through.
 The `pet-overlay:bounds` projection advertises that idle-shape requirement to the
 renderer; Linux/macOS retain their existing full click-through visual-surface contract.
+The overlay window runs in the private in-memory partition `cos-pet-overlay`, never a `persist:` one: a
+saved-data session opens Chromium's cookie store, and on macOS that asks for the "Safe Storage" Keychain
+key as soon as a pet is shown. Where each desktop pet stands is saved by the app itself, in the `pet-library`
+durable state (`positions`, `{ x, y }` per pet id, plus an optional `positionOrder` id list, oldest first, that decides which saved position makes room at 201 entries; cleaned and bounded on load, dropped with the pet). The overlay
+preload reads it with `pets:positions` and saves a drop with `pets:position` (`{ id, x, y }`, strict zod; an
+unknown pet, a non-finite number or a value beyond 100,000 is refused). The old `localStorage` positions
+(`cos.ui.petDesktop.<id>.v1`) are not read: pets stand at their default place once after the update.
 
 `renderer/main.ts` owns the shell/setup/settings; `chat.ts` owns sessions, composer and timeline.
 Projects, workers, plans, model choice, usage and plugins have focused modules (§4). The renderer
@@ -5737,6 +5769,10 @@ as words: `conversationIdFromChatUrl` (`src/shared/chat-url.ts`, the same rule a
 not a sidebar field: the magnifier at the end of the app name's row, ⌘K (macOS) / Ctrl+K (except
 inside the terminal) and View → Search Chats open it. Empty, it lists up to 30 recent chats (helpers,
 sub-agents and diagnostics rows left out); it keeps one size while typing and fades in and out.
+The dialog has a "Prime chats" toggle (`#chatSearchPrime`, #1985): while it is pressed the renderer asks with
+`primeOnly: true` (`sessions:search` accepts only `query` and that optional boolean), and `searchSessions` leaves out
+every chat whose origin is `worker` (helpers are always left out) and counts only the chats it covers in `indexed` and
+`total`; indexing itself still reads every chat. It is off each time the dialog opens and is not saved.
 Only a successful index build is marked current. A failed build stays pending (`indexed < total`)
 and later searches (including dialog polls) retry it at most once every 30 seconds for the same
 chat stamp. A changed stamp is tried immediately. The in-memory cooldown is cleared after success,
@@ -6412,6 +6448,17 @@ use for one publication; the caller may confirm it only after a successful provi
 Explicit request primitives bind `requestedVersion`, `requestedFromVersion`, requested tunnel
 and optional first schema, retain claimed/manual custody, and reserve at most one durable startup
 attempt per accepted round. These primitives do not change automatic preferences or install apps.
+Restart can renew failed inspection custody while a publication is absent; a consumed
+click can only be reobserved with the same live scope and App ID. Optional durable
+`readOnlyRound` preserves the inspection phase after observation ends; `parkedByBuild`
+limits automatic inspection recovery to one round per newly shipped companion build.
+Deferred explicit requests during debounce are bound to the exact live publication generation;
+transient schemas and process restarts cannot borrow an abandoned request. Restart refuses a
+revoked publication-bound grant for an unclaimed click. Ordinary same-schema inspection debt can still wait while its
+publication is unavailable. Only explicit manual
+recreation may observe a replacement App ID, requiring full declaration equality and owned
+native tunnel proof. Manual tunnels may reobserve the bound App ID. No recreation or
+observation grants a new click.
 
 | Receipt | Readiness evidence | Refresh authority |
 | --- | --- | --- |
@@ -7281,6 +7328,9 @@ the package preserves userData. Synchronize package/main/extension versions deli
 a bundler. `electron-builder.yml` puts executable tunnel/rg, extension and required native
 payloads outside asar. `extension-path.ts` transactionally mirrors the packaged extension to
 stable `userData/extension`, never an ephemeral AppImage mount.
+Interrupted in-place recovery of an unmarked legacy extension uses the durable sibling
+`userData/extension.recovery-incomplete` to refuse mixed bytes across lookups/restarts;
+clear it only after completed recovery or proof that the original legacy tree was unchanged.
 `stage-firefox-extension.mjs` can manually derive a Firefox test tree from that same canonical
 extension: it changes only the Gecko manifest packaging shape and carries the shared runtime bytes.
 `npm run extension:firefox:stage` is developer/testing tooling only. Stable release planning,

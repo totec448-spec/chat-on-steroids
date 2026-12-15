@@ -63,7 +63,7 @@
     "message": "the command did not authorize Project entry; nothing was sent"
   },
   "content_bootstrap_project_open_failed": {
-    "message": "ChatGPT could not open the source Project through its native link; nothing was sent"
+    "message": "ChatGPT could not open the source Project; nothing was sent"
   },
   "content_bootstrap_project_source_changed": {
     "message": "the Project entry no longer matches the source conversation; nothing was sent"

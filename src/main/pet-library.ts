@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { nativeImage } from 'electron';
 import { readDurable, writeDurableSoon } from './durable.js';
+import { logInfo, logWarn } from './logger.js';
 import {
   COS_PET_ANIMATION_NAMES,
   COS_PET_ATLAS,
@@ -22,11 +23,22 @@ const STATE_VERSION = 1;
 const MAX_JSON_BYTES = 64 * 1024;
 const MAX_ATLAS_BYTES = 12 * 1024 * 1024;
 const MAX_PACKAGES = 100;
+/** A pet can stand anywhere on any display; this only rejects values that are not a screen position at all. */
+const MAX_POSITION = 100_000;
+/** The built-in pet, up to MAX_PACKAGES bundled pets and up to MAX_PACKAGES imports can each stand somewhere. */
+const MAX_POSITIONS = MAX_PACKAGES * 2 + 1;
+
+/** Where a desktop pet stands in the overlay, in overlay pixels. */
+export interface PetPosition { x: number; y: number }
 
 interface StoredPetLibraryState {
   version: 1;
   enabled: string[];
   favorites: string[];
+  /** Saved here and not in the overlay's browser profile: a profile on disk makes macOS ask for the Keychain. */
+  positions?: Record<string, PetPosition>;
+  /** Pet ids in the order their position was saved, oldest first. Object key order cannot say this: integer-like ids sort first. Optional, so older files still load. */
+  positionOrder?: string[];
 }
 
 interface InspectedPet {
@@ -51,6 +63,32 @@ function validPreferenceIds(values: unknown): string[] {
   if (!Array.isArray(values)) return [];
   return [...new Set(values.filter((value): value is string =>
     typeof value === 'string' && (value === BUILTIN_PET_ID || PET_ID_PATTERN.test(value))))];
+}
+
+function validPosition(x: unknown, y: unknown): PetPosition | null {
+  if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  if (Math.abs(x) > MAX_POSITION || Math.abs(y) > MAX_POSITION) return null;
+  return { x: Math.round(x), y: Math.round(y) };
+}
+
+function validPositions(values: unknown): Record<string, PetPosition> {
+  const out: Record<string, PetPosition> = {};
+  if (!values || typeof values !== 'object' || Array.isArray(values)) return out;
+  for (const [id, value] of Object.entries(values as Record<string, unknown>)) {
+    if (Object.keys(out).length >= MAX_POSITIONS) break;
+    if (id !== BUILTIN_PET_ID && !PET_ID_PATTERN.test(id)) continue;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const position = validPosition((value as Record<string, unknown>).x, (value as Record<string, unknown>).y);
+    if (position) out[id] = position;
+  }
+  return out;
+}
+
+/** The saved order, cleaned: only ids that have a position, once each; positions with no recorded order count as oldest. */
+function validPositionOrder(order: unknown, positions: Record<string, PetPosition>): string[] {
+  const listed = Array.isArray(order) ? order.filter((id): id is string => typeof id === 'string' && Object.hasOwn(positions, id)) : [];
+  const seen = new Set(listed);
+  return [...Object.keys(positions).filter(id => !seen.has(id)), ...new Set(listed)];
 }
 
 function persist(): void {
@@ -80,9 +118,39 @@ export async function initPetLibrary(userData: string, bundled: string | null = 
     stored = {
       version: STATE_VERSION,
       enabled: validPreferenceIds(restored.enabled),
-      favorites: validPreferenceIds(restored.favorites)
+      favorites: validPreferenceIds(restored.favorites),
+      positions: validPositions(restored.positions),
+      positionOrder: validPositionOrder(restored.positionOrder, validPositions(restored.positions))
     };
   }
+}
+
+export function petPositions(): Record<string, PetPosition> {
+  return structuredClone(stored.positions ?? {});
+}
+
+/** Remembers where a pet was dropped. Throws on an id or position that cannot be real. */
+export function setPetPosition(id: string, x: number, y: number): void {
+  if (id !== BUILTIN_PET_ID && !PET_ID_PATTERN.test(id)) throw new Error('Invalid pet id.');
+  const position = validPosition(x, y);
+  if (!position) {
+    logWarn('pet position save refused: the position is not a usable screen position');
+    throw new Error('Invalid pet position.');
+  }
+  if (!isInstalledId(id)) throw new Error('Pet is not installed.');
+  const current = stored.positions?.[id];
+  if (current && current.x === position.x && current.y === position.y) {
+    logInfo('pet position save skipped: the pet already stands there');
+    return;
+  }
+  // The new position is the newest; when the limit is reached the oldest saved ones make room, never the new one.
+  const next = validPositions(stored.positions);
+  const order = validPositionOrder(stored.positionOrder, next).filter(key => key !== id);
+  next[id] = position;
+  order.push(id);
+  while (order.length > MAX_POSITIONS) delete next[order.shift()!];
+  stored = { ...stored, positions: next, positionOrder: order };
+  persist();
 }
 
 export function onPetLibraryChange(listener: (state: PetLibraryState) => void): () => void {
@@ -241,6 +309,14 @@ function installedPet(id: string): InspectedPet {
   return inspectPackage(realFolder, id);
 }
 
+/** Folder-level check for callers that must not read or decode a package (a drop saves many times). */
+function isInstalledId(id: string): boolean {
+  if (id === BUILTIN_PET_ID || isBundled(id)) return true;
+  if (!directory) return false;
+  const info = fs.lstatSync(path.join(directory, id), { throwIfNoEntry: false });
+  return !!info && info.isDirectory() && !info.isSymbolicLink();
+}
+
 function exists(id: string): boolean {
   if (id === BUILTIN_PET_ID) return true;
   try { installedPet(id); return true; } catch { return false; }
@@ -303,7 +379,9 @@ export function deletePet(id: string): PetLibraryState {
   stored = {
     ...stored,
     enabled: stored.enabled.filter(value => value !== id),
-    favorites: stored.favorites.filter(value => value !== id)
+    favorites: stored.favorites.filter(value => value !== id),
+    positions: Object.fromEntries(Object.entries(stored.positions ?? {}).filter(([key]) => key !== id)),
+    positionOrder: (stored.positionOrder ?? []).filter(key => key !== id)
   };
   persist();
   return changed();

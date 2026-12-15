@@ -865,6 +865,51 @@ function openingHeldElsewhere(inputId: string, browser: string | null): boolean 
 /** The chats each browser reported open in its last maintenance pass. */
 const browserChats = new Map<string, ReadonlySet<string>>();
 
+/**
+ * The chats a browser that is still polling has open, for the chat list's marker (#1975). Display only:
+ * nothing decides anything from it. A browser that stopped polling holds nothing, and the list is capped
+ * so a very large browser cannot make every state push large.
+ */
+const OPEN_CHATS_SHOWN_MAX = 2_000;
+/** When each browser last reported its inventory. Not `browserSeenAt`: any later request of the browser renews that. */
+const browserInventoryAt = new Map<string, number>();
+export function openChatIds(now = Date.now()): string[] {
+  const ids = new Set<string>();
+  for (const [browser, chats] of browserChats) {
+    if (now - (browserInventoryAt.get(browser) ?? 0) >= OPENING_CUSTODY_MS) continue;
+    for (const id of chats) ids.add(id);
+  }
+  return [...ids].sort().slice(0, OPEN_CHATS_SHOWN_MAX);
+}
+/** What the app was last told, so it hears only of a change; and the timer that notices a browser going quiet. */
+let openChatsAnnounced = '';
+let openChatsTimer: ReturnType<typeof setTimeout> | null = null;
+export function announceOpenChats(): void {
+  // One clock sample for membership and for the deadline: a window that ends between two reads would otherwise be
+  // counted by the first and skipped by the second, leaving no timer for that browser.
+  const at = Date.now();
+  const now = openChatIds(at).join(',');
+  if (now !== openChatsAnnounced) {
+    const before = openChatsAnnounced ? openChatsAnnounced.split(',').length : 0, after = now ? now.split(',').length : 0;
+    openChatsAnnounced = now;
+    logInfo(`bridge: ${after} chat${after === 1 ? ' is' : 's are'} open in a browser tab (was ${before}); the chat list marks them`);
+    changed();
+  }
+  // Nothing tells the app that a browser has quit, so look again just after the earliest moment a still-counted
+  // browser goes quiet. A report from another browser moves that moment only if it was the earliest one.
+  if (openChatsTimer) clearTimeout(openChatsTimer);
+  openChatsTimer = null;
+  let earliest: number | null = null;
+  for (const [browser, chats] of browserChats) {
+    const expires = (browserInventoryAt.get(browser) ?? 0) + OPENING_CUSTODY_MS;
+    if (chats.size > 0 && expires > at && (earliest === null || expires < earliest)) earliest = expires;
+  }
+  if (earliest !== null) {
+    openChatsTimer = setTimeout(() => { openChatsTimer = null; announceOpenChats(); }, earliest - at + 100);
+    openChatsTimer.unref?.();
+  }
+}
+
 /** The browsers that reported this chat open and are still polling. */
 function chatHolders(conversationId: string): string[] {
   const now = Date.now();
@@ -1343,7 +1388,8 @@ export async function bridgeStatus(): Promise<BridgeStatus> {
     ...versionStatus(),
     externalExtension: externalExtensionStatus(),
     cosExtension: { present: cosExtensionPresent() },
-    automaticPauseUntil: chatsAtOnceStatus().pauseUntil
+    automaticPauseUntil: chatsAtOnceStatus().pauseUntil,
+    openChats: openChatIds()
   };
 }
 
@@ -3462,6 +3508,9 @@ const goalSendSlotWaits = new Map<string, boolean>();
 
 async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const receivedAt = Date.now();
+  // The bridge this request began under, taken before any await (authentication included): a stop or restart that
+  // arrives while it waits ends its say over what browsers reported (the /status inventory).
+  const lifecycle = bridgeLifecycleEpoch;
   const { ok: originAllowed, origin } = originOf(req);
   const url = new URL(req.url ?? '/', 'http://127.0.0.1');
   const route = url.pathname;
@@ -3695,7 +3744,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   if (route === '/plugin-refresh' && req.method === 'POST') {
     const raw = await readBody(req);
     const body = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-    if (body.action === 'pending') return json(res, 200, { requests: await pendingPluginRefreshes(getConfig().ui.autoRefreshPlugins === true) }, origin);
+    const refreshBuild = extensionBuildOf(req);
+    if (body.action === 'pending') return json(res, 200, { requests: await pendingPluginRefreshes(getConfig().ui.autoRefreshPlugins === true,
+      refreshBuild === shippedExtensionBuild() ? refreshBuild : null) }, origin);
     // Disabling automatic refresh revokes its claims; an explicit Update all round is separate.
     if (body.action === 'claim' && getConfig().ui.autoRefreshPlugins !== true && !await hasRequestedPluginRefresh()) return json(res, 409, { ok: false, error: 'automatic_refresh_disabled' }, origin);
     if (typeof body.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(body.id)) return json(res, 400, { error: 'invalid_request' }, origin);
@@ -3705,7 +3756,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const tunnel = getConfig().tunnel;
       return (surface === 'core' ? tunnel.tunnelId : surface === 'desktop' ? tunnel.desktopTunnelId : tunnel.pluginsTunnelId) === id;
     };
-    if (body.action === 'fail' && typeof body.error === 'string') ok = await failPluginRefresh({ id: body.id, error: body.error.slice(0, 200), diagnostic: body.diagnostic });
+    if (body.action === 'fail' && typeof body.error === 'string') ok = await failPluginRefresh({ id: body.id, error: body.error.slice(0, 200), diagnostic: body.diagnostic, extensionBuild: refreshBuild });
     else if (typeof body.appId === 'string' && /^asdk_app_[a-zA-Z0-9_-]{1,160}$/.test(body.appId)) {
       if ((body.action === 'claim' || body.action === 'current') && typeof body.connectorName === 'string') ok = await claimPluginRefresh({ id: body.id, appId: body.appId, connectorName: body.connectorName, tools: body.tools, tunnelId, ownsTunnel, alreadyCurrent: body.action === 'current' }, getConfig().ui.autoRefreshPlugins === true);
       if (body.action === 'manual' && typeof body.connectorName === 'string' && typeof body.error === 'string') ok = await requireManualPluginRefresh({ id: body.id, appId: body.appId, connectorName: body.connectorName, tools: body.tools, tunnelId, ownsTunnel, error: body.error.slice(0, 200) });
@@ -3863,7 +3914,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const inputRows = await listInputs();
     const browser = browserOf(req);
     if (browser) browserSeenAt.set(browser, Date.now());
-    if (browser && req.method === 'POST') browserChats.set(browser, openSet);
+    if (browser && req.method === 'POST') {
+      if (lifecycle === bridgeLifecycleEpoch && !bridgeShutdownRequested) { browserChats.set(browser, openSet); browserInventoryAt.set(browser, Date.now()); announceOpenChats(); }
+      else logInfo('bridge: dropped a browser report of open chats that arrived across a bridge stop or restart');
+    }
     const canReveal = req.method === 'POST' && revealRequested;
     if (canReveal) revealBrowsers.set(browser ?? '', Date.now());
     const follow = canReveal ? takeFollow(browser) : null;
@@ -7487,6 +7541,9 @@ export async function stopBridge(): Promise<void> {
     lastSeenAt = null;
     if (externalExtension) externalExtension.seenAt = null;
     cosExtensionSeenAt = null;
+    // What browsers reported open belongs to the bridge that heard it; a restart starts without it (and says so).
+    browserChats.clear(); browserInventoryAt.clear();
+    announceOpenChats();
     clearCompanionDiagnostics();
     for (const command of commands) {
       if (command.timer) clearTimeout(command.timer);
@@ -13968,7 +14025,10 @@ export function resetBridgeForTests(): void {
   lastBrowserLaunchAt = 0;
   lastSeenAt = null;
   browserSeenAt.clear();
+  browserInventoryAt.clear();
   browserChats.clear();
+  if (openChatsTimer) clearTimeout(openChatsTimer);
+  openChatsTimer = null; openChatsAnnounced = '';
   revealBrowsers.clear();
   imageExportBrowsers.clear();
   for (const entry of pendingReveals.splice(0)) entry.settle(false);

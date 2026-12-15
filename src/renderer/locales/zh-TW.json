@@ -2658,6 +2658,7 @@
   "atlas.png is empty or too large.": "atlas.png 為空或過大。",
   "atlas.png could not be decoded.": "無法解碼 atlas.png。",
   "Invalid pet id.": "寵物 ID 無效。",
+  "Invalid pet position.": "寵物位置無效。",
   "Pet package escapes the library.": "寵物套件超出了寵物庫。",
   "Pet is not installed.": "此寵物未安裝。",
   "Bundled pets cannot be deleted. Turn them off instead.": "內建寵物無法刪除。請改為關閉它們。",
@@ -4069,5 +4070,19 @@
   "Goal paused: ChatGPT gave the same answer three times in a row (\"{0}\"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.": "目標已暫停：ChatGPT 連續三次給出相同的回答（\"{0}\"）。目標看到的是回答而不是工具結果，所以再問一次只會重複。請檢查聊天，然後傳送訊息或重新開啟目標。",
   "Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.": "子代理 {0}：休眠超過 30 分鐘，已結束背景程序 {1}。該子代理的聊天與歷史記錄仍然可用。",
   "Compaction focus can be at most {0} characters.": "壓縮重點最多只能包含 {0} 個字元。",
-  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "此聊天的頁面曾中斷一段時間。這段時間的對話是從頁面歷史中補上的，因此其記錄可能不完整（可能缺少工具呼叫與時間資訊）。"
+  "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing).": "此聊天的頁面曾中斷一段時間。這段時間的對話是從頁面歷史中補上的，因此其記錄可能不完整（可能缺少工具呼叫與時間資訊）。",
+  "Open in a browser tab": "已在瀏覽器分頁中開啟",
+  "Show this chat's browser tab": "顯示此聊天的瀏覽器分頁",
+  "Show browser tab": "顯示瀏覽器分頁",
+  "Prime chats": "主要聊天",
+  "Search only the chats you started. Worker and sub-agent chats are left out.": "僅搜尋你自己發起的聊天，不包含子代理的聊天。",
+  "Search by pasted address and Prime chats only, chats open in a browser tab marked, undelivered messages shown as such, and a fuller Compact & Resume.": "支援貼上位址搜尋與僅搜尋 Prime 聊天，標出在瀏覽器分頁中開啟的聊天，明確顯示未送達的訊息，並讓壓縮並繼續更完整。",
+  "Find chats faster": "更快找到聊天",
+  "Paste a ChatGPT address to find its chat, or limit search to Prime chats.": "貼上 ChatGPT 位址即可找到對應聊天，也可把搜尋限定在 Prime 聊天。",
+  "See which chats are open": "看清哪些聊天已開啟",
+  "A globe marks a chat that is open in a browser tab, and its menu offers Show browser tab.": "在瀏覽器分頁中開啟的聊天會帶地球標記，其選單提供「顯示瀏覽器分頁」。",
+  "Undelivered messages are visible": "未送達的訊息一目了然",
+  "A message ChatGPT has not received carries a Queued or Failed badge.": "ChatGPT 尚未收到的訊息會帶「已排隊」或「失敗」徽章。",
+  "A fuller Compact & Resume": "更完整的壓縮並繼續",
+  "The brief carries a verified snapshot of files and commands, and /compact takes a focus.": "交接摘要包含經過驗證的檔案與指令快照，/compact 可指定重點。"
 }
