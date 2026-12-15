@@ -18,6 +18,7 @@
  *   approval       the page shows ChatGPT's approval card            -> keep
  *   goal-active    Goal or Loop drives the chat                      -> keep
  *   app-hold       a live-work grant, continuation or waking worker  -> keep
+ *   continuation-destination  the chat an unfinished Compact & Resume moves into -> keep
  *   idle           none of the above                                 -> grant
  */
 
@@ -45,10 +46,16 @@ export interface IdlePageFacts {
   goalActive: boolean;
   /** The app holds the page for live work, a pending continuation or a waking worker. */
   appHold: boolean;
+  /**
+   * The chat is the destination of a Compact & Resume whose ticket is still open (#1012): the new
+   * chat the brief is typed into or already sits in, before the move is committed or given up.
+   * The source chat of an open ticket is already `appHold`.
+   */
+  continuationDestination: boolean;
 }
 
 export type IdlePageKeep = 'off' | 'no-record' | 'within-grace' | 'turn-open' | 'tool-running' | 'queued-input' |
-  'approval-waiting' | 'goal-active' | 'app-hold';
+  'approval-waiting' | 'goal-active' | 'app-hold' | 'continuation-destination';
 export type IdlePageDecision = { close: true; reason: 'idle' } | { close: false; reason: IdlePageKeep };
 
 export function decideIdlePageClose(facts: IdlePageFacts, afterMs: number | null, now: number): IdlePageDecision {
@@ -61,6 +68,7 @@ export function decideIdlePageClose(facts: IdlePageFacts, afterMs: number | null
   if (facts.approvalWaiting) return { close: false, reason: 'approval-waiting' };
   if (facts.goalActive) return { close: false, reason: 'goal-active' };
   if (facts.appHold) return { close: false, reason: 'app-hold' };
+  if (facts.continuationDestination) return { close: false, reason: 'continuation-destination' };
   return { close: true, reason: 'idle' };
 }
 
@@ -71,7 +79,8 @@ const KEEP_TEXT: Record<Exclude<IdlePageKeep, 'off' | 'within-grace'>, string> =
   'queued-input': 'a message is queued or being sent for it',
   'approval-waiting': 'ChatGPT shows an approval card that waits for an answer',
   'goal-active': 'Goal or Loop is driving it',
-  'app-hold': 'the app holds it for live work, a continuation or a waking worker'
+  'app-hold': 'the app holds it for live work, a continuation or a waking worker',
+  'continuation-destination': 'a Compact & Resume is still moving into it'
 };
 
 /** The last decision logged per chat: a repeated poll with the same decision says nothing new. */

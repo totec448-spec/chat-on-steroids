@@ -157,6 +157,7 @@ const {
   attachSummary,
   beginContinuationDestinationSendNow,
   beginContinuationSourceSendNow,
+  abortContinuationNow,
   claimContinuationNow,
   dispatchContinuationSourceSendNow,
   commitContinuation,
@@ -6412,6 +6413,80 @@ describe('delivering a bootstrap', () => {
           // A chat no browser shows, and one the app never recorded, are not this feature's business.
           expect((await open([chat(99)])).closableConversations).toEqual([]);
         } finally { clock.mockRestore(); }
+      });
+    });
+
+    describe('Compact & Resume (#1012)', () => {
+      const brief = 'TASK\n\nKeep auditing the fleet manager and fix what the audit finds.\n'.repeat(4);
+      const lines = () => getLog().map(entry => entry.message).filter(message => message.startsWith('idle pages:'));
+      const later = async (work: () => Promise<void>) => withSetting(30, async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 3_600_000);
+        try { await work(); } finally { clock.mockRestore(); }
+      });
+      /** The chat a resume opens, as the recorder stamps it before the move is committed. */
+      const shadowIn = async (conversationId: string, fromSessionId: string) => {
+        const { setSessionOrigin } = await import('../src/main/session/store.js');
+        const shadow = await createSession({ conversationId, title: 'Resumed' });
+        await setSessionOrigin(shadow.id, { kind: 'resume', fromSessionId, agentId: null, task: '' }, 'Resumed');
+        await turn(conversationId);
+      };
+
+      it('keeps the page of the new chat while its Compact & Resume is open, and releases it once the ticket is finished', async () => {
+        await pair();
+        const from = chat(21);
+        const to = chat(22);
+        const { sessionId, token: ticket } = await automaticCompactedSession(from, brief);
+        expect(await claimContinuationNow(ticket, 'page-b')).not.toBeNull();
+        await shadowIn(to, sessionId);
+        try {
+          await later(async () => {
+            const held = await open([from, to]);
+            expect(held.userIdleConversations).not.toContain(to);
+            expect(held.closableConversations).not.toContain(to);
+            // The source chat is read by the same ticket and stays held too.
+            expect(held.userIdleConversations).not.toContain(from);
+            expect(lines().find(line => line.includes(to))).toMatch(/Compact & Resume/);
+            expect(await abortContinuationNow(ticket, 'test: the ticket is finished')).toBe(true);
+            const finished = await open([from, to]);
+            expect(finished.userIdleConversations).toContain(to);
+          });
+        } finally { await abortContinuationNow(ticket, 'test cleanup'); }
+      });
+
+      it('keeps the page of the chat that already holds the marked brief, before the move is committed', async () => {
+        await pair();
+        const from = chat(23);
+        const to = chat(24);
+        const { beginContinuationDestinationSendNow, dispatchContinuationDestinationSendNow, bindContinuationDestinationMessageNow } =
+          await import('../src/main/session/continuation.js');
+        // B is a chat the app recorded on its own, with no resume stamp at all.
+        await turn(to);
+        const { token: ticket } = await automaticCompactedSession(from, brief);
+        expect(await claimContinuationNow(ticket, 'page-b')).not.toBeNull();
+        expect((await beginContinuationDestinationSendNow(ticket))?.allowed).toBe(true);
+        expect(await dispatchContinuationDestinationSendNow(ticket)).toBe(true);
+        expect(await bindContinuationDestinationMessageNow(ticket, to, 'm-resume-bootstrap')).toBe(true);
+
+        try {
+          await later(async () => {
+            expect((await open([from, to])).userIdleConversations).not.toContain(to);
+            expect(lines().find(line => line.includes(to))).toMatch(/Compact & Resume/);
+          });
+        } finally { await abortContinuationNow(ticket, 'test cleanup'); }
+      });
+
+      it('treats the new chat like the user\'s other chats once the move is committed', async () => {
+        await pair();
+        const from = chat(25);
+        const to = chat(26);
+        const { token: ticket } = await automaticCompactedSession(from, brief);
+        expect(await claimContinuationNow(ticket, 'page-b')).not.toBeNull();
+        expect(await commitContinuation(ticket, to)).toBe(true);
+        await later(async () => {
+          const status = await open([from, to]);
+          expect(status.userIdleConversations).toContain(to);
+          expect(status.userIdleConversations).not.toContain(from);
+        });
       });
     });
 

@@ -10873,6 +10873,21 @@ function idlePageFacts(
   }
   const liveTurnOpen = new Set(liveConversations()
     .filter(entry => entry.generating || Boolean(entry.activeTurnId)).map(entry => entry.conversationId));
+  // Destinations of Compact & Resume tickets that are not finished (#1012). A ticket names its new
+  // chat only late (`to` while committing, the sent brief's chat before that), so the chat the app
+  // opened for it is also found by the resume stamp its own session carries.
+  const openTickets = pendingContinuations();
+  const ticketSessions = new Set(openTickets.map(entry => entry.sessionId));
+  const destinations = new Set<string>();
+  for (const entry of openTickets) {
+    if (entry.to) destinations.add(entry.to);
+    if (entry.destinationSend.conversationId) destinations.add(entry.destinationSend.conversationId);
+  }
+  for (const row of summaries) {
+    if (row.conversationId && row.origin?.kind === 'resume' && row.origin.fromSessionId && ticketSessions.has(row.origin.fromSessionId)) {
+      destinations.add(row.conversationId);
+    }
+  }
   return [...recorded].map(id => ({
     conversationId: id,
     lastWorkAt: lastActivity.get(id) ?? null,
@@ -10881,7 +10896,8 @@ function idlePageFacts(
     queuedInput: queuedTargets.has(id),
     approvalWaiting: approvalCardWaiting(id),
     goalActive: goalActiveFor(id),
-    appHold: protectedChats.has(id)
+    appHold: protectedChats.has(id),
+    continuationDestination: destinations.has(id)
   }));
 }
 

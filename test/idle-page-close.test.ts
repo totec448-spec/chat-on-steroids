@@ -16,7 +16,8 @@ const CHAT = 'aaaaaaaa-1111-4222-8333-444444444444';
 function quiet(overrides: Partial<IdlePageFacts> = {}): IdlePageFacts {
   return {
     conversationId: CHAT, lastWorkAt: NOW - 120 * MIN, turnOpen: false, runningToolCalls: 0,
-    queuedInput: false, approvalWaiting: false, goalActive: false, appHold: false, ...overrides
+    queuedInput: false, approvalWaiting: false, goalActive: false, appHold: false,
+    continuationDestination: false, ...overrides
   };
 }
 
@@ -67,6 +68,10 @@ describe('idle page closer: the rules', () => {
   });
   it('keeps a page the app holds for live work, a continuation or a waking worker', () => {
     expect(decideIdlePageClose(quiet({ appHold: true }), AFTER, NOW)).toEqual({ close: false, reason: 'app-hold' });
+  });
+  it('keeps the page of a chat that an unfinished Compact & Resume is moving into (#1012)', () => {
+    expect(decideIdlePageClose(quiet({ continuationDestination: true }), AFTER, NOW))
+      .toEqual({ close: false, reason: 'continuation-destination' });
   });
 });
 
@@ -119,6 +124,14 @@ describe('idle page closer: one log line per decision', () => {
     selectIdlePages([], AFTER, NOW + 1000, line => lines.push(line), other);
     selectIdlePages([quiet()], AFTER, NOW + 2000, line => lines.push(line), other);
     expect(lines).toHaveLength(1);
+  });
+  it('names the Compact & Resume destination rule in the log, once', () => {
+    const lines: string[] = [];
+    const facts = [quiet({ continuationDestination: true })];
+    expect(run(facts, NOW, lines)).toEqual([]);
+    expect(run(facts, NOW + 1000, lines)).toEqual([]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/Compact & Resume/);
   });
   it('says nothing and closes nothing while the setting is off', () => {
     const lines: string[] = [];
