@@ -280,11 +280,25 @@ describe('session finish turn identity', () => {
       expect(prepared.release).toHaveBeenCalled();
     });
 
+    /** A finish that stays held until its deadline, on a fake clock: the deadline passes by advancing it, not by waiting. */
+    const announceHeldUntilDeadline = async (): Promise<string> => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        const call = announceTransport(sessionId, 'Requested work is complete', Date.now() + 1_500);
+        await vi.waitFor(() => expect(hooks.followup).toHaveBeenCalledOnce(), WAIT);
+        await vi.advanceTimersByTimeAsync(1_500);
+        return await call;
+      } finally {
+        vi.useRealTimers();
+        await settleSessionFinishForTests();
+      }
+    };
+
     it('keeps the count while the stop is held for review', async () => {
       const prepared = closeout();
       await configureUnverifiedHelperStop(true);
       withCloseout(prepared);
-      expect(await announceSessionFinish(sessionId, 'Requested work is complete', Date.now() + 1500)).toContain('HELD:');
+      expect(await announceHeldUntilDeadline()).toContain('HELD:');
       expect(prepared.accept).not.toHaveBeenCalled();
       expect(prepared.release).toHaveBeenCalled();
     });
@@ -298,7 +312,7 @@ describe('session finish turn identity', () => {
       const progress = vi.spyOn(recorder, 'recordProgress').mockImplementation((...args) =>
         String(args[1]).startsWith('finish-release:') ? Promise.resolve(null) : record(...args));
       try {
-        await announceSessionFinish(sessionId, 'Requested work is complete', Date.now() + 1500);
+        await announceHeldUntilDeadline();
         expect((await getSession(sessionId))?.finishTurn?.released).toBe(false);
         expect(prepared.accept).not.toHaveBeenCalled();
       } finally { progress.mockRestore(); }

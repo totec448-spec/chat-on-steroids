@@ -692,6 +692,9 @@ describe('what leaves this machine', () => {
      * once that read has finished: its file handle is closed, which is the last thing the inspection does, and the
      * microtasks that follow have run. Nothing of the retired draft is still moving when the next draft starts.
      */
+    /** Only a guard against a hang: a passing test never waits for it. */
+    const FAILURE_GUARD_MS = 20_000;
+
     async function retireWhileInspecting(conversationId: string, sessionId: string, turnId: string): Promise<void> {
       const fsPromises = (await import('node:fs')).promises;
       const real = fsPromises.open.bind(fsPromises);
@@ -711,7 +714,7 @@ describe('what leaves this machine', () => {
       }) as never);
       try {
         goal.startGoalDraft({ sessionId, conversationId, turnId });
-        await Promise.race([inspected, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the plan was never read')), 20_000).unref())]);
+        await Promise.race([inspected, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the plan was never read')), FAILURE_GUARD_MS).unref())]);
         await new Promise(resolve => setImmediate(resolve));
       } finally { spy.mockRestore(); }
     }
