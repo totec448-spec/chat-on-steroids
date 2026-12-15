@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { formatReport, groupDirectory, parseDiagnostics, summarize } from '../scripts/lint-report.mjs';
 
 const root = path.resolve(__dirname, '..');
@@ -86,7 +86,10 @@ describe('lint report input', () => {
 // process.execPath (no shell, no .cmd shim), so a stand-in script exercises the same path on every runner.
 describe('lint report command', () => {
   const script = path.join(root, 'scripts', 'lint-report.mjs');
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'lint-report-'));
+  let dir = '';
+  // Hooks, not a test: a filtered run (`-t`) still creates and removes the directory around the tests it selects.
+  beforeAll(() => { dir = mkdtempSync(path.join(os.tmpdir(), 'lint-report-')); });
+  afterAll(() => { rmSync(dir, { recursive: true, force: true }); });
   const run = (linter?: string) => spawnSync(process.execPath, [script], {
     cwd: root, encoding: 'utf8', env: { ...process.env, ...(linter ? { COS_LINT_REPORT_LINTER: linter } : {}) }
   });
@@ -122,10 +125,10 @@ describe('lint report command', () => {
   it.skipIf(process.env.COS_LINT_REPORT_SMOKE !== '1')('runs the installed linter by default', () => {
     const result = run();
     expect(result.status).toBe(0);
-    expect(result.stdout).toMatch(/Lint report/);
+    // A missing or crashing linter also exits 0, so the header of a real run is what proves the scan worked.
+    expect(result.stdout).toContain('Lint report (informational, nothing is gated):');
+    expect(result.stdout).not.toContain('Lint report skipped');
   });
-
-  it('cleans up', () => rmSync(dir, { recursive: true, force: true }));
 });
 
 // Informational only: a developer script, never part of the gate, never a workflow step.
