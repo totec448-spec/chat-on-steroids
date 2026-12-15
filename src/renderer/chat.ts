@@ -3534,16 +3534,28 @@ function goalReachedShown(): boolean {
 function goalNeedsUserAction(): string | null {
   return goalReachedShown() ? goalDraftView?.userAction ?? null : null;
 }
+/** What the stable live region last announced, so a repaint of the same decision is not read out again. */
+let goalActionAnnounced = '';
+function announceGoalAction(needsUser: string | null): void {
+  const live = document.getElementById('goalActionLive');
+  if (!live) return;
+  const key = needsUser === null ? '' : `${selectedId}\n${needsUser}`;
+  if (key === goalActionAnnounced) return;
+  goalActionAnnounced = key;
+  live.textContent = needsUser === null ? '' : `${t("Goal needs your action")}${needsUser ? ': ' + needsUser : ''}`;
+}
 function paintActiveGoal(): void {
   const row = $('activeGoalRow');
   const mode = $<HTMLSelectElement>('chatAutomation').value;
   row.hidden = mode === 'off';
-  if (row.hidden) { row.replaceChildren(); return; }
+  if (row.hidden) { row.replaceChildren(); announceGoalAction(null); return; }
   const objective = $<HTMLTextAreaElement>('sessionObjective').value.trim();
   // A run whose helper decided the goal is met has ended; the objective stays for a later message.
   const reached = mode === 'goal' && goalReachedShown();
   const needsUser = mode === 'goal' ? goalNeedsUserAction() : null;
-  const label = el('span', 'queue-label', () => `${mode === 'loop' ? t("Loop") : needsUser !== null ? t("Goal needs your action") : reached ? t("Goal reached") : t("Pursuing goal")}${needsUser ? ' · ' + needsUser : objective ? ' · ' + objective : ''}`);
+  // The row itself is not a live region (it is rebuilt on every paint); this stable one carries the news.
+  announceGoalAction(needsUser);
+  const label = el('span', 'queue-label', () => `${mode === 'loop' ? t("Loop") : needsUser !== null ? t("Goal needs your action") : reached ? t("Goal reached") : t("Pursuing goal")}${needsUser !== null ? (needsUser ? ' · ' + needsUser : '') : objective ? ' · ' + objective : ''}`);
   // The action is the point of this row: it wraps in a narrow dock instead of being clipped to one line.
   label.classList.toggle('goal-action-label', needsUser !== null);
   label.title = needsUser ? `${needsUser}\n\n${objective}`.trim() : objective;

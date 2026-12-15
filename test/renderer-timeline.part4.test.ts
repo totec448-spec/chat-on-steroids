@@ -984,6 +984,37 @@ it('names the action when the helper says only the user can act, and lets a long
   expect(goalRow.querySelector<HTMLElement>('.queue-label')!.classList.contains('goal-action-label')).toBe(false);
 });
 
+// #2387 (CodeRabbit on #2556): the row is rebuilt on every paint, so a stable polite region announces the news.
+it('announces a needs-your-action stop once in a stable live region, and never shows the objective as the action', async () => {
+  const { w, append } = await boot([]);
+  const api = (w as any).api;
+  const original = api.getSessionControls;
+  let draft: unknown = { stage: 'no-reply', model: 'fixture', text: '', error: null };
+  api.getSessionControls = async (id: string) => ({ ok: true, data: { ...(await original(id)).data, automation: 'goal',
+    objective: 'Ship the release', goalDraft: draft } });
+  await append([]);
+  const live = w.document.getElementById('goalActionLive')!;
+  expect(live.getAttribute('role')).toBe('status');
+  expect(live.getAttribute('aria-live')).toBe('polite');
+  expect(live.textContent).toBe('');
+  draft = { stage: 'no-reply', model: 'fixture', text: '', error: null, userAction: 'Sign in to the dashboard' }; await append([]);
+  expect(w.document.getElementById('goalActionLive')).toBe(live);
+  expect(live.textContent).toBe('Goal needs your action: Sign in to the dashboard');
+  // A repaint of the same decision does not announce it again.
+  let writes = 0;
+  new w.MutationObserver(() => { writes += 1; }).observe(live, { childList: true, characterData: true, subtree: true });
+  await append([]); await append([]);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(writes).toBe(0);
+  // No reason given: the objective is not the missing action.
+  draft = { stage: 'no-reply', model: 'fixture', text: '', error: null, userAction: '' }; await append([]);
+  expect(w.document.getElementById('activeGoalRow')!.querySelector('.queue-label')!.textContent).toBe('Goal needs your action');
+  expect(live.textContent).toBe('Goal needs your action');
+  // Leaving the state clears it.
+  draft = null; await append([]);
+  expect(live.textContent).toBe('');
+});
+
 it('shows the immediate recovery deadline before a draft exists and clears it on fresh work', async () => {
   const { w, append } = await boot([]);
   const api = (w as any).api, original = api.getSessionControls;

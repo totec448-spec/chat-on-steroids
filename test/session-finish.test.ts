@@ -31,7 +31,7 @@ const { defaultConfig, getConfig, initConfigPath, saveConfig } = await import('.
 const { initSessionStore, createSession, getSession, rebindSession, appendEvent, readRecentEvents, flushSessions, resetSessionStoreForTests, observeSessionModel } = await import('../src/main/session/store.js');
 const { resetRecorderForTests } = await import('../src/main/session/recorder.js');
 const { announceSessionFinish: announceTransport, sessionFinishDeadline, settleSessionFinishForTests, requestSessionFinishGoal, sessionFinishWaiting, setFinishNotifier, releaseSessionFinish, sessionFinishHeld, getSessionFinishDraft } = await import('../src/main/session/finish.js');
-const { setGoalSwitchNow, automaticFinishEnabled, snapshotGoalSwitches, restoreGoalSwitches, registerGoalDecisionChat, goalOutcomeFor } = await import('../src/main/goal.js');
+const { setGoalSwitchNow, automaticFinishEnabled, snapshotGoalSwitches, restoreGoalSwitches, registerGoalDecisionChat, goalOutcomeFor, setGoalObjective } = await import('../src/main/goal.js');
 const { resetAgentsForTests, spawn, bindConversation, finishAgent, waitingForSubAgents } = await import('../src/main/agents.js');
 const { makeTempDir, removeTempDir } = await import('./helpers.js');
 async function announceSessionFinish(sessionId: string, summary: string, deadline?: number): Promise<string> {
@@ -337,6 +337,25 @@ describe('session finish turn identity', () => {
     expect(goalOutcomeFor(hooks.caller.conversationId)).toMatchObject({ stage: 'no-reply', turnId: 'turn-one', userAction: 'Sign in to the dashboard' });
     expect(notify).toHaveBeenCalledOnce();
     expect(notify).toHaveBeenCalledWith('Goal needs your action', 'Sign in to the dashboard', sessionId, 'turn-one');
+  });
+  // #2387 (CodeRabbit on #2556): objective B saved while objective A's hold release waits must not receive A's action.
+  it('discards a needs-your-action result when the objective changes while the hold is being released', async () => {
+    await configureUnverifiedHelperStop(undefined);
+    setGoalObjective(hooks.caller.conversationId, 'Objective A');
+    hooks.followup.mockReset().mockResolvedValueOnce({ userAction: 'Sign in for A' });
+    const recorder = await import('../src/main/session/recorder.js');
+    const record = recorder.recordProgress;
+    const progress = vi.spyOn(recorder, 'recordProgress').mockImplementation((...args) => {
+      if (String(args[1]).startsWith('finish-release:')) setGoalObjective(hooks.caller.conversationId, 'Objective B');
+      return record(...args);
+    });
+    try {
+      await announceSessionFinish(sessionId, 'Needs the user', Date.now() + 1500);
+    } finally { progress.mockRestore(); }
+    expect(hooks.followup).toHaveBeenCalledOnce();
+    expect(goalOutcomeFor(hooks.caller.conversationId)).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
+    expect(JSON.stringify(await readRecentEvents(sessionId, 20))).not.toContain('Sign in for A');
   });
   it('keeps "no remaining work" and no Goal outcome for a plain helper stop', async () => {
     await configureUnverifiedHelperStop(undefined);

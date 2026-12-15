@@ -1093,8 +1093,9 @@ function noteGoalMet(draft: Pick<GoalDraft, 'objective' | 'conversationId' | 'tu
  * A finish check whose Goal helper said only the user can act keeps the same outcome the page-driven
  * path keeps, so the window's Goal row reads "Goal needs your action" for it too (#2387).
  */
-export function noteGoalUserAction(sessionId: string, conversationId: string, turnId: string, mode: GoalMode, userAction: string): void {
-  noteGoalMet({ sessionId, conversationId, turnId, userAction, objective: goalObjectiveFor(conversationId),
+export function noteGoalUserAction(sessionId: string, conversationId: string, turnId: string, mode: GoalMode, userAction: string, objective: string): void {
+  // `objective` is the one the check was made for; noteGoalMet drops it when the chat's objective moved on.
+  noteGoalMet({ sessionId, conversationId, turnId, userAction, objective,
     model: goalProgressFor(mode).model, backend: goalBackendFor(mode) });
 }
 
@@ -1616,11 +1617,20 @@ export function goalViewFor(conversationId: string, clientId?: string): GoalDraf
  */
 export function goalOutcomeFor(conversationId: string): GoalDraftView | null {
   const draft = drafts.get(conversationId);
-  if (draft) return draft.acknowledged && draft.stage === 'no-reply' ? view(draft) : null;
-  // After a restart: the kept decision, with nothing to type and nothing to retry.
   const kept = goalOutcomes.get(conversationId);
-  return kept ? { token: '', conversationId, turnId: kept.turnId, stage: 'no-reply', backend: kept.backend, model: kept.model,
-    text: '', reply: '', error: null, retryable: false, ...(kept.userAction !== undefined ? { userAction: kept.userAction } : {}) } : null;
+  if (draft) {
+    if (!(draft.acknowledged && draft.stage === 'no-reply')) return null;
+    // A finish outcome saved for another turn than this acknowledged draft is newer (a newer draft would
+    // have forgotten it), so the old "goal met" draft must not shadow it (#2387).
+    return kept && kept.turnId !== draft.turnId ? keptView(conversationId, kept) : view(draft);
+  }
+  return kept ? keptView(conversationId, kept) : null;
+}
+
+/** After a restart, or when a newer finish outcome wins: the kept decision, with nothing to type and nothing to retry. */
+function keptView(conversationId: string, kept: GoalOutcomeRow): GoalDraftView {
+  return { token: '', conversationId, turnId: kept.turnId, stage: 'no-reply', backend: kept.backend, model: kept.model,
+    text: '', reply: '', error: null, retryable: false, ...(kept.userAction !== undefined ? { userAction: kept.userAction } : {}) };
 }
 
 export async function retryGoalBrowserHelper(sourceSessionId: string, inputId: string): Promise<boolean> {

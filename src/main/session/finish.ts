@@ -176,7 +176,18 @@ async function prepareNotice(sessionId: string, summary: string, userRequested =
         // claim, so the finish hold is released (nothing is coming) and the user is told what to do.
         const action = reply.userAction;
         await releaseSessionFinish(sessionId, turnId);
-        noteGoalUserAction(sessionId, session.conversationId!, turnId, mode, action);
+        // The release waited on session reads and recording, so the decision is checked again before it is
+        // saved or shown. currentDecision() cannot be reused: it requires the hold this step just released.
+        const latest = await getSession(sessionId);
+        const unchanged = settingsCurrent() && latest?.activeTurnId === turnId && latest.conversationId === session.conversationId &&
+          getConfig().ui.finishTool && !isChatBlocked(session.conversationId!) &&
+          !(await listInputs()).some(entry => entry.sessionId === sessionId && !entry.finishOwner && !knownInputs.has(entry.id) &&
+            ['queued', 'browser', 'tool', 'sent'].includes(entry.state));
+        if (!unchanged) {
+          logInfo(`finish: the objective, settings, turn or user instructions changed in ${session.conversationId} while the hold was released; the user-action result was discarded`);
+          throw new Error('The turn, settings or user instructions changed; the old Goal result was discarded');
+        }
+        noteGoalUserAction(sessionId, session.conversationId!, turnId, mode, action, objective);
         logInfo(`finish: ${draft.model} says only the user can act in ${session.conversationId}${action ? ` (${action})` : ''}; nothing was queued, the finish hold was released, and the user was told`);
         notification = 'Desktop notification is unavailable.';
         if (notify) {

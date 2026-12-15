@@ -1387,6 +1387,18 @@ describe('the reply', () => {
     expect(goal.goalOutcomeFor('c-needs-user')).toMatchObject({ stage: 'no-reply', userAction: 'Turn on the switch in the dashboard' });
   });
 
+  // #2387 (CodeRabbit on #2556): a later finish that needs the user must not be shadowed by the acknowledged "goal met" draft.
+  it('lets a newer needs-your-action finish outcome replace an acknowledged goal-met draft in the controls', async () => {
+    const sessionId = await seed('c-met-then-needs');
+    globalThis.fetch = (async () => decision('stop')) as never;
+    goal.startGoalDraft({ sessionId, conversationId: 'c-met-then-needs', turnId: 'g-1' });
+    const view = await settled('c-met-then-needs');
+    expect(goal.ackGoalDraft('c-met-then-needs', view.token)).toBe(true);
+    expect(goal.goalOutcomeFor('c-met-then-needs')).not.toHaveProperty('userAction');
+    goal.noteGoalUserAction(sessionId, 'c-met-then-needs', 'g-2', 'goal', 'Sign in to the dashboard', '');
+    expect(goal.goalOutcomeFor('c-met-then-needs')).toMatchObject({ stage: 'no-reply', turnId: 'g-2', userAction: 'Sign in to the dashboard' });
+  });
+
   it('shows the needs-your-action state even when the helper gives no reason, and never for a plain stop', async () => {
     const sessionId = await seed('c-needs-user-bare');
     globalThis.fetch = (async () => decision('needs_user')) as never;

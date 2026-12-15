@@ -2427,7 +2427,10 @@ in `goal-outcomes`; the Goal row then reads "Goal needs your action · <action>"
 `ui.finishHoldOnStop` never holds such an answer (it is not a completion claim), and the words-only fallback for endpoints
 without `json_schema` offers `needs_user` to Goal only. A `session_finish` check gets it as `draftFastFollowup()` →
 `{ userAction }` (a plain stop stays `null`): the finish hold is released, the same `goal-outcomes` row is kept
-(`noteGoalUserAction`), and the person gets a "Goal needs your action" notification with the action.
+(`noteGoalUserAction`, which takes the objective the check was made for and is only reached after the decision is
+re-checked following the hold release), and the person gets a "Goal needs your action" notification with the action.
+`goalOutcomeFor()` lets that saved outcome win over an acknowledged "goal met" draft of an older turn, and the dock's
+stable `#goalActionLive` polite region announces the status and action once (the row itself is rebuilt on every paint).
 Implicit or explicit Off remains notification-only; the legacy global finish action grants no
 authority. Mode/objective changes revoke a pending decision before it can enqueue work, including
 Goal-to-Loop-to-Goal while the provider is running. A generated finish input retains its mode;
