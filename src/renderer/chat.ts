@@ -5438,22 +5438,25 @@ function approvalScopeStrip(sessionId: string): HTMLElement {
   strip.append(text, revoke);
   // A keyboard user who pressed Revoke (or whose strip ends by idle time while focused) must not lose
   // their place when the strip hides: focus goes to a remaining approval action or the composer.
-  let held = false;
+  let revoking = false;
   const refresh = async (): Promise<void> => {
     const generation = selectionGeneration;
     const reply = await api.approvalScope(sessionId);
     const scope = reply.ok ? reply.data : null;
-    held = held || (!strip.hidden && strip.contains(document.activeElement));
+    // Read at the moment the strip hides: focus the user has since moved elsewhere stays there. After
+    // Revoke the disabled button may have dropped focus to the page, which still counts as theirs.
+    const active = document.activeElement;
+    const held = !strip.hidden && (strip.contains(active) || (revoking && (!active || active === document.body)));
+    revoking = false;
     strip.hidden = !scope;
     if (scope) ui(text, 'textContent', () => t('Allow in this chat is on: cards with exactly the words you allowed are answered for you ({0} of {1} used).', [String(scope.uses), String(scope.max)]));
     else if (held) {
-      held = false;
       // Only for the chat still on screen; another chat's strip must not pull focus away.
       if (sessionId === selectedId && generation === selectionGeneration) approvalFocusTarget(strip)?.focus();
     }
   };
   revoke.addEventListener('click', () => void (async () => {
-    held = strip.contains(document.activeElement);
+    revoking = strip.contains(document.activeElement);
     revoke.disabled = true;
     await api.revokeApprovalScope(sessionId);
     revoke.disabled = false;

@@ -262,6 +262,24 @@ describe('ChatGPT\'s approval card in the timeline', () => {
     expect(w.document.activeElement).toBe(w.document.getElementById('chatInput'));
   }, 20000);
 
+  it('leaves focus where the user moved it when the scope ends later', async () => {
+    let scope: any = { uses: 1, max: 10, idleMinutes: 10 };
+    let polls = 0;
+    const { w } = await boot([waitingRow], true, [], [], { approvalCard: () => null, approvalScope: () => { polls++; return scope; } });
+    const timeline = w.document.getElementById('timeline')!;
+    await waitFor(() => expect(timeline.querySelector<HTMLElement>('.approval-scope')!.hidden).toBe(false));
+    timeline.querySelector<HTMLButtonElement>('.approval-scope button')!.focus();
+    // A refresh runs while focus is still in the strip; then the user moves on to the composer.
+    const seen = polls;
+    await waitFor(() => expect(polls).toBeGreaterThan(seen), { timeout: 8000 });
+    const elsewhere = timeline.querySelector<HTMLButtonElement>('.approval-wait button')!;
+    elsewhere.focus();
+    expect(w.document.activeElement).toBe(elsewhere);
+    scope = null;
+    await waitFor(() => expect(timeline.querySelector<HTMLElement>('.approval-scope')!.hidden).toBe(true), { timeout: 8000 });
+    expect(w.document.activeElement).toBe(elsewhere);
+  }, 25000);
+
   it('offers only Deny where ChatGPT itself disabled Allow once', async () => {
     const { w } = await boot([waitingRow], true, [], [], {
       approvalCard: () => ({ id: 'card-7654321', lines: ['Gmail', 'Allow ChatGPT to use Gmail?', 'External app access is unavailable in this conversation'], allow: false, answer: null })
