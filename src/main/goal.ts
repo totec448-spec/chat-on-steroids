@@ -49,7 +49,7 @@ import { userPromptText } from '../shared/user-prompt.js';
 import { planProgressText, type TaskProgressUpdate } from '../shared/task-progress.js';
 import { TaskRequestError } from './task-request.js';
 import { GOAL_MARKER_INSTRUCTION, templateGoalDecision, toolCallFootnote } from '../shared/goal-templates.js';
-import { planCloseoutAsk, resetPlanCloseoutForTests } from './goal-plan-closeout.js';
+import { planCloseoutAsk, resetPlanCloseoutForTests, type PlanCloseout } from './goal-plan-closeout.js';
 import type { GoalBackend } from '../shared/types.js';
 import { defaultConfig, getConfig } from './config.js';
 import { getChatModels, refreshForUnoffered } from './chat-models.js';
@@ -2393,6 +2393,7 @@ async function run(draft: GoalDraft): Promise<void> {
   const limitMs = goalRequestTimeoutMs(draft.backend, draft.helper ?? undefined);
   const effort = draft.helper?.reasoningEffort ?? null;
   const timer = setTimeout(() => abort.abort(new DOMException('Goal request timed out', 'TimeoutError')), limitMs);
+  let closeout: Awaited<ReturnType<typeof planCloseoutAsk>> | null = null;
   try {
     const decision = draft.backend === 'templates' ? templateGoalDecision(templateDecisionText(messages), Math.floor(Math.random() * 200), Math.floor(Math.random() * 200)) : await requestDrivingDecision({
       backend: draft.backend,
@@ -2443,9 +2444,11 @@ async function run(draft: GoalDraft): Promise<void> {
     }
     tooLongReplies.delete(draft.conversationId);
     // A stop with steps still open in update_plan is put to the chat first, at most MAX_PLAN_CLOSEOUT_ASKS times.
-    const closeout = decision.action === 'stop' && draft.mode === 'goal' ? await planCloseoutAsk(draft.sessionId, draft.conversationId, draft.model) : null;
+    closeout = decision.action === 'stop' && draft.mode === 'goal' ? await planCloseoutAsk(draft.sessionId, draft.conversationId, draft.model) : null;
     const planAsk = closeout?.text ?? null;
     if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
+    // The stop stands only now that the draft is known to be current: that is when the chat's count ends.
+    if (planAsk === null) closeout?.accept();
     if (decision.action === 'stop' && planAsk === null) {
       // Loop has already been asked again for exactly this, up to its limit. Reaching here
       // means the model kept refusing to write, which is a failure to produce an answer and
@@ -2523,6 +2526,8 @@ async function run(draft: GoalDraft): Promise<void> {
     logWarn(`goal: draft for ${draft.conversationId} failed — ${failure}${limit}${shorter}`);
     settle(draft, 'failed', failure);
   } finally {
+    // A question that was not handed on gives back the place it held.
+    closeout?.release();
     clearTimeout(timer);
     draft.abort = null;
   }
@@ -2549,7 +2554,7 @@ async function run(draft: GoalDraft): Promise<void> {
  * then continue — as a Goal.
  */
 /** Finish uses the selected Goal/Loop driver; its caller owns delivery and hold release. */
-export async function draftFastFollowup(sessionId: string, signal: AbortSignal = AbortSignal.timeout(180000), preparedMessages?: ChatMessage[], publish?: GoalRequest['publish'], mode: GoalMode = 'loop', onCloseout?: (commit: () => void) => void): Promise<string | null> {
+export async function draftFastFollowup(sessionId: string, signal: AbortSignal = AbortSignal.timeout(180000), preparedMessages?: ChatMessage[], publish?: GoalRequest['publish'], mode: GoalMode = 'loop', onCloseout?: (closeout: PlanCloseout) => void): Promise<string | null> {
   const backend = goalBackendFor(mode);
   const settings = getConfig().goal;
   const endpoint = goalEndpoint();
@@ -2586,11 +2591,11 @@ export async function draftFastFollowup(sessionId: string, signal: AbortSignal =
   if (decision.action === 'stop') {
     if (mode === 'loop') throw new Error('loop_stop_refused');
     // Open update_plan steps are put to the chat first, within the same bound as a drafted Goal step.
-    // The caller counts the ask (`onCloseout`) only once it has queued the question; one it discards costs nothing.
+    // The caller (`onCloseout`) counts the ask once it has queued the question, ends the count once it accepts the stop,
+    // and gives back what preparing held when it drops the result.
     const ask = await planCloseoutAsk(sessionId, session.conversationId, settings.model);
-    if (ask === null) return null;
-    onCloseout?.(() => ask.commit());
-    return ask.text + (backend === 'templates' ? GOAL_MARKER_INSTRUCTION : '');
+    onCloseout?.(ask);
+    return ask.text === null ? null : ask.text + (backend === 'templates' ? GOAL_MARKER_INSTRUCTION : '');
   }
   if (decision.action !== 'continue') throw nativeGoalFailure('error' in decision ? decision.error : 'Goal did not return a usable follow-up', backend,
     'retryAfterMs' in decision ? decision.retryAfterMs : undefined);

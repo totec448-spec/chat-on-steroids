@@ -18,7 +18,7 @@ const { MAIN_TEXTS } = await import('../src/shared/main-texts.js');
 /** The English sources this text is made of, in the order it is read. */
 /** The question as text; the existing tests read it as the string it is. */
 const planCloseoutAsk = async (sessionId: string, conversationId: string, model: string): Promise<string | null> =>
-  (await prepare(sessionId, conversationId, model))?.text ?? null;
+  (await prepare(sessionId, conversationId, model)).text;
 
 const SOURCES = [
   'Before this is finished: update_plan still lists these steps as unfinished:',
@@ -135,54 +135,107 @@ const said = (needle: string) => log.info.mock.calls.filter(call => String(call[
 describe('what is counted, and what is said', () => {
   it.each(['unparsable', 'invalid', 'oversized'] as const)('warns about a damaged plan (%s) and accepts the stop', async damage => {
     readSessionPlan.mockResolvedValue({ plan: null, damage });
-    expect(await prepare('s', 'c-damaged', 'm')).toBeNull();
+    expect((await prepare('s', 'c-damaged', 'm')).text).toBeNull();
     expect(warned(`the plan of c-damaged is damaged (${damage})`)).toBe(1);
   });
 
   it('says nothing alarming about a plan that does not exist, and logs why the stop stands', async () => {
     readSessionPlan.mockResolvedValue({ plan: null, damage: null });
-    expect(await prepare('s', 'c-none', 'm')).toBeNull();
+    expect((await prepare('s', 'c-none', 'm')).text).toBeNull();
     expect(log.warn).not.toHaveBeenCalled();
     expect(said('there is no update_plan in c-none')).toBe(1);
     readSessionPlan.mockResolvedValue({ plan: { plan: [{ step: 'a', status: 'completed' }] }, damage: null });
-    expect(await prepare('s', 'c-done', 'm')).toBeNull();
+    expect((await prepare('s', 'c-done', 'm')).text).toBeNull();
     expect(said('every update_plan step is completed in c-done')).toBe(1);
   });
 
   it('counts a question only when the caller commits it', async () => {
     readSessionPlan.mockResolvedValue(plan(0));
     // Prepared and dropped three times: no ask reached the chat, so none is used up.
-    for (let index = 0; index < 3; index++) expect(await prepare('s', 'c-drop', 'm')).not.toBeNull();
+    for (let index = 0; index < 3; index++) expect((await prepare('s', 'c-drop', 'm')).text).not.toBeNull();
     expect(said('(1/2)')).toBe(0);
-    const first = (await prepare('s', 'c-drop', 'm'))!;
+    const first = (await prepare('s', 'c-drop', 'm'));
     first.commit(); first.commit();
     expect(said('(1/2)')).toBe(1);
-    (await prepare('s', 'c-drop', 'm'))!.commit();
+    (await prepare('s', 'c-drop', 'm')).commit();
     expect(said('(2/2)')).toBe(1);
-    expect(await prepare('s', 'c-drop', 'm')).toBeNull();
+    expect((await prepare('s', 'c-drop', 'm')).text).toBeNull();
     expect(MAX_PLAN_CLOSEOUT_ASKS).toBe(2);
   });
 
   it('keeps every chat\'s count when the table is full, and accepts the stop of a chat it cannot track', async () => {
     readSessionPlan.mockResolvedValue(plan(0));
-    for (let index = 0; index < 2; index++) (await prepare('s', 'c-first', 'm'))!.commit();
-    for (let index = 1; index < MAX_TRACKED_CHATS; index++) (await prepare('s', `c-fill-${index}`, 'm'))!.commit();
-    expect(await prepare('s', 'c-late', 'm')).toBeNull();
+    for (let index = 0; index < 2; index++) (await prepare('s', 'c-first', 'm')).commit();
+    for (let index = 1; index < MAX_TRACKED_CHATS; index++) (await prepare('s', `c-fill-${index}`, 'm')).commit();
+    expect((await prepare('s', 'c-late', 'm')).text).toBeNull();
     expect(said(`${MAX_TRACKED_CHATS} chats already have a plan question open; not asking about 2 unfinished step(s) in c-late`)).toBe(1);
     // The first chat was not forgotten to make room: it has had its two asks.
-    expect(await prepare('s', 'c-first', 'm')).toBeNull();
+    expect((await prepare('s', 'c-first', 'm')).text).toBeNull();
     // A chat already in the table still has its own budget.
-    expect(await prepare('s', 'c-fill-1', 'm')).not.toBeNull();
+    expect((await prepare('s', 'c-fill-1', 'm')).text).not.toBeNull();
   });
 
   it('releases counts left alone for a day when the table is full', async () => {
     readSessionPlan.mockResolvedValue(plan(0));
     const now = vi.spyOn(Date, 'now');
     now.mockReturnValue(1_000);
-    for (let index = 0; index < MAX_TRACKED_CHATS; index++) (await prepare('s', `c-old-${index}`, 'm'))!.commit();
-    expect(await prepare('s', 'c-new', 'm')).toBeNull();
+    for (let index = 0; index < MAX_TRACKED_CHATS; index++) (await prepare('s', `c-old-${index}`, 'm')).commit();
+    expect((await prepare('s', 'c-new', 'm')).text).toBeNull();
     now.mockReturnValue(1_000 + 25 * 60 * 60 * 1000);
-    expect(await prepare('s', 'c-new', 'm')).not.toBeNull();
+    expect((await prepare('s', 'c-new', 'm')).text).not.toBeNull();
     now.mockRestore();
+  });
+
+  it('keeps a chat\'s count until the caller accepts the stop, and ends it then', async () => {
+    readSessionPlan.mockResolvedValue(plan(0));
+    for (let index = 0; index < 2; index++) (await prepare('s', 'c-acc', 'm')).commit();
+    // Three results that were discarded (a retired draft): the chat is still at its two asks each time.
+    for (let index = 0; index < 3; index++) expect((await prepare('s', 'c-acc', 'm')).text).toBeNull();
+    // The plan is read as damaged, and the stop is accepted: only now the count ends.
+    readSessionPlan.mockResolvedValue({ plan: null, damage: 'invalid' });
+    (await prepare('s', 'c-acc', 'm')).accept();
+    readSessionPlan.mockResolvedValue(plan(0));
+    expect((await prepare('s', 'c-acc', 'm')).text).not.toBeNull();
+  });
+
+  it.each([
+    ['an unreadable plan', () => readSessionPlan.mockRejectedValue(new Error('boom'))],
+    ['a damaged plan', () => readSessionPlan.mockResolvedValue({ plan: null, damage: 'unparsable' })],
+    ['no open step', () => readSessionPlan.mockResolvedValue({ plan: { plan: [{ step: 'a', status: 'completed' }] }, damage: null })]
+  ])('does not end the count of a stop that is not accepted yet: %s', async (_name, arrange) => {
+    readSessionPlan.mockResolvedValue(plan(0));
+    for (let index = 0; index < 2; index++) (await prepare('s', 'c-keep', 'm')).commit();
+    arrange();
+    expect((await prepare('s', 'c-keep', 'm')).text).toBeNull();
+    readSessionPlan.mockResolvedValue(plan(0));
+    expect((await prepare('s', 'c-keep', 'm')).text).toBeNull();
+  });
+
+  it('holds the last place for the question that prepared first, and gives it back when the question is dropped', async () => {
+    readSessionPlan.mockResolvedValue(plan(0));
+    for (let index = 0; index < MAX_TRACKED_CHATS - 1; index++) (await prepare('s', `c-fill-${index}`, 'm')).commit();
+    const first = await prepare('s', 'c-race-a', 'm');
+    const second = await prepare('s', 'c-race-b', 'm');
+    expect(first.text).not.toBeNull();
+    // The last place is held for the first: the second is told the stop stands, and says why.
+    expect(second.text).toBeNull();
+    expect(said(`${MAX_TRACKED_CHATS} chats already have a plan question open; not asking about 2 unfinished step(s) in c-race-b`)).toBe(1);
+    first.commit();
+    expect(said('c-race-a')).toBe(1);
+    expect(said('(1/2)')).toBeGreaterThan(0);
+    // Once the first is counted the table is full, and a third chat is refused.
+    expect((await prepare('s', 'c-race-c', 'm')).text).toBeNull();
+  });
+
+  it('gives a reserved place back on release', async () => {
+    readSessionPlan.mockResolvedValue(plan(0));
+    for (let index = 0; index < MAX_TRACKED_CHATS - 1; index++) (await prepare('s', `c-fill-${index}`, 'm')).commit();
+    const held = await prepare('s', 'c-held', 'm');
+    expect((await prepare('s', 'c-other', 'm')).text).toBeNull();
+    held.release(); held.release();
+    const other = await prepare('s', 'c-other', 'm');
+    expect(other.text).not.toBeNull();
+    other.commit();
+    expect(said('(1/2)')).toBeGreaterThan(MAX_TRACKED_CHATS - 1);
   });
 });

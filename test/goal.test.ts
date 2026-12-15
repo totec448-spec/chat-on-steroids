@@ -687,21 +687,29 @@ describe('what leaves this machine', () => {
       );
     });
 
+    /** Starts a draft and retires it while its plan is being read by the closeout (the second read of plan.json). */
+    async function retireWhileInspecting(conversationId: string, sessionId: string, turnId: string): Promise<void> {
+      const fsPromises = (await import('node:fs')).promises;
+      const real = fsPromises.open.bind(fsPromises);
+      let reads = 0, inspecting: Promise<unknown> | null = null;
+      // The first read of plan.json builds the helper's context; the second is the closeout's own.
+      const spy = vi.spyOn(fsPromises, 'open').mockImplementation(((file: string, ...rest: unknown[]) => {
+        const opened = (real as (...args: unknown[]) => Promise<unknown>)(file, ...rest);
+        if (String(file).endsWith('plan.json') && ++reads === 2) { goal.retireGoalDraftsFor(conversationId); inspecting = opened; }
+        return opened;
+      }) as never);
+      try {
+        goal.startGoalDraft({ sessionId, conversationId, turnId });
+        await vi.waitFor(() => expect(inspecting).not.toBeNull(), { timeout: 10_000, interval: 5 });
+        await inspecting;
+        for (let flush = 0; flush < 20; flush++) await new Promise(resolve => setImmediate(resolve));
+      } finally { spy.mockRestore(); }
+    }
+
     it('does not use up an ask when its draft was retired while the plan was read', async () => {
       const session = await planChat('c-goal-retired', [...OPEN_PLAN]);
       globalThis.fetch = (async () => decision('stop')) as never;
-      const fs = await import('node:fs/promises');
-      const real = fs.open;
-      // The first read of plan.json builds the helper's context; the second is the closeout's own.
-      let reads = 0, retired = false;
-      const spy = vi.spyOn((await import('node:fs')).promises, 'open').mockImplementation(((file: string, ...rest: unknown[]) => {
-        if (String(file).endsWith('plan.json') && ++reads === 2) { retired = true; goal.retireGoalDraftsFor('c-goal-retired'); }
-        return (real as (...args: unknown[]) => unknown)(file, ...rest);
-      }) as never);
-      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-retired', turnId: 'g-retired-1' });
-      await new Promise(resolve => setTimeout(resolve, 150));
-      spy.mockRestore();
-      expect(retired).toBe(true);
+      await retireWhileInspecting('c-goal-retired', session.id, 'g-retired-1');
       expect(logged('c-goal-retired', 'asking the chat to close or retire them')).toBe(0);
       const stages: string[] = [];
       for (const turn of ['g-retired-2', 'g-retired-3', 'g-retired-4']) {
@@ -711,18 +719,33 @@ describe('what leaves this machine', () => {
       expect(stages).toEqual(['ready', 'ready', 'no-reply']);
     });
 
+    it('keeps a chat\'s two asks when a draft that would have accepted the stop is retired first', async () => {
+      const session = await planChat('c-goal-retired-stop', [...OPEN_PLAN]);
+      globalThis.fetch = (async () => decision('stop')) as never;
+      for (const turn of ['g-rs-1', 'g-rs-2']) {
+        goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-retired-stop', turnId: turn });
+        expect((await settled('c-goal-retired-stop')).stage).toBe('ready');
+      }
+      // The chat has had both asks. A draft that would accept the stop is retired before it can: nothing is accepted.
+      await retireWhileInspecting('c-goal-retired-stop', session.id, 'g-rs-3');
+      // Were its count forgotten, this draft would send a third ask.
+      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-retired-stop', turnId: 'g-rs-4' });
+      expect((await settled('c-goal-retired-stop')).stage).toBe('no-reply');
+      expect(logged('c-goal-retired-stop', 'asking the chat to close or retire them')).toBe(2);
+    });
+
     it('lets a finish follow-up drop its question without using up an ask', async () => {
       const session = await planChat('c-goal-finish-drop', [...OPEN_PLAN]);
       globalThis.fetch = (async () => decision('stop')) as never;
-      const commits: Array<() => void> = [];
+      const prepared: Array<{ commit(): void; release(): void }> = [];
       for (let index = 0; index < 3; index++) {
-        const ask = await goal.draftFastFollowup(session.id, undefined, undefined, undefined, 'goal', commit => commits.push(commit));
+        const ask = await goal.draftFastFollowup(session.id, undefined, undefined, undefined, 'goal', closeout => prepared.push(closeout));
         expect(ask).toContain('Before this is finished');
       }
       expect(logged('c-goal-finish-drop', 'asking the chat to close or retire them')).toBe(0);
-      commits[0]!(); commits[1]!();
+      prepared[0]!.commit(); prepared[1]!.commit(); prepared[2]!.release();
       expect(logged('c-goal-finish-drop', 'asking the chat to close or retire them (2/2)')).toBe(1);
-      expect(await goal.draftFastFollowup(session.id, undefined, undefined, undefined, 'goal', commit => commits.push(commit))).toBeNull();
+      expect(await goal.draftFastFollowup(session.id, undefined, undefined, undefined, 'goal', closeout => prepared.push(closeout))).toBeNull();
     });
   });
 
