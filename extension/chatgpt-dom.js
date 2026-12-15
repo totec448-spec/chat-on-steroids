@@ -4532,6 +4532,8 @@ var CLF_DOM = (() => {
       return unique(buttons);
     };
     const collapsedProjectsControl = () => {
+      // The heading attribute holds a fixed key, not the localized heading: a Chinese layout
+      // shows "项目" but still reports "Projects" here (checked in #2438).
       const sections = [...document.querySelectorAll('[data-app-action-sidebar-section][data-app-action-sidebar-section-heading="Projects"][data-app-action-sidebar-section-collapsed="true"]')].filter(available);
       if (sections.length !== 1) return null;
       return unique([...sections[0].querySelectorAll('button[data-app-action-sidebar-section-toggle][aria-expanded="false"]')]
