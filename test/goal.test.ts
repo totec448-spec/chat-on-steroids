@@ -1399,6 +1399,19 @@ describe('the reply', () => {
     expect(goal.goalOutcomeFor('c-met-then-needs')).toMatchObject({ stage: 'no-reply', turnId: 'g-2', userAction: 'Sign in to the dashboard' });
   });
 
+  it('lets a newer needs-your-action outcome replace an acknowledged ready draft whose continuation was sent', async () => {
+    const sessionId = await seed('c-ready-then-needs');
+    globalThis.fetch = (async () => decision('continue', 'next step')) as never;
+    goal.startGoalDraft({ sessionId, conversationId: 'c-ready-then-needs', turnId: 'g-1' });
+    const view = await settled('c-ready-then-needs');
+    expect(view.stage).toBe('ready');
+    expect(goal.ackGoalDraft('c-ready-then-needs', view.token)).toBe(true);
+    expect(goal.goalOutcomeFor('c-ready-then-needs')).toBeNull();
+    goal.noteGoalUserAction(sessionId, 'c-ready-then-needs', 'g-2', 'goal', 'Sign in to the dashboard', '');
+    const outcome = goal.goalOutcomeFor('c-ready-then-needs');
+    expect(outcome).toMatchObject({ stage: 'no-reply', turnId: 'g-2', userAction: 'Sign in to the dashboard', reply: '' });
+  });
+
   it('shows the needs-your-action state even when the helper gives no reason, and never for a plain stop', async () => {
     const sessionId = await seed('c-needs-user-bare');
     globalThis.fetch = (async () => decision('needs_user')) as never;

@@ -179,7 +179,9 @@ async function prepareNotice(sessionId: string, summary: string, userRequested =
         // The release waited on session reads and recording, so the decision is checked again before it is
         // saved or shown. currentDecision() cannot be reused: it requires the hold this step just released.
         const latest = await getSession(sessionId);
-        const unchanged = settingsCurrent() && latest?.activeTurnId === turnId && latest.conversationId === session.conversationId &&
+        // The checked turn may itself have ended normally meanwhile (activeTurnId is then null): that is not a
+        // change, but a different active turn is.
+        const unchanged = settingsCurrent() && (latest?.activeTurnId === turnId || latest?.activeTurnId === null) && latest.conversationId === session.conversationId &&
           getConfig().ui.finishTool && !isChatBlocked(session.conversationId!) &&
           !(await listInputs()).some(entry => entry.sessionId === sessionId && !entry.finishOwner && !knownInputs.has(entry.id) &&
             ['queued', 'browser', 'tool', 'sent'].includes(entry.state));

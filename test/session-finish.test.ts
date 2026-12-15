@@ -357,6 +357,24 @@ describe('session finish turn identity', () => {
     expect(notify).not.toHaveBeenCalled();
     expect(JSON.stringify(await readRecentEvents(sessionId, 20))).not.toContain('Sign in for A');
   });
+  // #2387 (CodeRabbit on #2556): the checked turn ending normally during the release is not a revoked decision.
+  it('keeps a needs-your-action result when the checked turn completes while the hold is being released', async () => {
+    await configureUnverifiedHelperStop(undefined);
+    hooks.followup.mockReset().mockResolvedValueOnce({ userAction: 'Sign in for the turn' });
+    const recorder = await import('../src/main/session/recorder.js');
+    const record = recorder.recordProgress;
+    const progress = vi.spyOn(recorder, 'recordProgress').mockImplementation(async (...args) => {
+      const receipt = await record(...args);
+      if (String(args[1]).startsWith('finish-release:')) await appendEvent(sessionId, { source: 'extension', kind: 'turn_end', turnId: 'turn-one', outcome: 'completed', time: 3000 });
+      return receipt;
+    });
+    try {
+      await announceSessionFinish(sessionId, 'Needs the user', Date.now() + 1500);
+    } finally { progress.mockRestore(); }
+    expect((await getSession(sessionId))?.activeTurnId).toBeNull();
+    expect(goalOutcomeFor(hooks.caller.conversationId)).toMatchObject({ stage: 'no-reply', userAction: 'Sign in for the turn' });
+    expect(notify).toHaveBeenCalledWith('Goal needs your action', 'Sign in for the turn', sessionId, 'turn-one');
+  });
   it('keeps "no remaining work" and no Goal outcome for a plain helper stop', async () => {
     await configureUnverifiedHelperStop(undefined);
     await announceSessionFinish(sessionId, 'Requested work is complete', Date.now() + 1500);

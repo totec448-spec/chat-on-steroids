@@ -1619,10 +1619,11 @@ export function goalOutcomeFor(conversationId: string): GoalDraftView | null {
   const draft = drafts.get(conversationId);
   const kept = goalOutcomes.get(conversationId);
   if (draft) {
-    if (!(draft.acknowledged && draft.stage === 'no-reply')) return null;
     // A finish outcome saved for another turn than this acknowledged draft is newer (a newer draft would
-    // have forgotten it), so the old "goal met" draft must not shadow it (#2387).
-    return kept && kept.turnId !== draft.turnId ? keptView(conversationId, kept) : view(draft);
+    // have forgotten it), so the old draft, "goal met" or a ready one whose continuation was already sent,
+    // must not shadow it. The old reply stays unavailable: the kept view carries none (#2387).
+    if (draft.acknowledged && kept && kept.turnId !== draft.turnId) return keptView(conversationId, kept);
+    return draft.acknowledged && draft.stage === 'no-reply' ? view(draft) : null;
   }
   return kept ? keptView(conversationId, kept) : null;
 }
