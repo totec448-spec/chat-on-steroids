@@ -1143,7 +1143,12 @@ var CLF_DOM = (() => {
       // A label waits for the value of its own row; a second label, another row or any other block
       // shows it alone. A pair longer than a line keeps label and value on lines of their own.
       let term = null;
+      let altered = false;
       for (const [owner, text] of groups) {
+        // Inside a command, `a  b` and `a b` are different words. Collapsing them makes two requests
+        // read alike, so a line that collapsing changed (a run of spaces, a tab, a newline) says the
+        // card is not fully shown, and the app never answers it for the person.
+        if (/[^\S ]| {2}/.test(text.trim())) altered = true;
         const line = text.replace(/\s+/g, ' ').trim().slice(0, 300);
         if (!line) continue;
         const pairs = owner.tagName === 'DD' && term && term.row === owner.parentElement;
@@ -1154,8 +1159,21 @@ var CLF_DOM = (() => {
         term = null;
       }
       if (term) push(term.line);
-      return { node, lines, allow: approvalButton(node, 'allow') !== null };
+      return { node, lines, allow: approvalButton(node, 'allow') !== null, more: altered || approvalHidesDetail(node) };
     }, null);
+  }
+
+  /**
+   * Whether the card holds anything besides Deny, Allow once and the options menu beside it (a
+   * "Details" button, a disclosure): then part of the request is not in the text the app shows, and
+   * the app must not allow it for a whole chat (#2393). No label is read: the buttons are told
+   * apart by their key hints and `aria-haspopup`, so every language counts.
+   */
+  function approvalHidesDetail(card) {
+    const hinted = new Set(['Esc', '\u23CE']);
+    return [...card.querySelectorAll('button, summary, details, [role="button"]')].some(control =>
+      control.tagName !== 'BUTTON' || (control.getAttribute('aria-haspopup') !== 'menu' &&
+        ![...control.querySelectorAll('kbd')].some(kbd => hinted.has(kbd.textContent.trim()))));
   }
 
   /** Deny carries an Esc key hint and Allow once a Return hint (2026-10-14); no label is read. */

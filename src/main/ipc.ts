@@ -6,7 +6,7 @@ import { MAX_CHAT_STYLE_CHARS } from '../shared/chat-style.js';
 import { registerWorkspaceTerminalIpc } from './workspace-terminal-ipc.js';
 import { forgetSurfaceTokens } from './mcp/persistent-paths.js';
 import { firefoxAddonUrl } from '../shared/firefox-addon.js';
-import { approvalCardView, requestApprovalAnswer } from './approval-wait.js';
+import { approvalCardView, approvalScopeFor, grantApprovalScope, requestApprovalAnswer, revokeApprovalScope } from './approval-wait.js';
 import { registerDictationIpc } from './dictation.js';
 import { CONNECTOR_SUFFIX_MAX, CONNECTOR_SUFFIX_PATTERN } from '../shared/connector-names.js';
 import { setStopNoticeTranslations } from './stuck-notice.js';
@@ -2453,17 +2453,30 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     return conversationId ? approvalCardView(conversationId) : null;
   });
   handle('sessions:answerApproval', async (payload) => {
-    const { id, cardId, choice } = sessionIdArg.extend({ cardId: z.string().min(8).max(64), choice: z.enum(['allow', 'deny']) })
-      .strict().parse(payload);
+    const { id, cardId, choice, scope } = sessionIdArg.extend({ cardId: z.string().min(8).max(64), choice: z.enum(['allow', 'deny']), scope: z.literal('chat').optional() })
+      .strict().refine(value => value.scope === undefined || value.choice === 'allow').parse(payload);
     const conversationId = (await getSession(id))?.conversationId;
     if (!conversationId) return { ok: false as const, error: 'no_card' as const };
-    const answer = requestApprovalAnswer(conversationId, cardId, choice);
+    // "Allow in this chat" is the person's click on this one card; see grantApprovalScope for what it covers.
+    const answer = scope ? grantApprovalScope(conversationId, cardId, Date.now(), logInfo) : requestApprovalAnswer(conversationId, cardId, choice);
     if (answer.ok) {
-      logInfo(`approval card: the user chose ${choice} in the app for ${conversationId}`);
+      logInfo(`approval card: the user chose ${choice}${scope ? ' for this chat' : ''} in the app for ${conversationId}`);
       notifyBrowserActivity(conversationId);
       return { ok: true as const };
     }
     return answer;
+  });
+
+  // The chat's standing "Allow in this chat" choice, and the one click that ends it (#2393).
+  handle('sessions:approvalScope', async (payload) => {
+    const { id } = sessionIdArg.parse(payload);
+    const conversationId = (await getSession(id))?.conversationId;
+    return conversationId ? approvalScopeFor(conversationId, Date.now(), logInfo) : null;
+  });
+  handle('sessions:revokeApprovalScope', async (payload) => {
+    const { id } = sessionIdArg.parse(payload);
+    const conversationId = (await getSession(id))?.conversationId;
+    return conversationId ? revokeApprovalScope(conversationId, logInfo) : false;
   });
 
   // Selecting a chat in the app selects its tab in the Background chats window (#1249). Only

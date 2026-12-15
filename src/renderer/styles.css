@@ -2992,6 +2992,7 @@ input[readonly] {
 .approval-card-words strong { color: var(--ink); font-weight: 600; }
 .approval-card-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .approval-card-status { margin: 0; color: var(--soft); font-size: calc(12px * var(--text-scale, 1)); }
+.approval-scope { margin-left: 22px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
 .meta.is-bad {
   color: var(--red);
