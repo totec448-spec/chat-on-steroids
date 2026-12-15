@@ -1884,9 +1884,14 @@ describe('settings writes from more than one UI', () => {
     expect(stale.ok, stale.error).toBe(true);
     expect(getConfig().ui.idlePageCloseMinutes).toBe(60);
 
+    const { getLog } = await import('../src/main/logger.js');
+    const before = getLog().filter(entry => entry.message.includes('idle page closer time')).length;
     const bad = await save({ ...base, ui: { ...base.ui, idlePageCloseMinutes: 5000 } }, base);
     expect(bad.ok).toBe(false);
     expect(getConfig().ui.idlePageCloseMinutes).toBe(60);
+    const refusals = getLog().filter(entry => entry.message.includes('idle page closer time'));
+    expect(refusals.length - before).toBe(1);
+    expect(refusals.at(-1)!.message).toMatch(/refused.*0 to 1440.*unchanged/);
   });
 
   it('round-trips showTrayIcon through settings save and invokes syncTrayVisibility on change', async () => {

@@ -1135,7 +1135,17 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     if (lateError) throw lateError;
     return state;
   };
-  handle('settings:save', async payload => saveSettings(settingsSave.parse(payload)));
+  handle('settings:save', async payload => {
+    const parsed = settingsSave.safeParse(payload);
+    if (!parsed.success) {
+      // A refusal the person caused by an out-of-range time is the app's decision; say which field and that the saved value stays.
+      if (parsed.error.issues.some(issue => issue.path.includes('idlePageCloseMinutes'))) {
+        logWarn('settings: refused the idle page closer time because it is not a whole number from 0 to 1440; the saved time is unchanged');
+      }
+      throw parsed.error;
+    }
+    return saveSettings(parsed.data);
+  });
 
   // Settings backup. The file is read and checked in the main process; the renderer sees only a
   // summary and a token, and saved keys never cross to it. Errors are sentences it translates.

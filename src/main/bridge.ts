@@ -10764,14 +10764,13 @@ async function browserTabPolicy(openConversations: Set<string>) {
   for (const row of cancelledDecisionClaims) managed.add(row.conversationId!);
   for (const row of inputs) if (!row.sessionId && row.purpose !== 'decision' && row.deliveredAt !== undefined && row.conversationId && openConversations.has(row.conversationId)) managed.add(row.conversationId);
   for (const id of managed) if (runningToolCalls(id) > 0 || goalActiveFor(id)) protectedChats.add(id);
-  const queuedTargets = new Set<string>();
   for (const row of inputs) {
     if (!['queued', 'browser', 'decision'].includes(row.state)) continue;
     // Queued text follows the durable session; a handed-out claim still protects
     // its exact document until its send outcome is known.
     const target = row.state === 'queued' && row.sessionId && row.purpose !== 'decision'
       ? (await getSession(row.sessionId))?.conversationId : row.conversationId;
-    if (target) { protectedChats.add(target); queuedTargets.add(target); }
+    if (target) protectedChats.add(target);
   }
   const lastActivity = new Map<string, number>();
   const note = (id: string | null | undefined, at: number | null | undefined) => {
@@ -10834,16 +10833,25 @@ async function browserTabPolicy(openConversations: Set<string>) {
   const quietFor = (id: string, ms: number) => Date.now() - lastActivity.get(id)! >= ms;
   const idlePages = available.filter(id => quietFor(id, 300_000));
   // Opt-in (#2303): the user's own recorded chats, which the five-minute rule above never touches.
-  const userIdle = selectIdlePages(
-    idlePageFacts(openConversations, managed, summaries, lastActivity, protectedChats, queuedTargets),
-    idlePageCloseAfterMs(getConfig().ui.idlePageCloseMinutes), Date.now(), logInfo,
-    new Set([...openConversations, ...[...browserChats.values()].flatMap(chats => [...chats])])
-  ).sort();
+  const idleAfterMs = idlePageCloseAfterMs(getConfig().ui.idlePageCloseMinutes);
+  // The reads above were awaited one after another, so a turn recorded and completed meanwhile is
+  // missing from `summaries`. The grant is decided from a view read again just before it is made:
+  // the queue first, the summaries last, and nothing awaited between that read and the decision.
+  let userIdle: string[] = [];
+  if (idleAfterMs !== null) {
+    const freshInputs = await listInputs();
+    const freshSummaries = await listUsageSessions();
+    userIdle = selectIdlePages(
+      idlePageFacts(openConversations, managed, freshSummaries, freshInputs),
+      idleAfterMs, Date.now(), logInfo,
+      new Set([...openConversations, ...[...browserChats.values()].flatMap(chats => [...chats])])
+    ).sort();
+  } else selectIdlePages([], null, Date.now(), logInfo);
   return {
     idleReuseAfterMs: 120_000,
     idleCloseAfterMs: 300_000,
     // The extension keeps a page the user looked at within this long, for the chats listed below.
-    userIdleCloseAfterMs: idlePageCloseAfterMs(getConfig().ui.idlePageCloseMinutes) ?? 0,
+    userIdleCloseAfterMs: idleAfterMs ?? 0,
     userIdleConversations: userIdle,
     cancelledDecisionClaims: cancelledDecisionClaims.map(row => ({ id: row.id, owner: row.owner, conversationId: row.conversationId })),
     // Only terminal/blocked helpers and superseded sources grant close authority.
@@ -10859,44 +10867,74 @@ async function browserTabPolicy(openConversations: Set<string>) {
   };
 }
 
-/** What the idle page closer needs to know about each open chat the app recorded but does not own. */
+/**
+ * What the idle page closer needs to know about each open chat the app recorded but does not own.
+ * Everything is read from the views passed in and from in-memory state, with nothing awaited, so
+ * the facts of one chat are coherent with each other.
+ */
 function idlePageFacts(
-  openConversations: Set<string>, managed: Set<string>, summaries: SessionSummary[], lastActivity: Map<string, number>,
-  protectedChats: Set<string>, queuedTargets: Set<string>
+  openConversations: Set<string>, managed: Set<string>, summaries: SessionSummary[], inputs: Awaited<ReturnType<typeof listInputs>>
 ): IdlePageFacts[] {
   const storedTurnOpen = new Set<string>();
   const recorded = new Set<string>();
+  // Only work counts as activity: a turn, a tool call, a final answer or a delivered message. The
+  // time a session was created or first seen is not work (an empty batch of events creates one).
+  const workAt = new Map<string, number>();
+  const work = (id: string | null | undefined, at: number | null | undefined) => {
+    if (id && typeof at === 'number' && Number.isFinite(at) && at > 0) workAt.set(id, Math.max(workAt.get(id) ?? 0, at));
+  };
+  const conversationOfSession = new Map<string, string>();
   for (const row of summaries) {
+    if (row.conversationId) conversationOfSession.set(row.id, row.conversationId);
     if (!row.conversationId || !openConversations.has(row.conversationId) || managed.has(row.conversationId)) continue;
     recorded.add(row.conversationId);
-    if (row.activeTurnId) storedTurnOpen.add(row.conversationId);
+    work(row.conversationId, row.lastToolCallAt);
+    work(row.conversationId, row.lastTurnEndAt);
+    work(row.conversationId, row.lastAssistantFinalAt);
+    if (row.activeTurnId) {
+      storedTurnOpen.add(row.conversationId);
+      // A turn that began and has not ended is work in progress; it dates from when the session began.
+      work(row.conversationId, row.startedAt);
+    }
+  }
+  const queuedTargets = new Set<string>();
+  for (const row of inputs) {
+    work(row.conversationId, row.deliveredAt);
+    if (!['queued', 'browser', 'decision'].includes(row.state)) continue;
+    const target = row.state === 'queued' && row.sessionId && row.purpose !== 'decision'
+      ? conversationOfSession.get(row.sessionId) : row.conversationId;
+    if (target) queuedTargets.add(target);
   }
   const liveTurnOpen = new Set(liveConversations()
     .filter(entry => entry.generating || Boolean(entry.activeTurnId)).map(entry => entry.conversationId));
+  // What the app holds a page for: a worker it keeps, a live-work grant, a Compact & Resume source.
+  const held = new Set(nonDiscardableAgentConversations());
+  const openTickets = pendingContinuations();
+  for (const entry of openTickets) held.add(entry.from);
+  for (const [id, grant] of activeUntil) if (grant.until > Date.now()) held.add(id);
   // Destinations of Compact & Resume tickets that are not finished (#1012). A ticket names its new
   // chat only late (`to` while committing, the sent brief's chat before that), so the chat the app
-  // opened for it is also found by the resume stamp its own session carries.
-  const openTickets = pendingContinuations();
-  const ticketSessions = new Set(openTickets.map(entry => entry.sessionId));
+  // opened for it is also found by the resume stamp its session carries. That stamp only counts for
+  // a chat that began after the ticket was opened: a shadow left by an earlier, aborted ticket of
+  // the same session is the user's own chat again.
   const destinations = new Set<string>();
   for (const entry of openTickets) {
     if (entry.to) destinations.add(entry.to);
     if (entry.destinationSend.conversationId) destinations.add(entry.destinationSend.conversationId);
-  }
-  for (const row of summaries) {
-    if (row.conversationId && row.origin?.kind === 'resume' && row.origin.fromSessionId && ticketSessions.has(row.origin.fromSessionId)) {
-      destinations.add(row.conversationId);
+    for (const row of summaries) {
+      if (row.conversationId && row.origin?.kind === 'resume' && row.origin.fromSessionId === entry.sessionId &&
+          row.startedAt >= entry.openedAt) destinations.add(row.conversationId);
     }
   }
   return [...recorded].map(id => ({
     conversationId: id,
-    lastWorkAt: lastActivity.get(id) ?? null,
+    lastWorkAt: workAt.get(id) ?? null,
     turnOpen: storedTurnOpen.has(id) || liveTurnOpen.has(id),
     runningToolCalls: runningToolCalls(id),
     queuedInput: queuedTargets.has(id),
     approvalWaiting: approvalCardWaiting(id),
     goalActive: goalActiveFor(id),
-    appHold: protectedChats.has(id),
+    appHold: held.has(id),
     continuationDestination: destinations.has(id)
   }));
 }

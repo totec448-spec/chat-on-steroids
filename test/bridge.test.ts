@@ -30,11 +30,19 @@ import type { Config } from '../src/shared/types.js';
 const recoveryBrowserWake = vi.hoisted(() => vi.fn(async (_url: string, _retry?: boolean, _background?: boolean,
   _authority?: { current(): boolean | Promise<boolean> }) => {}));
 vi.mock('../src/main/browser-startup.js', () => ({ wakeBrowserUrl: recoveryBrowserWake }));
+const pausedQueueRead = vi.hoisted(() => ({ hold: null as Promise<void> | null, entered: null as (() => void) | null }));
 // Makes the app withhold one queued input from the page, with a reason (2026-10-31).
 const withheldInput = vi.hoisted(() => ({ id: null as string | null, reason: '' }));
 vi.mock('../src/main/session/input.js', async original => {
   const real = await original<typeof import('../src/main/session/input.js')>();
-  return { ...real, queuedInputOfferBlocker: async (id: string) => id === withheldInput.id ? withheldInput.reason : real.queuedInputOfferBlocker(id) };
+  return { ...real, queuedInputOfferBlocker: async (id: string) => id === withheldInput.id ? withheldInput.reason : real.queuedInputOfferBlocker(id),
+    // Holds the next read of the queue open, as a slow disk does while the browser policy is being decided (#2303).
+    listInputs: async () => {
+      const rows = await real.listInputs();
+      const hold = pausedQueueRead.hold;
+      if (hold) { pausedQueueRead.hold = null; pausedQueueRead.entered?.(); await hold; }
+      return rows;
+    } };
 });
 // Holds one chat's observation write open, as a busy multi-agent run does (#1922).
 const heldRecording = vi.hoisted(() => ({ conversationId: null as string | null, release: null as (() => void) | null }));
@@ -65,7 +73,7 @@ vi.mock('electron', () => ({
 }));
 const { safeStorage } = await import('electron');
 
-const { defaultConfig, getConfig, initConfigPath, saveConfig } = await import('../src/main/config.js');
+const { defaultConfig, getConfig, initConfigPath, loadConfig, saveConfig } = await import('../src/main/config.js');
 const { cancelStepReview, startStepReview } = await import('../src/main/goal-reviewer.js');
 const { queueWorkerArchives, resetWorkerArchiveForTests } = await import('../src/main/worker-archive.js');
 const { initSecretsPath, resetSecretsCacheForTests, setSecret } = await import('../src/main/secrets.js');
@@ -6416,6 +6424,47 @@ describe('delivering a bootstrap', () => {
       });
     });
 
+    it('keeps the page of a chat that finished a turn while the policy was still reading the queue', async () => {
+      await pair();
+      const id = chat(11);
+      await turn(id);
+      await withSetting(30, async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 3_600_000);
+        try {
+          const gate = faultGate();
+          pausedQueueRead.hold = gate.hold();
+          const reached = new Promise<void>(resolve => { pausedQueueRead.entered = resolve; });
+          const status = open([id]);
+          await reached;
+          // The chat is idle in the snapshot the policy already took; a turn now completes.
+          await request('POST', '/events', { body: { conversationId: id, events: [
+            { kind: 'turn_start', time: Date.now(), turnId: 'turn-while-paused' },
+            { kind: 'turn_end', time: Date.now(), turnId: 'turn-while-paused', outcome: 'completed' }
+          ] } });
+          gate.release();
+          const reply = await status;
+          expect(reply.userIdleConversations).not.toContain(id);
+          expect(reply.closableConversations).not.toContain(id);
+        } finally { clock.mockRestore(); pausedQueueRead.hold = null; }
+      });
+    });
+
+    it('does not count the creation of a session as work: a recorded chat with no turn, tool call or message is kept', async () => {
+      await pair();
+      const id = chat(12);
+      expect((await request('POST', '/events', { body: { conversationId: id, events: [] } })).body.sessionId).toBeTruthy();
+      await withSetting(30, async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 3_600_000);
+        try {
+          const status = await open([id]);
+          expect(status.userIdleConversations).not.toContain(id);
+          expect(status.closableConversations).not.toContain(id);
+          expect(getLog().map(entry => entry.message).find(message => message.startsWith('idle pages:') && message.includes(id)))
+            .toMatch(/no recorded work/);
+        } finally { clock.mockRestore(); }
+      });
+    });
+
     describe('Compact & Resume (#1012)', () => {
       const brief = 'TASK\n\nKeep auditing the fleet manager and fix what the audit finds.\n'.repeat(4);
       const lines = () => getLog().map(entry => entry.message).filter(message => message.startsWith('idle pages:'));
@@ -6475,6 +6524,59 @@ describe('delivering a bootstrap', () => {
         } finally { await abortContinuationNow(ticket, 'test cleanup'); }
       });
 
+      it('after an aborted attempt and a retry from the same session, protects only the current destination', async () => {
+        await pair();
+        const from = chat(27);
+        const old = chat(28);
+        const current = chat(29);
+        const { sessionId, token: first } = await automaticCompactedSession(from, brief);
+        expect(await claimContinuationNow(first, 'page-b')).not.toBeNull();
+        await shadowIn(old, sessionId);
+        expect(await abortContinuationNow(first, 'test: the first attempt is given up')).toBe(true);
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5_000);
+        let second = '';
+        try {
+          second = (await openContinuationNow(sessionId, from, true)).token;
+          expect(await attachSummary(second, `${brief}\n\n${SAMPLE_BRIEF}`)).not.toBeNull();
+          expect(await claimContinuationNow(second, 'page-c')).not.toBeNull();
+          await shadowIn(current, sessionId);
+        } finally { clock.mockRestore(); }
+        try {
+          await later(async () => {
+            const status = await open([from, old, current]);
+            expect(status.userIdleConversations).toContain(old);
+            expect(status.userIdleConversations).not.toContain(current);
+            expect(status.userIdleConversations).not.toContain(from);
+          });
+        } finally { await abortContinuationNow(second, 'test cleanup'); }
+      });
+
+      it('after a restart in the middle, still protects the new chat, and releases it when the ticket is finished', async () => {
+        await pair();
+        const from = chat(30);
+        const to = chat(31);
+        const { sessionId, token: ticket } = await automaticCompactedSession(from, brief);
+        expect(await claimContinuationNow(ticket, 'page-b')).not.toBeNull();
+        await shadowIn(to, sessionId);
+        const snapshot = await readDurable<ContinuationSnapshot>(CONTINUATIONS_STATE);
+        expect(snapshot?.entries.some(entry => entry.token === ticket)).toBe(true);
+        await withSetting(30, async () => {
+          resetBridgeForTests();
+          await pair();
+          await restoreContinuations(snapshot!);
+          await loadConfig();
+          expect(getConfig().ui.idlePageCloseMinutes).toBe(30);
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 3_600_000);
+          try {
+            const restored = await open([from, to]);
+            expect(restored.closableConversations).not.toContain(to);
+            expect(restored.closableConversations).not.toContain(from);
+            expect(await abortContinuationNow(ticket, 'test: the ticket is finished')).toBe(true);
+            expect((await open([from, to])).closableConversations).toContain(to);
+          } finally { clock.mockRestore(); await abortContinuationNow(ticket, 'test cleanup'); }
+        });
+      });
+
       it('treats the new chat like the user\'s other chats once the move is committed', async () => {
         await pair();
         const from = chat(25);
@@ -6482,6 +6584,7 @@ describe('delivering a bootstrap', () => {
         const { token: ticket } = await automaticCompactedSession(from, brief);
         expect(await claimContinuationNow(ticket, 'page-b')).not.toBeNull();
         expect(await commitContinuation(ticket, to)).toBe(true);
+        await turn(to);
         await later(async () => {
           const status = await open([from, to]);
           expect(status.userIdleConversations).toContain(to);

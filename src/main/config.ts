@@ -439,7 +439,10 @@ const configSchema = z.object({
     // #1402: a fresh turn after this many minutes of one (0 = off). A malformed value keeps the default.
     rotateTurnMinutes: z.number().int().min(0).max(120).optional().default(30).catch(30),
     // #2303: close the page of a chat idle this many minutes (0 = off, the default). A malformed value is off.
-    idlePageCloseMinutes: z.number().int().min(0).max(1440).optional().default(0).catch(0),
+    idlePageCloseMinutes: z.number().int().min(0).max(1440).optional().default(0).catch(() => {
+      logWarn('config: the saved ui.idlePageCloseMinutes was damaged or out of range; the idle page closer stays off until a time is chosen again');
+      return 0;
+    }),
     // On by default since 2.1.49 (user decision 2026-10-31); see adoptStopFallback for earlier configs.
     rotateStopFallback: z.boolean().optional().default(true).catch(true),
     /** Set once the default-on stop fallback was applied to this config (adoptStopFallback). */

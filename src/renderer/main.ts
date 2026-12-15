@@ -1099,6 +1099,10 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config'], 
     if (state && browserMcpEdit === browserMcpQueuedEditSequence) {
       $<HTMLInputElement>('browserMcpTools').checked = state.config.mcp?.browserToolsEnabled !== false;
     }
+    // And the idle page closer: a select left on Off after a failed save would show Off while pages still close.
+    if (state && (!requestedSettings || requestedSettings.ui.idlePageCloseMinutes === patch.ui.idlePageCloseMinutes)) {
+      $<HTMLSelectElement>('idlePageCloseMinutes').value = String(state.config.ui.idlePageCloseMinutes ?? 0);
+    }
     // And the secrets shield: an unticked switch left by a refused save must not turn it off later.
     if (state && (!requestedSettings || requestedSettings.ui.secretsShield === patch.ui.secretsShield)) {
       $<HTMLInputElement>('secretsShield').checked = state.config.ui.secretsShield !== false;
