@@ -8,7 +8,7 @@ Only the **latest stable release**. A fix is merged to `main` and ships with the
 
 Canary builds (the `canary` prerelease) are test builds of `main`. They have no release notes and no support. A problem on a canary is accepted only when it also happens on the latest stable release. See [Canary builds](CONTRIBUTING.md#canary-builds).
 
-Security problems follow the same rule, and go through GitHub's private reporting instead of a public issue: [SECURITY.md](SECURITY.md).
+Security problems go through GitHub's private reporting instead of a public issue. If you can reproduce the problem safely on the latest stable release, include that result; if retesting is not safe, report it anyway. See [SECURITY.md](SECURITY.md).
 
 ## Locally modified builds and forks
 
@@ -17,7 +17,7 @@ You may change the code: the project is [MIT licensed](LICENSE). The maintainer 
 - **Reproduce on an unmodified official release first.** With a patch in the way, nobody can tell whether a problem comes from the patch or from the app. A report that only happens with your patch is not something the project can fix.
 - **If you report from a modified build anyway, say so.** Name the files your patch touches and link the exact diff (a fork, a branch or a commit link). It saves a round of questions.
 - **The official updater does not protect a modified install.** It compares version numbers only and does not look at the files you have installed. When a newer release comes, the installer is expected to replace the installed application files, so local edits to an installed build should be expected to be lost. Settings, chats and recordings stay in the user data folder.
-- **To keep a patch across releases**, keep it in a fork, start from a release tag and rebase or merge each new tag. [Build from source and contribute](docs/setup.md#build-from-source-and-contribute) has the steps. A small change that helps everyone is better sent as a pull request, so nobody has to carry it.
+- **To keep a patch across releases**, keep it in a fork and start from a release tag. Moving the patch onto each new release is your own work, and the project has no guide for it; [Development](docs/setup.md#development) covers building from source. A small change that helps everyone is better sent as a pull request, so nobody has to carry it.
 
 Security fixes in a fork have to be taken from this repository by the fork itself.
 
@@ -28,10 +28,10 @@ Use the bug form (Issues, New issue). It asks for:
 1. **The exact app version**, for example `2.1.32`. It is shown in Settings → Activity and in the browser extension popup. "latest" is not enough. A report without a version is closed until one is added.
 2. **Operating system, version and architecture** (x64 or ARM64), and whether the Chrome extension was connected and whether its version matches the app.
 3. **What happened, what you expected, and the steps** to make it happen again. How often it happens and a screenshot are optional but often save a question.
-4. **The diagnostics report.** In the app, open Activity and click Diagnostics report, then attach the saved file. Names, folders, chat titles, tasks, email addresses and keys are replaced in it; read it before you attach it. If the app does not open at all, attach `app.log` from the app's data folder instead:
+4. **The diagnostics report.** In the app, open Activity and click Diagnostics report, then attach the saved file. Names, folders, chat titles, tasks, email addresses and keys are replaced in it; read it before you attach it. If the app does not open at all, attach `app.log` from the app's data folder instead. Unlike the report, `app.log` is not scrubbed: only keys and tokens are masked, so folder names you approved and other names are written as they are. Read it and remove folder names, paths and other personal details before you attach it.
    - macOS: `~/Library/Application Support/chat-on-steroids`
    - Windows: `%APPDATA%\chat-on-steroids`
-   - Linux: `~/.config/chat-on-steroids`
+   - Linux: `~/.config/chat-on-steroids`, or `$XDG_CONFIG_HOME/chat-on-steroids` when `XDG_CONFIG_HOME` is set
 
 A report without the version, the check on the latest release or the diagnostics report is closed with a note saying what is missing, and reopens by itself once you edit it in. Do not post live keys, tunnel tokens, connector links, chat text or account details anywhere in an issue.
 
