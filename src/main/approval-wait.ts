@@ -73,8 +73,6 @@ interface Wait {
   row: Promise<{ seq: number; time: number } | null> | null;
   card: ApprovalCardFacts | null;
   answer: ApprovalAnswer | null;
-  /** The card id the chat scope has already decided on, so a redrawn poll neither answers nor counts twice. */
-  scopeDecidedFor: string | null;
   /** Fires when no poll has refreshed the wait for `APPROVAL_FRESH_MS`: nothing else would say so. */
   stale: NodeJS.Timeout | null;
 }
@@ -84,7 +82,15 @@ const waits = new Map<string, Wait>();
  * Chat scopes by conversation id, in memory only: a restart, a new chat or a reset starts with none.
  * A scope holds the exact words of the card the person chose it on, never a tool, plugin or folder.
  */
-interface ScopeGrant { lines: string[]; since: number; lastUsed: number; uses: number }
+interface ScopeGrant {
+  lines: string[]; since: number; lastUsed: number; uses: number;
+  /**
+   * Every card id this scope has decided on, the card it was chosen on included, for the scope's whole
+   * life. Two tabs of one chat can report cards as A, B, A; a redrawn A must neither be answered nor
+   * count a second use.
+   */
+  decided: Set<string>;
+}
 const grants = new Map<string, ScopeGrant>();
 /** The episode a page last reported answered, kept for `APPROVAL_GONE_MS` in case the card was only redrawn. */
 const answered = new Map<string, { wait: Wait; at: number; anchor: { seq: number; time: number } | null }>();
@@ -146,7 +152,7 @@ export async function noteApprovalCard(
     if (before.anchor && wait.sessionId) await deps.record(wait.sessionId, wait.progressId, APPROVAL_WAITING_TEXT, before.anchor).catch(() => null);
   }
   if (!wait) {
-    wait = { since: now, seenAt: now, noticed: false, progressId: `${APPROVAL_PROGRESS_PREFIX}${conversationId}:${now}`, sessionId: null, row: null, card: null, answer: null, scopeDecidedFor: null, stale: null };
+    wait = { since: now, seenAt: now, noticed: false, progressId: `${APPROVAL_PROGRESS_PREFIX}${conversationId}:${now}`, sessionId: null, row: null, card: null, answer: null, stale: null };
     waits.set(conversationId, wait);
     deps.log(`bridge: ${conversationId} waits for the user to answer ChatGPT's tool approval card`);
     try { deps.changed?.(); } catch { /* The list is reread on the next push. */ }
@@ -243,14 +249,20 @@ export function approvalScopeFor(conversationId: string, now = Date.now(), log?:
  */
 export function grantApprovalScope(conversationId: string, cardId: string, now: number, log: (message: string) => void):
   { ok: true; token: string } | { ok: false; error: 'no_card' | 'card_changed' | 'allow_unavailable' | 'answer_pending' | 'bad_choice' | 'scope_unavailable' } {
+  const result = tryGrantApprovalScope(conversationId, cardId, now, log);
+  if (!result.ok) log(`approval card: the chat scope was refused for ${conversationId} (${result.error}); nothing was pressed`);
+  return result;
+}
+
+function tryGrantApprovalScope(conversationId: string, cardId: string, now: number, log: (message: string) => void):
+  { ok: true; token: string } | { ok: false; error: 'no_card' | 'card_changed' | 'allow_unavailable' | 'answer_pending' | 'bad_choice' | 'scope_unavailable' } {
   const wait = waits.get(conversationId);
   if (!wait?.card || now - wait.seenAt >= APPROVAL_FRESH_MS) return { ok: false, error: 'no_card' };
   if (wait.card.id !== cardId) return { ok: false, error: 'card_changed' };
   if (!scopeOffered(wait.card)) return { ok: false, error: 'scope_unavailable' };
   const answered = requestApprovalAnswer(conversationId, cardId, 'allow', now);
   if (!answered.ok) return answered;
-  grants.set(conversationId, { lines: [...wait.card.lines], since: now, lastUsed: now, uses: 0 });
-  wait.scopeDecidedFor = cardId;
+  grants.set(conversationId, { lines: [...wait.card.lines], since: now, lastUsed: now, uses: 0, decided: new Set([cardId]) });
   log(`approval card: the user allowed identical requests in chat ${conversationId} (up to ${APPROVAL_SCOPE_MAX_USES}, ended by revoke, ${Math.round(APPROVAL_SCOPE_IDLE_MS / 60_000)} idle minutes or a restart)`);
   return answered;
 }
@@ -266,10 +278,10 @@ export function revokeApprovalScope(conversationId: string, log: (message: strin
 
 /** A standing scope answers a new card with exactly the words it was chosen on; any other card asks the person. */
 function answerByScope(conversationId: string, wait: Wait, card: ApprovalCardFacts, now: number, log: (message: string) => void): void {
-  if (wait.scopeDecidedFor === card.id || wait.answer) return;
+  if (wait.answer) return;
   const grant = liveGrant(conversationId, now, log);
-  if (!grant) return;
-  wait.scopeDecidedFor = card.id;
+  if (!grant || grant.decided.has(card.id)) return;
+  grant.decided.add(card.id);
   const same = scopeOffered(card) && card.lines.length === grant.lines.length && card.lines.every((line, index) => line === grant.lines[index]);
   if (!same) {
     log(`approval card: the chat scope for ${conversationId} does not cover this card (other words, or it hides details); it asks the user`);
@@ -322,9 +334,16 @@ export function parseApprovalCard(raw: string | null): ApprovalCardFacts | null 
   try {
     const value = JSON.parse(raw) as Partial<ApprovalCardFacts>;
     if (typeof value?.id !== 'string' || !/^[A-Za-z0-9-]{8,64}$/.test(value.id) || typeof value.allow !== 'boolean' || !Array.isArray(value.lines)) return null;
+    // A line that reached the page's 300-character cap may have lost its end, and the trim below can
+    // hide that (299 characters, a space, then the cut part); such a card counts as hiding detail.
+    let cut = false;
     const lines = value.lines.filter((line): line is string => typeof line === 'string')
-      .map(line => line.replace(/\s+/g, ' ').trim().slice(0, 300)).filter(Boolean).slice(0, 8);
-    return { id: value.id, lines, allow: value.allow, more: value.more === true ? true : value.more === false ? false : undefined };
+      .map(line => {
+        const text = line.replace(/\s+/g, ' ').replace(/^ /, '');
+        if (text.length >= 300) cut = true;
+        return text.slice(0, 300).trim();
+      }).filter(Boolean).slice(0, 8);
+    return { id: value.id, lines, allow: value.allow, more: cut || value.more === true ? true : value.more === false ? false : undefined };
   } catch { return null; }
 }
 

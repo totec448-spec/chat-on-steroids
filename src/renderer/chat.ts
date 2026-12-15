@@ -5324,6 +5324,10 @@ export function renderedMessage(html: StoredText | null | undefined, fallback: s
   return box;
 }
 
+async function refreshApprovalScopeStrips(): Promise<void> {
+  await Promise.all([...approvalScopeStrips].map(refresh => refresh()));
+}
+
 /**
  * ChatGPT's tool approval card, answered in the app (2.1.38, the maintainer's request).
  *
@@ -5391,6 +5395,7 @@ function approvalCardPanel(sessionId: string): HTMLElement {
       return;
     }
     say(() => t('Sending your answer to ChatGPT…'));
+    if (wide) void refreshApprovalScopeStrips();
     // The page takes the answer on its next poll (every 2 s while the card stands).
     for (let attempt = 0; attempt < 40 && panel.isConnected; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 1000));
@@ -5405,9 +5410,15 @@ function approvalCardPanel(sessionId: string): HTMLElement {
   return panel;
 }
 
+/** Strips on screen, so a grant or a revoke refreshes every one without waiting for the timer. */
+const approvalScopeStrips = new Set<() => Promise<void>>();
+/** How often a strip on screen asks again, so uses and an idle end show without a redraw. */
+const APPROVAL_SCOPE_REFRESH_MS = 5_000;
+
 /**
  * The chat's standing "Allow in this chat" choice with the one click that ends it (#2393). Hidden
- * while the chat has none. Asked once when its row is drawn and again after a revoke.
+ * while the chat has none. Asked when its row is drawn, after a grant or a revoke, and every few
+ * seconds while it is on screen (uses count up and an idle scope ends without any row changing).
  */
 function approvalScopeStrip(sessionId: string): HTMLElement {
   const strip = el('p', 'approval-card-status approval-scope');
@@ -5422,7 +5433,15 @@ function approvalScopeStrip(sessionId: string): HTMLElement {
     strip.hidden = !scope;
     if (scope) ui(text, 'textContent', () => t('Allow in this chat is on: cards with exactly the words you allowed are answered for you ({0} of {1} used).', [String(scope.uses), String(scope.max)]));
   };
-  revoke.addEventListener('click', () => void (async () => { revoke.disabled = true; await api.revokeApprovalScope(sessionId); revoke.disabled = false; await refresh(); })());
+  revoke.addEventListener('click', () => void (async () => { revoke.disabled = true; await api.revokeApprovalScope(sessionId); revoke.disabled = false; await refreshApprovalScopeStrips(); })());
+  const current = (): Promise<void> => strip.isConnected ? refresh() : Promise.resolve();
+  approvalScopeStrips.add(current);
+  const tick = (): void => {
+    // A strip the timeline redrew away stops asking.
+    if (!strip.isConnected) { approvalScopeStrips.delete(current); return; }
+    void refresh().finally(() => setTimeout(tick, APPROVAL_SCOPE_REFRESH_MS));
+  };
+  setTimeout(tick, APPROVAL_SCOPE_REFRESH_MS);
   void refresh();
   return strip;
 }
@@ -6175,8 +6194,9 @@ function eventBody(event: SessionEvent, context?: { id: string; current: () => b
       // A later episode's row takes over: an app restart or a lost page starts a new one while the
       // earlier row still says waiting (VM, 2026-10-20: three live cards for one). That row was never
       // answered here, so it reads as past, without buttons.
-      const later = event.message.text === APPROVAL_WAITING_TEXT && (context?.history ?? events).some(other =>
+      const newer = (context?.history ?? events).some(other =>
         other.kind === 'progress' && other.seq > event.seq && other.progressId !== event.progressId && !!other.progressId?.startsWith(APPROVAL_PROGRESS_PREFIX));
+      const later = event.message.text === APPROVAL_WAITING_TEXT && newer;
       const waiting = event.message.text === APPROVAL_WAITING_TEXT && !later;
       const line = el('p', `meta is-progress thinking-line approval-wait${waiting ? ' is-waiting' : ''}`);
       line.append(icon(waiting || later ? 'i-lock' : 'i-check-circle', 'ico thinking-ico'),
@@ -6192,7 +6212,8 @@ function eventBody(event: SessionEvent, context?: { id: string; current: () => b
         box.append(line, approvalCardPanel(owner), approvalScopeStrip(owner));
         return box;
       }
-      if (owner && !later) {
+      // The standing choice belongs to the chat, so only the latest approval row, answered or not, shows it.
+      if (owner && !newer) {
         const box = el('div', 'approval-wait-box');
         box.append(line, approvalScopeStrip(owner));
         return box;

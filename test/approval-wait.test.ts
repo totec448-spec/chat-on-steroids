@@ -291,6 +291,45 @@ describe('allowing an identical request in one chat', () => {
     expect(grantApprovalScope('nobody', 'good', 2_100, () => undefined)).toEqual({ ok: false, error: 'no_card' });
   });
 
+  it('does not offer a line the page cut at 300 characters, even when the cut left a trailing space', async () => {
+    // The page caps a line at 300 characters and the parser trims, so 299 x and " safe" arrive as
+    // 299 x plus a space and would look like a complete 299-character line.
+    const cut = JSON.stringify({ id: 'card-cut-1', allow: true, more: false, lines: ['Allow ChatGPT to use Core?', `${'x'.repeat(299)} `] });
+    const raw = JSON.stringify({ id: 'card-cut-2', allow: true, more: false, lines: ['Allow ChatGPT to use Core?', `${'x'.repeat(299)} safe`] });
+    const whole = JSON.stringify({ id: 'card-whole', allow: true, more: false, lines: ['Allow ChatGPT to use Core?', 'x'.repeat(298)] });
+    expect(parseApprovalCard(cut)?.more).toBe(true);
+    expect(parseApprovalCard(raw)?.more).toBe(true);
+    expect(parseApprovalCard(whole)?.more).toBe(false);
+    await noteApprovalCard('cutchat', true, 'session', deps, 1_000, parseApprovalCard(cut));
+    expect(approvalCardView('cutchat', 1_000)?.scopeOffer).toBe(false);
+    expect(grantApprovalScope('cutchat', 'card-cut-1', 1_100, () => undefined)).toMatchObject({ ok: false, error: 'scope_unavailable' });
+  });
+
+  it('counts a card once even when two tabs of the chat report A, B, A', async () => {
+    await grant();
+    await noteApprovalCard('chat', true, 'session', deps, 2_000, card('c2'));
+    expect(approvalScopeFor('chat', 2_000)?.uses).toBe(1);
+    await noteApprovalCard('chat', true, 'session', deps, 2_500, card('other-tab-card', { lines: ['Another request'] }));
+    await noteApprovalCard('chat', true, 'session', deps, 3_000, card('c2'));
+    await noteApprovalCard('chat', true, 'session', deps, 3_500, card('c1'));
+    expect(approvalScopeFor('chat', 3_500)?.uses).toBe(1);
+    expect(logs.filter(line => line.includes('allowed it by the chat scope'))).toHaveLength(1);
+    expect(approvalAnswerFor('chat', 3_500)).toBeNull();
+  });
+
+  it('logs why a scoped grant was refused, with the chat and the code', async () => {
+    await noteApprovalCard('refusedchat', true, 'session', deps, 1_000, card('r1', { more: true }));
+    grantApprovalScope('refusedchat', 'r1', 1_100, message => logs.push(message));
+    grantApprovalScope('refusedchat', 'stale-card', 1_100, message => logs.push(message));
+    grantApprovalScope('nobody', 'r1', 1_100, message => logs.push(message));
+    const refusals = logs.filter(line => line.includes('was refused'));
+    expect(refusals).toHaveLength(3);
+    expect(refusals[0]).toContain('refusedchat');
+    expect(refusals[0]).toContain('scope_unavailable');
+    expect(refusals.join('\n')).toContain('card_changed');
+    expect(refusals.join('\n')).toContain('nobody');
+  });
+
   it('ends on revoke, after idle time, after its use limit and when the app restarts', async () => {
     await grant();
     await noteApprovalCard('chat', false, 'session', deps, 2_000);

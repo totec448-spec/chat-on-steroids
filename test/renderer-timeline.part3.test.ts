@@ -203,6 +203,36 @@ describe('ChatGPT\'s approval card in the timeline', () => {
     expect(revoked).toHaveLength(1);
   });
 
+  it('shows the standing choice right after a grant, though the strip first read none', async () => {
+    let scope: any = null;
+    const { w } = await boot([waitingRow], true, [], [], {
+      approvalCard: () => ({ id: 'card-1234567', lines: ['Allow ChatGPT to use Core?', 'Command: echo test'], allow: true, scopeOffer: true, answer: null }),
+      approvalScope: () => scope,
+      answerApproval: () => { scope = { uses: 0, max: 10, idleMinutes: 10 }; return { ok: true }; }
+    });
+    const timeline = w.document.getElementById('timeline')!;
+    const strip = () => timeline.querySelector<HTMLElement>('.approval-scope')!;
+    await waitFor(() => expect(timeline.querySelectorAll('.approval-card button')).toHaveLength(3));
+    expect(strip().hidden).toBe(true);
+    timeline.querySelectorAll<HTMLButtonElement>('.approval-card button')[2]!.click();
+    await waitFor(() => expect(strip().hidden).toBe(false), { timeout: 1500 });
+    expect(strip().textContent).toContain('0 of 10 used');
+  });
+
+  it('shows the standing choice on the latest approval row only, even when earlier rows were answered', async () => {
+    const answeredText = text('The tool approval ChatGPT asked for in this chat was answered.');
+    const first = { ...waitingRow, seq: 1, message: answeredText } as SessionEvent;
+    const second = { ...waitingRow, seq: 2, progressId: 'approval-wait:chat-a:2', message: answeredText } as SessionEvent;
+    const { w } = await boot([first, second], true, [], [], {
+      approvalCard: () => null, approvalScope: () => ({ uses: 1, max: 10, idleMinutes: 10 })
+    });
+    const rows = () => [...w.document.querySelectorAll<HTMLElement>('.approval-wait-box')];
+    await waitFor(() => expect(w.document.querySelectorAll('.approval-scope').length).toBeGreaterThan(0));
+    expect(w.document.querySelectorAll('.approval-scope')).toHaveLength(1);
+    expect(rows().filter(row => row.querySelector('.approval-scope'))).toHaveLength(1);
+    expect(rows().at(-1)!.querySelector('.approval-scope')).not.toBeNull();
+  });
+
   it('offers only Deny where ChatGPT itself disabled Allow once', async () => {
     const { w } = await boot([waitingRow], true, [], [], {
       approvalCard: () => ({ id: 'card-7654321', lines: ['Gmail', 'Allow ChatGPT to use Gmail?', 'External app access is unavailable in this conversation'], allow: false, answer: null })
