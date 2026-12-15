@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import {
   execLogOwnerKey,
   formatPlanStateFooter,
@@ -75,6 +75,8 @@ it('retains oversized failing exec output in an owner-isolated virtual log with 
   expect(note).toContain('via read at /.cos/exec-logs/');
   expect(note).toContain('Tail highlights:');
   expect(note).toContain('TS2322');
+  expect(note).not.toContain('Full output');
+  expect(note).toContain('4000 bytes omitted');
   expect(note).toContain('FAIL test/app.test.ts');
 
   const logPath = note!.match(/\/\.cos\/exec-logs\/exec-[a-f0-9-]+\.log/)?.[0];
@@ -85,6 +87,26 @@ it('retains oversized failing exec output in an owner-isolated virtual log with 
   expect(slice?.text).toContain('TS2322');
   expect(slice?.text).toContain('FAIL test/app.test.ts');
   expect(readVirtualExecLog(logPath!, 'chat:owner-b')).toBeNull();
+});
+
+it('retains access after exact correlation without granting the log to a different chat or session', async () => {
+  const { observeRequestCorrelation, resetCorrelationRegistryForTests } = await import('../src/main/session/correlation.js');
+  resetCorrelationRegistryForTests();
+  try {
+    const note = await spillOversizedExecOutput({ rawOutput: Buffer.from('original log\n') } as Parameters<typeof spillOversizedExecOutput>[0], {
+      benign: true, ownerKey: 'req:original-call', requestId: 'original-call', thresholdBytes: 1
+    });
+    const path = note!.match(/\/\.cos\/exec-logs\/exec-[a-f0-9-]+\.log/)![0];
+    const owner = { conversationId: 'original-chat', sessionId: 'original-session' };
+    expect(readVirtualExecLog(path, 'req:original-call')?.text).toBe('original log');
+    expect(readVirtualExecLog(path, 'chat:original-chat', owner)).toBeNull();
+    expect(observeRequestCorrelation({ ...owner, requestId: 'original-call', messageId: 'msg-original', tool: 'exec_command', observedAt: Date.now() })).toBe('stored');
+    expect(readVirtualExecLog(path, 'chat:original-chat', owner)?.text).toBe('original log');
+    expect(readVirtualExecLog(path, 'chat:another-chat', owner)).toBeNull();
+    expect(readVirtualExecLog(path, 'chat:original-chat', { sessionId: 'another-session' })).toBeNull();
+  } finally {
+    resetCorrelationRegistryForTests();
+  }
 });
 
 it('serves spilled MCP exec_command logs natively via read without writing to temp dirs', async () => {
@@ -373,4 +395,80 @@ it('covers snapshot disabled read, remote root skip, budget drop, control-char f
   }
 
   expect(await captureWorkspaceSnapshot(path.join(dir, 'missing-dir'))).toBe('');
+});
+
+async function retain(text: string, maxSingleBytes?: number, ownerKey = 'chat:bounded'): Promise<string> {
+  const note = await spillOversizedExecOutput({
+    chunkId: 'bounded', wallTimeMs: 1, exitCode: 0, processId: null, completedSessionId: 1,
+    rawOutput: Buffer.from(text), truncationPolicy: EXEC_OUTPUT_CEILING_POLICY,
+    maxOutputTokens: undefined, originalTokenCount: 1, outputOmittedBytes: null
+  }, { benign: true, ownerKey, thresholdBytes: 0, maxSingleBytes });
+  return note!.match(/\/\.cos\/exec-logs\/exec-[a-f0-9-]+\.log/)![0];
+}
+
+it.each([
+  ['abc😀abc', 5, 'abc'],
+  ['long line ending in LF\n', 3, 'LF'],
+  ['old\nkeep\nlast', 9, 'keep\nlast']
+] as const)('keeps the intact UTF-8 tail at a %s boundary', async (text, limit, expected) => {
+  const entry = readVirtualExecLog(await retain(text, limit), 'chat:bounded');
+  expect(entry?.text).toBe(expected);
+  expect(entry?.bytes).toBe(Buffer.byteLength(expected) + (text.endsWith('\n') ? 1 : 0));
+});
+
+it.each([[24, 1], [4, 1024 * 1024]])('evicts the oldest of %i logs when the next would exceed capacity', async (count, size) => {
+  const paths = [];
+  const text = 'a'.repeat(size);
+  for (let i = 0; i <= count; i++) paths.push(await retain(text));
+  expect(readVirtualExecLog(paths[0]!, 'chat:bounded')).toBeNull();
+  expect(readVirtualExecLog(paths[1]!, 'chat:bounded')?.bytes).toBe(size);
+});
+
+it('stops trusting a provider key when two different native owners claim it', async () => {
+  const registry = await import('../src/main/session/correlation.js');
+  const key = 'a'.repeat(64);
+  try {
+    const log = await retain('private', undefined, `psk:${key}`);
+    for (const id of ['first', 'second']) {
+      registry.observeRequestCorrelation({ requestId: id, conversationId: id, sessionId: id, messageId: id,
+        tool: 'exec_command', observedAt: Date.now(), providerSessionKeys: [key] });
+    }
+    expect(registry.providerSessionConflicting(key)).toBe(true);
+    expect(readVirtualExecLog(log, execLogOwnerKey({ providerSessionKey: key }))).toBeNull();
+  } finally {
+    registry.resetCorrelationRegistryForTests();
+  }
+});
+
+it('does not hold the first prompt for a stalled directory open', async () => {
+  const { captureWorkspaceSnapshot } = await import('../src/main/session/workspace-snapshot.js');
+  const { rawPromises } = await import('../src/main/rawfs.js');
+  const open = vi.spyOn(rawPromises, 'opendir').mockImplementationOnce(() => new Promise(() => {}));
+  vi.useFakeTimers();
+  try {
+    const result = Promise.race([captureWorkspaceSnapshot('/slow', { timeoutMs: 25 }),
+      new Promise(resolve => setTimeout(() => resolve('late'), 30))]);
+    await vi.advanceTimersByTimeAsync(30);
+    expect(await result).toBe('');
+  } finally {
+    vi.useRealTimers();
+    open.mockRestore();
+  }
+});
+
+it('matches line-array ranges for empty, Unicode and unterminated lines', async () => {
+  for (const text of ['\n', '\n\n', 'α\r\n\r\n😀\nend', 'abc\n\nlast\r\n', 'one']) {
+    const log = await retain(text);
+    const lines = text.split(/\r?\n/);
+    if (text.endsWith('\n')) lines.pop();
+    for (let start = 1; start <= lines.length + 1; start++) {
+      for (let end = start; end <= lines.length + 1; end++) {
+        const part = readVirtualExecLog(log, 'chat:bounded', { startLine: start, endLine: end });
+        expect(part).toMatchObject({
+          text: lines.slice(start - 1, end).join('\n'), totalLines: lines.length,
+          firstLine: start, lastLine: Math.min(end, lines.length), hasMore: end < lines.length
+        });
+      }
+    }
+  }
 });

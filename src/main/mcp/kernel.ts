@@ -1,3 +1,4 @@
+import { resetEndpointState } from './endpoint-state.js';
 import { offerToolInput, acknowledgeToolInput, TOOL_INPUT_HEADER } from '../session/input.js';
 import { STRICT_REFUSAL_PROGRESS_PREFIX, UNPROVEN_WORKER_NOTICE, UNTRUSTED_NOTICE, UNTRUSTED_WORKER_NOTICE } from '../../shared/trust-notices.js';
 import { noteConnectorUse } from '../connector-proof.js';
@@ -36,7 +37,6 @@ import { CAPABILITY_LABELS, WRITE_CAPABILITIES } from '../../shared/types.js';
 import { FsOpError, formatBytes, type FileInfo } from '../fsops.js';
 import { logInfo, logWarn } from '../logger.js';
 import { toolSchema } from './tool-declarations.js';
-import { resetExecLogs } from '../codex/exec-spill.js';
 import {
   SandboxError,
   isAbsoluteVirtualPath,
@@ -367,10 +367,10 @@ export function lastToolCallAt(surface?: SurfaceId): number | null {
 export function resetToolClock(): void {
   identityRecovery.clear();
   untrustedNoticeEpisodes.clear();
-  resetExecLogs();
   toolCallSeenAt = null;
   surfaceToolCallAt.clear();
   transportIdentity = { checked: false, present: false };
+  resetEndpointState();
 }
 
 /**

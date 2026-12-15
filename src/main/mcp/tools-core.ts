@@ -278,7 +278,7 @@ async function execCompactionAndPlanNotes(output: ExecCommandToolOutput, benign:
   const caller = currentCall()?.caller;
   const callerSessionId = caller?.sessionId;
   const [spillNote, callerPlan] = await Promise.all([
-    spillOversizedExecOutput(output, { benign, ownerKey: execLogOwnerKey(caller) }),
+    spillOversizedExecOutput(output, { benign, ownerKey: execLogOwnerKey(caller), requestId: caller?.requestId }),
     callerSessionId ? readSessionPlan(callerSessionId).catch(error => { logWarn(`exec: failed to read session plan for ${callerSessionId}: ${friendlyError(error)}`); return null; }) : Promise.resolve(null)
   ]);
   const planFooter = formatPlanStateFooter(callerPlan);
@@ -2498,8 +2498,10 @@ async function readOne(
       const text = `--- ${canonicalVirtual} ---\n(file contents need the Read files permission)`;
       return { text, bytes: Buffer.byteLength(text, 'utf8') };
     }
-    const ownerKey = execLogOwnerKey(currentCall()?.caller);
+    const caller = currentCall()?.caller;
+    const ownerKey = execLogOwnerKey(caller);
     const slice = readVirtualExecLog(canonicalVirtual, ownerKey, {
+      sessionId: caller?.sessionId,
       startLine: options.startLine,
       endLine: options.endLine
     });
