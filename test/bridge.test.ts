@@ -6430,11 +6430,12 @@ describe('delivering a bootstrap', () => {
       await turn(id);
       await withSetting(30, async () => {
         const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 3_600_000);
+        const gate = faultGate();
+        let status: ReturnType<typeof open> | null = null;
         try {
-          const gate = faultGate();
           pausedQueueRead.hold = gate.hold();
           const reached = new Promise<void>(resolve => { pausedQueueRead.entered = resolve; });
-          const status = open([id]);
+          status = open([id]);
           await reached;
           // The chat is idle in the snapshot the policy already took; a turn now completes.
           await request('POST', '/events', { body: { conversationId: id, events: [
@@ -6445,7 +6446,14 @@ describe('delivering a bootstrap', () => {
           const reply = await status;
           expect(reply.userIdleConversations).not.toContain(id);
           expect(reply.closableConversations).not.toContain(id);
-        } finally { clock.mockRestore(); pausedQueueRead.hold = null; }
+        } finally {
+          // Whatever failed above, the held queue read must be let go and the started request settled before shared state is restored.
+          gate.release();
+          await status?.catch(() => undefined);
+          clock.mockRestore();
+          pausedQueueRead.hold = null;
+          pausedQueueRead.entered = null;
+        }
       });
     });
 

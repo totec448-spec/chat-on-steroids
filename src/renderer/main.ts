@@ -1986,7 +1986,9 @@ function apply(next: AppState): void {
     option.value = idleCloseMinutes; option.textContent = t("{0} min", [idleCloseMinutes]); option.dataset.configured = '';
     idleClose.add(option);
   }
-  applyValue(idleClose, idleCloseMinutes, previousState ? String(previousState.config.ui.idlePageCloseMinutes ?? 0) : undefined);
+  // While a save is pending, the person's newest choice owns the select: an older save coming back must not repaint over it.
+  if (requestedSettings) idleClose.value = String(requestedSettings.ui.idlePageCloseMinutes ?? 0);
+  else applyValue(idleClose, idleCloseMinutes, previousState ? String(previousState.config.ui.idlePageCloseMinutes ?? 0) : undefined);
   applyChecked($<HTMLInputElement>('rotateStopFallback'), config.ui.rotateStopFallback !== false, previousState?.config.ui.rotateStopFallback);
   $<HTMLInputElement>('rotateStopFallback').disabled = (config.ui.rotateTurnMinutes ?? 30) === 0;
   applyChecked($<HTMLInputElement>('backgroundChats'), config.ui.backgroundChats === true, previousState?.config.ui.backgroundChats);
