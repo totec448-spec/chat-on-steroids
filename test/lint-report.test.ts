@@ -118,7 +118,8 @@ describe('lint report command', () => {
     }
   });
 
-  it('runs the installed linter by default', () => {
+  // Opt-in: it runs the real type-aware linter over src/, which the verify run and the CI shards must not pay for.
+  it.skipIf(process.env.COS_LINT_REPORT_SMOKE !== '1')('runs the installed linter by default', () => {
     const result = run();
     expect(result.status).toBe(0);
     expect(result.stdout).toMatch(/Lint report/);
@@ -139,6 +140,11 @@ describe('lint report wiring', () => {
     expect(Object.keys(config.rules)).toEqual(expect.arrayContaining(['no-empty', 'typescript/no-explicit-any', 'typescript/no-floating-promises']));
     // Report only: nothing in the config is an error.
     expect(Object.values(config.rules).filter(level => level === 'error' || level === 'deny')).toEqual([]);
+  });
+
+  it('keeps the scan of the real linter out of the normal suite: opt-in, and the way to ask is documented', () => {
+    expect(read('test/lint-report.test.ts')).toContain('it.skipIf(process.env.COS_LINT_REPORT_SMOKE !== \'1\')');
+    expect(read('AGENTS.md')).toContain('COS_LINT_REPORT_SMOKE=1');
   });
 
   it('is not part of verify and not a CI step', () => {
