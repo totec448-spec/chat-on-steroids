@@ -72,6 +72,7 @@ const {
   openContinuationNow,
   recoverContinuationFromRecordedBootstrap,
   releaseContinuationDestinationSendNow,
+  releaseUndeliveredSourceDispatchNow,
   reopenWithHandoffNow,
   repairPrimeFromResumeShadow,
   resetContinuationsForTests,
@@ -2255,5 +2256,54 @@ describe('an exact handoff response owns its waiting deadline', () => {
       vi.setSystemTime(Date.now() + CONTINUATION_TTL_MS + 1);
       expect(continuationByToken(opened.token)?.state).toBe('aborted');
     } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('recorded source Send custody', () => {
+  it.each([false, true])('does not arm or release a source Send against a persisted marker (released=%s)', async released => {
+    const session = await createSession({ title: 'source receipt', conversationId: CHAT_A });
+    const { token } = await openContinuationNow(session.id, CHAT_A);
+    expect((await beginContinuationSourceSendNow(token))?.allowed).toBe(true);
+    expect(await dispatchContinuationSourceSendNow(token, 'prior-question')).toBe(true);
+    const sentAt = continuationByToken(token)!.sourceSend.dispatchedAt!;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(sentAt + 20_000);
+    if (released) expect(await releaseUndeliveredSourceDispatchNow(token, 'prior-question', sentAt + 10_000)).not.toBeNull();
+    // The store committed its marker, but no Bridge receipt handler ran before restart.
+    const text = '[[CLF-HANDOFF:' + token + ']]\n\nwrite the brief';
+    await store.upsertMessageEvent(session.id, { kind: 'user_message', time: Date.now(),
+      conversationId: CHAT_A, source: 'extension', message: { text, chars: text.length, truncated: false },
+      messageId: 'recorded-receipt' });
+    expect(await store.recordedHandoffSourceMessageId(session.id, CHAT_A, token)).toBe('recorded-receipt');
+    await store.flushSessions();
+    const snapshot = snapshotContinuations();
+    resetContinuationsForTests();
+    await resetSessionStoreForTests();
+    await restoreContinuations(snapshot);
+    expect(await releaseUndeliveredSourceDispatchNow(token, 'prior-question', sentAt + 10_000)).toBeNull();
+    expect(await dispatchContinuationSourceSendNow(token, 'prior-question')).toBe(false);
+    expect(await bindContinuationSourceMessageNow(token, 'recorded-receipt', undefined, true)).toBe(true);
+    expect(continuationByToken(token)?.sourceSend).toMatchObject({ state: 'sent', messageId: 'recorded-receipt' });
+  });
+
+  it('refuses to bind either of two recorded markers for the same source ticket', async () => {
+    const session = await createSession({ title: 'ambiguous source receipt', conversationId: CHAT_A });
+    const { token } = await openContinuationNow(session.id, CHAT_A);
+    await beginContinuationSourceSendNow(token);
+    expect(await dispatchContinuationSourceSendNow(token, 'prior-question')).toBe(true);
+    const sentAt = continuationByToken(token)!.sourceSend.dispatchedAt!;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(sentAt + 20_000);
+    const text = '[[CLF-HANDOFF:' + token + ']]\n\nwrite the brief';
+    for (const messageId of ['first', 'second']) {
+      await store.upsertMessageEvent(session.id, { kind: 'user_message', time: Date.now(),
+        conversationId: CHAT_A, source: 'extension', message: { text, chars: text.length, truncated: false }, messageId });
+    }
+    expect((await store.readEvents(session.id, { kinds: ['user_message'] })).map(row => row.kind === 'user_message' && row.messageId)).toEqual(['first', 'second']);
+    expect(await store.recordedHandoffSourceMessageId(session.id, CHAT_A, token)).toBeNull();
+    expect(await bindContinuationSourceMessageNow(token, 'first', undefined, true)).toBe(false);
+    expect(await bindContinuationSourceMessageNow(token, 'second', undefined, true)).toBe(false);
+    expect(await releaseUndeliveredSourceDispatchNow(token, 'prior-question', sentAt + 10_000)).toBeNull();
+    expect(continuationByToken(token)?.sourceSend.state).toBe('dispatched-unresolved');
   });
 });

@@ -615,6 +615,64 @@ export async function withSessionMutationFence<T>(
   return enqueueSessionOperation(entry, 'external policy fence', () => operation(entry.summary));
 }
 
+/** The same exact marker predicate owns both receipt admission and recovery. */
+function handoffSourceMessageIds(entry: OpenSession, conversationId: string, token: string): Array<string | undefined> {
+  const matches: Array<string | undefined> = [];
+  for (const message of entry.messages.values()) {
+    if (message.kind !== 'user_message' || (message.conversationId && message.conversationId !== conversationId)) continue;
+    const marker = continuationMarkerOf(message.message.text);
+    if (marker?.kind === 'HANDOFF' && marker.token === token) matches.push(message.messageId);
+    if (matches.length === 2) break;
+  }
+  return matches;
+}
+
+/**
+ * Serialize source receipt admission with canonical message writes and rebind.
+ * Null requires no observed marker; an exact message ID requires one unique marker.
+ */
+export async function withHandoffSource<T>(
+  id: string, conversationId: string, token: string, messageId: string | null, operation: () => Promise<T>
+): Promise<T | null> {
+  const entry = await ensureOpen(id);
+  return enqueueSessionOperation(entry, 'source handoff receipt fence', async () => {
+    if (entry.summary.conversationId !== conversationId) {
+      logInfo('handoff source receipt fence refused: source chat changed');
+      return null;
+    }
+    const matches = handoffSourceMessageIds(entry, conversationId, token);
+    if (messageId === null ? matches.length !== 0 : matches.length !== 1 || matches[0] !== messageId) {
+      logInfo(messageId === null ? 'handoff source dispatch or release refused: journal already records a marker'
+        : 'handoff source receipt refused: journal does not have one matching marker');
+      return null;
+    }
+    return operation();
+  });
+}
+
+/** Recover only a unique, independently recorded source marker in the current chat. */
+export async function recordedHandoffSourceMessageId(id: string, conversationId: string, token: string): Promise<string | null> {
+  const entry = await ensureOpen(id);
+  await settleSessionWrites(id);
+  if (entry.summary.conversationId !== conversationId) return null;
+  const matches = handoffSourceMessageIds(entry, conversationId, token);
+  return matches.length === 1 ? matches[0] ?? null : null;
+}
+
+/** Commit a recorded response only while its exact journal revision still owns the chat. */
+export async function withHandoffResponseRevision<T>(id: string, conversationId: string, revision: number,
+  operation: (summary: Readonly<SessionSummary>) => Promise<T>): Promise<T | null> {
+  const entry = await ensureOpen(id);
+  return enqueueSessionOperation(entry, 'handoff response commit fence', async () => {
+    if (entry.summary.conversationId !== conversationId || entry.nextSeq !== revision) {
+      logInfo(entry.summary.conversationId !== conversationId ? 'journal handoff commit refused: source chat changed'
+        : 'journal handoff commit refused: journal advanced during preparation');
+      return null;
+    }
+    return operation(entry.summary);
+  });
+}
+
 /**
  * The summary is rewritten on a short delay rather than on every event. A long agent
  * session appends thousands of events; rewriting the summary for each one would turn
@@ -2568,8 +2626,9 @@ export async function readCompletedFinal(sessionId: string, conversationId: stri
  * generation in the same interval is Retry/regenerate reusing the question and is ambiguous.
  * Anything short of that is `pending`; nothing here picks the newest or the mounted answer.
  */
-export async function readHandoffResponse(sessionId: string, conversationId: string, anchorMessageId: string, token: string): Promise<
-  ({ status: 'complete'; text: string; messageId: string } | { status: 'pending' | 'ambiguous' }) & { ignoredPriorMessages?: number }
+export async function readHandoffResponse(sessionId: string, conversationId: string, anchorMessageId: string, token: string,
+  currentOnly = false): Promise<
+  ({ status: 'complete'; text: string; messageId: string; revision: number } | { status: 'pending' | 'ambiguous' }) & { ignoredPriorMessages?: number }
 > {
   const pending = { status: 'pending' } as const, ambiguous = { status: 'ambiguous' } as const;
   const entry = await ensureOpen(sessionId);
@@ -2578,7 +2637,9 @@ export async function readHandoffResponse(sessionId: string, conversationId: str
   if (entry.summary.conversationId !== conversationId) return pending;
   const anchor = entry.messages.get(`user_message\u0000${anchorMessageId}`);
   const marker = anchor?.kind === 'user_message' ? continuationMarkerOf(anchor.message.text) : null;
-  if (!anchor || marker?.kind !== 'HANDOFF' || marker.token !== token) return pending;
+  if (anchor?.kind !== 'user_message' || (anchor.conversationId && anchor.conversationId !== conversationId) || marker?.kind !== 'HANDOFF' || marker.token !== token) return pending;
+  const matches = handoffSourceMessageIds(entry, conversationId, token);
+  if (matches.length !== 1 || matches[0] !== anchorMessageId) return ambiguous;
   const events = await readRecentEventsFromDisk(sessionId, MAX_EVENT_TAIL, {
     kinds: ['turn_start', 'turn_end', 'user_message', 'assistant_message'], after: positionOf(anchor), orderByOrigin: true
   });
@@ -2589,6 +2650,7 @@ export async function readHandoffResponse(sessionId: string, conversationId: str
   events.sort((a, b) => positionOf(a) - positionOf(b) || a.seq - b.seq);
   const next = events.findIndex(event => event.kind === 'user_message' &&
     (continuationMarkerOf(event.message.text) !== null || !injectedUserMessage(event, turns)));
+  if (currentOnly && next >= 0) return pending;
   // The source turn can end after the handoff was sent: an interrupted or stopped turn whose end
   // the page reports only on its next load. That end belongs to the turn before the request, so a
   // bare `turn_end` of a turn with no start and no answer in this interval is not a second answer.
@@ -2626,7 +2688,7 @@ export async function readHandoffResponse(sessionId: string, conversationId: str
   const boundary = interval.filter(event => event.kind === 'turn_start' || event.kind === 'turn_end').at(-1);
   if (!generation || boundary?.kind !== 'turn_end' || boundary.outcome !== 'completed') return { ...pending, ...decision };
   const question = turns?.[generation]?.questionId;
-  if (question !== undefined && question !== anchorMessageId) return { ...ambiguous, ...decision };
+  if (question !== anchorMessageId && (currentOnly || question !== undefined)) return { ...ambiguous, ...decision };
   const finals = interval.filter((event): event is Extract<SessionEvent, { kind: 'assistant_message' }> =>
     event.kind === 'assistant_message' && event.final === true && !!event.messageId && !!event.message.text.trim());
   if (finals.length > 1) return { ...ambiguous, ...decision };
@@ -2635,7 +2697,7 @@ export async function readHandoffResponse(sessionId: string, conversationId: str
   const text = final.message.truncated
     ? final.message.assetId ? await readOverflowText(sessionId, final.message.assetId) : null
     : final.message.text;
-  return text?.trim() ? { status: 'complete', text, messageId: final.messageId!, ...decision } : { ...pending, ...decision };
+  return entry.nextSeq === revision && text?.trim() ? { status: 'complete', text, messageId: final.messageId!, revision, ...decision } : { ...pending, ...decision };
 }
 
 /** Recorded local execution, not a native tool label or a request-id sighting alone. */

@@ -5946,6 +5946,56 @@ describe('releasing a handoff click ChatGPT never received', () => {
       vi.useRealTimers();
     }
   });
+  it('does not release an armed Send when the recorder already has its exact handoff marker', async () => {
+    vi.useFakeTimers();
+    try {
+      const conversationId = 'a1a1a1a1-0000-4000-8000-00000000ad04';
+      const token = await armed(conversationId, 'm-before');
+      const dispatchedAt = continuationByToken(token)!.sourceSend.dispatchedAt!;
+      // The independent journal arrived, but the separate source-message checkpoint did not.
+      const recorded = await request('POST', '/events', { body: { conversationId, events: [
+        { kind: 'user_message', time: Date.now(), text: `[[CLF-HANDOFF:${token}]]\n\nwrite the brief`, messageId: 'accepted-handoff' }
+      ] } });
+      expect(recorded.status).toBe(200);
+      expect(continuationByToken(token)?.sourceSend).toMatchObject({ state: 'sent', messageId: 'accepted-handoff' });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect((await undelivered(conversationId, token, 'm-before', dispatchedAt + 10_000)).status).toBe(409);
+      expect(continuationByToken(token)?.sourceSend.state).toBe('sent');
+      expect((await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: 'accepted-handoff' } })).status).toBe(200);
+      expect(continuationByToken(token)?.sourceSend).toMatchObject({ state: 'sent', messageId: 'accepted-handoff' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses a replacement Send when the receipt arrives after release, and accepts the late checkpoint', async () => {
+    vi.useFakeTimers();
+    try {
+      const conversationId = 'a1a1a1a1-0000-4000-8000-00000000ad05';
+      const token = await armed(conversationId, 'm-before');
+      const dispatchedAt = continuationByToken(token)!.sourceSend.dispatchedAt!;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect((await undelivered(conversationId, token, 'm-before', dispatchedAt + 10_000)).status).toBe(200);
+      const premature = await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: 'late-handoff' } });
+      expect(premature.status).toBe(409);
+      expect(premature.body.error).toBe('source_receipt_unconfirmed');
+      // A draft encountered on the replacement attempt cannot prove that the
+      // earlier armed click never landed. Keep its token for the late receipt.
+      const lost = await request('POST', '/compact', { body: { conversationId, token, sourceLost: true, sourceError: 'Existing draft' } });
+      expect(lost.status).toBe(409);
+      expect(continuationByToken(token)).toMatchObject({ state: 'awaiting-summary', askedAt: dispatchedAt });
+      expect((await request('POST', '/events', { body: { conversationId, events: [
+        { kind: 'user_message', time: Date.now(), text: `[[CLF-HANDOFF:${token}]]\n\nwrite the brief`, messageId: 'late-handoff' }
+      ] } })).status).toBe(200);
+      expect(continuationByToken(token)?.sourceSend).toMatchObject({ state: 'sent', messageId: 'late-handoff' });
+      expect((await request('POST', '/compact', { body: { conversationId, token, sourceDispatch: true, before: 'm-before' } })).status).toBe(409);
+      expect((await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: 'invented-receipt' } })).status).toBe(409);
+      expect((await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: 'late-handoff' } })).status).toBe(200);
+      expect(continuationByToken(token)?.sourceSend).toMatchObject({ state: 'sent', messageId: 'late-handoff' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 /**
@@ -5978,6 +6028,118 @@ describe('capturing a sent handoff from the recorder', () => {
     { kind: 'turn_end', time: Date.now(), turnId, outcome: 'completed' }
   ];
 
+  it.each([true, false])('captures the completed journal handoff without a second page checkpoint (initial page checkpoint=%s)', async bound => {
+    await pair();
+    const conversationId = randomUUID();
+    const { token, sessionId, anchor } = await sentHandoff(conversationId);
+    const compact = (body: Record<string, unknown>) => request('POST', '/compact', { body: { conversationId, token, ...body } });
+    if (bound) expect((await compact({ sourceMessageId: anchor })).body).toMatchObject({ bound: true });
+    const observations = generation('handoff-turn', 'assistant-final', SAMPLE_BRIEF);
+    // The journal and lifecycle may land in different requests.
+    expect((await request('POST', '/events', { body: { conversationId, events: observations.slice(0, -1) } })).status).toBe(200);
+    expect(continuationByToken(token)?.state).toBe('awaiting-summary');
+    expect((await request('POST', '/events', { body: { conversationId, events: observations.slice(-1) } })).status).toBe(200);
+    const captured = continuationByToken(token);
+    expect(captured).toMatchObject({ state: 'awaiting-chat', sourceSend: { state: 'sent', messageId: anchor } });
+    expect(captured?.handoffId).toBeTruthy();
+    expect((await sessionStoreModule.readHandoff(sessionId, captured!.handoffId!))?.text).toContain(SAMPLE_BRIEF);
+    expect((await compact({ sourceMessageId: anchor })).body).toMatchObject({ bound: true, stored: true, handoffId: captured!.handoffId });
+    expect((await request('POST', '/events', { body: { conversationId, events: observations } })).status).toBe(200);
+    expect(continuationByToken(token)?.handoffId).toBe(captured!.handoffId);
+    expect(pendingCommands().filter(entry => entry.what === `resume:${sessionId}`)).toHaveLength(1);
+  });
+
+  it('keeps the native placement for a source checkpoint after a terminal journal arrives first', async () => {
+    await pair();
+    const conversationId = randomUUID();
+    const { token, anchor } = await sentHandoff(conversationId);
+    expect((await request('POST', '/events', { body: { conversationId,
+      events: generation('handoff-turn', 'assistant-final', SAMPLE_BRIEF) } })).status).toBe(200);
+    expect(opened).toEqual([]);
+    const receipt = await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: anchor } });
+    expect(receipt.body).toMatchObject({ stored: true, placement: { homeConversationId: conversationId } });
+    expect(opened).toEqual([]);
+  });
+
+  it('does not hand the same journal placement to a later checkpoint after maintenance collected it', async () => {
+    await pair();
+    const conversationId = randomUUID();
+    const browser = 'a'.repeat(32);
+    const { token, anchor } = await sentHandoff(conversationId);
+    await request('POST', '/status', { browser, body: { openConversations: [conversationId] } });
+    expect((await request('POST', '/events', { browser, body: { conversationId,
+      events: generation('handoff-turn', 'assistant-final', SAMPLE_BRIEF) } })).status).toBe(200);
+    const maintenance = await request('POST', '/status', { browser, body: { openConversations: [conversationId] } });
+    expect(maintenance.body.placement).toMatchObject({ homeConversationId: conversationId });
+    const receipt = await request('POST', '/compact', { browser, body: { conversationId, token, sourceMessageId: anchor } });
+    expect(receipt.body).toMatchObject({ stored: true, placement: null });
+    expect(opened).toEqual([]);
+  });
+
+  it.each(['newer question', 'cancel', 'progress', 'block'] as const)('revalidates a journal brief after a competing %s', async action => {
+    await pair();
+    const conversationId = randomUUID();
+    const { token, sessionId, anchor } = await sentHandoff(conversationId);
+    const gate = faultGate();
+    const save = sessionStoreModule.saveHandoff;
+    const held = vi.spyOn(sessionStoreModule, 'saveHandoff').mockImplementationOnce(async handoff => {
+      await gate.hold();
+      await save(handoff);
+    });
+    const capture = request('POST', '/events', { body: { conversationId, events: generation('handoff-turn', 'assistant-final', SAMPLE_BRIEF) } });
+    const checkpoint = (body: Record<string, unknown>) => request('POST', '/compact', { body: { conversationId, token, ...body } });
+    try {
+      expect(await Promise.race([gate.entered.then(() => 'preparing'), capture.then(() => 'returned')])).toBe('preparing');
+      if (action === 'cancel') expect((await checkpoint({ cancel: true })).status).toBe(200);
+      else if (action === 'progress') expect(await recordProgress(sessionId, 'handoff-proof-race', 'Local progress.')).not.toBeNull();
+      else if (action === 'block') setChatBlocked(conversationId, true);
+      else expect((await request('POST', '/events', { body: { conversationId, events: [
+        { kind: 'user_message', time: Date.now(), messageId: 'new-question', text: 'Do a different task now.' }
+      ] } })).status).toBe(200);
+    } finally {
+      gate.release();
+      await capture;
+      held.mockRestore();
+      if (action === 'block') setChatBlocked(conversationId, false);
+    }
+    expect(continuationByToken(token)).toMatchObject({
+      state: action === 'cancel' ? 'aborted' : 'awaiting-summary', handoffId: null
+    });
+    expect((await getSession(sessionId))?.lastHandoffId).toBeFalsy();
+    expect(pendingCommands().some(entry => entry.what === `resume:${sessionId}`)).toBe(false);
+    if (action === 'block') {
+      expect(getLog().some(entry => entry.message.includes('journal handoff postponed at commit: chat is blocked'))).toBe(true);
+    }
+    if (action === 'progress') {
+      expect((await checkpoint({ sourceMessageId: anchor })).body).toMatchObject({ bound: true, stored: true });
+      expect(continuationByToken(token)).toMatchObject({ state: 'awaiting-chat', handoffId: expect.any(String) });
+      expect(pendingCommands().filter(entry => entry.what === `resume:${sessionId}`)).toHaveLength(1);
+    }
+  });
+
+  it.each(['pending', 'ambiguous', 'short', 'blocked', 'running tool'] as const)(
+    'retains the source ticket when its recorded brief is %s', async scenario => {
+      await pair();
+      const conversationId = randomUUID();
+      const { token, sessionId, anchor } = await sentHandoff(conversationId);
+      const events = generation('handoff-turn', 'assistant-final', scenario === 'short' ? 'Too short.' : SAMPLE_BRIEF);
+      if (scenario === 'pending') events.pop();
+      if (scenario === 'ambiguous') events.push(...generation('second-turn', 'second-final', SAMPLE_BRIEF));
+      const report = async () => expect((await request('POST', '/events', { body: { conversationId, events } })).status).toBe(200);
+      if (scenario === 'running tool') {
+        const { emptyEvidence, trackInFlight } = await import('../src/main/mcp/call-context.js');
+        await trackInFlight({ startedAt: Date.now(), transportKey: null, agent: null, outcome: null, evidence: emptyEvidence(),
+          caller: { conversationId, sessionId, requestId: null, transportKey: null } }, report);
+      } else {
+        if (scenario === 'blocked') setChatBlocked(conversationId, true);
+        try { await report(); }
+        finally { if (scenario === 'blocked') setChatBlocked(conversationId, false); }
+      }
+      expect(continuationByToken(token)).toMatchObject({ state: 'awaiting-summary', handoffId: null,
+        sourceSend: { state: 'sent', messageId: anchor } });
+      expect(pendingCommands().some(entry => entry.what === 'resume:' + sessionId)).toBe(false);
+    });
+
   it('does not give two successive handoff tokens the same generation', async () => {
     await pair();
     const conversationId = randomUUID();
@@ -5998,6 +6160,22 @@ describe('capturing a sent handoff from the recorder', () => {
     expect((await sessionStoreModule.readHandoffResponse(sessionId, conversationId, 'new-anchor', token)).status).not.toBe('complete');
     expect(continuationByToken(token)).toMatchObject({ state: 'awaiting-summary', handoffId: null });
     expect(continuationByToken(oldToken)?.state).toBe('aborted');
+    expect(pendingCommands().some(entry => entry.what === `resume:${sessionId}`)).toBe(false);
+  });
+
+  it('does not recover a cancelled token or compact after a newer native question', async () => {
+    await pair();
+    const conversationId = randomUUID();
+    const { token, sessionId, anchor } = await sentHandoff(conversationId);
+    await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: anchor } });
+    await request('POST', '/events', { body: { conversationId, events: [
+      ...generation('handoff-turn', 'assistant-final', SAMPLE_BRIEF),
+      { kind: 'user_message', time: Date.now(), messageId: 'new-question', text: 'Please do another task first.' }
+    ] } });
+    expect(continuationByToken(token)?.state).toBe('awaiting-summary');
+    await request('POST', '/compact', { body: { conversationId, cancel: true } });
+    await request('POST', '/events', { body: { conversationId, events: generation('late-generation', 'late-final', SAMPLE_BRIEF) } });
+    expect(continuationByToken(token)?.state).toBe('aborted');
     expect(pendingCommands().some(entry => entry.what === `resume:${sessionId}`)).toBe(false);
   });
 

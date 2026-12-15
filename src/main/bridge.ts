@@ -264,13 +264,14 @@ import {
   repairPrimeFromResumeShadow,
   resetContinuationsForTests,
   sendUnattempted,
+  type RecordedBriefProof,
   type ContinuationSendState
 } from './session/continuation.js';
 import type { ContinuationView } from './session/continuation.js';
 import { noteResumeOpening } from './session/resume-gate.js';
 import { readDurable, writeDurableNow, writeDurableSoon } from './durable.js';
 import { APP_VERSION, BRIDGE_PROTOCOL } from './version.js';
-import { conversationHasMcpCallSince, readHandoff, readHandoffResponse } from './session/store.js';
+import { conversationHasMcpCallSince, readHandoff, readHandoffResponse, recordedHandoffSourceMessageId } from './session/store.js';
 import { sessionWorkingAt } from '../shared/session-activity.js';
 import { requestCorrelation } from './session/correlation.js';
 import { completeImageExport, IMAGE_EXPORT_BODY_BYTES, pendingImageExports } from './image-export.js';
@@ -4506,6 +4507,14 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       } else {
         await noteRecoveryObservations(id, result.sessionId, observations, result.activity);
       }
+      // A durable terminal can outlive the document that was meant to report the
+      // compact checkpoint. Reconcile from the independent journal, not that page.
+      if (!superseded && result.sessionId && observations.some(item => item.kind === 'turn_end' ||
+          (item.kind === 'assistant_message' && item.final === true) ||
+          (item.kind === 'user_message' && continuationMarkerOf(item.text ?? '')?.kind === 'HANDOFF'))) {
+        const captured = await recoverRecordedSourceBrief(id, result.sessionId, opensNewWork(req, '/events', id));
+        if (captured?.status === 503) return json(res, 503, captured.body, origin);
+      }
       // How full this chat is, measured by the app's own session record rather than by
       // anything the model said about itself, and fed in before the finish reconciliation
       // below. That ordering is the whole point: a worker that crossed the context ceiling
@@ -5304,7 +5313,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const since = typeof body['documentSince'] === 'number' ? body['documentSince'] : 0;
       const released = await releaseUndeliveredSourceDispatchNow(checkpointToken, newest, since);
       if (!released) return json(res, 409, { error: 'source_send_not_releasable' }, origin);
-      logInfo(`bridge: the handoff click for ${entry.sessionId} never reached ChatGPT; it may be sent once more`);
+      logInfo(`bridge: the handoff click for ${entry.sessionId} was absent from a reloaded page; a fresh dispatch still requires the journal fence`);
       changed();
       return json(res, 200, { released: true, sourceSend: released, job: resumeJobFor(entry.sessionId) }, origin);
     }
@@ -5326,9 +5335,25 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const entry = continuationByToken(checkpointToken);
       if (!entry || entry.from !== id) return json(res, 409, { error: 'no_such_continuation' }, origin);
       const anchor = body['sourceMessageId'].slice(0, 200);
+      // A journal capture may have completed before this page checkpoint.
+      if (entry.sourceSend.messageId === anchor && entry.handoffId && entry.state !== 'awaiting-summary' && entry.state !== 'aborted') {
+        const command = resumeCommandFor(entry.sessionId, entry.token);
+        return json(res, 200, { bound: true, stored: true, sessionId: entry.sessionId, handoffId: entry.handoffId,
+          commandId: command?.id ?? null, placement: command && entry.state !== 'committed' && !isChatBlocked(id) &&
+            opensNewWork(req, '/compact', id) ? pendingBrowserPlacement(id, null, command.id) : null,
+          job: resumeJobFor(entry.sessionId) }, origin);
+      }
       const bound = await bindContinuationSourceMessageNow(checkpointToken, anchor,
         typeof body['sourceProgress'] === 'number' ? body['sourceProgress'] : undefined);
-      if (!bound) return json(res, 409, { error: 'source_message_conflict' }, origin);
+      if (!bound) {
+        const current = continuationByToken(checkpointToken);
+        // The page reconciles a stable marker before its ordinary journal batch.
+        // After release, only the recorded marker can bind: let that batch land
+        // and retry instead of permanently retiring the marker as a conflict.
+        const waitingForReceipt = current?.state === 'awaiting-summary' && current.from === id &&
+          current.sourceSend.state === 'attempted-unresolved' && current.askedAt !== null;
+        return json(res, 409, { error: waitingForReceipt ? 'source_receipt_unconfirmed' : 'source_message_conflict' }, origin);
+      }
       // With the authored anchor durable, the recorder's bounded response to it is the capture
       // authority (#787): ChatGPT may remount a long answer under another assistant id, so the
       // page's mounted Fiber shape can miss a brief the recorder already holds complete.
@@ -8481,18 +8506,6 @@ function commandHomeConversation(spec: CommandSpec): string | null {
 }
 
 /**
- * The chat whose own request is in flight right now.
- *
- * Compact & Resume is produced by chat A's page asking for it, so at the instant the command
- * is queued there is a reply about to be written to the browser that holds A. A resume queued
- * by the auto-compaction pickup, by a destination that lost its brief or after a restart has no
- * page waiting to be told; it is offered to a browser that still reports A open (see
- * `chatHolders`), and otherwise opened the way it always was rather than waiting for a poll
- * that, if the tab is gone, never comes.
- */
-let placementCollector: string | null = null;
-
-/**
  * Stores one exact brief for chat A's open continuation and opens chat B for it.
  *
  * Both capture owners end here: the page's exact Fiber terminal and, once the authored handoff
@@ -8505,7 +8518,7 @@ async function captureCompactionBrief(
   text: string,
   known: SessionSummary | null,
   /** False for a page in a browser that may not open new work: chat B stays for the chosen one. */
-  collectPlacement = true
+  collectPlacement: boolean | 'journal' = true, proof?: RecordedBriefProof
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const { sessionId, token } = entry;
   // The handoff owner freezes and budgets the brief with its saved plan and
@@ -8556,7 +8569,7 @@ async function captureCompactionBrief(
       }
     };
   }
-  const handoff = await attachSummary(token, brief);
+  const handoff = await attachSummary(token, brief, proof);
   if (!handoff) {
     // `attachSummary` deliberately turns a rejected continuation-WAL write back into an
     // `awaiting-summary` transaction so the exact token/brief can be retried. Report that
@@ -8580,14 +8593,10 @@ async function captureCompactionBrief(
   // reply below can hand it the successor to open. Delivery may hold the OS opener back for
   // exactly as long as that is true — see offerPlacement.
   if (command) {
-    placementCollector = conversationId;
-    // The command's leased phase is a crash boundary: do not tell the page capture is fully
-    // accepted until the attempt we are about to open is durable.
-    try {
-      await deliver();
-    } finally {
-      placementCollector = null;
-    }
+    // Journal capture retains native placement for the later source checkpoint,
+    // not for an /events reply that cannot consume it.
+    await deliver(collectPlacement ? conversationId : null);
+    if (collectPlacement === 'journal') wakeBrowserWork();
     logInfo(`bridge: captured the compaction brief for ${sessionId}; opening the replacement chat`);
   }
   return {
@@ -8599,7 +8608,7 @@ async function captureCompactionBrief(
       commandId: command?.id ?? null,
       // Chat B, for A's own browser to open in A's own window. Null whenever delivery
       // already opened it through the OS, which is every path that has no page to tell.
-      placement: command && collectPlacement ? pendingBrowserPlacement(conversationId) : null,
+      placement: command && collectPlacement === true ? pendingBrowserPlacement(conversationId, null, command.id) : null,
       job: resumeJobFor(sessionId)
     }
   };
@@ -8617,7 +8626,7 @@ async function captureRecordedBrief(
   token: string,
   anchor: string,
   /** As for captureCompactionBrief: false for a page in a browser that may not open new work. */
-  collectPlacement = true
+  collectPlacement: boolean | 'journal' = true, currentOnly = false
 ): Promise<{ status: number; body: Record<string, unknown> } | null> {
   const entry = continuationByToken(token);
   if (!entry || entry.from !== conversationId || entry.state !== 'awaiting-summary' ||
@@ -8625,18 +8634,70 @@ async function captureRecordedBrief(
       runningToolCalls(conversationId) > 0) return null;
   const session = await getSession(entry.sessionId);
   if (session?.conversationId !== conversationId || (entry.automatic && !automaticCompactionAllowed(session))) return null;
-  const response = await readHandoffResponse(entry.sessionId, conversationId, anchor, token);
+  const response = await readHandoffResponse(entry.sessionId, conversationId, anchor, token, currentOnly);
   if (response.ignoredPriorMessages) noticeRefusal('handoff-prior-answers:' + token,
     'bridge: compaction ' + token.slice(0, 8) + ' ignored ' + response.ignoredPriorMessages + ' assistant message(s): exact earlier question and response ownership');
   if (response.status === 'ambiguous') {
     noticeRefusal(`handoff-ambiguous:${token}`,
-      `bridge: compaction ${token.slice(0, 8)} has more than one answer to its handoff request — not capturing either`);
+      `bridge: compaction ${token.slice(0, 8)} has ambiguous handoff ownership — not capturing a brief`);
   }
   if (response.status !== 'complete') return null;
+  if (currentOnly && briefShortfall(response.text, session.estimatedTokens)) {
+    noticeRefusal('journal-brief-short:' + token, 'bridge: journal handoff is incomplete; retaining source ticket');
+    return null;
+  }
   const current = continuationByToken(token);
   if (!current || current.state !== 'awaiting-summary' || current.sourceSend.state !== 'sent' ||
       current.sourceSend.messageId !== anchor) return null;
-  return captureCompactionBrief(conversationId, current, response.text, session, collectPlacement);
+  const allowed = (summary: Readonly<SessionSummary>, stage: 'preparation' | 'commit') => {
+    const reason = recordedHandoffLiveHold(conversationId) ??
+      (current.automatic && !automaticCompactionAllowed(summary) ? 'automatic compaction is no longer allowed'
+        : currentOnly && summary.browserRecoveryDismissedAt !== undefined ? 'the source browser was dismissed' : null);
+    if (reason) noticeRefusal('journal-handoff-policy:' + token + ':' + stage + ':' + reason,
+      'bridge: journal handoff postponed at ' + stage + ': ' + reason);
+    return reason === null;
+  };
+  if (!allowed(session, 'preparation')) return null;
+  return captureCompactionBrief(conversationId, current, response.text, session, collectPlacement,
+    { anchor, revision: response.revision, allowed: summary => allowed(summary, 'commit') });
+}
+
+function recordedHandoffLiveHold(conversationId: string): string | null {
+  if (isChatBlocked(conversationId)) return 'chat is blocked';
+  if (stopRequestedFor(conversationId)) return 'Stop is pending';
+  return runningToolCalls(conversationId) > 0 ? 'tools are running' : null;
+}
+
+/** The journal is a second capture trigger, not a new source of send authority. */
+async function recoverRecordedSourceBrief(conversationId: string, sessionId: string, sourcePlacement = false) {
+  const entry = continuationForSession(sessionId);
+  if (!entry || entry.from !== conversationId || entry.state !== 'awaiting-summary' || entry.askedAt === null) return null;
+  const postponed = () => {
+    const reason = recordedHandoffLiveHold(conversationId);
+    if (reason) noticeRefusal('journal-handoff-policy:' + entry.token + ':' + reason, 'bridge: journal handoff postponed: ' + reason);
+    return reason !== null;
+  };
+  if (postponed()) return null;
+  try {
+    const session = await getSession(sessionId);
+    if (session?.conversationId !== conversationId || session.browserRecoveryDismissedAt !== undefined ||
+        (entry.automatic && !automaticCompactionAllowed(session))) {
+      noticeRefusal('journal-handoff-source:' + entry.token, 'bridge: journal handoff postponed: source chat or compaction policy changed');
+      return null;
+    }
+    const anchor = entry.sourceSend.messageId ?? await recordedHandoffSourceMessageId(sessionId, conversationId, entry.token);
+    if (!anchor) return null;
+    if (entry.sourceSend.state !== 'sent') {
+      // The exact independently recorded marker proves the earlier dispatch
+      // even before its answer completes. No replacement Send may follow it.
+      if (!await bindContinuationSourceMessageNow(entry.token, anchor, undefined, true)) return null;
+    }
+    if (postponed()) return null;
+    return await captureRecordedBrief(conversationId, entry.token, anchor, sourcePlacement ? 'journal' : false, true);
+  } catch (err) {
+    logWarn(`bridge: could not reconcile recorded compaction ${entry.token.slice(0, 8)} — ${err instanceof Error ? err.message : String(err)}`);
+    return { status: 503, body: { error: 'recorded_handoff_not_durable', retryable: true } };
+  }
 }
 
 /**
@@ -8645,7 +8706,7 @@ async function captureRecordedBrief(
  * opens a URL in whichever browser it resolves to, which with the extension in two browsers is
  * not necessarily the one chat A is in.
  */
-function offerPlacement(command: Command): boolean {
+function offerPlacement(command: Command, placementCollector: string | null): boolean {
   const home = commandHomeConversation(command.spec);
   const worker = command.spec.type === 'worker' && browserWakeConnected();
   const held = command.spec.type === 'resume' && home !== null && chatHolders(home).length > 0;
@@ -8660,11 +8721,11 @@ function offerPlacement(command: Command): boolean {
  * collects the placement for its own chat; a browser's maintenance pass collects a worker's, and
  * a replacement's only while that browser holds the replacement's source chat.
  */
-function pendingBrowserPlacement(conversationId: string | null, browser: string | null = null): {
+function pendingBrowserPlacement(conversationId: string | null, browser: string | null = null, commandId?: string): {
   id: string; model: string | null; reasoningEffort: ReasoningEffort | null;
   background?: true; active: boolean; homeConversationId: string | null; project: string | null;
 } | null {
-  const command = commands.find(entry => entry.owner === null && entry.placement &&
+  const command = commands.find(entry => entry.owner === null && entry.placement && (!commandId || entry.id === commandId) &&
     (entry.placement.conversationId === conversationId || (conversationId === null && (entry.spec.type === 'worker' ||
       (entry.spec.type === 'resume' && browser !== null && entry.placement.conversationId !== null &&
         chatHolders(entry.placement.conversationId).includes(browser))))));
@@ -11646,6 +11707,10 @@ async function inspectOwedCompactions(now: number): Promise<boolean> {
     }
     const schedule = COMPACTION_PICKUPS[phase];
     if (now < watch.nextAt) continue;
+    if (entry.state === 'awaiting-summary' && entry.askedAt !== null) {
+      const captured = await recoverRecordedSourceBrief(entry.from, entry.sessionId);
+      if (captured || continuationByToken(entry.token)?.state !== 'awaiting-summary') continue;
+    }
     // The handoff request is sent when the source turn has finished. While that turn still works,
     // a pickup only reloads a busy page and spends the budget: on 2026-10-12 an automatic ticket
     // filed mid-turn spent all ten pickups on a generating page, wrote "Trying to reload chat to
@@ -12879,15 +12944,15 @@ function clearUnattributedIncident(): void {
  * chat; if that does not work, it fails and says so, rather than leaving a job in a queue
  * for a tab that may open in an hour.
  */
-async function deliver(): Promise<void> {
+async function deliver(placementCollector: string | null = null): Promise<void> {
   try {
-    await deliverOne();
+    await deliverOne(placementCollector);
   } catch (err) {
     logWarn(`bridge command delivery failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
-async function deliverOne(): Promise<void> {
+async function deliverOne(placementCollector: string | null): Promise<void> {
   tidyCommands();
   const command = nextDeliverable();
   if (!command) return;
@@ -12920,7 +12985,7 @@ async function deliverOne(): Promise<void> {
   // polling. Only that browser can put the new tab in the window the old one is in, and only
   // a tab it creates itself is guaranteed to be in a browser this extension is loaded in.
   try {
-    if (offerPlacement(command)) armPlacementFallback(command);
+    if (offerPlacement(command, placementCollector)) armPlacementFallback(command);
     else await openFreshChatInBrowser(command);
   } finally {
     scheduleDeliver();
