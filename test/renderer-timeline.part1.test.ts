@@ -1406,6 +1406,7 @@ it('writes the app\'s own reason for a queued message in the row, not only in it
     'turn-running': "Waiting for ChatGPT's current turn to end",
     'tool-result': 'Waiting for the next tool call',
     'recovery': 'Waiting for the automatic Continue of this chat to be ready',
+    'busy-retry': "ChatGPT's page was busy · trying this message again shortly",
     'chat-unresolved': 'Waiting for this chat to be linked to a ChatGPT conversation',
     'tab-closed': "Waiting: this chat's browser tab was closed",
     'chat-blocked': 'Waiting: this chat is blocked',

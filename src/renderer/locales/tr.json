@@ -4194,5 +4194,6 @@
   "Waiting for this chat to be linked to a ChatGPT conversation": "Bu sohbetin bir ChatGPT konuşmasına bağlanması bekleniyor",
   "Waiting: this chat's browser tab was closed": "Bekleniyor: bu sohbetin tarayıcı sekmesi kapatıldı",
   "Waiting: this chat is blocked": "Bekleniyor: bu sohbet engellendi",
-  "Waiting for this chat to be restored from ChatGPT's archive": "Bu sohbetin ChatGPT arşivinden geri yüklenmesi bekleniyor"
+  "Waiting for this chat to be restored from ChatGPT's archive": "Bu sohbetin ChatGPT arşivinden geri yüklenmesi bekleniyor",
+  "ChatGPT's page was busy · trying this message again shortly": "ChatGPT sayfası meşguldü · bu mesaj kısa süre sonra yeniden denenecek"
 }

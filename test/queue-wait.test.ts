@@ -4,12 +4,12 @@ import { QUEUE_WAIT_REASONS, queueWaitLogText, visibleQueueWait, type QueueWaitR
 
 it('keeps the reasons a small closed list', () => {
   expect([...QUEUE_WAIT_REASONS]).toEqual(['not-queued', 'not-offerable', 'not-due', 'send-check', 'earlier-message', 'turn-running',
-    'tool-result', 'recovery', 'chat-unresolved', 'tab-closed', 'chat-blocked', 'chat-restoring', 'setup-failed', 'slot']);
+    'tool-result', 'recovery', 'busy-retry', 'chat-unresolved', 'tab-closed', 'chat-blocked', 'chat-restoring', 'setup-failed', 'slot']);
 });
 
 it('shows only the reasons that have no line of their own', () => {
   const shown = QUEUE_WAIT_REASONS.filter(reason => visibleQueueWait(reason) === reason);
-  expect(shown).toEqual(['earlier-message', 'turn-running', 'tool-result', 'recovery', 'chat-unresolved', 'tab-closed', 'chat-blocked', 'chat-restoring']);
+  expect(shown).toEqual(['earlier-message', 'turn-running', 'tool-result', 'recovery', 'busy-retry', 'chat-unresolved', 'tab-closed', 'chat-blocked', 'chat-restoring']);
   expect(visibleQueueWait(null)).toBeUndefined();
   expect(visibleQueueWait(undefined)).toBeUndefined();
 });

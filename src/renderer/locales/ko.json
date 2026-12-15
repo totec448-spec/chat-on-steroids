@@ -4109,5 +4109,6 @@
   "Waiting for this chat to be linked to a ChatGPT conversation": "이 채팅이 ChatGPT 대화에 연결되기를 기다리는 중",
   "Waiting: this chat's browser tab was closed": "대기 중: 이 채팅의 브라우저 탭이 닫혔습니다",
   "Waiting: this chat is blocked": "대기 중: 이 채팅이 차단되었습니다",
-  "Waiting for this chat to be restored from ChatGPT's archive": "이 채팅이 ChatGPT 보관함에서 복원되기를 기다리는 중"
+  "Waiting for this chat to be restored from ChatGPT's archive": "이 채팅이 ChatGPT 보관함에서 복원되기를 기다리는 중",
+  "ChatGPT's page was busy · trying this message again shortly": "ChatGPT 페이지가 바빴습니다 · 곧 이 메시지를 다시 시도합니다"
 }

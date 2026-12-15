@@ -1528,14 +1528,19 @@ export function outboxRetainsAttachment(id: string): boolean {
   return ids.has(id);
 }
 
-/** Last reason said in the log per queued message, so a wait is told once and again only when it changes. */
+/**
+ * The last reason found per queued message, so a wait is told once and again only when it changes.
+ * Every change is recorded, including to a reason told elsewhere, so a turn wait that comes back
+ * after a slot wait is told again. One record per queued message: `recordQueueWaits` drops the
+ * record when the row leaves the queue, so a live row is never forgotten.
+ */
 const waitTold = new Map<string, QueueWaitReason>();
 function noteQueueWait(id: string, wait: QueueWait | null): void {
   if (!wait) { waitTold.delete(id); return; }
-  // A send-check hold and a slot wait are already told, once each, where they are decided.
-  if (waitTold.get(id) === wait.reason || wait.reason === 'slot' || wait.reason === 'send-check') return;
+  const before = waitTold.get(id);
   waitTold.set(id, wait.reason);
-  if (waitTold.size > 200) waitTold.delete(waitTold.keys().next().value!);
+  // A send-check hold and a slot wait are already told, once each, where they are decided.
+  if (before === wait.reason || wait.reason === 'slot' || wait.reason === 'send-check') return;
   logInfo(`input ${id} waits: ${queueWaitLogText(wait.reason, wait.text)}`);
 }
 /**
@@ -1560,7 +1565,9 @@ async function recordQueueWaits(rows: InputEntry[], offeredIds: ReadonlySet<stri
     if (wait) queueWaits.set(entry.id, wait.reason); else queueWaits.delete(entry.id);
     if (visibleQueueWait(before) !== visibleQueueWait(wait?.reason)) changedShown = true;
   }
-  for (const id of [...queueWaits.keys()]) if (!rows.some(row => row.id === id)) queueWaits.delete(id);
+  const present = new Set(rows.map(row => row.id));
+  for (const id of [...queueWaits.keys()]) if (!present.has(id)) queueWaits.delete(id);
+  for (const id of [...waitTold.keys()]) if (!present.has(id)) waitTold.delete(id);
   if (changedShown) deliveryHooks?.changed();
 }
 export function listInputs(): Promise<InputEntry[]> {
@@ -2570,6 +2577,9 @@ async function notAllowedWait(entry: InputEntry): Promise<QueueWait> {
   if (entry.delivery === 'tool' || entry.attachmentDelivery === 'tool') return waits('tool-result', 'it goes out with a tool result, not through the page');
   const session = entry.sessionId ? await getSession(entry.sessionId) : null;
   if (session?.browserRecoveryDismissedAt !== undefined) return waits('tab-closed', 'its chat\'s tab was closed');
+  // A person's own message that ChatGPT's page rejected as busy listens for a while before it tries again.
+  if (manualInput(entry) && !entry.recovery && entry.silenceBoundary?.nativeBusy && (entry.silenceBoundary.listenUntil ?? 0) > Date.now())
+    return waits('busy-retry', 'ChatGPT\'s page was busy and the app tries this message again once the wait is over');
   if (entry.silenceBoundary) return waits('recovery', 'the turn it continues is no longer the chat\'s open turn');
   if (!session?.conversationId) return waits('chat-unresolved', 'its chat has no ChatGPT conversation yet');
   if (isChatBlocked(session.conversationId)) return waits('chat-blocked', 'its chat is blocked');

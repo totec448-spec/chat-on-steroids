@@ -9371,6 +9371,7 @@ function queueGateText(reason: NonNullable<InputEntry['waitReason']>): string {
     case 'turn-running': return t("Waiting for ChatGPT's current turn to end");
     case 'tool-result': return t("Waiting for the next tool call");
     case 'recovery': return t("Waiting for the automatic Continue of this chat to be ready");
+    case 'busy-retry': return t("ChatGPT's page was busy · trying this message again shortly");
     case 'chat-unresolved': return t("Waiting for this chat to be linked to a ChatGPT conversation");
     case 'tab-closed': return t("Waiting: this chat's browser tab was closed");
     case 'chat-blocked': return t("Waiting: this chat is blocked");

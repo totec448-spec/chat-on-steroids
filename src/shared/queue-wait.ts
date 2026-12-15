@@ -22,6 +22,8 @@ export const QUEUE_WAIT_REASONS = [
   'tool-result',
   /** An automatic Continue is still being prepared, or its turn moved on. */
   'recovery',
+  /** A person's own message that the page rejected as busy; the app tries it again when the wait is over. */
+  'busy-retry',
   /** The chat has no ChatGPT conversation yet, or it cannot be looked up. */
   'chat-unresolved',
   /** The chat's browser tab was closed. */
@@ -39,7 +41,7 @@ export type QueueWaitReason = typeof QUEUE_WAIT_REASONS[number];
 
 /** The reasons the queue row says in words. The others have their own line, or are not a wait. */
 const VISIBLE: ReadonlySet<QueueWaitReason> = new Set<QueueWaitReason>([
-  'earlier-message', 'turn-running', 'tool-result', 'recovery', 'chat-unresolved', 'tab-closed', 'chat-blocked', 'chat-restoring'
+  'earlier-message', 'turn-running', 'tool-result', 'recovery', 'busy-retry', 'chat-unresolved', 'tab-closed', 'chat-blocked', 'chat-restoring'
 ]);
 export function visibleQueueWait(reason: QueueWaitReason | null | undefined): QueueWaitReason | undefined {
   return reason && VISIBLE.has(reason) ? reason : undefined;

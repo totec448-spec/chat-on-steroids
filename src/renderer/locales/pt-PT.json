@@ -4279,5 +4279,6 @@
   "Waiting for this chat to be linked to a ChatGPT conversation": "A aguardar que este chat seja ligado a uma conversa do ChatGPT",
   "Waiting: this chat's browser tab was closed": "Em espera: o separador do navegador deste chat foi fechado",
   "Waiting: this chat is blocked": "Em espera: este chat está bloqueado",
-  "Waiting for this chat to be restored from ChatGPT's archive": "A aguardar que este chat seja restaurado a partir do arquivo do ChatGPT"
+  "Waiting for this chat to be restored from ChatGPT's archive": "A aguardar que este chat seja restaurado a partir do arquivo do ChatGPT",
+  "ChatGPT's page was busy · trying this message again shortly": "A página do ChatGPT estava ocupada · esta mensagem será tentada de novo em breve"
 }

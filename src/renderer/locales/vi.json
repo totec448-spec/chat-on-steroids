@@ -4109,5 +4109,6 @@
   "Waiting for this chat to be linked to a ChatGPT conversation": "Đang chờ cuộc trò chuyện này được liên kết với một cuộc hội thoại ChatGPT",
   "Waiting: this chat's browser tab was closed": "Đang chờ: tab trình duyệt của cuộc trò chuyện này đã bị đóng",
   "Waiting: this chat is blocked": "Đang chờ: cuộc trò chuyện này đã bị chặn",
-  "Waiting for this chat to be restored from ChatGPT's archive": "Đang chờ cuộc trò chuyện này được khôi phục từ kho lưu trữ của ChatGPT"
+  "Waiting for this chat to be restored from ChatGPT's archive": "Đang chờ cuộc trò chuyện này được khôi phục từ kho lưu trữ của ChatGPT",
+  "ChatGPT's page was busy · trying this message again shortly": "Trang ChatGPT đang bận · sẽ thử gửi lại tin nhắn này sau ít phút"
 }

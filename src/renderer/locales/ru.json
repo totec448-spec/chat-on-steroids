@@ -4364,5 +4364,6 @@
   "Waiting for this chat to be linked to a ChatGPT conversation": "Ожидание привязки этого чата к беседе ChatGPT",
   "Waiting: this chat's browser tab was closed": "Ожидание: вкладка браузера этого чата была закрыта",
   "Waiting: this chat is blocked": "Ожидание: этот чат заблокирован",
-  "Waiting for this chat to be restored from ChatGPT's archive": "Ожидание восстановления этого чата из архива ChatGPT"
+  "Waiting for this chat to be restored from ChatGPT's archive": "Ожидание восстановления этого чата из архива ChatGPT",
+  "ChatGPT's page was busy · trying this message again shortly": "Страница ChatGPT была занята · это сообщение скоро будет отправлено повторно"
 }
