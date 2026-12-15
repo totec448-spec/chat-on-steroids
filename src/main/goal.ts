@@ -2447,8 +2447,6 @@ async function run(draft: GoalDraft): Promise<void> {
     closeout = decision.action === 'stop' && draft.mode === 'goal' ? await planCloseoutAsk(draft.sessionId, draft.conversationId, draft.model) : null;
     const planAsk = closeout?.text ?? null;
     if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
-    // The stop stands only now that the draft is known to be current: that is when the chat's count ends.
-    if (planAsk === null) closeout?.accept();
     if (decision.action === 'stop' && planAsk === null) {
       // Loop has already been asked again for exactly this, up to its limit. Reaching here
       // means the model kept refusing to write, which is a failure to produce an answer and
@@ -2471,7 +2469,9 @@ async function run(draft: GoalDraft): Promise<void> {
         return settle(draft, 'failed', 'goal_helper_stop_unverified');
       }
       logInfo(`goal: ${draft.model} says the goal is met in ${draft.conversationId}; nothing was sent${reviewLine ? ', including the reviewer\'s last findings' : ''}`);
-      if (drafts.get(draft.conversationId) === draft) noteGoalMet(draft);
+      // The stop is accepted here, on a draft known to be current: only now does the chat's count end. A stop held for
+      // review (above) is not an accepted one, and keeps its count.
+      if (drafts.get(draft.conversationId) === draft) { closeout?.accept(); noteGoalMet(draft); }
       // Findings with no next step to carry them are shown in the chat instead (#1832).
       if (stepReview && 'text' in stepReview && reviewLine.startsWith('Reviewer: ')) {
         const { recordAppNote } = await import('./session/recorder.js');

@@ -11,28 +11,27 @@ export const MAX_PLAN_CLOSEOUT_ASKS = 2;
 
 const MAX_LISTED_STEPS = 12;
 /**
- * Chats with a count open right now; a count is dropped as soon as a stop is accepted or the plan has nothing open. A count
- * is never evicted to make room: with the table full a chat that is not in it simply has its stop accepted, because
+ * Chats with a count open right now. `count` is the asks that reached the chat, `held` the questions prepared and not yet
+ * handed on or dropped: both count against the bound, so two callers preparing for one chat (a Goal draft waiting on the
+ * send check, a finish follow-up of a later turn) cannot together send a third. A count is dropped when a stop is accepted.
+ * It is never evicted to make room: with the table full a chat that is not in it simply has its stop accepted, because
  * forgetting another chat's count would hand that chat a third ask. Counts untouched for a day are released first.
  */
-const asked = new Map<string, { count: number; at: number }>();
-/** Places held for questions that are prepared but not yet handed on, so two chats cannot be promised the last one. */
-const reserved = new Map<object, string>();
+const asked = new Map<string, { count: number; held: number; at: number }>();
 export const MAX_TRACKED_CHATS = 200;
 const STALE_COUNT_MS = 24 * 60 * 60 * 1000;
 
 export function resetPlanCloseoutForTests(): void {
   asked.clear();
-  reserved.clear();
 }
 
 /**
- * What the closeout decided for one stop. Nothing changes a chat's count until the caller says what became of the
- * result, because a caller can still discard it (a retired draft, a follow-up that a newer turn replaced):
+ * What the closeout decided for one stop. A question that is prepared holds one of the chat's asks until the caller says
+ * what became of it, because a caller can still discard it (a retired draft, a follow-up that a newer turn replaced):
  * - `text` is the question, or null when the stop should stand;
- * - `commit()` counts the ask once the question is really handed on;
- * - `accept()` ends the chat's count once the stop is really accepted;
- * - `release()` gives back what preparing took (a reserved place) when the caller drops the result. Always safe to call.
+ * - `commit()` turns the held ask into a counted one once the question is really handed on;
+ * - `accept()` ends the chat's count once the stop is really accepted (not while it is held for review);
+ * - `release()` gives the held ask back when the caller drops the result. Always safe to call.
  */
 export interface PlanCloseout {
   readonly text: string | null;
@@ -41,29 +40,30 @@ export interface PlanCloseout {
   release(): void;
 }
 
-/** Places in use: tracked chats plus the untracked chats that hold a reservation. */
-function placesInUse(): number {
-  return asked.size + new Set([...reserved.values()].filter(id => !asked.has(id))).size;
-}
-
 /** True when one more chat can be tracked: a place is free, or counts left alone for a day were released. */
 function makeRoom(): boolean {
-  if (placesInUse() < MAX_TRACKED_CHATS) return true;
+  if (asked.size < MAX_TRACKED_CHATS) return true;
   const cutoff = Date.now() - STALE_COUNT_MS;
-  for (const [id, entry] of asked) if (entry.at < cutoff) asked.delete(id);
-  return placesInUse() < MAX_TRACKED_CHATS;
+  for (const [id, entry] of asked) if (entry.held === 0 && entry.at < cutoff) asked.delete(id);
+  return asked.size < MAX_TRACKED_CHATS;
 }
 
 /**
  * Decides what a stop that the helper called "goal met" should do about unfinished update_plan steps: ask the chat
  * (`text`) or let the stop stand (`text` null) because nothing is unfinished, the plan cannot be read, the chat was
- * already asked {@link MAX_PLAN_CLOSEOUT_ASKS} times, or the table of counts is full. Preparing changes no count, and
- * a chat that is not tracked yet holds a reserved place until `commit` or `release`. Every decision writes one log line;
- * the ask itself is logged by `commit`. Goal only: Loop repeats its message whatever the plan says (#2346).
+ * already asked (or has questions held) {@link MAX_PLAN_CLOSEOUT_ASKS} times, or the table of counts is full. A question
+ * holds its ask from here until `commit` or `release`. Every decision writes one log line; the ask itself is logged by
+ * `commit`. Goal only: Loop repeats its message whatever the plan says (#2346).
  */
 export async function planCloseoutAsk(sessionId: string, conversationId: string, model: string): Promise<PlanCloseout> {
-  const token = {};
-  const stands = (): PlanCloseout => ({ text: null, commit() {}, accept: () => { asked.delete(conversationId); }, release() {} });
+  const stands = (): PlanCloseout => ({
+    text: null, commit() {}, release() {},
+    accept() {
+      const entry = asked.get(conversationId);
+      if (!entry) return;
+      if (entry.held > 0) entry.count = 0; else asked.delete(conversationId);
+    }
+  });
   let inspected;
   try {
     inspected = await inspectSessionPlan(sessionId);
@@ -81,18 +81,19 @@ export async function planCloseoutAsk(sessionId: string, conversationId: string,
     logInfo(`goal: ${plan ? 'every update_plan step is completed' : 'there is no update_plan'} in ${conversationId}; accepting that ${model} says the goal is met`);
     return stands();
   }
-  const count = asked.get(conversationId)?.count ?? 0;
-  if (count >= MAX_PLAN_CLOSEOUT_ASKS) {
-    logInfo(`goal: asked ${count} times about ${open.length} unfinished step(s); accepting completion in ${conversationId} as ${model} says the goal is met`);
+  const existing = asked.get(conversationId);
+  const used = (existing?.count ?? 0) + (existing?.held ?? 0);
+  if (used >= MAX_PLAN_CLOSEOUT_ASKS) {
+    logInfo(`goal: asked ${used} times about ${open.length} unfinished step(s); accepting completion in ${conversationId} as ${model} says the goal is met`);
     return stands();
   }
-  if (!asked.has(conversationId)) {
-    if (!makeRoom()) {
-      logInfo(`goal: ${MAX_TRACKED_CHATS} chats already have a plan question open; not asking about ${open.length} unfinished step(s) in ${conversationId} and accepting that ${model} says the goal is met`);
-      return stands();
-    }
-    reserved.set(token, conversationId);
+  if (!existing && !makeRoom()) {
+    logInfo(`goal: ${MAX_TRACKED_CHATS} chats already have a plan question open; not asking about ${open.length} unfinished step(s) in ${conversationId} and accepting that ${model} says the goal is met`);
+    return stands();
   }
+  const entry = existing ?? { count: 0, held: 0, at: Date.now() };
+  entry.held += 1;
+  asked.set(conversationId, entry);
   // Written in the interface language the renderer published (MAIN_TEXTS); a step's own words go in after translation.
   const listed = open.slice(0, MAX_LISTED_STEPS)
     .map(step => mainText(step.status === 'in_progress' ? '- {0} (in progress)' : '- {0} (pending)').replace('{0}', () => step.step)).join('\n');
@@ -101,26 +102,24 @@ export async function planCloseoutAsk(sessionId: string, conversationId: string,
     '\n' + mainText('For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed (for example because the request changed).') +
     ' ' + mainText('If only I can do a step, say which one. Then give the final answer.');
   let done = false;
+  /** Gives the held ask back; the chat leaves the table when it has neither a count nor a held ask. */
+  const letGo = (counted: boolean): number => {
+    done = true;
+    const current = asked.get(conversationId);
+    if (!current) return 0;
+    current.held = Math.max(0, current.held - 1);
+    if (counted) { current.count += 1; current.at = Date.now(); }
+    if (current.count === 0 && current.held === 0) asked.delete(conversationId);
+    return current.count;
+  };
   return {
     text,
     commit() {
       if (done) return;
-      done = true;
-      reserved.delete(token);
-      const now = asked.get(conversationId)?.count ?? 0;
-      if (now >= MAX_PLAN_CLOSEOUT_ASKS) {
-        logWarn(`goal: the plan question for ${conversationId} was sent although the chat already had ${now} asks; not counted`);
-        return;
-      }
-      asked.delete(conversationId);
-      asked.set(conversationId, { count: now + 1, at: Date.now() });
-      logInfo(`goal: ${model} says the goal is met in ${conversationId} but update_plan has ${open.length} unfinished step(s); asking the chat to close or retire them (${now + 1}/${MAX_PLAN_CLOSEOUT_ASKS})`);
+      const now = letGo(true);
+      logInfo(`goal: ${model} says the goal is met in ${conversationId} but update_plan has ${open.length} unfinished step(s); asking the chat to close or retire them (${now}/${MAX_PLAN_CLOSEOUT_ASKS})`);
     },
     accept() {},
-    release() {
-      if (done) return;
-      done = true;
-      reserved.delete(token);
-    }
+    release() { if (!done) letGo(false); }
   };
 }

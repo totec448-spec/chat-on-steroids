@@ -152,7 +152,11 @@ describe('what is counted, and what is said', () => {
   it('counts a question only when the caller commits it', async () => {
     readSessionPlan.mockResolvedValue(plan(0));
     // Prepared and dropped three times: no ask reached the chat, so none is used up.
-    for (let index = 0; index < 3; index++) expect((await prepare('s', 'c-drop', 'm')).text).not.toBeNull();
+    for (let index = 0; index < 3; index++) {
+      const dropped = await prepare('s', 'c-drop', 'm');
+      expect(dropped.text).not.toBeNull();
+      dropped.release();
+    }
     expect(said('(1/2)')).toBe(0);
     const first = (await prepare('s', 'c-drop', 'm'));
     first.commit(); first.commit();
@@ -237,5 +241,39 @@ describe('what is counted, and what is said', () => {
     expect(other.text).not.toBeNull();
     other.commit();
     expect(said('(1/2)')).toBeGreaterThan(MAX_TRACKED_CHATS - 1);
+  });
+
+  it('counts a prepared question against the chat at once, so two callers cannot send three', async () => {
+    readSessionPlan.mockResolvedValue(plan(0));
+    // A Goal draft waits on the send check while a finish follow-up of a later turn prepares for the same chat.
+    const draft = await prepare('s', 'c-two', 'm');
+    const followup = await prepare('s', 'c-two', 'm');
+    expect(draft.text).not.toBeNull();
+    expect(followup.text).not.toBeNull();
+    expect((await prepare('s', 'c-two', 'm')).text).toBeNull();
+    expect(said('asked 2 times about 2 unfinished step(s); accepting completion in c-two')).toBe(1);
+    followup.commit(); draft.commit();
+    expect(said('(1/2)')).toBe(1);
+    expect(said('(2/2)')).toBe(1);
+    expect(log.warn).not.toHaveBeenCalled();
+    expect((await prepare('s', 'c-two', 'm')).text).toBeNull();
+  });
+
+  it('gives a held ask back when its question is dropped, and keeps it when another is accepted', async () => {
+    readSessionPlan.mockResolvedValue(plan(0));
+    const first = await prepare('s', 'c-held', 'm');
+    const second = await prepare('s', 'c-held', 'm');
+    expect((await prepare('s', 'c-held', 'm')).text).toBeNull();
+    second.release(); second.release();
+    // A stop accepted meanwhile ends the counted asks, not the one still held for a question on its way.
+    readSessionPlan.mockResolvedValue({ plan: null, damage: null });
+    (await prepare('s', 'c-held', 'm')).accept();
+    readSessionPlan.mockResolvedValue(plan(0));
+    first.commit();
+    expect(said('(1/2)')).toBe(1);
+    const next = await prepare('s', 'c-held', 'm');
+    expect(next.text).not.toBeNull();
+    next.commit();
+    expect(said('(2/2)')).toBe(1);
   });
 });

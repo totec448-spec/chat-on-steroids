@@ -203,7 +203,6 @@ async function prepareNotice(sessionId: string, summary: string, userRequested =
           }
         }
       } else if (mode === 'goal' && settings.finishHoldOnStop === true) {
-        (closeout as PlanCloseout | null)?.accept();
         unverifiedStop = true;
         logInfo(`finish: ${draft.model} says the goal is met in ${session.conversationId}; unverified, finish hold kept`);
         notification = 'Desktop notification is unavailable.';
@@ -216,8 +215,9 @@ async function prepareNotice(sessionId: string, summary: string, userRequested =
         }
         result = `Goal helper says the goal is met, which is unverified. The finish hold was kept. ${notification} ${REMAINING}`;
       } else if (mode === 'goal') {
-        (closeout as PlanCloseout | null)?.accept();
         await releaseSessionFinish(sessionId, turnId);
+        // Accepted only once the hold is really released; a hold kept, or a release that failed, keeps the count.
+        (closeout as PlanCloseout | null)?.accept();
         result = 'Goal found no remaining requested work. The finish hold was released; ChatGPT may complete its answer.';
       }
     } catch (error) {
