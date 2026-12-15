@@ -72,8 +72,8 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import type { BridgeStatus, CompanionDiagnostics, CompanionEnvironment, CompanionPageDiagnostics, CompanionTabDiagnostics, CompanionTraceEntry } from '../shared/types.js';
 import { BROWSER_PICKUP_ATTEMPT_LIMIT, BROWSER_PICKUP_BACKOFF_MS, BROWSER_PICKUP_MAX_ATTEMPTS, BROWSER_PICKUP_SLOW_MS, browserPickupDelay, recoveryBusyMs } from '../shared/recovery.js';
-import { CHAT_ACTIVE_MS, CHAT_SILENCE_MS, continuationMarkerOf, isReasoningEffort, normalizedToolOutcome, toolCallSummary, unescapeMarkdown,
-  type ReasoningEffort, type SessionEvent, type SessionOrigin, type StoredText, type ToolCallRecord } from '../shared/session.js';
+import { CHAT_ACTIVE_MS, CHAT_SILENCE_MS, continuationMarkerOf, isReasoningEffort, isWorkerRolePreset, normalizedToolOutcome, toolCallSummary, unescapeMarkdown,
+  type ReasoningEffort, type SessionEvent, type SessionOrigin, type StoredText, type ToolCallRecord, type WorkerRolePreset } from '../shared/session.js';
 import { blockedChatIds, isChatBlocked, chatBlockedAt } from './session/blocked-chats.js';
 export { CHAT_ACTIVE_MS, CHAT_SILENCE_MS } from '../shared/session.js';
 import { extensionAppearance } from './extension-appearance.js';
@@ -430,6 +430,7 @@ type CommandSpec =
       type: 'worker';
       agent: string;
       task: string;
+      workerPreset?: WorkerRolePreset;
       /**
        * Requested ChatGPT model slug for the worker's fresh chat, or null for the account
        * default. URL-level only: it selects which model the opened chat uses and is never
@@ -4453,7 +4454,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             kind: 'worker',
             fromSessionId: prime ? (await findSessionByConversation(prime, { requireUnique: true }))?.id ?? null : null,
             agentId: worker.id,
-            task: worker.task
+            task: worker.task,
+            ...(worker.workerPreset ? { workerPreset: worker.workerPreset } : {})
           });
         }
       }
@@ -7386,7 +7388,7 @@ async function startBridgeOnce(epoch: number, prepared?: PreparedBridge): Promis
   });
   dropSpawnRequestListener?.();
   dropSpawnRequestListener = onSpawnRequest((workers) => {
-    for (const worker of workers) queueWorkerBootstrap(worker.id, worker.task, worker.model, worker.reasoningEffort, worker.runId);
+    for (const worker of workers) queueWorkerBootstrap(worker.id, worker.task, worker.model, worker.reasoningEffort, worker.runId, worker.workerPreset);
   });
   // The same replay contract for waking a worker that already has a chat. A run restored
   // from disk can hold a worker left in `waking` by a crash mid-revival; registering here
@@ -8206,12 +8208,12 @@ async function cancelAutomaticResumesNow(sessionId?: string): Promise<number> {
  * stored: the chat this opens is bound to the slot by the extension's report, and the
  * recovery key exists only if the user asks the app for one after that has failed.
  */
-export function queueWorkerBootstrap(agent: string, task: string, model: string | null, reasoningEffort: ReasoningEffort | null, runId: string): BridgeCommand | null {
+export function queueWorkerBootstrap(agent: string, task: string, model: string | null, reasoningEffort: ReasoningEffort | null, runId: string, workerPreset?: WorkerRolePreset): BridgeCommand | null {
   // A worker bootstrap is authority for one concrete broker incarnation. There is no safe
   // meaning for one outside a run, and manufacturing an unscoped command here is exactly how
   // stale durable work later becomes somebody else's `worker-1`.
   if (!runId || !swarmRunning(runId)) return null;
-  const command = queue({ type: 'worker', agent, task, model, reasoningEffort, runId });
+  const command = queue({ type: 'worker', agent, task, ...(workerPreset && workerPreset !== 'general' ? { workerPreset } : {}), model, reasoningEffort, runId });
   // Start the clock at broker admission, exactly as a revival does. A bootstrap that never
   // reaches a page is the case that has no other clock at all.
   armDeadline(command);
@@ -13538,7 +13540,8 @@ async function specOrigin(spec: CommandSpec | undefined): Promise<SessionOrigin 
       fromSessionId: swarmRunning(spec.runId) && primeConversation(spec.runId)
         ? (await findSessionByConversation(primeConversation(spec.runId)!, { requireUnique: true }))?.id ?? null : null,
       agentId: spec.agent,
-      task: spec.task
+      task: spec.task,
+      ...(spec.workerPreset ? { workerPreset: spec.workerPreset } : {})
     };
   // A revival opens no chat, so it names none. The conversation it lands in was recorded as a
   // worker chat when it was first opened, and rewriting that origin now would only overwrite
@@ -13677,6 +13680,7 @@ function restoredCommandSpec(version: number, raw: Partial<CommandSpec>): Comman
       type: 'worker',
       agent: worker.agent,
       task: worker.task.slice(0, 512 * 1024),
+      ...(isWorkerRolePreset(worker.workerPreset) && worker.workerPreset !== 'general' ? { workerPreset: worker.workerPreset } : {}),
       model: isModelSlug(worker.model) ? worker.model : null,
       reasoningEffort: isReasoningEffort(worker.reasoningEffort) ? worker.reasoningEffort : null,
       runId: worker.runId

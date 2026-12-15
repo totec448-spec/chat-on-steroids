@@ -499,7 +499,7 @@ function cleanupOfferKey(identity: { runId: string; agentId: string }): string {
 /** A task-first row label, even when a worker was spawned without a custom label. */
 function cleanupDisplayLabel(info: AgentInfo): string {
   // A wake replaces `task` with the waking message; the checkout keeps the job's own name.
-  const title = info.label && info.label !== info.id ? info.label : info.jobTitle || workerOwnTask(info.task);
+  const title = info.label && info.label !== info.id ? info.label : info.jobTitle || workerOwnTask(info.task, info.workerPreset ?? 'general');
   return (title?.split(/[\r\n]/, 1)[0]?.trim() || info.label || info.id).slice(0, 160);
 }
 
@@ -732,6 +732,7 @@ export interface WorkerSpawn {
   primeConversationId: string | null;
   id: string;
   task: string;
+  workerPreset?: WorkerRolePreset;
   /** Requested ChatGPT model slug, or null for the account default. */
   model: string | null;
   /** Requested reasoning level, or null to inherit the default. */
@@ -745,7 +746,15 @@ export function pendingWorkerSpawns(): WorkerSpawn[] {
       (agent) =>
         agent.info.role === 'worker' && agent.info.state === 'invited' && !unpublishedAgents.has(agent)
     )
-    .map((agent) => ({ runId: run.runId, primeConversationId: run.primeConversationId, id: agent.info.id, task: agent.info.task, model: agent.info.model, reasoningEffort: agent.info.reasoningEffort })));
+    .map((agent) => ({
+      runId: run.runId,
+      primeConversationId: run.primeConversationId,
+      id: agent.info.id,
+      task: agent.info.task,
+      ...(agent.info.workerPreset ? { workerPreset: agent.info.workerPreset } : {}),
+      model: agent.info.model,
+      reasoningEffort: agent.info.reasoningEffort
+    })));
 }
 
 /**
@@ -1056,8 +1065,13 @@ export function reconcileAgentRequestOwners(): Promise<void> {
             // Each origin write follows an await; a key that became ambiguous meanwhile writes nothing more.
             if (!ownerProofHolds(owner, proof)) break;
             if (agent.info.role !== 'worker' || !agent.info.conversationId) continue;
-            await noteChatOrigin(agent.info.conversationId, { kind: 'worker',
-              fromSessionId: parentSession.id, agentId: agent.info.id, task: agent.info.task });
+            await noteChatOrigin(agent.info.conversationId, {
+              kind: 'worker',
+              fromSessionId: parentSession.id,
+              agentId: agent.info.id,
+              task: agent.info.task,
+              ...(agent.info.workerPreset ? { workerPreset: agent.info.workerPreset } : {})
+            });
           }
         }
         // Reread after the parent walk: a concurrent A -> B commit cannot leave this fleet
@@ -5564,11 +5578,17 @@ export async function archiveWorkerAssignments(snapshot: SwarmSnapshot | null): 
     const info = agent?.info;
     if (info?.role !== 'worker' || typeof info.conversationId !== 'string' || typeof info.id !== 'string' ||
         typeof info.label !== 'string' || typeof info.task !== 'string') continue;
-    const key = JSON.stringify([info.id, info.label, info.task]);
+    const key = JSON.stringify([info.id, info.label, info.task, info.workerPreset ?? 'general']);
     if (archivedAssignments.get(info.conversationId) === key) continue;
     try {
-      await recordWorkerAssignment({ conversationId: info.conversationId, agentId: info.id,
-        label: info.label, task: info.task, recordedAt: snapshot.savedAt });
+      await recordWorkerAssignment({
+        conversationId: info.conversationId,
+        agentId: info.id,
+        label: info.label,
+        task: info.task,
+        ...(info.workerPreset ? { workerPreset: info.workerPreset } : {}),
+        recordedAt: snapshot.savedAt
+      });
       archivedAssignments.set(info.conversationId, key);
     } catch (err) {
       logWarn(`could not archive worker presentation: ${err instanceof Error ? err.message : String(err)}`);

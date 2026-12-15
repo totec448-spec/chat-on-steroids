@@ -668,6 +668,8 @@ export interface SessionOrigin {
   agentId: string | null;
   /** The worker's task, verbatim from `agents action=spawn`. Empty for a resume. */
   task: string;
+  /** Optional worker role preset when created with a preset (`general`, `explorer`, ...). */
+  workerPreset?: WorkerRolePreset;
   /**
    * Branch in new chat (#482): the ChatGPT chat and exact native reply this chat was branched
    * from, with `fromSessionId` naming the source session. Presentation only; nothing carries over.
@@ -681,6 +683,7 @@ export interface WorkerAssignmentSummary {
   agentId: string;
   label: string;
   task: string;
+  workerPreset?: WorkerRolePreset;
   recordedAt: number;
 }
 
@@ -707,7 +710,7 @@ export function originTitle(origin: SessionOrigin, source: string | null): strin
   if (origin.kind === 'worker') {
     const who = origin.agentId ?? 'worker';
     // Its own task: the run's shared context opens every worker's brief alike.
-    const task = clip(workerOwnTask(origin.task), 60);
+    const task = clip(workerOwnTask(origin.task, origin.workerPreset ?? 'general'), 60);
     return task ? `${who} · ${task}` : who;
   }
   // A resumed chat is itself resumable, and often is. Stacking the prefix each time

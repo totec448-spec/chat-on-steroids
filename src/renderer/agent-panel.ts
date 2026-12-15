@@ -55,7 +55,7 @@ export function createAgentPanel(options: {
   loadActivity?: (id: string) => Promise<SessionEvent[] | null>;
   openMain: (id: string) => void;
   working: (summary: SessionSummary) => boolean;
-  agent?: (summary: SessionSummary) => (Pick<AgentInfo, 'state' | 'task'> & Partial<Pick<AgentInfo, 'label'>> & { conversationId?: string | null }) | null;
+  agent?: (summary: SessionSummary) => (Pick<AgentInfo, 'state' | 'task'> & Partial<Pick<AgentInfo, 'label' | 'workerPreset'>> & { conversationId?: string | null }) | null;
   /** The model as the composer names it ("GPT-6 Sol · Instant"); the raw id without a catalog. */
   modelLabel?: (model: string, reasoningEffort: string | undefined) => string;
   /** The Active heading's slot count ("Active · 2 / 3"), from `workerSlotLimit`; none without it. */
@@ -120,7 +120,8 @@ export function createAgentPanel(options: {
     const identity = worker.origin?.agentId ?? worker.title.split(' · ')[0] ?? worker.title;
     const saved = worker.workerAssignment?.agentId === identity && worker.workerAssignment.conversationId === worker.conversationId
       ? worker.workerAssignment : null;
-    const task = workerOwnTask(owner?.task?.trim() || saved?.task || worker.origin?.task || worker.title);
+    const workerPreset = owner?.workerPreset ?? saved?.workerPreset ?? worker.origin?.workerPreset ?? 'general';
+    const task = workerOwnTask(owner?.task?.trim() || saved?.task || worker.origin?.task || worker.title, workerPreset);
     return { identity, task, name: workerName(identity, owner?.label ?? saved?.label) };
   }
   function list(): void {

@@ -387,7 +387,7 @@ it('derives jobTitle excluding role prefix, keeps trusted providerSessionKey pri
     expect(runner.jobTitle).toBe('Check auth error handling across adapters');
     expect(runner.jobTitle).not.toContain('[Role:');
     const spawnedRunnerEntry = snapshotSwarm()!.activeRuns![0]!.agents.find((e) => e.info.id === runner.id)!;
-    expect(originTitle({ kind: 'worker', fromSessionId: null, agentId: runner.id, task: spawnedRunnerEntry.info.task }, null)).toBe(`${runner.id} · Check auth error handling across adapters`);
+    expect(originTitle({ kind: 'worker', fromSessionId: null, agentId: runner.id, task: spawnedRunnerEntry.info.task, workerPreset: runner.workerPreset }, null)).toBe(`${runner.id} · Check auth error handling across adapters`);
 
     const snap = snapshotSwarm()!;
     const goalRev = snap.activeRuns![0]!.agents.find((entry) => entry.info.reviewer === true)!;
@@ -439,5 +439,59 @@ it('derives jobTitle excluding role prefix, keeps trusted providerSessionKey pri
     resetDurableForTests();
     resetWorkspaces();
     await removeTempDir(dir);
+  }
+});
+
+it('preserves authored role-like headers in originTitle and agent panel for general workers while stripping preset headers', async () => {
+  const { JSDOM } = await import('jsdom');
+  const { WORKER_ROLE_BRIEF_PREFIX } = await import('../src/shared/worker-brief.js');
+  const { createAgentPanel } = await import('../src/renderer/agent-panel.js');
+
+  const authored = `${WORKER_ROLE_BRIEF_PREFIX.explorer}\n\nExplain this example`;
+
+  const generalOriginTitle = originTitle(
+    { kind: 'worker', fromSessionId: 'prime-1', agentId: 'worker-1', task: authored },
+    null
+  );
+  expect(generalOriginTitle).toContain('[Role: explorer');
+
+  const presetOriginTitle = originTitle(
+    { kind: 'worker', fromSessionId: 'prime-1', agentId: 'worker-2', task: authored, workerPreset: 'explorer' },
+    null
+  );
+  expect(presetOriginTitle).toBe('worker-2 · Explain this example');
+
+  const dom = new JSDOM('<main></main>');
+  const prevDoc = globalThis.document;
+  Object.assign(globalThis, { document: dom.window.document });
+  try {
+    const panel = createAgentPanel({
+      host: dom.window.document.querySelector('main')!,
+      load: async () => ({ events: [] }),
+      render: () => [],
+      openMain: vi.fn(),
+      working: () => false
+    });
+    panel.update('prime-1', [
+      {
+        id: 'sess-gen',
+        title: 'worker-1',
+        updatedAt: 2,
+        origin: { kind: 'worker', fromSessionId: 'prime-1', agentId: 'worker-1', task: authored }
+      } as never,
+      {
+        id: 'sess-exp',
+        title: 'worker-2',
+        updatedAt: 1,
+        origin: { kind: 'worker', fromSessionId: 'prime-1', agentId: 'worker-2', task: authored, workerPreset: 'explorer' }
+      } as never
+    ]);
+    panel.show();
+    const rows = [...dom.window.document.querySelectorAll('.agent-panel-row')].map((row) => row.textContent ?? '');
+    expect(rows.some((text) => text.includes('[Role: explorer'))).toBe(true);
+    expect(rows.some((text) => text.includes('Explain this example') && !text.includes('[Role: explorer'))).toBe(true);
+  } finally {
+    Object.assign(globalThis, { document: prevDoc });
+    dom.window.close();
   }
 });
