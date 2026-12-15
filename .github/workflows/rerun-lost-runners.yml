@@ -1,0 +1,38 @@
+name: Rerun lost runners
+
+# A CI job that never got a runner ends cancelled with no step started, after a quarter of an hour or more.
+# This reruns the failed jobs of such a run once, so the maintainer does not do it by hand. A run with a real
+# failure, a job a person stopped, a newer run on the branch or a second attempt is left alone
+# (scripts/rerun-lost-runners.mjs decides and logs one line saying why).
+# Runs in the base repository after CI finishes, also for pull requests from forks. It checks out the default
+# branch only: it never fetches or runs code of the pull request and puts no value of the run into a shell.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  rerun:
+    if: >-
+      github.repository == 'totec448-spec/chat-on-steroids'
+      && github.event.workflow_run.run_attempt == 1
+      && contains(fromJSON('["failure","cancelled"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Rerun the failed jobs once when they were all lost
+        run: node scripts/rerun-lost-runners.mjs

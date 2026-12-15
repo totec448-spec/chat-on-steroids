@@ -7377,6 +7377,7 @@ job still runs changed tests against base code: platform-skipped native tests ar
 later attempt of the same run (read-only through the GitHub API; `node scripts/ci-flakes.mjs [days]` by hand with
 `GH_TOKEN` and `GITHUB_REPOSITORY`). The weekly digest prints it as one more section (its job has `actions: read`); a failure to
 read it only skips that section. `flaky-reporter.mjs` names tests that needed a retry; this names whole jobs.
+`rerun-lost-runners.yml` (2026-12-15) reruns the failed jobs of a finished CI run once, through the rerun-failed-jobs API (what `gh run rerun <id> --failed` does), when every job that did not pass was lost on the runner side: `cancelled`, no step ever started, no runner assigned, and queued at least 14 minutes before the cancel. It never reruns a second attempt, a run that has any real failure, timeout or job with a started step (a person's cancel), a job cancelled sooner than that (a newer push cancels the older run through the concurrency group), or a run that a newer run of the same branch replaced. It runs in the base repository after CI (`workflow_run`, with `actions: write`), also for fork pull requests, checks out the default branch only and never runs pull-request code; `scripts/rerun-lost-runners.mjs` (`decideRerun`, tested in `test/rerun-lost-runners.test.ts`) decides and logs one line with the run, the jobs examined and why.
 
 When delegation is authorized, reuse a suitable worker. Give each assignment the project,
 concrete task, evidence, allowed files, ownership boundaries, checks and expected handoff.
