@@ -37,16 +37,18 @@ export function summarize(diagnostics, topFiles = 10) {
   };
 }
 
-/** The `diagnostics` array of oxlint's JSON output, or null when the text is not that. Tolerates lines before the JSON. */
+/** The `diagnostics` array of oxlint's JSON output, or null when the text holds none. Tries each `{` in turn, so a log line with braces before the JSON does not hide it. */
 export function parseDiagnostics(text) {
-  const start = String(text).indexOf('{');
-  if (start < 0) return null;
-  try {
-    const parsed = JSON.parse(String(text).slice(start));
-    return Array.isArray(parsed?.diagnostics) ? parsed.diagnostics : null;
-  } catch {
-    return null;
+  const source = String(text);
+  for (let start = source.indexOf('{'); start >= 0; start = source.indexOf('{', start + 1)) {
+    try {
+      const parsed = JSON.parse(source.slice(start));
+      if (Array.isArray(parsed?.diagnostics)) return parsed.diagnostics;
+    } catch {
+      // Not the JSON object; try the next brace.
+    }
   }
+  return null;
 }
 
 function table(title, rows) {
@@ -63,7 +65,8 @@ export function formatReport(summary) {
 }
 
 function main() {
-  const linter = path.join(root, 'node_modules', 'oxlint', 'bin', 'oxlint');
+  // COS_LINT_REPORT_LINTER points the report at another script (the tests use it); it gets the same arguments.
+  const linter = process.env.COS_LINT_REPORT_LINTER || path.join(root, 'node_modules', 'oxlint', 'bin', 'oxlint');
   const run = spawnSync(process.execPath, [linter, '--type-aware', '-c', '.oxlintrc.json', '-f', 'json', 'src'], {
     cwd: root,
     encoding: 'utf8',

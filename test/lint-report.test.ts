@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { formatReport, groupDirectory, parseDiagnostics, summarize } from '../scripts/lint-report.mjs';
@@ -68,11 +70,61 @@ describe('lint report input', () => {
     expect(parseDiagnostics(json)).toHaveLength(1);
   });
 
+  it('skips banner lines that contain braces and finds the JSON after them', () => {
+    expect(parseDiagnostics('notice {cache}\n{"diagnostics":[]}')).toEqual([]);
+    expect(parseDiagnostics('{"a":1}\n{"diagnostics":[{"code":"x"}]}')).toHaveLength(1);
+  });
+
   it('answers null, not a throw, for output that is not the expected JSON', () => {
     expect(parseDiagnostics('')).toBeNull();
     expect(parseDiagnostics('Failed to run tsgolint')).toBeNull();
     expect(parseDiagnostics('{"other":1}')).toBeNull();
   });
+});
+
+// The script as a command: whatever the linter does, it prints one result and exits 0. The linter is launched with
+// process.execPath (no shell, no .cmd shim), so a stand-in script exercises the same path on every runner.
+describe('lint report command', () => {
+  const script = path.join(root, 'scripts', 'lint-report.mjs');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'lint-report-'));
+  const run = (linter?: string) => spawnSync(process.execPath, [script], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, ...(linter ? { COS_LINT_REPORT_LINTER: linter } : {}) }
+  });
+  const stub = (name: string, source: string) => {
+    const file = path.join(dir, name);
+    writeFileSync(file, source);
+    return file;
+  };
+
+  it('prints the summary of a working linter and exits 0', () => {
+    const json = JSON.stringify({ diagnostics: [diagnostic('eslint(eqeqeq)', 'src/main/a.ts')] });
+    const result = run(stub('ok.mjs', `console.log('banner {x}'); console.log(${JSON.stringify(json)});`));
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('1 findings');
+    expect(result.stdout).toContain('src/main/a.ts');
+  });
+
+  it('prints the skip message and exits 0 when the linter is missing', () => {
+    const result = run(path.join(dir, 'does-not-exist.mjs'));
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Lint report skipped');
+  });
+
+  it('prints the skip message and exits 0 when the linter crashes or prints no JSON', () => {
+    for (const source of ["console.error('boom'); process.exit(2);", "console.log('Failed to run tsgolint');"]) {
+      const result = run(stub('bad.mjs', source));
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('Lint report skipped');
+    }
+  });
+
+  it('runs the installed linter by default', () => {
+    const result = run();
+    expect(result.status).toBe(0);
+    expect(result.stdout).toMatch(/Lint report/);
+  });
+
+  it('cleans up', () => rmSync(dir, { recursive: true, force: true }));
 });
 
 // Informational only: a developer script, never part of the gate, never a workflow step.
