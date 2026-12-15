@@ -6,7 +6,7 @@ import type {
 } from '../codex/filesystem.js';
 import type { RemoteFolder, Root } from '../../shared/types.js';
 import { SftpError, type SftpClient, type SftpStats } from './sftp.js';
-import { sftpFor } from './ssh.js';
+import { sftpFor, sshAddressKey } from './ssh.js';
 
 /**
  * The file system the tools work on (#1469): this computer's, or a server's over SFTP. Both take
@@ -22,7 +22,7 @@ export interface ProjectFs {
   readFile(path: string, maxBytes?: number): Promise<Buffer>;
   /** `readFile` plus the strict UTF-8 decode, byte-order mark kept. */
   readFileText(path: string): Promise<string>;
-  writeFile(path: string, contents: Buffer | string): Promise<void>;
+  writeFile(path: string, contents: Buffer | string, options?: { exclusive?: boolean }): Promise<void>;
   createDirectory(path: string, options: CreateDirectoryOptions): Promise<void>;
   remove(path: string, options: RemoveOptions): Promise<void>;
   walk(root: string, options: WalkOptions): Promise<WalkOutcome>;
@@ -39,11 +39,16 @@ export const localFs: ProjectFs = {
   readFileStream: target => local.readFileStream(target),
   readFile: (target, maxBytes) => local.readFile(target, maxBytes),
   readFileText: target => local.readFileText(target),
-  writeFile: (target, contents) => local.writeFile(target, contents),
+  writeFile: (target, contents, options) => local.writeFile(target, contents, options),
   createDirectory: (target, options) => local.createDirectory(target, options),
   remove: (target, options) => local.remove(target, options),
   walk: (root, options) => local.walk(root, options)
 };
+
+/** Namespace for state keyed by a resolved file path, shared with the SFTP connection pool. */
+export function projectFilesystemKey(root: Root): string {
+  return root.remote ? `ssh:${sshAddressKey(root.remote)}` : 'local';
+}
 
 export function fsForRoot(root: Root): ProjectFs {
   return root.remote ? sftpFs(root.remote) : localFs;
@@ -120,7 +125,13 @@ export function sftpFs(remote: RemoteFolder): ProjectFs {
       yield* (await sftpFor(remote)).readStream(target);
     },
 
-    writeFile: (target, contents) => withClient(async client => {
+    writeFile: (target, contents, options) => withClient(async client => {
+      if (options?.exclusive) {
+        const existing = await exists(client, target);
+        if (existing) throw new SftpError('EEXIST', 'File exists', target);
+        await client.writeFile(target, typeof contents === 'string' ? Buffer.from(contents, 'utf8') : contents, { exclusive: true });
+        return;
+      }
       // A local write goes through a link to its target; the SFTP write replaces whatever is at
       // the path, so it is given the link's target instead.
       const at = (await exists(client, target))?.isSymbolicLink ? await client.realpath(target) : target;

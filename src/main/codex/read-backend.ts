@@ -24,6 +24,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { lineEndings } from './line-endings.js';
 import { MAX_WALK_DEPTH, MAX_WALK_DIRECTORIES, MAX_WALK_ENTRIES } from './filesystem.js';
 import { localFs, type ProjectFs } from '../remote/project-fs.js';
 import {
@@ -302,6 +303,22 @@ export async function readTextFile(
     return true;
   };
 
+  // A CR at the end of a decoded chunk might be the first half of CRLF. Hold it until
+  // the next chunk (or EOF). The rest of carry has already been scanned for endings.
+  const scanLines = (text: string, eof = false): boolean => {
+    const from = carry.length - (carry.endsWith('\r') ? 1 : 0);
+    carry += text;
+    let offset = 0;
+    for (const match of lineEndings(carry, from)) {
+      const index = match.index!;
+      if (!eof && match[0] === '\r' && index === carry.length - 1) break;
+      if (!pushLine(carry.slice(offset, index))) return false;
+      offset = index + match[0].length;
+    }
+    carry = carry.slice(offset);
+    return !eof || carry.length === 0 || pushLine(carry);
+  };
+
   for await (const chunk of fs.readFileStream(realPath)) {
     bytesScanned += chunk.length;
     if (hash) {
@@ -321,17 +338,9 @@ export async function readTextFile(
       }
       decoder = new TextDecoder(detectTextFormat(chunk).encoding);
     }
-    carry += decoder.decode(chunk, { stream: true });
-    let index = carry.indexOf('\n');
-    while (index !== -1) {
-      const line = carry.slice(0, index).replace(/\r$/, '');
-      carry = carry.slice(index + 1);
-      if (!pushLine(line)) {
-        sawAllLines = false;
-        carry = '';
-        break;
-      }
-      index = carry.indexOf('\n');
+    if (!scanLines(decoder.decode(chunk, { stream: true }))) {
+      sawAllLines = false;
+      break;
     }
     if (carry.length > MAX_DECODED_LINE_CHARS) {
       throw new LongLineReadError(
@@ -342,10 +351,7 @@ export async function readTextFile(
   }
 
   if (sawAllLines && decoder !== null) {
-    carry += decoder.decode();
-    if (carry.length > 0) {
-      if (!pushLine(carry.replace(/\r$/, ''))) sawAllLines = false;
-    }
+    sawAllLines = scanLines(decoder.decode(), true);
   }
 
   if (firstLine === 0) {

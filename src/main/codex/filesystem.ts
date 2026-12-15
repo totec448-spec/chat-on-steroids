@@ -249,8 +249,8 @@ export function decodeFileText(bytes: Buffer): string {
 }
 
 /** `DirectFileSystem::write_file`. */
-export async function writeFile(path: string, contents: Buffer | string): Promise<void> {
-  await rawPromises.writeFile(path, contents);
+export async function writeFile(path: string, contents: Buffer | string, options?: { exclusive?: boolean }): Promise<void> {
+  await rawPromises.writeFile(path, contents, options?.exclusive ? { flag: 'wx' } : undefined);
 }
 
 /** `DirectFileSystem::create_directory`. */

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { defaultConfig, initConfigPath, saveConfig } from '../src/main/config.js';
 import { flushDurable, initDurableStore, resetDurableForTests } from '../src/main/durable.js';
+import { getLog } from '../src/main/logger.js';
 import { startMcpServer, type McpEndpoint } from '../src/main/mcp/server.js';
 import { localFs, type ProjectFs } from '../src/main/remote/project-fs.js';
 import { validateNewRoot } from '../src/main/sandbox.js';
@@ -47,7 +48,7 @@ function sseJson(body: string): unknown {
   return JSON.parse(data === '' ? body : data);
 }
 
-async function serve(): Promise<McpEndpoint> {
+async function serve(readEnabled?: () => boolean): Promise<McpEndpoint> {
   dir = await validateNewRoot(await fs.mkdtemp(path.join(os.tmpdir(), 'clf-patch-guard-')), []);
   initConfigPath(dir);
   initSessionStore(dir);
@@ -56,7 +57,7 @@ async function serve(): Promise<McpEndpoint> {
   await saveConfig({ ...cfg, roots: [{ name: 'workspace', path: dir }], readOnly: false });
   return startMcpServer(() => ({
     roots: [{ name: 'workspace', path: dir }],
-    caps: cfg.capabilities,
+    caps: readEnabled ? { ...cfg.capabilities, read: readEnabled() } : cfg.capabilities,
     readOnly: false,
     sessionTools: false,
     agentTools: false
@@ -390,13 +391,15 @@ it('omits post-edit context on >300 line rewrites, blocks direct unread non-gene
 });
 
 it('handles lone-CR line alignment and isolates observations across distinct root fsIds', async () => {
-  const { fsIdOfRoot, guardPatchBeforeVerify, recordReadObservation, resetPatchGuards, shortSha256 } = await import('../src/main/codex/patch-guard.js');
-  expect(fsIdOfRoot({ name: 'a', path: '/srv/app', remote: { host: 'host-a.example', path: '/srv/app' } })).toBe('ssh:host-a.example:22');
-  expect(fsIdOfRoot({ name: 'b', path: '/srv/app', remote: { host: 'host-b.example', path: '/srv/app' } })).toBe('ssh:host-b.example:22');
+  const { projectFilesystemKey } = await import('../src/main/remote/project-fs.js');
+  const { guardPatchBeforeVerify, recordReadObservation, resetPatchGuards, shortSha256 } = await import('../src/main/codex/patch-guard.js');
+  expect(projectFilesystemKey({ name: 'a', path: '/srv/app', remote: { host: 'host-a.example', path: '/srv/app' } })).toBe('ssh:host-a.example:config');
+  expect(projectFilesystemKey({ name: 'a', path: '/srv/app', remote: { host: 'host-a.example', port: 22, path: '/srv/app' } })).toBe('ssh:host-a.example:22');
+  expect(projectFilesystemKey({ name: 'b', path: '/srv/app', remote: { host: 'host-b.example', path: '/srv/app' } })).toBe('ssh:host-b.example:config');
 
   resetPatchGuards();
   const sharedRemotePath = '/srv/shared/file.txt';
-  recordReadObservation('chat:multi', 'ssh:host-a.example:22', sharedRemotePath, shortSha256('one\ntwo\n'), 1, 1);
+  recordReadObservation('chat:multi', 'ssh:host-a.example:config', sharedRemotePath, shortSha256('one\ntwo\n'), 1, 1);
   const remoteFs = (content: string): ProjectFs => ({
     ...localFs,
     path: path.posix,
@@ -407,7 +410,7 @@ it('handles lone-CR line alignment and isolates observations across distinct roo
   const hunkTwo = [{ kind: 'update_file' as const, path: 'file.txt', movePath: null, chunks: [{ changeContext: null, oldLines: ['two'], newLines: ['two2'], isEndOfFile: false, contextLineIndices: [] }] }];
   const sameRoot = await guardPatchBeforeVerify({
     callerId: 'chat:multi',
-    fsId: 'ssh:host-a.example:22',
+    fsId: 'ssh:host-a.example:config',
     hunks: hunkTwo,
     cwd: '/srv/shared',
     resolvePath: () => sharedRemotePath,
@@ -418,7 +421,7 @@ it('handles lone-CR line alignment and isolates observations across distinct roo
   expect(sameRoot.error).toContain('EDIT_LINES_UNSEEN');
   const otherRoot = await guardPatchBeforeVerify({
     callerId: 'chat:multi',
-    fsId: 'ssh:host-b.example:22',
+    fsId: 'ssh:host-b.example:config',
     hunks: hunkTwo,
     cwd: '/srv/shared',
     resolvePath: () => sharedRemotePath,
@@ -437,10 +440,23 @@ it('handles lone-CR line alignment and isolates observations across distinct roo
   expect(blockedCr.isError).toBe(true);
   expect(blockedCr.text).toContain('EDIT_LINES_UNSEEN');
 
+  // Only line 2 is returned. It must not grant access to line 3, even though an
+  // LF-only counter would assign line 3 number 2.
+  const beta = await callCore(endpoint.url, 'read', { paths: ['/workspace/cr.txt'], start_line: 2, end_line: 2 });
+  expect(beta.isError, beta.text).toBe(false);
+  expect(beta.text).toContain('2\tbeta');
+  expect(beta.text).not.toContain('gamma');
+  const unseenAfterBeta = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/cr.txt\n@@\n-gamma\n+gamma2\n*** End Patch'
+  });
+  expect(unseenAfterBeta.isError, unseenAfterBeta.text).toBe(true);
+  expect(unseenAfterBeta.text).toContain('EDIT_LINES_UNSEEN');
+  expect(await fs.readFile(path.join(dir, 'cr.txt'), 'utf8')).toBe('alpha\rbeta\ngamma\n');
   const okCr = await callCore(endpoint.url, 'apply_patch', {
-    patch: '*** Begin Patch\n*** Update File: /workspace/cr.txt\n@@\n-alpha\n+alpha2\n*** End Patch'
+    patch: '*** Begin Patch\n*** Update File: /workspace/cr.txt\n@@\n-beta\n+beta2\n*** End Patch'
   });
   expect(okCr.isError, okCr.text).toBe(false);
+  expect(await fs.readFile(path.join(dir, 'cr.txt'), 'utf8')).toBe('alpha\rbeta2\rgamma\n');
 });
 
 it('caps post-edit context and error excerpts at 4 KiB without crediting unrendered lines', async () => {
@@ -619,30 +635,15 @@ it('handles SFTP case-sensitive keys, CR-ending unseen line isolation, Add->Upda
   expect(afterReset.isError, afterReset.text).toBe(false);
 });
 
-it('detects mid-flight disk races before write and enforces binary/EMFILE/30th-line/regrowth/Move/Edit-without-Read/merge guards', async () => {
-  const { normalizeObsRealPath, guardPatchBeforeVerify, resetPatchGuards, shortSha256, syncPatchAndBuildPostEditContext, recordReadObservation } = await import('../src/main/codex/patch-guard.js');
-
-  // 1) POSIX trailing spaces remain distinct keys.
+it('keeps trailing spaces significant in local POSIX paths', async () => {
+  const { normalizeObsRealPath } = await import('../src/main/codex/patch-guard.js');
   if (process.platform !== 'win32') {
     expect(normalizeObsRealPath('local', '/tmp/a.txt ')).not.toBe(normalizeObsRealPath('local', '/tmp/a.txt'));
   }
+});
 
-  // 2) Pre-execution SHA pinning catches a disk write occurring between guard check and execution.
-  dir = await validateNewRoot(await fs.mkdtemp(path.join(os.tmpdir(), 'clf-patch-guard-race-')), []);
-  initConfigPath(dir);
-  initSessionStore(dir);
-  initDurableStore(dir);
-  const cfg = defaultConfig();
-  let allowRead = true;
-  await saveConfig({ ...cfg, roots: [{ name: 'workspace', path: dir }], readOnly: false });
-  endpoint = await startMcpServer(() => ({
-    roots: [{ name: 'workspace', path: dir }],
-    caps: { ...cfg.capabilities, read: allowRead },
-    readOnly: false,
-    sessionTools: false,
-    agentTools: false
-  }));
-
+it('refuses a disk change between checking and executing a patch', async () => {
+  endpoint = await serve();
   const racePath = path.join(dir, 'race.txt');
   await fs.writeFile(racePath, 'alpha\nbeta\ngamma\n', 'utf8');
   expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/race.txt'] })).isError).toBe(false);
@@ -663,8 +664,10 @@ it('detects mid-flight disk races before write and enforces binary/EMFILE/30th-l
   expect(racePatch.text).toContain('E_STALE_CHECKSUM');
   expect(racePatch.text).toContain('changed on disk before patch execution');
   expect(await fs.readFile(racePath, 'utf8')).toBe('alpha\nbeta-raced\ngamma\n');
+});
 
-  // 3) Observed text file overwritten externally with NUL byte still triggers E_STALE_CHECKSUM.
+it('refuses a previously read file replaced with binary content', async () => {
+  endpoint = await serve();
   await fs.writeFile(path.join(dir, 'nul.txt'), 'hello\nworld\n', 'utf8');
   expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/nul.txt'] })).isError).toBe(false);
   await fs.writeFile(path.join(dir, 'nul.txt'), Buffer.from('hello\0world\n', 'utf8'));
@@ -673,8 +676,10 @@ it('detects mid-flight disk races before write and enforces binary/EMFILE/30th-l
   });
   expect(nulReply.isError).toBe(true);
   expect(nulReply.text).toContain('E_STALE_CHECKSUM');
+});
 
-  // 4) Paths containing "max" failing with EMFILE report E_READ_ERROR rather than oversized E_STALE_CHECKSUM.
+it('distinguishes EMFILE from oversize errors on paths containing max', async () => {
+  const { guardPatchBeforeVerify, resetPatchGuards, shortSha256, recordReadObservation } = await import('../src/main/codex/patch-guard.js');
   resetPatchGuards();
   const maxDirPath = '/work/max-project/file.ts';
   recordReadObservation('chat:emfile', 'local', maxDirPath, shortSha256('a\n'), 1, 1);
@@ -698,8 +703,10 @@ it('detects mid-flight disk races before write and enforces binary/EMFILE/30th-l
   });
   expect(emfileRes.error).toContain('E_READ_ERROR');
   expect(emfileRes.error).not.toContain('E_STALE_CHECKSUM');
+});
 
-  // 5) Partial 30th header line cut off at the 64 KiB peek still triggers GENERATED_HEADER_SCAN_INCOMPLETE.
+it('refuses a truncated 30th generated header line', async () => {
+  endpoint = await serve();
   const pad29 = Array.from({ length: 29 }, (_, i) => `// hdr-${i + 1}-${'x'.repeat(2200)}`).join('\n');
   const line30Prefix = `// ${' '.repeat(2500)}DO NOT EDIT`;
   await fs.writeFile(path.join(dir, 'partial-hdr30.ts'), `${pad29}\n${line30Prefix}\n${'y'.repeat(1100 * 1024)}\n`, 'utf8');
@@ -708,8 +715,10 @@ it('detects mid-flight disk races before write and enforces binary/EMFILE/30th-l
   });
   expect(hdr30Reply.isError).toBe(true);
   expect(hdr30Reply.text).toContain('GENERATED_HEADER_SCAN_INCOMPLETE');
+});
 
-  // 6) File growing past 1 MiB recovers cleanly after re-reading it.
+it('requires a fresh small-file read after an oversized revision', async () => {
+  endpoint = await serve();
   const normalHeader = Array.from({ length: 32 }, (_, i) => `hdr-${i + 1}`).join('\n');
   await fs.writeFile(path.join(dir, 'regrow.txt'), `head-line\n${normalHeader}\ntail-line\n`, 'utf8');
   expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/regrow.txt'] })).isError).toBe(false);
@@ -720,13 +729,31 @@ it('detects mid-flight disk races before write and enforces binary/EMFILE/30th-l
   });
   expect(regrowBlocked.isError).toBe(true);
   expect(regrowBlocked.text).toContain('E_STALE_CHECKSUM');
+  expect(regrowBlocked.text).toContain('exec_command');
   expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/regrow.txt'], start_line: 1, end_line: 1 })).isError).toBe(false);
+  const regrowStillUnverifiable = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/regrow.txt\n@@\n-head-line\n+head-line-2\n*** End Patch'
+  });
+  expect(regrowStillUnverifiable.isError).toBe(true);
+  expect(regrowStillUnverifiable.text).toContain('E_STALE_CHECKSUM');
+  expect(regrowStillUnverifiable.text).toContain('exec_command');
+
+  await fs.writeFile(path.join(dir, 'regrow.txt'), `head-line\n${normalHeader}\ntail-line\n`, 'utf8');
+  const regrowShrunkUnread = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/regrow.txt\n@@\n-head-line\n+head-line-2\n*** End Patch'
+  });
+  expect(regrowShrunkUnread.isError).toBe(true);
+  expect(regrowShrunkUnread.text).toContain('E_STALE_CHECKSUM');
+
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/regrow.txt'] })).isError).toBe(false);
   const regrowRecovered = await callCore(endpoint.url, 'apply_patch', {
     patch: '*** Begin Patch\n*** Update File: /workspace/regrow.txt\n@@\n-head-line\n+head-line-2\n*** End Patch'
   });
   expect(regrowRecovered.isError, regrowRecovered.text).toBe(false);
+});
 
-  // 7) Add File -> Update (Move to existing observed Y) -> Update Y simulates against X's moved content.
+it('tracks moved contents through a second update of the destination', async () => {
+  endpoint = await serve();
   await fs.writeFile(path.join(dir, 'move-dest.txt'), 'keep\nold\n', 'utf8');
   expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/move-dest.txt'], start_line: 1, end_line: 1 })).isError).toBe(false);
   const addMoveUpdate = await callCore(endpoint.url, 'apply_patch', {
@@ -749,30 +776,33 @@ it('detects mid-flight disk races before write and enforces binary/EMFILE/30th-l
   });
   expect(addMoveUpdate.isError, addMoveUpdate.text).toBe(false);
   expect(await fs.readFile(path.join(dir, 'move-dest.txt'), 'utf8')).toBe('new2\nold2\n');
+});
 
-  // 8) Line-ending deletion/CR never credits unseen lines, and 3rd-revision obs never carries ranges outside post-edit windows.
+it('does not transfer read credit when deletion joins CR and LF', async () => {
+  const { guardPatchBeforeVerify, resetPatchGuards, shortSha256, syncPatchAndBuildPostEditContext, recordReadObservation } = await import('../src/main/codex/patch-guard.js');
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'clf-lineage-'));
   resetPatchGuards();
   const crDelFile = path.join(dir, 'cr-del.txt');
-  const crDelText = 'line1\nline2\nline3\runseen\n';
+  const crDelText = 'a\rb\n\nc\n';
   await fs.writeFile(crDelFile, crDelText, 'utf8');
   recordReadObservation('chat:cr', 'local', crDelFile, shortSha256(crDelText), 1, 2);
   await syncPatchAndBuildPostEditContext({
     callerId: 'chat:cr',
     fsId: 'local',
-    hunks: [{ kind: 'update_file', path: 'cr-del.txt', movePath: null, chunks: [{ changeContext: null, oldLines: ['line2'], newLines: [], isEndOfFile: false, contextLineIndices: [] }] }],
+    hunks: [{ kind: 'update_file', path: 'cr-del.txt', movePath: null, chunks: [{ changeContext: null, oldLines: ['b'], newLines: [], isEndOfFile: false, contextLineIndices: [] }] }],
     cwd: dir,
     resolvePath: (rel) => path.resolve(dir, rel),
-    delta: { exact: true, changes: [{ path: crDelFile, change: { kind: 'update', oldContent: crDelText, newContent: 'line1\nline3\runseen\n', movePath: null, overwrittenMoveContent: null } }] },
+    delta: { exact: true, changes: [{ path: crDelFile, change: { kind: 'update', oldContent: crDelText, newContent: 'a\r\nc\n', movePath: null, overwrittenMoveContent: null } }] },
     virtualPaths: new Map([[crDelFile, '/workspace/cr-del.txt']]),
     fs: localFs,
     includeSourceContext: false,
-    checkedShas: new Map([[crDelFile, shortSha256(crDelText)]])
+    checkedStates: new Map([[crDelFile, { kind: 'sha256', sha256: shortSha256(crDelText) }]])
   });
-  await fs.writeFile(crDelFile, 'line1\nline3\runseen\n', 'utf8');
+  await fs.writeFile(crDelFile, 'a\r\nc\n', 'utf8');
   const crAfterDel = await guardPatchBeforeVerify({
     callerId: 'chat:cr',
     fsId: 'local',
-    hunks: [{ kind: 'update_file', path: 'cr-del.txt', movePath: null, chunks: [{ changeContext: null, oldLines: ['unseen'], newLines: ['unseen2'], isEndOfFile: false, contextLineIndices: [] }] }],
+    hunks: [{ kind: 'update_file', path: 'cr-del.txt', movePath: null, chunks: [{ changeContext: null, oldLines: ['c'], newLines: ['c2'], isEndOfFile: false, contextLineIndices: [] }] }],
     cwd: dir,
     resolvePath: (rel) => path.resolve(dir, rel),
     virtualPaths: new Map([[crDelFile, '/workspace/cr-del.txt']]),
@@ -780,7 +810,11 @@ it('detects mid-flight disk races before write and enforces binary/EMFILE/30th-l
     includeSourceContext: false
   });
   expect(crAfterDel.error).toContain('EDIT_LINES_UNSEEN');
+});
 
+it('discards observations made on a third revision outside the post-edit window', async () => {
+  const { guardPatchBeforeVerify, shortSha256, syncPatchAndBuildPostEditContext, recordReadObservation } = await import('../src/main/codex/patch-guard.js');
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'clf-lineage-'));
   const thirdRevFile = path.join(dir, 'rev3.txt');
   const rev3Before = `${Array.from({ length: 120 }, (_, i) => `r-${i + 1}`).join('\n')}\n`;
   const rev3After = rev3Before.replace('r-5\n', 'r-5-new\n');
@@ -796,7 +830,7 @@ it('detects mid-flight disk races before write and enforces binary/EMFILE/30th-l
     virtualPaths: new Map([[thirdRevFile, '/workspace/rev3.txt']]),
     fs: localFs,
     includeSourceContext: true,
-    checkedShas: new Map([[thirdRevFile, shortSha256(rev3Before)]])
+    checkedStates: new Map([[thirdRevFile, { kind: 'sha256', sha256: shortSha256(rev3Before) }]])
   });
   const afterRev3Sync = await guardPatchBeforeVerify({
     callerId: 'chat:rev3',
@@ -809,9 +843,10 @@ it('detects mid-flight disk races before write and enforces binary/EMFILE/30th-l
     includeSourceContext: false
   });
   expect(afterRev3Sync.error).toContain('EDIT_LINES_UNSEEN');
+});
 
-  // 9) Edit enabled + Read disabled: consecutive patches on an unread file stay unblocked.
-  allowRead = false;
+it('allows consecutive edits on unobserved files without read permission', async () => {
+  endpoint = await serve(() => false);
   await fs.writeFile(path.join(dir, 'edit-only.txt'), 'v1\n', 'utf8');
   expect((await callCore(endpoint.url, 'apply_patch', {
     patch: '*** Begin Patch\n*** Update File: /workspace/edit-only.txt\n@@\n-v1\n+v2\n*** End Patch'
@@ -821,4 +856,181 @@ it('detects mid-flight disk races before write and enforces binary/EMFILE/30th-l
   }, 'chat-edit-only');
   expect(editOnlySecond.isError, editOnlySecond.text).toBe(false);
   expect(await fs.readFile(path.join(dir, 'edit-only.txt'), 'utf8')).toBe('v3\n');
+});
+
+it('keeps unseen lines guarded after read permission is revoked', async () => {
+  let allowRead = true;
+  endpoint = await serve(() => allowRead);
+  await fs.writeFile(path.join(dir, 'observed-no-read.txt'), 'seen-a\nunseen-b\n', 'utf8');
+  expect((await callCore(endpoint.url, 'read', {
+    paths: ['/workspace/observed-no-read.txt'],
+    start_line: 1,
+    end_line: 1
+  }, 'chat-obs-noread')).isError).toBe(false);
+  allowRead = false;
+  expect((await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/observed-no-read.txt\n@@\n-seen-a\n+seen-a2\n*** End Patch'
+  }, 'chat-obs-noread')).isError).toBe(false);
+  const blockedUnseenAfterNoRead = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/observed-no-read.txt\n@@\n-unseen-b\n+unseen-b2\n*** End Patch'
+  }, 'chat-obs-noread');
+  expect(blockedUnseenAfterNoRead.isError).toBe(true);
+  expect(blockedUnseenAfterNoRead.text).toContain('EDIT_LINES_UNSEEN');
+});
+
+it('handles missing-target races, exclusive writes, intercepted exec_command races, and linear lineage performance', async () => {
+  const { resetPatchGuards, shortSha256, syncPatchAndBuildPostEditContext, recordReadObservation } =
+    await import('../src/main/codex/patch-guard.js');
+  const { executeApplyPatch } = await import('../src/main/codex/apply-patch/index.js');
+  const { writeFile: codexWriteFile } = await import('../src/main/codex/filesystem.js');
+
+  dir = await validateNewRoot(await fs.mkdtemp(path.join(os.tmpdir(), 'clf-patch-guard-extra-')), []);
+  initConfigPath(dir);
+  initSessionStore(dir);
+  initDurableStore(dir);
+  const cfg = defaultConfig();
+  await saveConfig({ ...cfg, roots: [{ name: 'workspace', path: dir }], readOnly: false });
+  endpoint = await startMcpServer(() => ({
+    roots: [{ name: 'workspace', path: dir }],
+    caps: cfg.capabilities,
+    readOnly: false,
+    sessionTools: false,
+    agentTools: false
+  }));
+
+  // A) Atomic exclusive write refuses existing targets at filesystem and apply_patch layers.
+  const exclPath = path.join(dir, 'exclusive.txt');
+  await fs.writeFile(exclPath, 'preexisting\n', 'utf8');
+  await expect(codexWriteFile(exclPath, 'overwrite\n', { exclusive: true })).rejects.toThrow();
+  expect(await fs.readFile(exclPath, 'utf8')).toBe('preexisting\n');
+
+  const exclExec = await executeApplyPatch({
+    patch: `*** Begin Patch\n*** Add File: ${exclPath}\n+overwrite\n*** End Patch`,
+    cwd: dir,
+    updateFileMode: 'preserve_line_endings',
+    resolvePath: (rel, cwd) => path.resolve(cwd, rel),
+    fs: localFs,
+    expectedAbsentPaths: new Set([exclPath])
+  });
+  expect(exclExec.exitCode).not.toBe(0);
+  expect(await fs.readFile(exclPath, 'utf8')).toBe('preexisting\n');
+
+  // B) Pre-execution check catches missing-target creation on Add File and Move to:, logging the refusal.
+  const anchorPath = path.join(dir, 'anchor.txt');
+  const addRacePath = path.join(dir, 'raced-add.txt');
+  await fs.writeFile(anchorPath, 'anchor-v1\n', 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/anchor.txt'] })).isError).toBe(false);
+
+  const origReadFileText = localFs.readFileText;
+  const logBefore = getLog().length;
+  const addRaceSpy = vi.spyOn(localFs, 'readFileText').mockImplementation(async (target) => {
+    const out = await origReadFileText(target);
+    if (path.resolve(target) === path.resolve(anchorPath)) {
+      await fs.writeFile(addRacePath, 'external-owner\n', 'utf8');
+    }
+    return out;
+  });
+  const addRaceReply = await callCore(endpoint.url, 'apply_patch', {
+    patch: [
+      '*** Begin Patch',
+      '*** Update File: /workspace/anchor.txt',
+      '@@',
+      '-anchor-v1',
+      '+anchor-v2',
+      '*** Add File: /workspace/raced-add.txt',
+      '+mine',
+      '*** End Patch'
+    ].join('\n')
+  });
+  addRaceSpy.mockRestore();
+  expect(addRaceReply.isError).toBe(true);
+  expect(addRaceReply.text).toContain('E_STALE_CHECKSUM');
+  expect(await fs.readFile(addRacePath, 'utf8')).toBe('external-owner\n');
+  expect(await fs.readFile(anchorPath, 'utf8')).toBe('anchor-v1\n');
+  expect(getLog().slice(logBefore).some((e) => e.message.includes('E_STALE_CHECKSUM') && e.message.includes('changed on disk before patch execution'))).toBe(true);
+
+  const moveSrcPath = path.join(dir, 'move-src2.txt');
+  const moveRaceDest = path.join(dir, 'move-race-dest.txt');
+  await fs.writeFile(moveSrcPath, 'move-v1\n', 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/move-src2.txt'] })).isError).toBe(false);
+  const moveRaceSpy = vi.spyOn(localFs, 'readFileText').mockImplementation(async (target) => {
+    const out = await origReadFileText(target);
+    if (path.resolve(target) === path.resolve(moveSrcPath)) {
+      await fs.writeFile(moveRaceDest, 'external-dest\n', 'utf8');
+    }
+    return out;
+  });
+  const moveRaceReply = await callCore(endpoint.url, 'apply_patch', {
+    patch: [
+      '*** Begin Patch',
+      '*** Update File: /workspace/move-src2.txt',
+      '*** Move to: /workspace/move-race-dest.txt',
+      '@@',
+      '-move-v1',
+      '+move-v2',
+      '*** End Patch'
+    ].join('\n')
+  });
+  moveRaceSpy.mockRestore();
+  expect(moveRaceReply.isError).toBe(true);
+  expect(moveRaceReply.text).toContain('E_STALE_CHECKSUM');
+  expect(await fs.readFile(moveRaceDest, 'utf8')).toBe('external-dest\n');
+
+  // C) Intercepted `exec_command` apply_patch invocation also runs pre-execution disk verification.
+  const execRacePath = path.join(dir, 'exec-race.txt');
+  await fs.writeFile(execRacePath, 'line-a\nline-b\n', 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/exec-race.txt'] })).isError).toBe(false);
+  const execRaceSpy = vi.spyOn(localFs, 'readFileText').mockImplementation(async (target) => {
+    const out = await origReadFileText(target);
+    if (path.resolve(target) === path.resolve(execRacePath)) {
+      await fs.writeFile(execRacePath, 'line-a\nline-b-external\n', 'utf8');
+    }
+    return out;
+  });
+  const execRaceReply = await callCore(endpoint.url, 'exec_command', {
+    cmd: "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: exec-race.txt\n@@\n line-a\n-line-b\n+line-b-mine\n*** End Patch\nPATCH"
+  });
+  execRaceSpy.mockRestore();
+  expect(execRaceReply.isError).toBe(true);
+  expect(execRaceReply.text).toContain('E_STALE_CHECKSUM');
+  expect(execRaceReply.text).toContain('changed on disk before patch execution');
+  expect(await fs.readFile(execRacePath, 'utf8')).toBe('line-a\nline-b-external\n');
+
+  // D) Linear lineage tracking stays fast on a 32,768-line file with a 64 KiB edited block.
+  resetPatchGuards();
+  const bigLines = Array.from({ length: 32768 }, (_, i) => `row-${String(i + 1).padStart(5, '0')}-${'a'.repeat(16)}`);
+  const oldBlock = bigLines.slice(1000, 3800);
+  const newBlock = oldBlock.map((line) => line.replace('row-', 'new-'));
+  expect(Buffer.byteLength(newBlock.join('\n'), 'utf8')).toBeGreaterThan(64 * 1024);
+  const bigBefore = `${bigLines.join('\n')}\n`;
+  const afterLines = [...bigLines.slice(0, 1000), ...newBlock, ...bigLines.slice(3800)];
+  const bigAfter = `${afterLines.join('\n')}\n`;
+  const bigPath = path.join(dir, 'big-lineage.txt');
+  await fs.writeFile(bigPath, bigAfter, 'utf8');
+  recordReadObservation('chat:perf', 'local', bigPath, shortSha256(bigBefore), 1, 32768);
+  const startedMs = Date.now();
+  await syncPatchAndBuildPostEditContext({
+    callerId: 'chat:perf',
+    fsId: 'local',
+    hunks: [{
+      kind: 'update_file',
+      path: 'big-lineage.txt',
+      movePath: null,
+      chunks: [{ changeContext: null, oldLines: oldBlock, newLines: newBlock, isEndOfFile: false, contextLineIndices: [] }]
+    }],
+    cwd: dir,
+    resolvePath: (rel) => path.resolve(dir, rel),
+    delta: {
+      exact: true,
+      changes: [{
+        path: bigPath,
+        change: { kind: 'update', oldContent: bigBefore, newContent: bigAfter, movePath: null, overwrittenMoveContent: null }
+      }]
+    },
+    virtualPaths: new Map([[bigPath, '/workspace/big-lineage.txt']]),
+    fs: localFs,
+    includeSourceContext: false,
+    checkedStates: new Map([[bigPath, { kind: 'sha256', sha256: shortSha256(bigBefore) }]])
+  });
+  expect(Date.now() - startedMs).toBeLessThan(2000);
 });
