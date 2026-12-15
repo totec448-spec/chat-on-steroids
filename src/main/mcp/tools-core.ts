@@ -63,6 +63,7 @@ import { maybeParseApplyPatchForExec } from '../codex/apply-patch/invocation.js'
 import { composeCommandBatch, parseCommandBatchSections } from '../codex/command-batch.js';
 import { formatExecOutputForModel, newStreamOutput } from '../codex/exec-output.js';
 import {
+  clearReadObservation,
   fsIdOfRoot,
   guardPatchBeforeVerify,
   MAX_GUARD_FILE_BYTES,
@@ -2111,7 +2112,8 @@ async function runParsedPatch(
         delta: execution.delta,
         virtualPaths: resolution.virtualPaths,
         fs: resolution.fs,
-        includeSourceContext: caps?.read === true
+        includeSourceContext: caps?.read === true,
+        checkedShas: guardOutcome.checkedShas
       }),
       resolution
     )
@@ -2664,6 +2666,9 @@ async function readOne(
       result.firstLine,
       visibleLastLine >= result.firstLine ? visibleLastLine : result.firstLine - 1
     );
+  } else {
+    // Clear any prior <=1 MiB observation once the caller inspects a file that outgrew the checksum cap.
+    clearReadObservation(patchGuardCallerId(), fsIdOfRoot(resolved.root), resolved.real);
   }
   const shaNote = fileSha256 ? `, sha256 ${fileSha256}` : '';
   const header = `--- ${resolved.virtual} — ${range}, ${formatBytes(info.bytes)}, modified ${info.modified}${shaNote} ---`;

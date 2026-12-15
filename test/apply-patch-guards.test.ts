@@ -1,11 +1,16 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { defaultConfig, initConfigPath, saveConfig } from '../src/main/config.js';
 import { flushDurable, initDurableStore, resetDurableForTests } from '../src/main/durable.js';
 import { startMcpServer, type McpEndpoint } from '../src/main/mcp/server.js';
+import { localFs, type ProjectFs } from '../src/main/remote/project-fs.js';
 import { validateNewRoot } from '../src/main/sandbox.js';
+import {
+  observeRequestCorrelation,
+  resetCorrelationRegistryForTests
+} from '../src/main/session/correlation.js';
 import { flushRecorder, resetRecorderForTests } from '../src/main/session/recorder.js';
 import {
   flushSessions,
@@ -19,8 +24,10 @@ let dir = '';
 let endpoint: McpEndpoint | null = null;
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   if (endpoint) await endpoint.stop().catch(() => undefined);
   endpoint = null;
+  resetCorrelationRegistryForTests();
   await flushRecorder();
   await Promise.all([flushSessions(), flushDurable()]);
   resetRecorderForTests();
@@ -382,7 +389,45 @@ it('omits post-edit context on >300 line rewrites, blocks direct unread non-gene
   expect(await fs.readFile(path.join(dir, 'anon.txt'), 'utf8')).toContain('row-2b');
 });
 
-it('handles lone-CR line alignment and error excerpt byte bounds across multi-root fsIds', async () => {
+it('handles lone-CR line alignment and isolates observations across distinct root fsIds', async () => {
+  const { fsIdOfRoot, guardPatchBeforeVerify, recordReadObservation, resetPatchGuards, shortSha256 } = await import('../src/main/codex/patch-guard.js');
+  expect(fsIdOfRoot({ name: 'a', path: '/srv/app', remote: { host: 'host-a.example', path: '/srv/app' } })).toBe('ssh:host-a.example:22');
+  expect(fsIdOfRoot({ name: 'b', path: '/srv/app', remote: { host: 'host-b.example', path: '/srv/app' } })).toBe('ssh:host-b.example:22');
+
+  resetPatchGuards();
+  const sharedRemotePath = '/srv/shared/file.txt';
+  recordReadObservation('chat:multi', 'ssh:host-a.example:22', sharedRemotePath, shortSha256('one\ntwo\n'), 1, 1);
+  const remoteFs = (content: string): ProjectFs => ({
+    ...localFs,
+    path: path.posix,
+    getMetadata: async () => ({ isDirectory: false, isFile: true, isSymlink: false, size: content.length, createdAtMs: 0, modifiedAtMs: 0 }),
+    readFile: async () => Buffer.from(content, 'utf8'),
+    readFileText: async () => content
+  });
+  const hunkTwo = [{ kind: 'update_file' as const, path: 'file.txt', movePath: null, chunks: [{ changeContext: null, oldLines: ['two'], newLines: ['two2'], isEndOfFile: false, contextLineIndices: [] }] }];
+  const sameRoot = await guardPatchBeforeVerify({
+    callerId: 'chat:multi',
+    fsId: 'ssh:host-a.example:22',
+    hunks: hunkTwo,
+    cwd: '/srv/shared',
+    resolvePath: () => sharedRemotePath,
+    virtualPaths: new Map([[sharedRemotePath, '/a/file.txt']]),
+    fs: remoteFs('one\ntwo\n'),
+    includeSourceContext: false
+  });
+  expect(sameRoot.error).toContain('EDIT_LINES_UNSEEN');
+  const otherRoot = await guardPatchBeforeVerify({
+    callerId: 'chat:multi',
+    fsId: 'ssh:host-b.example:22',
+    hunks: hunkTwo,
+    cwd: '/srv/shared',
+    resolvePath: () => sharedRemotePath,
+    virtualPaths: new Map([[sharedRemotePath, '/b/file.txt']]),
+    fs: remoteFs('one\nmodified-on-b\n'),
+    includeSourceContext: false
+  });
+  expect(otherRoot.error).toBeNull();
+
   endpoint = await serve();
   await fs.writeFile(path.join(dir, 'cr.txt'), 'alpha\rbeta\ngamma\n', 'utf8');
   expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/cr.txt'], start_line: 1, end_line: 1 })).isError).toBe(false);
@@ -443,7 +488,7 @@ it('caps post-edit context and error excerpts at 4 KiB without crediting unrende
 });
 
 it('handles SFTP case-sensitive keys, CR-ending unseen line isolation, Add->Update preimage replacement, multi-hunk Updates, and clipped-row non-crediting', async () => {
-  const { normalizeObsRealPath, promotePatchGuardCaller, guardPatchBeforeVerify, recordReadObservation, resetPatchGuards, shortSha256 } = await import('../src/main/codex/patch-guard.js');
+  const { normalizeObsRealPath, resetPatchGuards } = await import('../src/main/codex/patch-guard.js');
   expect(normalizeObsRealPath('ssh:host:22', '/srv/App.ts')).not.toBe(normalizeObsRealPath('ssh:host:22', '/srv/app.ts'));
 
   endpoint = await serve();
@@ -526,21 +571,254 @@ it('handles SFTP case-sensitive keys, CR-ending unseen line isolation, Add->Upda
   expect(editClipped.isError).toBe(true);
   expect(editClipped.text).toContain('EDIT_LINES_UNSEEN');
 
-  // Promoted caller proof transfers psk: read observations cleanly to chat:.
-  resetPatchGuards();
+  // Promoted caller proof transfers psk: read observations cleanly through real MCP dispatch (setCallerConversation) and restart clears in-memory guards.
   const promoPath = path.join(dir, 'promo.txt');
   await fs.writeFile(promoPath, 'x1\nx2\n', 'utf8');
-  recordReadObservation('psk:psk-promo', 'local', promoPath, shortSha256('x1\nx2\n'), 1, 1);
-  promotePatchGuardCaller('psk:psk-promo', 'chat:chat-promo');
-  const promoGuard = await guardPatchBeforeVerify({
-    callerId: 'chat:chat-promo',
+  const pskRead = await callCore(endpoint.url, 'read', { paths: ['/workspace/promo.txt'], start_line: 1, end_line: 1 }, 'psk-dispatch');
+  expect(pskRead.isError).toBe(false);
+  observeRequestCorrelation({
+    requestId: 'native-anchor-promo',
+    conversationId: 'chat-dispatch-promo',
+    sessionId: 'sess-dispatch-promo',
+    messageId: 'msg-anchor-promo',
+    tool: 'read',
+    observedAt: Date.now(),
+    providerSessionKeys: ['psk-dispatch']
+  });
+  observeRequestCorrelation({
+    requestId: 'req-promo-patch',
+    conversationId: 'chat-dispatch-promo',
+    sessionId: 'sess-dispatch-promo',
+    messageId: 'msg-promo-patch',
+    tool: 'apply_patch',
+    observedAt: Date.now(),
+    providerSessionAnchor: 'native-anchor-promo'
+  });
+  const promoRes = await fetch(endpoint.url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-request-id': 'req-promo-patch' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 99,
+      method: 'tools/call',
+      params: {
+        name: 'apply_patch',
+        arguments: { patch: '*** Begin Patch\n*** Update File: /workspace/promo.txt\n@@\n-x2\n+x2b\n*** End Patch' },
+        _meta: { 'openai/session': 'psk-dispatch', 'openai/subject': 'test-user' }
+      }
+    })
+  });
+  const promoBody = sseJson(await promoRes.text()) as { result?: { isError?: boolean; content?: Array<{ text?: string }> } };
+  expect(promoBody.result?.isError).toBe(true);
+  expect(promoBody.result?.content?.[0]?.text).toContain('EDIT_LINES_UNSEEN');
+
+  resetPatchGuards();
+  const afterReset = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/promo.txt\n@@\n-x2\n+x2b\n*** End Patch'
+  }, 'chat-dispatch-promo');
+  expect(afterReset.isError, afterReset.text).toBe(false);
+});
+
+it('detects mid-flight disk races before write and enforces binary/EMFILE/30th-line/regrowth/Move/Edit-without-Read/merge guards', async () => {
+  const { normalizeObsRealPath, guardPatchBeforeVerify, resetPatchGuards, shortSha256, syncPatchAndBuildPostEditContext, recordReadObservation } = await import('../src/main/codex/patch-guard.js');
+
+  // 1) POSIX trailing spaces remain distinct keys.
+  if (process.platform !== 'win32') {
+    expect(normalizeObsRealPath('local', '/tmp/a.txt ')).not.toBe(normalizeObsRealPath('local', '/tmp/a.txt'));
+  }
+
+  // 2) Pre-execution SHA pinning catches a disk write occurring between guard check and execution.
+  dir = await validateNewRoot(await fs.mkdtemp(path.join(os.tmpdir(), 'clf-patch-guard-race-')), []);
+  initConfigPath(dir);
+  initSessionStore(dir);
+  initDurableStore(dir);
+  const cfg = defaultConfig();
+  let allowRead = true;
+  await saveConfig({ ...cfg, roots: [{ name: 'workspace', path: dir }], readOnly: false });
+  endpoint = await startMcpServer(() => ({
+    roots: [{ name: 'workspace', path: dir }],
+    caps: { ...cfg.capabilities, read: allowRead },
+    readOnly: false,
+    sessionTools: false,
+    agentTools: false
+  }));
+
+  const racePath = path.join(dir, 'race.txt');
+  await fs.writeFile(racePath, 'alpha\nbeta\ngamma\n', 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/race.txt'] })).isError).toBe(false);
+
+  const origReadFileText = localFs.readFileText;
+  const raceSpy = vi.spyOn(localFs, 'readFileText').mockImplementation(async (target) => {
+    const out = await origReadFileText(target);
+    if (path.resolve(target) === path.resolve(racePath)) {
+      await fs.writeFile(racePath, 'alpha\nbeta-raced\ngamma\n', 'utf8');
+    }
+    return out;
+  });
+  const racePatch = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/race.txt\n@@\n alpha\n-beta\n+beta-mine\n gamma\n*** End Patch'
+  });
+  raceSpy.mockRestore();
+  expect(racePatch.isError).toBe(true);
+  expect(racePatch.text).toContain('E_STALE_CHECKSUM');
+  expect(racePatch.text).toContain('changed on disk before patch execution');
+  expect(await fs.readFile(racePath, 'utf8')).toBe('alpha\nbeta-raced\ngamma\n');
+
+  // 3) Observed text file overwritten externally with NUL byte still triggers E_STALE_CHECKSUM.
+  await fs.writeFile(path.join(dir, 'nul.txt'), 'hello\nworld\n', 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/nul.txt'] })).isError).toBe(false);
+  await fs.writeFile(path.join(dir, 'nul.txt'), Buffer.from('hello\0world\n', 'utf8'));
+  const nulReply = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/nul.txt\n@@\n-hello\n+hi\n*** End Patch'
+  });
+  expect(nulReply.isError).toBe(true);
+  expect(nulReply.text).toContain('E_STALE_CHECKSUM');
+
+  // 4) Paths containing "max" failing with EMFILE report E_READ_ERROR rather than oversized E_STALE_CHECKSUM.
+  resetPatchGuards();
+  const maxDirPath = '/work/max-project/file.ts';
+  recordReadObservation('chat:emfile', 'local', maxDirPath, shortSha256('a\n'), 1, 1);
+  const emfileFs: ProjectFs = {
+    ...localFs,
+    path: path.posix,
+    getMetadata: async () => ({ isDirectory: false, isFile: true, isSymlink: false, size: 10, createdAtMs: 0, modifiedAtMs: 0 }),
+    readFile: async () => {
+      throw Object.assign(new Error(`EMFILE: too many open files, open '${maxDirPath}'`), { code: 'EMFILE' });
+    }
+  };
+  const emfileRes = await guardPatchBeforeVerify({
+    callerId: 'chat:emfile',
     fsId: 'local',
-    hunks: [{ kind: 'update_file', path: 'promo.txt', movePath: null, chunks: [{ changeContext: null, oldLines: ['x2'], newLines: ['x2b'], isEndOfFile: false, contextLineIndices: [] }] }],
-    cwd: dir,
-    resolvePath: (rel) => path.resolve(dir, rel),
-    virtualPaths: new Map([[promoPath, '/workspace/promo.txt']]),
-    fs: (await import('../src/main/remote/project-fs.js')).localFs,
+    hunks: [{ kind: 'update_file', path: 'file.ts', movePath: null, chunks: [{ changeContext: null, oldLines: ['a'], newLines: ['b'], isEndOfFile: false, contextLineIndices: [] }] }],
+    cwd: '/work/max-project',
+    resolvePath: () => maxDirPath,
+    virtualPaths: new Map([[maxDirPath, '/max-project/file.ts']]),
+    fs: emfileFs,
     includeSourceContext: false
   });
-  expect(promoGuard.error).toContain('EDIT_LINES_UNSEEN');
+  expect(emfileRes.error).toContain('E_READ_ERROR');
+  expect(emfileRes.error).not.toContain('E_STALE_CHECKSUM');
+
+  // 5) Partial 30th header line cut off at the 64 KiB peek still triggers GENERATED_HEADER_SCAN_INCOMPLETE.
+  const pad29 = Array.from({ length: 29 }, (_, i) => `// hdr-${i + 1}-${'x'.repeat(2200)}`).join('\n');
+  const line30Prefix = `// ${' '.repeat(2500)}DO NOT EDIT`;
+  await fs.writeFile(path.join(dir, 'partial-hdr30.ts'), `${pad29}\n${line30Prefix}\n${'y'.repeat(1100 * 1024)}\n`, 'utf8');
+  const hdr30Reply = await callCore(endpoint.url, 'apply_patch', {
+    patch: `*** Begin Patch\n*** Update File: /workspace/partial-hdr30.ts\n@@\n-${'y'.repeat(1100 * 1024)}\n+edited\n*** End Patch`
+  });
+  expect(hdr30Reply.isError).toBe(true);
+  expect(hdr30Reply.text).toContain('GENERATED_HEADER_SCAN_INCOMPLETE');
+
+  // 6) File growing past 1 MiB recovers cleanly after re-reading it.
+  const normalHeader = Array.from({ length: 32 }, (_, i) => `hdr-${i + 1}`).join('\n');
+  await fs.writeFile(path.join(dir, 'regrow.txt'), `head-line\n${normalHeader}\ntail-line\n`, 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/regrow.txt'] })).isError).toBe(false);
+  const bigMid = 'm'.repeat(1100 * 1024);
+  await fs.writeFile(path.join(dir, 'regrow.txt'), `head-line\n${normalHeader}\n${bigMid}\ntail-line\n`, 'utf8');
+  const regrowBlocked = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/regrow.txt\n@@\n-head-line\n+head-line-2\n*** End Patch'
+  });
+  expect(regrowBlocked.isError).toBe(true);
+  expect(regrowBlocked.text).toContain('E_STALE_CHECKSUM');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/regrow.txt'], start_line: 1, end_line: 1 })).isError).toBe(false);
+  const regrowRecovered = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/regrow.txt\n@@\n-head-line\n+head-line-2\n*** End Patch'
+  });
+  expect(regrowRecovered.isError, regrowRecovered.text).toBe(false);
+
+  // 7) Add File -> Update (Move to existing observed Y) -> Update Y simulates against X's moved content.
+  await fs.writeFile(path.join(dir, 'move-dest.txt'), 'keep\nold\n', 'utf8');
+  expect((await callCore(endpoint.url, 'read', { paths: ['/workspace/move-dest.txt'], start_line: 1, end_line: 1 })).isError).toBe(false);
+  const addMoveUpdate = await callCore(endpoint.url, 'apply_patch', {
+    patch: [
+      '*** Begin Patch',
+      '*** Add File: /workspace/move-src.txt',
+      '+new',
+      '+old',
+      '*** Update File: /workspace/move-src.txt',
+      '*** Move to: /workspace/move-dest.txt',
+      '@@',
+      '-new',
+      '+new2',
+      '*** Update File: /workspace/move-dest.txt',
+      '@@',
+      '-old',
+      '+old2',
+      '*** End Patch'
+    ].join('\n')
+  });
+  expect(addMoveUpdate.isError, addMoveUpdate.text).toBe(false);
+  expect(await fs.readFile(path.join(dir, 'move-dest.txt'), 'utf8')).toBe('new2\nold2\n');
+
+  // 8) Line-ending deletion/CR never credits unseen lines, and 3rd-revision obs never carries ranges outside post-edit windows.
+  resetPatchGuards();
+  const crDelFile = path.join(dir, 'cr-del.txt');
+  const crDelText = 'line1\nline2\nline3\runseen\n';
+  await fs.writeFile(crDelFile, crDelText, 'utf8');
+  recordReadObservation('chat:cr', 'local', crDelFile, shortSha256(crDelText), 1, 2);
+  await syncPatchAndBuildPostEditContext({
+    callerId: 'chat:cr',
+    fsId: 'local',
+    hunks: [{ kind: 'update_file', path: 'cr-del.txt', movePath: null, chunks: [{ changeContext: null, oldLines: ['line2'], newLines: [], isEndOfFile: false, contextLineIndices: [] }] }],
+    cwd: dir,
+    resolvePath: (rel) => path.resolve(dir, rel),
+    delta: { exact: true, changes: [{ path: crDelFile, change: { kind: 'update', oldContent: crDelText, newContent: 'line1\nline3\runseen\n', movePath: null, overwrittenMoveContent: null } }] },
+    virtualPaths: new Map([[crDelFile, '/workspace/cr-del.txt']]),
+    fs: localFs,
+    includeSourceContext: false,
+    checkedShas: new Map([[crDelFile, shortSha256(crDelText)]])
+  });
+  await fs.writeFile(crDelFile, 'line1\nline3\runseen\n', 'utf8');
+  const crAfterDel = await guardPatchBeforeVerify({
+    callerId: 'chat:cr',
+    fsId: 'local',
+    hunks: [{ kind: 'update_file', path: 'cr-del.txt', movePath: null, chunks: [{ changeContext: null, oldLines: ['unseen'], newLines: ['unseen2'], isEndOfFile: false, contextLineIndices: [] }] }],
+    cwd: dir,
+    resolvePath: (rel) => path.resolve(dir, rel),
+    virtualPaths: new Map([[crDelFile, '/workspace/cr-del.txt']]),
+    fs: localFs,
+    includeSourceContext: false
+  });
+  expect(crAfterDel.error).toContain('EDIT_LINES_UNSEEN');
+
+  const thirdRevFile = path.join(dir, 'rev3.txt');
+  const rev3Before = `${Array.from({ length: 120 }, (_, i) => `r-${i + 1}`).join('\n')}\n`;
+  const rev3After = rev3Before.replace('r-5\n', 'r-5-new\n');
+  await fs.writeFile(thirdRevFile, rev3After, 'utf8');
+  recordReadObservation('chat:rev3', 'local', thirdRevFile, shortSha256('different-rev3\n'), 1, 120);
+  await syncPatchAndBuildPostEditContext({
+    callerId: 'chat:rev3',
+    fsId: 'local',
+    hunks: [{ kind: 'update_file', path: 'rev3.txt', movePath: null, chunks: [{ changeContext: null, oldLines: ['r-5'], newLines: ['r-5-new'], isEndOfFile: false, contextLineIndices: [] }] }],
+    cwd: dir,
+    resolvePath: (rel) => path.resolve(dir, rel),
+    delta: { exact: true, changes: [{ path: thirdRevFile, change: { kind: 'update', oldContent: rev3Before, newContent: rev3After, movePath: null, overwrittenMoveContent: null } }] },
+    virtualPaths: new Map([[thirdRevFile, '/workspace/rev3.txt']]),
+    fs: localFs,
+    includeSourceContext: true,
+    checkedShas: new Map([[thirdRevFile, shortSha256(rev3Before)]])
+  });
+  const afterRev3Sync = await guardPatchBeforeVerify({
+    callerId: 'chat:rev3',
+    fsId: 'local',
+    hunks: [{ kind: 'update_file', path: 'rev3.txt', movePath: null, chunks: [{ changeContext: null, oldLines: ['r-110'], newLines: ['r-110-edited'], isEndOfFile: false, contextLineIndices: [] }] }],
+    cwd: dir,
+    resolvePath: (rel) => path.resolve(dir, rel),
+    virtualPaths: new Map([[thirdRevFile, '/workspace/rev3.txt']]),
+    fs: localFs,
+    includeSourceContext: false
+  });
+  expect(afterRev3Sync.error).toContain('EDIT_LINES_UNSEEN');
+
+  // 9) Edit enabled + Read disabled: consecutive patches on an unread file stay unblocked.
+  allowRead = false;
+  await fs.writeFile(path.join(dir, 'edit-only.txt'), 'v1\n', 'utf8');
+  expect((await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/edit-only.txt\n@@\n-v1\n+v2\n*** End Patch'
+  }, 'chat-edit-only')).isError).toBe(false);
+  const editOnlySecond = await callCore(endpoint.url, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Update File: /workspace/edit-only.txt\n@@\n-v2\n+v3\n*** End Patch'
+  }, 'chat-edit-only');
+  expect(editOnlySecond.isError, editOnlySecond.text).toBe(false);
+  expect(await fs.readFile(path.join(dir, 'edit-only.txt'), 'utf8')).toBe('v3\n');
 });
