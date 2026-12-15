@@ -1397,12 +1397,12 @@ async function settle(entry: Continuation, capture: Promise<Handoff | null>): Pr
   try {
     return await capture;
   } catch (err) {
-    // The handoff file may have been created, but its continuation transition was never
-    // published unless the WAL write succeeded. Clearing the single-flight lock therefore
-    // makes the semantic step retryable without pretending the continuation advanced.
-    if (entry.capture === capture) entry.capture = null;
     logWarn(`continuation ${entry.token.slice(0, 8)} could not store the brief — ${(err as Error).message}`);
     return null;
+  } finally {
+    // A revoked proof also settles without publishing the WAL. Let a new
+    // attempt re-read it while preserving a newer or committed capture.
+    if (!entry.handoff && entry.capture === capture) entry.capture = null;
   }
 }
 

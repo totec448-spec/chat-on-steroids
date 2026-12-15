@@ -636,9 +636,16 @@ export async function withHandoffSource<T>(
 ): Promise<T | null> {
   const entry = await ensureOpen(id);
   return enqueueSessionOperation(entry, 'source handoff receipt fence', async () => {
-    if (entry.summary.conversationId !== conversationId) return null;
+    if (entry.summary.conversationId !== conversationId) {
+      logInfo('handoff source receipt fence refused: source chat changed');
+      return null;
+    }
     const matches = handoffSourceMessageIds(entry, conversationId, token);
-    if (messageId === null ? matches.length !== 0 : matches.length !== 1 || matches[0] !== messageId) return null;
+    if (messageId === null ? matches.length !== 0 : matches.length !== 1 || matches[0] !== messageId) {
+      logInfo(messageId === null ? 'handoff source dispatch or release refused: journal already records a marker'
+        : 'handoff source receipt refused: journal does not have one matching marker');
+      return null;
+    }
     return operation();
   });
 }
@@ -657,7 +664,11 @@ export async function withHandoffResponseRevision<T>(id: string, conversationId:
   operation: (summary: Readonly<SessionSummary>) => Promise<T>): Promise<T | null> {
   const entry = await ensureOpen(id);
   return enqueueSessionOperation(entry, 'handoff response commit fence', async () => {
-    if (entry.summary.conversationId !== conversationId || entry.nextSeq !== revision) return null;
+    if (entry.summary.conversationId !== conversationId || entry.nextSeq !== revision) {
+      logInfo(entry.summary.conversationId !== conversationId ? 'journal handoff commit refused: source chat changed'
+        : 'journal handoff commit refused: journal advanced during preparation');
+      return null;
+    }
     return operation(entry.summary);
   });
 }

@@ -8660,13 +8660,21 @@ async function captureRecordedBrief(
 /** The journal is a second capture trigger, not a new source of send authority. */
 async function recoverRecordedSourceBrief(conversationId: string, sessionId: string, sourcePlacement = false) {
   const entry = continuationForSession(sessionId);
-  if (!entry || entry.from !== conversationId || entry.state !== 'awaiting-summary' || entry.askedAt === null ||
-      isChatBlocked(conversationId) || stopRequestedFor(conversationId) ||
-      runningToolCalls(conversationId) > 0) return null;
+  if (!entry || entry.from !== conversationId || entry.state !== 'awaiting-summary' || entry.askedAt === null) return null;
+  const postponed = () => {
+    const reason = isChatBlocked(conversationId) ? 'chat is blocked' : stopRequestedFor(conversationId) ? 'Stop is pending'
+      : runningToolCalls(conversationId) > 0 ? 'tools are running' : null;
+    if (reason) noticeRefusal('journal-handoff-policy:' + entry.token + ':' + reason, 'bridge: journal handoff postponed: ' + reason);
+    return reason !== null;
+  };
+  if (postponed()) return null;
   try {
     const session = await getSession(sessionId);
     if (session?.conversationId !== conversationId || session.browserRecoveryDismissedAt !== undefined ||
-        (entry.automatic && !automaticCompactionAllowed(session))) return null;
+        (entry.automatic && !automaticCompactionAllowed(session))) {
+      noticeRefusal('journal-handoff-source:' + entry.token, 'bridge: journal handoff postponed: source chat or compaction policy changed');
+      return null;
+    }
     const anchor = entry.sourceSend.messageId ?? await recordedHandoffSourceMessageId(sessionId, conversationId, entry.token);
     if (!anchor) return null;
     if (entry.sourceSend.state !== 'sent') {
@@ -8674,8 +8682,7 @@ async function recoverRecordedSourceBrief(conversationId: string, sessionId: str
       // even before its answer completes. No replacement Send may follow it.
       if (!await bindContinuationSourceMessageNow(entry.token, anchor, undefined, true)) return null;
     }
-    if (isChatBlocked(conversationId) || stopRequestedFor(conversationId) ||
-        runningToolCalls(conversationId) > 0) return null;
+    if (postponed()) return null;
     return await captureRecordedBrief(conversationId, entry.token, anchor, sourcePlacement ? 'journal' : false, true);
   } catch (err) {
     logWarn(`bridge: could not reconcile recorded compaction ${entry.token.slice(0, 8)} — ${err instanceof Error ? err.message : String(err)}`);
