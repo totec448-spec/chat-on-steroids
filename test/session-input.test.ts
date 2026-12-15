@@ -28,7 +28,7 @@ const offerToolInput = async (...args: Parameters<typeof offerToolInputBatch>) =
 vi.mock('../src/main/session/recorder.js', () => ({ noteChatOrigin: vi.fn(async () => undefined) }));
 
 const openings = vi.hoisted(() => new Map<string, { id: string; conversationId: string | null; origin: { kind: string } }>());
-const binding = vi.hoisted(() => ({ origin: 'desktop', conversationId: 'conversation-a', blocked: false, recorded: true, activeTurnId: null as string | null, lastToolCallAt: null as number | null, finishEnabled: true, goalEnabled: false, finishReleased: false, recoveryAllowed: true, chatsAtOnce: 0, wakeHeld: false, model: 'gpt-6-astra', leadMinutes: 5, impulseMinutes: 0, end: null as null | { kind: string; outcome: string; reason?: string; turnId: string; time: number; seq?: number }, questions: [] as unknown[] }));
+const binding = vi.hoisted(() => ({ origin: 'desktop', conversationId: 'conversation-a', blocked: false, recorded: true, activeTurnId: null as string | null, lastToolCallAt: null as number | null, finishEnabled: true, goalEnabled: false, finishReleased: false, recoveryAllowed: true, dismissedAt: undefined as number | undefined, chatsAtOnce: 0, wakeHeld: false, model: 'gpt-6-astra', leadMinutes: 5, impulseMinutes: 0, end: null as null | { kind: string; outcome: string; reason?: string; turnId: string; time: number; seq?: number }, questions: [] as unknown[] }));
 vi.mock('../src/main/session/store.js', () => ({
   sessionsRoot: () => path.join(directory, 'sessions'),
   listUsageSessions: vi.fn(async () => []),
@@ -43,7 +43,7 @@ vi.mock('../src/main/session/store.js', () => ({
   rebindSession: vi.fn(async (id: string, from: string | null, to: string) => { const row = openings.get(id); if (!row || row.conversationId !== from) return false; row.conversationId = to; return true; }),
   withSessionMutationFence: vi.fn(async (id: string, operation: (summary: unknown) => Promise<unknown>) => operation(openings.get(id) ?? ({ id, conversationId: id === 'session-two' ? 'conversation-b' : binding.conversationId, activeTurnId: binding.activeTurnId }))),
   getSession: vi.fn(async (id: string) => openings.get(id) ?? ({ id, conversationId: id === 'session-two' ? 'conversation-b' : binding.conversationId, activeTurnId: binding.activeTurnId,
-    origin: { kind: binding.origin }, lastToolCallAt: binding.lastToolCallAt,
+    origin: { kind: binding.origin }, lastToolCallAt: binding.lastToolCallAt, browserRecoveryDismissedAt: binding.dismissedAt,
     finishTurn: { turnId: binding.activeTurnId, released: binding.finishReleased },
     selectedModel: { conversationId: id === 'session-two' ? 'conversation-b' : binding.conversationId, model: binding.model } })),
   findSessionByConversation: vi.fn(async (id: string) => [...openings.values()].find(row => row.conversationId === id) ?? (binding.recorded && id === binding.conversationId ? { id: 'session-one', conversationId: id } : null))
@@ -88,7 +88,7 @@ beforeEach(async () => {
   binding.activeTurnId = null;
   binding.lastToolCallAt = null;
   binding.finishEnabled = true; binding.goalEnabled = false; binding.finishReleased = false; binding.model = 'gpt-6-astra'; binding.leadMinutes = 5; binding.impulseMinutes = 0;
-  binding.recoveryAllowed = true; binding.chatsAtOnce = 0; binding.wakeHeld = false;
+  binding.recoveryAllowed = true; binding.chatsAtOnce = 0; binding.wakeHeld = false; binding.dismissedAt = undefined;
   binding.end = { kind: 'turn_end', outcome: 'completed', turnId: 'previous-turn', time: 0 };
   now = 1000;
   vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -3385,6 +3385,42 @@ describe('why a queued message waits', () => {
     });
     expect(said(info, row.id)).toHaveLength(1);
     expect(said(info, row.id)[0]).toContain('[turn-running]');
+  });
+
+  it('tells a stopped wait for a manual message with a startup error at most once', async () => {
+    binding.model = 'gpt-5.6-sol'; binding.activeTurnId = 'plain-turn';
+    binding.end = { kind: 'turn_start', outcome: '', turnId: 'plain-turn', time: 900 };
+    const row = await enqueueInput(input());
+    await noteInputStartupError(row.id, 'Message queued. Browser startup failed: no browser');
+    binding.activeTurnId = null;
+    binding.end = { kind: 'turn_end', outcome: 'stopped', turnId: 'plain-turn', time: 1001 };
+    const info = vi.spyOn(logger, 'logInfo');
+    const running = { startedAt: now + 2, transportKey: null, agent: null, outcome: null, evidence: emptyEvidence(),
+      caller: { requestId: 'still-running', conversationId: binding.conversationId, transportKey: null } };
+    await trackInFlight(running, async () => { await pendingBrowserInputs(); await pendingBrowserInputs(); await pendingBrowserInputs(); });
+    expect(said(info, row.id).length).toBeLessThanOrEqual(1);
+  });
+
+  it('keeps tab-closed for messages the dismissal guard rejects, not for one made after the tab closed', async () => {
+    binding.model = 'gpt-5.6-sol'; binding.dismissedAt = now - 10;
+    binding.activeTurnId = null;
+    binding.end = { kind: 'turn_end', outcome: 'stopped', turnId: 'plain-turn', time: now - 5 };
+    now += 100_000;
+    const fresh = await enqueueInput(input());
+    const info = vi.spyOn(logger, 'logInfo');
+    await trackInFlight({ startedAt: now + 2, transportKey: null, agent: null, outcome: null, evidence: emptyEvidence(),
+      caller: { requestId: 'still-running', conversationId: binding.conversationId, transportKey: null } }, async () => {
+      await pendingBrowserInputs(); await pendingBrowserInputs();
+      expect((await queuedInputOfferWait(fresh.id))?.reason).toBe('turn-running');
+    });
+    expect(said(info, fresh.id).filter(line => line.includes('[tab-closed]'))).toEqual([]);
+    expect(said(info, fresh.id)).toHaveLength(1);
+    await cancelInput(fresh.id);
+    // A scheduled run made before the tab closed is really rejected by the guard.
+    binding.dismissedAt = now + 1;
+    const scheduled = await enqueueInput(input({ mode: 'after-turn', scheduled: { scheduleId: randomUUID(), dueAt: now, late: false } } as Partial<InputArgs>));
+    binding.dismissedAt = now + 10;
+    expect((await queuedInputOfferWait(scheduled.id))?.reason).toBe('tab-closed');
   });
 
   it('only looks at the archive gate when it shows a reason, never asking for a restore', async () => {

@@ -358,6 +358,12 @@ export async function sessionInputPolicy(sessionId: string, observedActivity?: I
 }
 /** How late a page may report a deliberate tab close after the person closed it. */
 const CLOSE_REPORT_GRACE_MS = 5_000;
+/** Whether the chat's closed browser tab withholds this message: the one condition both the send gate and the reported reason use. */
+function tabDismissalRejects(entry: InputEntry, dismissedAt: number | undefined): boolean {
+  return dismissedAt !== undefined && (!manualInput(entry) || (entry.createdAt <= dismissedAt && (
+    entry.scheduled !== undefined || entry.createdAt <= dismissedAt - CLOSE_REPORT_GRACE_MS ||
+    (entry.offeredAt !== undefined && entry.offeredAt <= dismissedAt))));
+}
 async function browserInputAllowed(entry: InputEntry): Promise<boolean> {
   if (entry.error?.startsWith('Local chat setup failed:')) return false;
   // Scheduled messages are always browser sends after the chat is idle. Refuse any
@@ -388,10 +394,7 @@ async function browserInputAllowed(entry: InputEntry): Promise<boolean> {
   // reports a close a moment after it happens, so a message typed within that moment counts as new
   // too (2.1.47 round: it expired unclaimed), unless it was already offered to the closing tab. A
   // scheduled run is not typed, and gets no such grace (CodeRabbit on #1910).
-  const dismissedAt = session?.browserRecoveryDismissedAt;
-  if (dismissedAt !== undefined && (!manualInput(entry) || (entry.createdAt <= dismissedAt && (
-      entry.scheduled !== undefined || entry.createdAt <= dismissedAt - CLOSE_REPORT_GRACE_MS ||
-      (entry.offeredAt !== undefined && entry.offeredAt <= dismissedAt))))) return false;
+  if (tabDismissalRejects(entry, session?.browserRecoveryDismissedAt)) return false;
   // Silence can leave the recorder's original turn open. Its durable ticket
   // proves the exact unchanged work; the native page must still be idle for Send.
   if (entry.silenceBoundary) return await eligibleStageEnd(entry) === entry.silenceBoundary.turnId;
@@ -415,7 +418,8 @@ async function browserInputAllowed(entry: InputEntry): Promise<boolean> {
 function typedAfterStop(entry: InputEntry, policy: { stoppedIdle?: boolean; stoppedWait?: string }): boolean {
   // The app's own continue after it stopped the turn to start a fresh one goes the same way.
   const typed = (manualInput(entry) && !entry.recovery) || (entry.purpose === 'rotation' && entry.afterStop === true);
-  if (typed && policy.stoppedWait) noteQueueWait(entry.id, waits('turn-running', `its chat was stopped and ${policy.stoppedWait}`));
+  // A row with an error shows that error and is left out of the wait reports, here as in the reporting pass.
+  if (typed && policy.stoppedWait && !entry.error) noteQueueWait(entry.id, waits('turn-running', `its chat was stopped and ${policy.stoppedWait}`));
   return policy.stoppedIdle === true && typed;
 }
 /** The last release reason said out loud per ticket, so a loop is visible without being noisy. */
@@ -2576,7 +2580,7 @@ async function notAllowedWait(entry: InputEntry): Promise<QueueWait> {
   if (entry.error?.startsWith('Local chat setup failed:')) return waits('setup-failed', 'its local chat setup failed');
   if (entry.delivery === 'tool' || entry.attachmentDelivery === 'tool') return waits('tool-result', 'it goes out with a tool result, not through the page');
   const session = entry.sessionId ? await getSession(entry.sessionId) : null;
-  if (session?.browserRecoveryDismissedAt !== undefined) return waits('tab-closed', 'its chat\'s tab was closed');
+  if (tabDismissalRejects(entry, session?.browserRecoveryDismissedAt)) return waits('tab-closed', 'its chat\'s tab was closed');
   // A person's own message that ChatGPT's page rejected as busy listens for a while before it tries again.
   if (manualInput(entry) && !entry.recovery && entry.silenceBoundary?.nativeBusy && (entry.silenceBoundary.listenUntil ?? 0) > Date.now())
     return waits('busy-retry', 'ChatGPT\'s page was busy and the app tries this message again once the wait is over');
