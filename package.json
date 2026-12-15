@@ -47,7 +47,8 @@
     "dist:dir:linux:x64": "node scripts/package.mjs --platform linux --arch x64 --dir",
     "dist:dir:linux:arm64": "node scripts/package.mjs --platform linux --arch arm64 --dir",
     "dist:dir:linux": "node scripts/package.mjs --platform linux --arch x64,arm64 --dir",
-    "test:kill": "node scripts/kill-stray-vitest.mjs"
+    "test:kill": "node scripts/kill-stray-vitest.mjs",
+    "lint:report": "node scripts/lint-report.mjs"
   },
   "dependencies": {
     "@codemirror/language": "^6.13.1",
@@ -89,6 +90,8 @@
     "electron-builder": "^26.18.0",
     "electron-vite": "^5.0.0",
     "jsdom": "30.1.1",
+    "oxlint": "1.96.0",
+    "oxlint-tsgolint": "7.0.2008",
     "typescript": "^7.0.2",
     "vite": "^7.3.8",
     "vitest": "^5.1.2"
