@@ -7,14 +7,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  * renderer translates the allowlisted sources and main puts the step names and counts in after translation.
  */
 const readSessionPlan = vi.fn();
-vi.mock('../src/main/session/store.js', () => ({ readSessionPlan: (...args: unknown[]) => readSessionPlan(...args) }));
-vi.mock('../src/main/logger.js', () => ({ logInfo: vi.fn(), logWarn: vi.fn() }));
+vi.mock('../src/main/session/store.js', () => ({ inspectSessionPlan: (...args: unknown[]) => readSessionPlan(...args) }));
+const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn() }));
+vi.mock('../src/main/logger.js', () => ({ logInfo: log.info, logWarn: log.warn }));
 
-const { planCloseoutAsk, resetPlanCloseoutForTests } = await import('../src/main/goal-plan-closeout.js');
+const { planCloseoutAsk: prepare, resetPlanCloseoutForTests, MAX_TRACKED_CHATS, MAX_PLAN_CLOSEOUT_ASKS } = await import('../src/main/goal-plan-closeout.js');
 const { setMainTextTranslations } = await import('../src/main/main-texts.js');
 const { MAIN_TEXTS } = await import('../src/shared/main-texts.js');
 
 /** The English sources this text is made of, in the order it is read. */
+/** The question as text; the existing tests read it as the string it is. */
+const planCloseoutAsk = async (sessionId: string, conversationId: string, model: string): Promise<string | null> =>
+  (await prepare(sessionId, conversationId, model))?.text ?? null;
+
 const SOURCES = [
   'Before this is finished: update_plan still lists these steps as unfinished:',
   '- {0} (in progress)',
@@ -31,12 +36,13 @@ const placeholders = (text: string) => (text.match(/\{\d+\}/g) ?? []).sort();
 // Step names are the chat's own words: braces, replacement patterns and markdown must reach it unchanged.
 const AWKWARD = 'Fix {0} and $& in `src/{1}.ts` \\n';
 const plan = (count: number) => ({
-  plan: [
+  damage: null,
+  plan: { plan: [
     { step: AWKWARD, status: 'pending' },
     { step: 'Write the migration', status: 'in_progress' },
     { step: 'Already done', status: 'completed' },
     ...Array.from({ length: count }, (_, index) => ({ step: `Extra ${index + 1}`, status: 'pending' }))
-  ]
+  ] }
 });
 
 function publish(language: string): void {
@@ -44,7 +50,7 @@ function publish(language: string): void {
   setMainTextTranslations(Object.fromEntries(SOURCES.map(source => [source, catalog[source] ?? ''])));
 }
 
-beforeEach(() => { resetPlanCloseoutForTests(); readSessionPlan.mockReset(); setMainTextTranslations({}); });
+beforeEach(() => { resetPlanCloseoutForTests(); readSessionPlan.mockReset(); log.info.mockReset(); log.warn.mockReset(); setMainTextTranslations({}); });
 afterEach(() => { setMainTextTranslations({}); });
 
 describe('the plan re-ask', () => {
@@ -120,5 +126,63 @@ describe('the catalogs for the plan re-ask', () => {
       seen.add(key);
     }
     expect(repeated).toEqual([]);
+  });
+});
+
+const warned = (needle: string) => log.warn.mock.calls.filter(call => String(call[0]).includes(needle)).length;
+const said = (needle: string) => log.info.mock.calls.filter(call => String(call[0]).includes(needle)).length;
+
+describe('what is counted, and what is said', () => {
+  it.each(['unparsable', 'invalid', 'oversized'] as const)('warns about a damaged plan (%s) and accepts the stop', async damage => {
+    readSessionPlan.mockResolvedValue({ plan: null, damage });
+    expect(await prepare('s', 'c-damaged', 'm')).toBeNull();
+    expect(warned(`the plan of c-damaged is damaged (${damage})`)).toBe(1);
+  });
+
+  it('says nothing alarming about a plan that does not exist, and logs why the stop stands', async () => {
+    readSessionPlan.mockResolvedValue({ plan: null, damage: null });
+    expect(await prepare('s', 'c-none', 'm')).toBeNull();
+    expect(log.warn).not.toHaveBeenCalled();
+    expect(said('there is no update_plan in c-none')).toBe(1);
+    readSessionPlan.mockResolvedValue({ plan: { plan: [{ step: 'a', status: 'completed' }] }, damage: null });
+    expect(await prepare('s', 'c-done', 'm')).toBeNull();
+    expect(said('every update_plan step is completed in c-done')).toBe(1);
+  });
+
+  it('counts a question only when the caller commits it', async () => {
+    readSessionPlan.mockResolvedValue(plan(0));
+    // Prepared and dropped three times: no ask reached the chat, so none is used up.
+    for (let index = 0; index < 3; index++) expect(await prepare('s', 'c-drop', 'm')).not.toBeNull();
+    expect(said('(1/2)')).toBe(0);
+    const first = (await prepare('s', 'c-drop', 'm'))!;
+    first.commit(); first.commit();
+    expect(said('(1/2)')).toBe(1);
+    (await prepare('s', 'c-drop', 'm'))!.commit();
+    expect(said('(2/2)')).toBe(1);
+    expect(await prepare('s', 'c-drop', 'm')).toBeNull();
+    expect(MAX_PLAN_CLOSEOUT_ASKS).toBe(2);
+  });
+
+  it('keeps every chat\'s count when the table is full, and accepts the stop of a chat it cannot track', async () => {
+    readSessionPlan.mockResolvedValue(plan(0));
+    for (let index = 0; index < 2; index++) (await prepare('s', 'c-first', 'm'))!.commit();
+    for (let index = 1; index < MAX_TRACKED_CHATS; index++) (await prepare('s', `c-fill-${index}`, 'm'))!.commit();
+    expect(await prepare('s', 'c-late', 'm')).toBeNull();
+    expect(said(`${MAX_TRACKED_CHATS} chats already have a plan question open; not asking about 2 unfinished step(s) in c-late`)).toBe(1);
+    // The first chat was not forgotten to make room: it has had its two asks.
+    expect(await prepare('s', 'c-first', 'm')).toBeNull();
+    // A chat already in the table still has its own budget.
+    expect(await prepare('s', 'c-fill-1', 'm')).not.toBeNull();
+  });
+
+  it('releases counts left alone for a day when the table is full', async () => {
+    readSessionPlan.mockResolvedValue(plan(0));
+    const now = vi.spyOn(Date, 'now');
+    now.mockReturnValue(1_000);
+    for (let index = 0; index < MAX_TRACKED_CHATS; index++) (await prepare('s', `c-old-${index}`, 'm'))!.commit();
+    expect(await prepare('s', 'c-new', 'm')).toBeNull();
+    now.mockReturnValue(1_000 + 25 * 60 * 60 * 1000);
+    expect(await prepare('s', 'c-new', 'm')).not.toBeNull();
+    now.mockRestore();
   });
 });

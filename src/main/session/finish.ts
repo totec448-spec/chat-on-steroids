@@ -153,16 +153,17 @@ async function prepareNotice(sessionId: string, summary: string, userRequested =
     releaseListeners.add(checkDecision);
     try {
       let publishedAt = 0;
+      let commitCloseout: (() => void) | null = null;
       const reply = await retryTaskRequest(async signal => {
         if (!(await currentDecision())) controller.abort(new Error('The turn, settings or user instructions changed; the Goal check was discarded.'));
         signal.throwIfAborted();
-        draft.stage = 'sending'; draft.text = '';
+        draft.stage = 'sending'; draft.text = ''; commitCloseout = null;
         return draftFastFollowup(sessionId, AbortSignal.any([signal, AbortSignal.timeout(180000)]), context, text => {
           if (signal.aborted || Date.now() - publishedAt < 250) return;
           publishedAt = Date.now();
           draft.stage = 'answering'; draft.text = text.slice(-8000);
           void recordProgress(sessionId, progressId, `Generating Goal: ${text.slice(-8000)}`, anchor, turnId);
-        }, mode);
+        }, mode, commit => { commitCloseout = commit; });
       }, controller.signal, progress => {
         draft.stage = 'sending';
         draft.text = `Goal temporarily unavailable (${progress.error}); retrying in ${Math.ceil(((progress.retryAt ?? Date.now()) - Date.now()) / 1000)} seconds.`;
@@ -195,6 +196,8 @@ async function prepareNotice(sessionId: string, summary: string, userRequested =
           } else {
             await enqueueInput({ id, sessionId, text: reply, mode: 'auto', dueAt: Date.now(), model: null, reasoningEffort: null },
               { turnId, periodic: false, mode, ...(userRequested ? { userRequested: true } : {}) });
+            // A question about open plan steps counts against the chat's asks only now that it is queued.
+            (commitCloseout as (() => void) | null)?.();
             result = `${notification} An automatic Goal instruction is queued once. ${REMAINING}`;
           }
         }

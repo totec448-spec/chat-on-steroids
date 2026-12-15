@@ -2443,7 +2443,8 @@ async function run(draft: GoalDraft): Promise<void> {
     }
     tooLongReplies.delete(draft.conversationId);
     // A stop with steps still open in update_plan is put to the chat first, at most MAX_PLAN_CLOSEOUT_ASKS times.
-    const planAsk = decision.action === 'stop' && draft.mode === 'goal' ? await planCloseoutAsk(draft.sessionId, draft.conversationId, draft.model) : null;
+    const closeout = decision.action === 'stop' && draft.mode === 'goal' ? await planCloseoutAsk(draft.sessionId, draft.conversationId, draft.model) : null;
+    const planAsk = closeout?.text ?? null;
     if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
     if (decision.action === 'stop' && planAsk === null) {
       // Loop has already been asked again for exactly this, up to its limit. Reaching here
@@ -2503,6 +2504,8 @@ async function run(draft: GoalDraft): Promise<void> {
     if (!await sendCheckAllows(draft)) return;
     // Its page types it: the message it comes back as is marked the app's (#1655).
     noteAutomaticReply(draft.conversationId, draft.reply);
+    // Only a question that is really handed to the page counts against the chat's two asks.
+    closeout?.commit();
     settle(draft, 'ready');
   } catch (err) {
     const detail = (err as Error).message;
@@ -2546,7 +2549,7 @@ async function run(draft: GoalDraft): Promise<void> {
  * then continue — as a Goal.
  */
 /** Finish uses the selected Goal/Loop driver; its caller owns delivery and hold release. */
-export async function draftFastFollowup(sessionId: string, signal: AbortSignal = AbortSignal.timeout(180000), preparedMessages?: ChatMessage[], publish?: GoalRequest['publish'], mode: GoalMode = 'loop'): Promise<string | null> {
+export async function draftFastFollowup(sessionId: string, signal: AbortSignal = AbortSignal.timeout(180000), preparedMessages?: ChatMessage[], publish?: GoalRequest['publish'], mode: GoalMode = 'loop', onCloseout?: (commit: () => void) => void): Promise<string | null> {
   const backend = goalBackendFor(mode);
   const settings = getConfig().goal;
   const endpoint = goalEndpoint();
@@ -2583,8 +2586,11 @@ export async function draftFastFollowup(sessionId: string, signal: AbortSignal =
   if (decision.action === 'stop') {
     if (mode === 'loop') throw new Error('loop_stop_refused');
     // Open update_plan steps are put to the chat first, within the same bound as a drafted Goal step.
+    // The caller counts the ask (`onCloseout`) only once it has queued the question; one it discards costs nothing.
     const ask = await planCloseoutAsk(sessionId, session.conversationId, settings.model);
-    return ask === null ? null : ask + (backend === 'templates' ? GOAL_MARKER_INSTRUCTION : '');
+    if (ask === null) return null;
+    onCloseout?.(() => ask.commit());
+    return ask.text + (backend === 'templates' ? GOAL_MARKER_INSTRUCTION : '');
   }
   if (decision.action !== 'continue') throw nativeGoalFailure('error' in decision ? decision.error : 'Goal did not return a usable follow-up', backend,
     'retryAfterMs' in decision ? decision.retryAfterMs : undefined);

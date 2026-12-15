@@ -636,6 +636,94 @@ describe('what leaves this machine', () => {
       expect((await settled('c-goal-reset')).stage).toBe('ready');
       expect(logged('c-goal-reset', 'asking the chat to close or retire them (1/2)')).toBe(2);
     });
+
+    it('warns about a damaged plan.json and accepts the stop, but stays quiet about a missing one', async () => {
+      const fs = await import('node:fs/promises');
+      const path = await import('node:path');
+      const { sessionsRoot } = await import('../src/main/session/store.js');
+      globalThis.fetch = (async () => decision('stop')) as never;
+      const warned = (conversationId: string) => getLog().filter(entry => entry.level === 'warn' && entry.message.includes(conversationId) && entry.message.includes('is damaged')).length;
+      const cases: Array<[string, string | null, string | null]> = [
+        ['c-damaged-torn', '{', 'unparsable'], ['c-damaged-schema', '{"plan":[],"updatedAt":-1}', 'invalid'],
+        ['c-damaged-big', 'x'.repeat(2_000_000), 'oversized'], ['c-damaged-none', null, null]
+      ];
+      for (const [conversationId, bytes, why] of cases) {
+        const session = await planChat(conversationId, null);
+        if (bytes !== null) await fs.writeFile(path.join(sessionsRoot(), session.id, 'plan.json'), bytes);
+        goal.startGoalDraft({ sessionId: session.id, conversationId, turnId: `g-${conversationId}` });
+        expect((await settled(conversationId)).stage).toBe('no-reply');
+        expect(warned(conversationId), conversationId).toBe(why ? 1 : 0);
+        if (why) expect(getLog().some(entry => entry.message.includes(conversationId) && entry.message.includes(`(${why})`))).toBe(true);
+        expect(logged(conversationId, 'asking the chat to close or retire them')).toBe(0);
+      }
+    });
+
+    it('says why a plan with nothing open lets the stop stand', async () => {
+      globalThis.fetch = (async () => decision('stop')) as never;
+      const done = await planChat('c-why-done', [{ step: 'Audit the importer', status: 'completed' }]);
+      goal.startGoalDraft({ sessionId: done.id, conversationId: 'c-why-done', turnId: 'g-why-1' });
+      await settled('c-why-done');
+      expect(logged('c-why-done', 'every update_plan step is completed in c-why-done')).toBe(1);
+      const none = await planChat('c-why-none', null);
+      goal.startGoalDraft({ sessionId: none.id, conversationId: 'c-why-none', turnId: 'g-why-2' });
+      await settled('c-why-none');
+      expect(logged('c-why-none', 'there is no update_plan in c-why-none')).toBe(1);
+    });
+
+    it('sends the whole question as written, with a step only the person can do, and no typing mistakes', async () => {
+      const steps = [
+        { step: 'Ask the owner to approve the release on the dashboard, because only the owner has access', status: 'pending' },
+        { step: 'Rewrite the receipt export so that the totals appear definitely separate', status: 'in_progress' }
+      ] as const;
+      const session = await planChat('c-goal-verbatim', [...steps]);
+      globalThis.fetch = (async () => decision('stop')) as never;
+      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-verbatim', turnId: 'g-verbatim' });
+      const view = await settled('c-goal-verbatim');
+      expect(view.reply).toBe(
+        'Before this is finished: update_plan still lists these steps as unfinished:\n' +
+        `- ${steps[0].step} (pending)\n- ${steps[1].step} (in progress)\n` +
+        'For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed ' +
+        '(for example because the request changed). If only I can do a step, say which one. Then give the final answer.'
+      );
+    });
+
+    it('does not use up an ask when its draft was retired while the plan was read', async () => {
+      const session = await planChat('c-goal-retired', [...OPEN_PLAN]);
+      globalThis.fetch = (async () => decision('stop')) as never;
+      const fs = await import('node:fs/promises');
+      const real = fs.open;
+      // The first read of plan.json builds the helper's context; the second is the closeout's own.
+      let reads = 0, retired = false;
+      const spy = vi.spyOn((await import('node:fs')).promises, 'open').mockImplementation(((file: string, ...rest: unknown[]) => {
+        if (String(file).endsWith('plan.json') && ++reads === 2) { retired = true; goal.retireGoalDraftsFor('c-goal-retired'); }
+        return (real as (...args: unknown[]) => unknown)(file, ...rest);
+      }) as never);
+      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-retired', turnId: 'g-retired-1' });
+      await new Promise(resolve => setTimeout(resolve, 150));
+      spy.mockRestore();
+      expect(retired).toBe(true);
+      expect(logged('c-goal-retired', 'asking the chat to close or retire them')).toBe(0);
+      const stages: string[] = [];
+      for (const turn of ['g-retired-2', 'g-retired-3', 'g-retired-4']) {
+        goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-retired', turnId: turn });
+        stages.push((await settled('c-goal-retired')).stage);
+      }
+      expect(stages).toEqual(['ready', 'ready', 'no-reply']);
+    });
+
+    it('lets a finish follow-up drop its question without using up an ask', async () => {
+      const session = await planChat('c-goal-finish-drop', [...OPEN_PLAN]);
+      globalThis.fetch = (async () => decision('stop')) as never;
+      const commits: Array<() => void> = [];
+      for (let index = 0; index < 3; index++) {
+        const ask = await goal.draftFastFollowup(session.id, undefined, undefined, undefined, 'goal', commit => commits.push(commit));
+        expect(ask).toContain('Before this is finished');
+      }
+      expect(logged('c-goal-finish-drop', 'asking the chat to close or retire them')).toBe(0);
+      commits[0]!(); commits[1]!();
+      expect(logged('c-goal-finish-drop', 'asking the chat to close or retire them (2/2)')).toBe(1);
+      expect(await goal.draftFastFollowup(session.id, undefined, undefined, undefined, 'goal', commit => commits.push(commit))).toBeNull();
+    });
   });
 
   it('sends the whole conversation with the instruction in front of it', async () => {

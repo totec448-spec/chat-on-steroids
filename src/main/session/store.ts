@@ -3898,28 +3898,43 @@ export async function getSessionOrNullIfMissing(id: string): Promise<SessionSumm
   throw new Error('The session exists but its metadata could not be read.');
 }
 
+/** Why a plan.json that exists could not be used: it is read as no plan, and callers that decide something can say so. */
+export type PlanDamage = 'oversized' | 'unparsable' | 'invalid';
+
 /** A plan is one replaceable session document, not another execution queue. */
-async function readPlanFile(id: string): Promise<AgentPlan | null> {
+async function readPlanFileDetailed(id: string): Promise<{ plan: AgentPlan | null; damage: PlanDamage | null }> {
   let handle;
   try {
     handle = await fs.open(path.join(sessionDir(id), 'plan.json'), 'r');
     const buffer = Buffer.alloc(MAX_AGENT_PLAN_BYTES + 1);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    if (bytesRead > MAX_AGENT_PLAN_BYTES) return null;
+    if (bytesRead > MAX_AGENT_PLAN_BYTES) return { plan: null, damage: 'oversized' };
     const parsed = agentPlanSchema.safeParse(JSON.parse(buffer.toString('utf8', 0, bytesRead)));
-    return parsed.success ? parsed.data : null;
+    return parsed.success ? { plan: parsed.data, damage: null } : { plan: null, damage: 'invalid' };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT' || error instanceof SyntaxError) return null;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { plan: null, damage: null };
+    if (error instanceof SyntaxError) return { plan: null, damage: 'unparsable' };
     throw error;
   } finally {
     await handle?.close();
   }
 }
 
+async function readPlanFile(id: string): Promise<AgentPlan | null> {
+  return (await readPlanFileDetailed(id)).plan;
+}
+
 export async function readSessionPlan(id: string): Promise<AgentPlan | null> {
   assertSessionId(id);
   await open.get(id)?.queue;
   return readPlanFile(id);
+}
+
+/** Like readSessionPlan, and says whether a null plan is a missing file (`damage` null) or a damaged one. */
+export async function inspectSessionPlan(id: string): Promise<{ plan: AgentPlan | null; damage: PlanDamage | null }> {
+  assertSessionId(id);
+  await open.get(id)?.queue;
+  return readPlanFileDetailed(id);
 }
 
 export async function updateSessionPlan(
