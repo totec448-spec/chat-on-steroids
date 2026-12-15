@@ -291,7 +291,7 @@ export async function boot(events: SessionEvent[], selectExisting = true, paused
       approvalCard: () => ok(options.approvalCard?.() ?? null),
       answerApproval: (id: string, cardId: string, choice: string, scope?: string) => ok(options.answerApproval?.(id, cardId, choice, scope) ?? { ok: true }),
       approvalScope: () => ok(options.approvalScope?.() ?? null),
-      revokeApprovalScope: () => ok(options.revokeApprovalScope?.() ?? true),
+      revokeApprovalScope: async () => ok((await options.revokeApprovalScope?.()) ?? true),
       turnTraces: () => ok({}), listPausedHelpers: () => ok(pausedHelpers),
       retryHelper: (id: string, sourceSessionId: string) => {
         live.controlCalls.push({ id: sourceSessionId, action: `retry:${id}` });

@@ -5447,7 +5447,9 @@ function approvalScopeStrip(sessionId: string): HTMLElement {
     // Revoke the disabled button may have dropped focus to the page, which still counts as theirs.
     const active = document.activeElement;
     const held = !strip.hidden && (strip.contains(active) || (revoking && (!active || active === document.body)));
-    revoking = false;
+    // The marker outlives reads that still show the scope (the revoke may be in flight); it ends when
+    // the strip hides, or when focus has gone to some other control.
+    if (!scope || (active && active !== document.body && !strip.contains(active))) revoking = false;
     strip.hidden = !scope;
     if (scope) ui(text, 'textContent', () => t('Allow in this chat is on: cards with exactly the words you allowed are answered for you ({0} of {1} used).', [String(scope.uses), String(scope.max)]));
     else if (held) {
@@ -5461,6 +5463,7 @@ function approvalScopeStrip(sessionId: string): HTMLElement {
     await api.revokeApprovalScope(sessionId);
     revoke.disabled = false;
     await refreshApprovalScopeStrips();
+    revoking = false;
   })());
   const current = (): Promise<void> => strip.isConnected ? refresh() : Promise.resolve();
   approvalScopeStrips.add(current);

@@ -262,6 +262,31 @@ describe('ChatGPT\'s approval card in the timeline', () => {
     expect(w.document.activeElement).toBe(w.document.getElementById('chatInput'));
   }, 20000);
 
+  it('restores focus after Revoke although a refresh read the scope while the revoke was still pending', async () => {
+    let scope: any = { uses: 1, max: 10, idleMinutes: 10 };
+    let finish: () => void = () => undefined;
+    const card: any = { id: 'card-1234567', lines: ['Allow ChatGPT to use Core?', 'Command: echo test'], allow: true, scopeOffer: true, answer: null };
+    const { w } = await boot([waitingRow], true, [], [], {
+      approvalCard: () => card, approvalScope: () => scope,
+      revokeApprovalScope: () => new Promise<boolean>(resolve => { finish = () => { scope = null; resolve(true); }; })
+    });
+    const timeline = w.document.getElementById('timeline')!;
+    const strip = () => timeline.querySelector<HTMLElement>('.approval-scope')!;
+    await waitFor(() => expect(strip().hidden).toBe(false));
+    const revoke = strip().querySelector<HTMLButtonElement>('button')!;
+    revoke.focus();
+    revoke.click();
+    // A browser drops focus from a button that was just disabled; jsdom keeps it, so do it here.
+    w.document.body.tabIndex = -1;
+    w.document.body.focus();
+    // The strip's own timer reads the still-active scope before the revoke finishes.
+    await new Promise(resolve => setTimeout(resolve, 5600));
+    expect(strip().hidden).toBe(false);
+    finish();
+    await waitFor(() => expect(strip().hidden).toBe(true));
+    expect(w.document.activeElement).toBe(timeline.querySelector('.approval-card button'));
+  }, 25000);
+
   it('leaves focus where the user moved it when the scope ends later', async () => {
     let scope: any = { uses: 1, max: 10, idleMinutes: 10 };
     let polls = 0;
