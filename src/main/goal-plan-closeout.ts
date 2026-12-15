@@ -1,4 +1,5 @@
 import { logInfo, logWarn } from './logger.js';
+import { mainText } from './main-texts.js';
 import { readSessionPlan } from './session/store.js';
 
 /**
@@ -46,9 +47,11 @@ export async function planCloseoutAsk(sessionId: string, conversationId: string,
   asked.set(conversationId, count + 1);
   while (asked.size > MAX_TRACKED_CHATS) asked.delete(asked.keys().next().value!);
   logInfo(`goal: ${model} says the goal is met in ${conversationId} but update_plan has ${open.length} unfinished step(s); asking the chat to close or retire them (${count + 1}/${MAX_PLAN_CLOSEOUT_ASKS})`);
-  const listed = open.slice(0, MAX_LISTED_STEPS).map(step => `- ${step.step} (${step.status === 'in_progress' ? 'in progress' : 'pending'})`).join('\n');
-  return 'Before this is finished: update_plan still lists these steps as unfinished:\n' + listed +
-    (open.length > MAX_LISTED_STEPS ? `\n- and ${open.length - MAX_LISTED_STEPS} more` : '') +
-    '\nFor each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed ' +
-    '(for example because the request changed). If only I can do a step, say which one. Then give the final answer.';
+  // Written in the interface language the renderer published (MAIN_TEXTS); a step's own words go in after translation.
+  const listed = open.slice(0, MAX_LISTED_STEPS)
+    .map(step => mainText(step.status === 'in_progress' ? '- {0} (in progress)' : '- {0} (pending)').replace('{0}', () => step.step)).join('\n');
+  return mainText('Before this is finished: update_plan still lists these steps as unfinished:') + '\n' + listed +
+    (open.length > MAX_LISTED_STEPS ? '\n' + mainText('- and {0} more').replace('{0}', () => String(open.length - MAX_LISTED_STEPS)) : '') +
+    '\n' + mainText('For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed (for example because the request changed).') +
+    ' ' + mainText('If only I can do a step, say which one. Then give the final answer.');
 }

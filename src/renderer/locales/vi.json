@@ -4091,5 +4091,11 @@
   "2 hours": "2 giờ",
   "4 hours": "4 giờ",
   "8 hours": "8 giờ",
-  "24 hours": "24 giờ"
+  "24 hours": "24 giờ",
+  "Before this is finished: update_plan still lists these steps as unfinished:": "Trước khi kết thúc: update_plan vẫn liệt kê các bước này là chưa hoàn thành:",
+  "- {0} (in progress)": "- {0} (đang thực hiện)",
+  "- {0} (pending)": "- {0} (đang chờ)",
+  "- and {0} more": "- và {0} bước khác",
+  "For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed (for example because the request changed).": "Với từng bước, hãy hoàn thành rồi đánh dấu đã hoàn thành trong update_plan, hoặc đánh dấu đã hoàn thành và nói trong một dòng vì sao không còn cần nữa (ví dụ vì yêu cầu đã thay đổi).",
+  "If only I can do a step, say which one. Then give the final answer.": "Nếu có bước chỉ mình tôi làm được, hãy nói rõ là bước nào. Sau đó đưa ra câu trả lời cuối cùng."
 }

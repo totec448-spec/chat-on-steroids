@@ -4091,5 +4091,11 @@
   "2 hours": "2時間",
   "4 hours": "4時間",
   "8 hours": "8時間",
-  "24 hours": "24時間"
+  "24 hours": "24時間",
+  "Before this is finished: update_plan still lists these steps as unfinished:": "完了とする前に、update_plan には次のステップが未完了のまま残っています。",
+  "- {0} (in progress)": "- {0} (進行中)",
+  "- {0} (pending)": "- {0} (待機中)",
+  "- and {0} more": "- ほか {0} 件",
+  "For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed (for example because the request changed).": "それぞれについて、作業を終えて update_plan で完了にするか、完了にしたうえで不要になった理由（たとえば依頼が変わったため）を1行で書いてください。",
+  "If only I can do a step, say which one. Then give the final answer.": "私にしかできないステップがある場合は、どれかを書いてください。そのうえで最終回答をお願いします。"
 }

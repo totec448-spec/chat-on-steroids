@@ -149,7 +149,14 @@ export function mainTexts(): Record<MainText, string> {
     'waits for your approval': t('waits for your approval'),
     'working': t('working'),
     '{0} more': t('{0} more'),
-    'This is a test from Chat On Steroids. Telegram notifications work.': t('This is a test from Chat On Steroids. Telegram notifications work.')
+    'This is a test from Chat On Steroids. Telegram notifications work.': t('This is a test from Chat On Steroids. Telegram notifications work.'),
+    'Before this is finished: update_plan still lists these steps as unfinished:': t('Before this is finished: update_plan still lists these steps as unfinished:'),
+    '- {0} (in progress)': t('- {0} (in progress)'),
+    '- {0} (pending)': t('- {0} (pending)'),
+    '- and {0} more': t('- and {0} more'),
+    'For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed (for example because the request changed).':
+      t('For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed (for example because the request changed).'),
+    'If only I can do a step, say which one. Then give the final answer.': t('If only I can do a step, say which one. Then give the final answer.')
   };
 }
 

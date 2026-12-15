@@ -4091,5 +4091,11 @@
   "2 hours": "2시간",
   "4 hours": "4시간",
   "8 hours": "8시간",
-  "24 hours": "24시간"
+  "24 hours": "24시간",
+  "Before this is finished: update_plan still lists these steps as unfinished:": "마무리하기 전에: update_plan에 아직 끝나지 않은 단계가 다음과 같이 남아 있습니다.",
+  "- {0} (in progress)": "- {0} (진행 중)",
+  "- {0} (pending)": "- {0} (대기 중)",
+  "- and {0} more": "- 외 {0}개",
+  "For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed (for example because the request changed).": "각 단계를 끝내고 update_plan에서 완료로 표시하거나, 완료로 표시하되 더 이상 필요 없는 이유(예: 요청이 바뀌었기 때문)를 한 줄로 적어 주세요.",
+  "If only I can do a step, say which one. Then give the final answer.": "저만 할 수 있는 단계가 있다면 어느 것인지 알려 주세요. 그런 다음 최종 답변을 해 주세요."
 }

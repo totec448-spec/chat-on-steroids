@@ -4176,5 +4176,11 @@
   "2 hours": "2 saat",
   "4 hours": "4 saat",
   "8 hours": "8 saat",
-  "24 hours": "24 saat"
+  "24 hours": "24 saat",
+  "Before this is finished: update_plan still lists these steps as unfinished:": "Bitirmeden önce: update_plan bu adımları hâlâ tamamlanmamış olarak listeliyor:",
+  "- {0} (in progress)": "- {0} (devam ediyor)",
+  "- {0} (pending)": "- {0} (beklemede)",
+  "- and {0} more": "- ve {0} tane daha",
+  "For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed (for example because the request changed).": "Her biri için ya adımı bitirip update_plan içinde tamamlandı olarak işaretleyin ya da tamamlandı olarak işaretleyip artık neden gerekmediğini (örneğin istek değiştiği için) tek satırda söyleyin.",
+  "If only I can do a step, say which one. Then give the final answer.": "Bir adımı yalnızca ben yapabiliyorsam hangisi olduğunu söyleyin. Ardından nihai yanıtı verin."
 }

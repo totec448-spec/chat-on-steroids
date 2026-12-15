@@ -4346,5 +4346,11 @@
   "2 hours": "2 часа",
   "4 hours": "4 часа",
   "8 hours": "8 часов",
-  "24 hours": "24 часа"
+  "24 hours": "24 часа",
+  "Before this is finished: update_plan still lists these steps as unfinished:": "Прежде чем завершить: update_plan всё ещё показывает эти шаги как незавершённые:",
+  "- {0} (in progress)": "- {0} (в работе)",
+  "- {0} (pending)": "- {0} (ожидает)",
+  "- and {0} more": "- и ещё {0}",
+  "For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed (for example because the request changed).": "По каждому шагу либо выполните его и отметьте как выполненный в update_plan, либо отметьте как выполненный и одной строкой объясните, почему он больше не нужен (например, потому что запрос изменился).",
+  "If only I can do a step, say which one. Then give the final answer.": "Если какой-то шаг могу сделать только я, укажите, какой. Затем дайте окончательный ответ."
 }
