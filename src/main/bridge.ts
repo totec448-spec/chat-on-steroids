@@ -8648,13 +8648,23 @@ async function captureRecordedBrief(
   const current = continuationByToken(token);
   if (!current || current.state !== 'awaiting-summary' || current.sourceSend.state !== 'sent' ||
       current.sourceSend.messageId !== anchor) return null;
-  const allowed = (summary: Readonly<SessionSummary>) => !isChatBlocked(conversationId) &&
-    !stopRequestedFor(conversationId) && runningToolCalls(conversationId) === 0 &&
-    (!current.automatic || automaticCompactionAllowed(summary)) &&
-    (!currentOnly || summary.browserRecoveryDismissedAt === undefined);
-  if (!allowed(session)) return null;
+  const allowed = (summary: Readonly<SessionSummary>, stage: 'preparation' | 'commit') => {
+    const reason = recordedHandoffLiveHold(conversationId) ??
+      (current.automatic && !automaticCompactionAllowed(summary) ? 'automatic compaction is no longer allowed'
+        : currentOnly && summary.browserRecoveryDismissedAt !== undefined ? 'the source browser was dismissed' : null);
+    if (reason) noticeRefusal('journal-handoff-policy:' + token + ':' + stage + ':' + reason,
+      'bridge: journal handoff postponed at ' + stage + ': ' + reason);
+    return reason === null;
+  };
+  if (!allowed(session, 'preparation')) return null;
   return captureCompactionBrief(conversationId, current, response.text, session, collectPlacement,
-    { anchor, revision: response.revision, allowed });
+    { anchor, revision: response.revision, allowed: summary => allowed(summary, 'commit') });
+}
+
+function recordedHandoffLiveHold(conversationId: string): string | null {
+  if (isChatBlocked(conversationId)) return 'chat is blocked';
+  if (stopRequestedFor(conversationId)) return 'Stop is pending';
+  return runningToolCalls(conversationId) > 0 ? 'tools are running' : null;
 }
 
 /** The journal is a second capture trigger, not a new source of send authority. */
@@ -8662,8 +8672,7 @@ async function recoverRecordedSourceBrief(conversationId: string, sessionId: str
   const entry = continuationForSession(sessionId);
   if (!entry || entry.from !== conversationId || entry.state !== 'awaiting-summary' || entry.askedAt === null) return null;
   const postponed = () => {
-    const reason = isChatBlocked(conversationId) ? 'chat is blocked' : stopRequestedFor(conversationId) ? 'Stop is pending'
-      : runningToolCalls(conversationId) > 0 ? 'tools are running' : null;
+    const reason = recordedHandoffLiveHold(conversationId);
     if (reason) noticeRefusal('journal-handoff-policy:' + entry.token + ':' + reason, 'bridge: journal handoff postponed: ' + reason);
     return reason !== null;
   };

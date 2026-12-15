@@ -6067,7 +6067,7 @@ describe('capturing a sent handoff from the recorder', () => {
     expect(opened).toEqual([]);
   });
 
-  it.each(['newer question', 'cancel', 'progress'] as const)('revalidates a journal brief after a competing %s', async action => {
+  it.each(['newer question', 'cancel', 'progress', 'block'] as const)('revalidates a journal brief after a competing %s', async action => {
     await pair();
     const conversationId = randomUUID();
     const { token, sessionId, anchor } = await sentHandoff(conversationId);
@@ -6083,6 +6083,7 @@ describe('capturing a sent handoff from the recorder', () => {
       expect(await Promise.race([gate.entered.then(() => 'preparing'), capture.then(() => 'returned')])).toBe('preparing');
       if (action === 'cancel') expect((await checkpoint({ cancel: true })).status).toBe(200);
       else if (action === 'progress') expect(await recordProgress(sessionId, 'handoff-proof-race', 'Local progress.')).not.toBeNull();
+      else if (action === 'block') setChatBlocked(conversationId, true);
       else expect((await request('POST', '/events', { body: { conversationId, events: [
         { kind: 'user_message', time: Date.now(), messageId: 'new-question', text: 'Do a different task now.' }
       ] } })).status).toBe(200);
@@ -6090,12 +6091,16 @@ describe('capturing a sent handoff from the recorder', () => {
       gate.release();
       await capture;
       held.mockRestore();
+      if (action === 'block') setChatBlocked(conversationId, false);
     }
     expect(continuationByToken(token)).toMatchObject({
       state: action === 'cancel' ? 'aborted' : 'awaiting-summary', handoffId: null
     });
     expect((await getSession(sessionId))?.lastHandoffId).toBeFalsy();
     expect(pendingCommands().some(entry => entry.what === `resume:${sessionId}`)).toBe(false);
+    if (action === 'block') {
+      expect(getLog().some(entry => entry.message.includes('journal handoff postponed at commit: chat is blocked'))).toBe(true);
+    }
     if (action === 'progress') {
       expect((await checkpoint({ sourceMessageId: anchor })).body).toMatchObject({ bound: true, stored: true });
       expect(continuationByToken(token)).toMatchObject({ state: 'awaiting-chat', handoffId: expect.any(String) });
