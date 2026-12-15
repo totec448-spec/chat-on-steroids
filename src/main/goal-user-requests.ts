@@ -17,25 +17,15 @@ export async function goalUserRequestsContext(sessionId: string): Promise<string
   ];
 }
 
-export interface UnfinishedPlanStep {
-  step: string;
-  status: 'pending' | 'in_progress';
-}
-
-export async function unfinishedPlanSteps(sessionId: string): Promise<UnfinishedPlanStep[]> {
+/** The plan schema already bounds the list to twelve steps. Keep each heading on one line. */
+export async function unfinishedPlanLines(sessionId: string): Promise<string[]> {
   const plan = await readSessionPlan(sessionId).catch(error => {
-    const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-      ? (error as { code: string }).code
-      : 'ERR_READ_PLAN';
+    const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'ERR_READ_PLAN';
     logWarn(`goal: could not read session plan for ${sessionId} (${code}); treating unfinished steps as empty`);
     return null;
   });
-  const open = plan?.plan.filter(step => step.status !== 'completed') ?? [];
-  return open.map(step => ({ step: step.step, status: step.status === 'in_progress' ? 'in_progress' : 'pending' }));
-}
-
-export function formatUnfinishedPlanSteps(steps: readonly UnfinishedPlanStep[]): string {
-  return steps.slice(0, 12).map(step => `- ${step.step} (${step.status === 'in_progress' ? 'in progress' : 'pending'})`).join('\n');
+  return (plan?.plan ?? []).filter(step => step.status !== 'completed').map(({ step, status }) =>
+    `- ${step.replace(/[\r\n\u2028\u2029]+/g, ' ')} (${status === 'in_progress' ? 'in progress' : 'pending'})`);
 }
 
 /**
@@ -45,9 +35,9 @@ export function formatUnfinishedPlanSteps(steps: readonly UnfinishedPlanStep[]):
  * an unfinished step. Completed steps are not listed.
  */
 export async function goalPlanContext(sessionId: string): Promise<string[]> {
-  const open = await unfinishedPlanSteps(sessionId);
+  const open = await unfinishedPlanLines(sessionId);
   if (!open.length) return [];
-  const listed = formatUnfinishedPlanSteps(open);
+  const listed = open.join('\n');
   return [
     'The chat registered a plan with unfinished steps:\n' + listed +
     '\nThe request is not complete while any of these is unfinished, even when the plan itself is agreed and written down. ' +

@@ -629,14 +629,39 @@ describe('Goal decision backends', () => {
     goal.startGoalDraft({ conversationId: id, sessionId, turnId: 'turn-plan-done' });
     const stopped = await settled(id);
     expect(stopped.stage).toBe('no-reply');
+    expect(await goal.draftFastFollowup(sessionId, undefined, undefined, undefined, 'goal')).toBeNull();
   });
 
-  it('allows empty plans, formats up to 12 unfinished steps, ignores Loop plans, and logs unreadable plan files', async () => {
-    const { updateSessionPlan } = await import('../src/main/session/store.js');
-    const logger = await import('../src/main/logger.js');
-    const { formatUnfinishedPlanSteps, unfinishedPlanSteps } = await import('../src/main/goal-user-requests.js');
+  it.each(['[[COS_GOAL:CONTINUE]]', 'No marker'])('does not read the plan for %s', async final => {
+    const id = final.startsWith('[') ? 'goal-continue-no-plan' : 'goal-invalid-no-plan';
+    const sessionId = await recording(id, final);
+    const store = await import('../src/main/session/store.js');
+    const read = vi.spyOn(store, 'readSessionPlan');
+    goal.startGoalDraft({ conversationId: id, sessionId, turnId: 'turn-no-plan-read' });
+    const periodic = () => goal.draftFastFollowup(sessionId, undefined, undefined, undefined, 'goal');
+    if (final.startsWith('[')) {
+      expect((await settled(id)).stage).toBe('ready');
+      expect(await periodic()).toContain(GOAL_MARKER_INSTRUCTION);
+    } else {
+      expect((await settled(id)).stage).toBe('failed');
+      await expect(periodic()).rejects.toThrow();
+    }
+    expect(read).not.toHaveBeenCalled();
+  });
 
-    // 1) Empty plan and no saved plan stop cleanly on COMPLETE.
+  it('renders a multiline plan headline as one step without altering literal spaces', async () => {
+    const { updateSessionPlan } = await import('../src/main/session/store.js');
+    const id = 'goal-one-headline';
+    const sessionId = await recording(id, 'Done\n[[COS_GOAL:COMPLETE]]');
+    await updateSessionPlan(sessionId, id, { plan: [{ step: 'Check a  b\r\n- second line', status: 'pending' }] }, 3100);
+    goal.startGoalDraft({ conversationId: id, sessionId, turnId: 'turn-one-headline' });
+    const expected = '- Check a  b - second line (pending)';
+    expect((await settled(id)).reply).toContain(expected);
+    expect(await goal.draftFastFollowup(sessionId, undefined, undefined, undefined, 'goal')).toContain(expected);
+  });
+
+  it('stops for empty and missing plans', async () => {
+    const { updateSessionPlan } = await import('../src/main/session/store.js');
     const emptyId = 'goal-template-empty-plan';
     const emptySession = await recording(emptyId, 'Done\n[[COS_GOAL:COMPLETE]]');
     await updateSessionPlan(emptySession, emptyId, { plan: [] }, 3_100);
@@ -645,8 +670,10 @@ describe('Goal decision backends', () => {
     const missingPlanSession = await recording('goal-template-no-plan', 'Done\n[[COS_GOAL:COMPLETE]]');
     goal.startGoalDraft({ conversationId: 'goal-template-no-plan', sessionId: missingPlanSession, turnId: 'turn-none' });
     expect((await settled('goal-template-no-plan')).stage).toBe('no-reply');
+  });
 
-    // 2) Formats up to 12 unfinished steps in both draft and fast-followup paths, and caps larger arrays at 12.
+  it('includes all twelve supported steps in both Offline Goal paths', async () => {
+    const { updateSessionPlan } = await import('../src/main/session/store.js');
     const capId = 'goal-template-12-steps';
     const capSession = await recording(capId, 'Finished?\n[[COS_GOAL:COMPLETE]]');
     await updateSessionPlan(
@@ -662,13 +689,10 @@ describe('Goal decision backends', () => {
     expect(capHeld.reply).toContain('Reconcile update_plan');
     const fastCap = await goal.draftFastFollowup(capSession, undefined, undefined, undefined, 'goal');
     expect(fastCap).toContain('Step 12');
-    const capped = formatUnfinishedPlanSteps(
-      Array.from({ length: 14 }, (_, i) => ({ step: `Item ${i + 1}`, status: 'pending' as const }))
-    );
-    expect(capped).toContain('Item 12');
-    expect(capped).not.toContain('Item 13');
+  });
 
-    // 3) Loop mode ignores unfinished update_plan steps.
+  it('keeps unfinished plans out of Loop decisions', async () => {
+    const { updateSessionPlan } = await import('../src/main/session/store.js');
     await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: true, backend: 'templates', loopBackend: 'chatgpt' } });
     browser.request.mockResolvedValue('{"action":"continue","reply":"Keep looping."}');
     const loopId = 'loop-template-ignores-plan';
@@ -684,16 +708,21 @@ describe('Goal decision backends', () => {
     expect(loopDraft.stage).toBe('ready');
     expect(loopDraft.reply).not.toContain('Hidden loop step');
     expect(browser.request.mock.calls.at(-1)?.[0]).not.toContain('Hidden loop step');
-
-    // 4) Unreadable plan read logs warning with sessionId + error code and falls back cleanly.
-    const warnSpy = vi.spyOn(logger, 'logWarn');
-    try {
-      await expect(unfinishedPlanSteps('invalid/session/id')).resolves.toEqual([]);
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('invalid/session/id'));
-    } finally {
-      warnSpy.mockRestore();
-    }
   });
+
+  it('logs the plan read failure code without exposing the error message', async () => {
+    const store = await import('../src/main/session/store.js');
+    const id = 'goal-plan-read-failure';
+    const sessionId = await recording(id, 'Done\n[[COS_GOAL:COMPLETE]]');
+    const error = Object.assign(new Error('private details'), { code: 'EACCES' });
+    vi.spyOn(store, 'readSessionPlan').mockRejectedValueOnce(error);
+    const previous = warnings.length;
+    expect(await goal.draftFastFollowup(sessionId, undefined, undefined, undefined, 'goal')).toBeNull();
+    const logged = warnings.slice(previous).join('\n');
+    expect(logged).toContain(`${sessionId} (EACCES)`);
+    expect(logged).not.toContain('private details');
+  });
+
   it('keeps all 200 template variants unique with identical marker contracts', () => {
     expect(GOAL_CONTINUATIONS).toHaveLength(200);
     expect(new Set(GOAL_CONTINUATIONS).size).toBe(200);

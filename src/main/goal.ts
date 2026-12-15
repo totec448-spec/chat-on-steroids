@@ -2379,9 +2379,8 @@ async function run(draft: GoalDraft): Promise<void> {
 
   // Steps the chat handed to the person (#1695) and the person has not answered: the next
   // message must not treat them as done or ask the chat to run them instead.
-  const { formatUnfinishedPlanSteps, goalPlanContext, goalUserRequestsContext, unfinishedPlanSteps } = await import('./goal-user-requests.js');
+  const { goalPlanContext, goalUserRequestsContext } = await import('./goal-user-requests.js');
   // The chat's own plan counts for Goal only: Loop repeats its message whatever the plan says (#2346).
-  const unfinishedPlan = draft.mode === 'goal' && draft.backend === 'templates' ? await unfinishedPlanSteps(draft.sessionId) : [];
   const planContext = draft.mode === 'goal' && draft.backend !== 'templates' ? await goalPlanContext(draft.sessionId) : [];
   if (planContext.length) logInfo(`goal: the chat's plan in ${draft.conversationId} has unfinished steps; ${draft.model} is told the request is not complete`);
   const stepsContext = [...await goalUserRequestsContext(draft.sessionId), ...planContext];
@@ -2394,7 +2393,7 @@ async function run(draft: GoalDraft): Promise<void> {
   const timer = setTimeout(() => abort.abort(new DOMException('Goal request timed out', 'TimeoutError')), limitMs);
   try {
     const decision = draft.backend === 'templates'
-      ? offlineGoalTemplateDecision(messages, unfinishedPlan, formatUnfinishedPlanSteps, draft.conversationId)
+      ? await offlineGoalTemplateDecision(messages, draft.mode, draft.sessionId, draft.conversationId)
       : await requestDrivingDecision({
       backend: draft.backend,
       endpoint,
@@ -2564,10 +2563,8 @@ export async function draftFastFollowup(sessionId: string, signal: AbortSignal =
   const messages = preparedMessages ?? await conversationMessages(sessionId, appInput);
   if (!objective && !messages.some(message => message.role === 'user')) throw new Error('No recorded user request is available for Goal');
   const prompt = mode === 'loop' ? settings.loopPrompt : objective ? settings.objectivePrompt : settings.prompt;
-  const { formatUnfinishedPlanSteps, unfinishedPlanSteps } = await import('./goal-user-requests.js');
-  const unfinishedPlan = mode === 'goal' && backend === 'templates' ? await unfinishedPlanSteps(sessionId) : [];
   const decision = backend === 'templates'
-    ? offlineGoalTemplateDecision(messages, unfinishedPlan, formatUnfinishedPlanSteps, session.conversationId)
+    ? await offlineGoalTemplateDecision(messages, mode, sessionId, session.conversationId)
     : await requestDrivingDecision({ sourceSessionId: sessionId, backend, endpoint, reasoning: settings.reasoning, key: key ?? '', model: settings.model, mode,
     system: objective ? [prompt, goalObjectiveMessage(objective)] : [prompt],
     messages,
@@ -3057,30 +3054,25 @@ const turnOfMessage = new WeakMap<ChatMessage, string>();
  */
 const decisionTextOf = new WeakMap<readonly ChatMessage[], string>();
 
-function offlineGoalTemplateDecision(
-  messages: readonly ChatMessage[],
-  unfinishedPlan: ReadonlyArray<{ step: string; status: 'pending' | 'in_progress' }>,
-  formatSteps: (steps: ReadonlyArray<{ step: string; status: 'pending' | 'in_progress' }>) => string,
-  conversationId: string
-): { action: 'stop' } | { action: 'continue'; reply: string; planHeld?: true } | { action: 'invalid'; error: string } {
+async function offlineGoalTemplateDecision(messages: readonly ChatMessage[], mode: GoalMode, sessionId: string, conversationId: string) {
   const decision = templateGoalDecision(
     templateDecisionText(messages),
     Math.floor(Math.random() * 200),
     Math.floor(Math.random() * 200)
   );
-  if (decision.action === 'stop' && unfinishedPlan.length > 0) {
-    logInfo(`goal: Offline Goal held completion in ${conversationId} because update_plan still has ${unfinishedPlan.length} unfinished step(s)`);
-    return {
-      action: 'continue',
-      planHeld: true,
-      reply:
-        'The task may not be complete yet because update_plan still has unfinished steps:\n' +
-        formatSteps(unfinishedPlan) +
-        '\nReconcile update_plan with the latest user instructions: remove or skip any cancelled steps, preserve steps waiting on the user, complete only work still requested, and mark finished steps completed in update_plan before finishing.' +
-        GOAL_MARKER_INSTRUCTION
-    };
-  }
-  return decision;
+  if (mode !== 'goal' || decision.action !== 'stop') return decision;
+
+  const { unfinishedPlanLines } = await import('./goal-user-requests.js');
+  const lines = await unfinishedPlanLines(sessionId);
+  if (!lines.length) return decision;
+  logInfo(`goal: Offline Goal held completion in ${conversationId} because update_plan still has ${lines.length} unfinished step(s)`);
+  return {
+    action: 'continue',
+    planHeld: true,
+    reply: 'The task may not be complete yet because update_plan still has unfinished steps:\n' + lines.join('\n') +
+      '\nReconcile update_plan with the latest user instructions: remove cancelled steps, preserve steps waiting on the user, ' +
+      'complete only work still requested, and mark finished steps completed in update_plan before finishing.' + GOAL_MARKER_INSTRUCTION
+  } as const;
 }
 
 export function templateDecisionText(messages: readonly ChatMessage[]): string {
