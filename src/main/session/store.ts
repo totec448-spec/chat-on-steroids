@@ -3208,9 +3208,11 @@ function normalizeSummary(id: string, raw: string): MetaCheckpoint | null {
       delete publicSummary.workerAssignment;
     } else if (assignment && assignment.workerPreset !== undefined && (!isWorkerRolePreset(assignment.workerPreset) || assignment.workerPreset === 'general')) {
       delete assignment.workerPreset;
+      logWarn(`session-store: stripped invalid or disallowed workerAssignment.workerPreset on load for session ${publicSummary.id ?? 'unknown'}`);
     }
     if (publicSummary.origin?.workerPreset !== undefined && (!isWorkerRolePreset(publicSummary.origin.workerPreset) || publicSummary.origin.workerPreset === 'general')) {
       delete publicSummary.origin.workerPreset;
+      logWarn(`session-store: stripped invalid or disallowed origin.workerPreset on load for session ${publicSummary.id ?? 'unknown'}`);
     }
     const finish = publicSummary.finishTurn;
     if (finish !== undefined && finish !== null && (!finish || typeof finish !== 'object' ||

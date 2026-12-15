@@ -152,8 +152,10 @@ it('spawns workers with role presets, default labels, brief instructions, and ke
   const explorerPatch = await call('apply_patch', 'chat-explorer');
   expect(explorerPatch.isError).toBe(true);
 
-  // reviewer / test-runner: read + exec_command + agents status/finish allowed; apply_patch + spawn refused
-  expect((await call('exec_command', 'chat-reviewer-preset', { cmd: 'git diff' })).isError).toBeFalsy();
+  // reviewer cannot run commands; test-runner can run commands but not use direct edit tools.
+  expect((await call('read', 'chat-reviewer-preset')).isError).toBeFalsy();
+  expect((await call('exec_command', 'chat-reviewer-preset', { cmd: 'git diff' })).isError).toBe(true);
+  expect((await call('write_stdin', 'chat-reviewer-preset', { session_id: 1 })).isError).toBe(true);
   expect((await call('exec_command', 'chat-runner', { cmd: 'npm test' })).isError).toBeFalsy();
   const runnerPatch = await call('apply_patch', 'chat-runner');
   expect(runnerPatch.isError).toBe(true);
@@ -165,7 +167,40 @@ it('spawns workers with role presets, default labels, brief instructions, and ke
   expect((await call('apply_patch', 'chat-general')).isError).toBeFalsy();
 });
 
-it('sanitizes damaged workerPreset on restore and skips autoWorktrees for explorer/reviewer presets', async () => {
+it.each([
+  { saved: undefined, command: true, edit: true },
+  { saved: 'general', command: true, edit: true },
+  { saved: 'reviewer', command: false, edit: false },
+  { saved: 'explorer', command: false, edit: false },
+  { saved: 'test-runner', command: true, edit: false },
+  { saved: 'unknown-preset', command: false, edit: false },
+  { saved: null, command: false, edit: false }
+])('restores worker permissions twice for saved role $saved', async ({ saved, command, edit }) => {
+  const chat = 'restored-worker';
+  const run = spawn({ caller: { conversationId: 'prime' }, workers: [{ task: 'Check this file' }] });
+  expect(bindConversation(run.created[0]!.id, chat, run.runId)).toBe(true);
+  let snapshot = snapshotSwarm();
+  const worker = snapshot!.activeRuns!.flatMap(family => family.agents).find(entry => entry.info.conversationId === chat)!;
+  if (saved === undefined) delete worker.info.workerPreset;
+  else Object.assign(worker.info, { workerPreset: saved });
+  const call = buildKernelCaller();
+  for (let restore = 0; restore < 2; restore++) {
+    resetAgentsForTests();
+    restoreSwarm(snapshot);
+    if (saved === null || saved === 'unknown-preset') {
+      expect(workerPresetForConversation(chat)).toBe('explorer');
+      expect(logger.getLog().some(row => row.message.includes('restored as read-only explorer'))).toBe(true);
+    }
+    ran.calls.length = 0;
+    expect((await call('read', chat)).isError).toBeFalsy();
+    expect(Boolean((await call('exec_command', chat, { cmd: 'echo ok' })).isError)).toBe(!command);
+    expect(Boolean((await call('apply_patch', chat)).isError)).toBe(!edit);
+    expect(ran.calls).toEqual(['read', ...(command ? ['exec_command'] : []), ...(edit ? ['apply_patch'] : [])]);
+    snapshot = snapshotSwarm();
+  }
+});
+
+it('skips autoWorktrees for explorer and reviewer in read-only and mixed batches', async () => {
   const { resetWorkerWorktreeRegistryForTests } = await import('../src/main/worktrees/index.js');
   const { validateNewRoot } = await import('../src/main/sandbox.js');
   resetWorkerWorktreeRegistryForTests();
@@ -222,34 +257,6 @@ it('sanitizes damaged workerPreset on restore and skips autoWorktrees for explor
     const mixedRunAgents = liveSnap?.activeRuns?.find((run) => run.runId === mixedSpawn.runId)?.agents ?? [];
     expect(mixedRunAgents.find((entry) => entry.info.id === builder.id)?.info.managedWorktree).toBe(true);
     expect(mixedRunAgents.find((entry) => entry.info.id === explorer.id)?.info.managedWorktree).not.toBe(true);
-
-    // Damaged workerPreset on persisted snapshot is stripped safely on restoreSwarm().
-    const snap = snapshotSwarm();
-    expect(snap).toBeTruthy();
-    const targetRun = snap!.activeRuns?.find((run) => run.agents.some((entry) => entry.info.workerPreset === 'explorer'));
-    expect(targetRun).toBeTruthy();
-    const targetAgent = targetRun!.agents.find((entry) => entry.info.workerPreset === 'explorer')!;
-    const damagedCopy = structuredClone(snap!);
-    damagedCopy.activeRuns!
-      .find((run) => run.runId === targetRun!.runId)!
-      .agents.find((entry) => entry.info.id === targetAgent.info.id)!.info.workerPreset = 'invalid-role' as never;
-    const validReviewer = targetRun!.agents.find((entry) => entry.info.workerPreset === 'reviewer');
-    expect(validReviewer).toBeDefined();
-
-    const warnSpy = vi.spyOn(logger, 'logWarn');
-    resetAgentsForTests();
-    restoreSwarm(damagedCopy);
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('stripped invalid or disallowed workerPreset'));
-    warnSpy.mockRestore();
-    const restoredSnap = snapshotSwarm();
-    const restoredWorker = restoredSnap?.activeRuns
-      ?.find((run) => run.runId === targetRun!.runId)
-      ?.agents.find((entry) => entry.info.id === targetAgent.info.id);
-    expect(restoredWorker?.info.workerPreset).toBeUndefined();
-    const roExplorer = restoredSnap?.activeRuns
-      ?.flatMap((run) => run.agents)
-      .find((entry) => entry.info.workerPreset === 'reviewer');
-    expect(roExplorer?.info.workerPreset).toBe('reviewer');
   } finally {
     resetWorkerWorktreeRegistryForTests();
     await removeTempDir(parent);
@@ -310,7 +317,7 @@ it('fails closed on unattributed non-read-only calls when restricted presets exi
     );
     expect(unattrRead).toBeNull();
 
-    // Shell-intercepted apply_patch via exec_command is refused inside runParsedPatch for reviewer preset.
+    // A reviewer cannot enter the command handler even when the command represents an apply_patch.
     const handlers = new Map<string, (args: object) => Promise<{ isError?: boolean; content: Array<{ text?: string }> }>>();
     const server = { registerTool: (name: string, _cfg: unknown, cb: (args: object) => Promise<never>) => { handlers.set(name, cb); } };
     const reg = createRegistrar(
@@ -327,7 +334,7 @@ it('fails closed on unattributed non-read-only calls when restricted presets exi
       })
     );
     expect(intercepted.isError).toBe(true);
-    expect(intercepted.content[0]?.text).toContain('TOOL_DISABLED: apply_patch is not available to a reviewer worker');
+    expect(intercepted.content[0]?.text).toContain('TOOL_DISABLED: exec_command is not available to a reviewer worker');
     expect(await fs.readFile(path.join(dir, 'a.txt'), 'utf8')).toBe('hello\n');
   } finally {
     resetSessionStoreForTests();
@@ -461,6 +468,8 @@ it('preserves authored role-like headers in originTitle and agent panel for gene
   );
   expect(presetOriginTitle).toBe('worker-2 · Explain this example');
 
+  const presetWithYourTask = `Shared context for every worker in this run:\nShared rules\n\nYour task:\n${WORKER_ROLE_BRIEF_PREFIX.reviewer}\n\nInspect:\n\nYour task:\nCheck auth`;
+
   const dom = new JSDOM('<main></main>');
   const prevDoc = globalThis.document;
   Object.assign(globalThis, { document: dom.window.document });
@@ -476,22 +485,108 @@ it('preserves authored role-like headers in originTitle and agent panel for gene
       {
         id: 'sess-gen',
         title: 'worker-1',
-        updatedAt: 2,
+        updatedAt: 3,
         origin: { kind: 'worker', fromSessionId: 'prime-1', agentId: 'worker-1', task: authored }
       } as never,
       {
         id: 'sess-exp',
         title: 'worker-2',
-        updatedAt: 1,
+        updatedAt: 2,
         origin: { kind: 'worker', fromSessionId: 'prime-1', agentId: 'worker-2', task: authored, workerPreset: 'explorer' }
+      } as never,
+      {
+        id: 'sess-rev-heading',
+        title: 'worker-3',
+        updatedAt: 1,
+        origin: { kind: 'worker', fromSessionId: 'prime-1', agentId: 'worker-3', task: presetWithYourTask, workerPreset: 'reviewer' }
       } as never
     ]);
     panel.show();
     const rows = [...dom.window.document.querySelectorAll('.agent-panel-row')].map((row) => row.textContent ?? '');
     expect(rows.some((text) => text.includes('[Role: explorer'))).toBe(true);
     expect(rows.some((text) => text.includes('Explain this example') && !text.includes('[Role: explorer'))).toBe(true);
+    expect(rows.some((text) => text.includes('Check auth') && !text.includes('[Role: reviewer') && !text.includes('Shared context'))).toBe(true);
   } finally {
     Object.assign(globalThis, { document: prevDoc });
     dom.window.close();
+  }
+});
+
+it('forwards workerPreset in requestWorkerBootstraps and logs warnings on damaged persisted presets in bridge commands and session metadata', async () => {
+  const { onSpawnRequest, requestWorkerBootstraps } = await import('../src/main/agents.js');
+  const { resetBridgeForTests, restoreCommands } = await import('../src/main/bridge.js');
+  const { initDurableStore, resetDurableForTests, writeDurableNow } = await import('../src/main/durable.js');
+  const { flushSessions, getSession, initSessionStore, resetSessionStoreForTests, unsetSessionRootForTests } = await import('../src/main/session/store.js');
+
+  resetAgentsForTests();
+  resetBridgeForTests();
+  initDurableStore(tmpDir);
+  initSessionStore(tmpDir);
+
+  const requested: Array<Array<{ id: string; workerPreset?: string }>> = [];
+  const offSpawn = onSpawnRequest((workers) => {
+    requested.push(workers.map((w) => ({ id: w.id, ...(w.workerPreset ? { workerPreset: w.workerPreset } : {}) })));
+  });
+
+  try {
+    const res = spawn({
+      caller: { conversationId: 'chat-bootstrap-prime', sessionId: null },
+      workers: [{ task: 'Audit auth', role: 'reviewer' }]
+    });
+    requested.length = 0;
+    const count = requestWorkerBootstraps([res.created[0]!.id], res.runId);
+    expect(count).toBe(1);
+    expect(requested).toEqual([[{ id: res.created[0]!.id, workerPreset: 'reviewer' }]]);
+
+    const warnSpy = vi.spyOn(logger, 'logWarn');
+    await writeDurableNow('bridge-commands', {
+      version: 4,
+      commands: [{
+        id: 'cmd-bad-preset',
+        createdAt: Date.now(),
+        phase: 'queued',
+        spec: {
+          type: 'worker',
+          agent: res.created[0]!.id,
+          task: 'Audit auth',
+          workerPreset: 'corrupt-role',
+          model: null,
+          reasoningEffort: null,
+          runId: res.runId
+        }
+      }],
+      receipts: []
+    });
+    await restoreCommands();
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('bridge: stripped invalid or disallowed workerPreset'));
+
+    const badSessionId = 'sess-bad-preset-1';
+    const sessDir = path.join(tmpDir, 'sessions', badSessionId);
+    await fs.mkdir(sessDir, { recursive: true });
+    await fs.writeFile(
+      path.join(sessDir, 'meta.json'),
+      JSON.stringify({
+        id: badSessionId,
+        title: 'worker-1',
+        updatedAt: Date.now(),
+        createdAt: Date.now(),
+        origin: { kind: 'worker', fromSessionId: 'prime-1', agentId: 'worker-1', task: 'Run', workerPreset: 'bad-origin-preset' },
+        workerAssignment: { conversationId: 'chat-w1', agentId: 'worker-1', label: 'Worker 1', task: 'Run', workerPreset: 'bad-assign-preset', recordedAt: Date.now() }
+      }),
+      'utf8'
+    );
+    const loaded = await getSession(badSessionId);
+    expect(loaded?.origin?.workerPreset).toBeUndefined();
+    expect(loaded?.workerAssignment?.workerPreset).toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('session-store: stripped invalid or disallowed workerAssignment.workerPreset'));
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('session-store: stripped invalid or disallowed origin.workerPreset'));
+    warnSpy.mockRestore();
+  } finally {
+    offSpawn();
+    resetBridgeForTests();
+    await flushSessions();
+    resetSessionStoreForTests();
+    unsetSessionRootForTests();
+    resetDurableForTests();
   }
 });

@@ -13676,11 +13676,17 @@ function restoredCommandSpec(version: number, raw: Partial<CommandSpec>): Comman
     // Rows written before worker models existed carry no model; rows with a malformed one
     // are repaired to the default rather than refused, so a bad slug can never strand a run.
     // Reasoning restores under the same rule, against the canonical vocabulary.
+    const validPreset = isWorkerRolePreset(worker.workerPreset) && worker.workerPreset !== 'general'
+      ? worker.workerPreset
+      : undefined;
+    if (worker.workerPreset !== undefined && validPreset === undefined) {
+      logWarn(`bridge: stripped invalid or disallowed workerPreset from persisted worker command for ${worker.agent}`);
+    }
     return {
       type: 'worker',
       agent: worker.agent,
       task: worker.task.slice(0, 512 * 1024),
-      ...(isWorkerRolePreset(worker.workerPreset) && worker.workerPreset !== 'general' ? { workerPreset: worker.workerPreset } : {}),
+      ...(validPreset ? { workerPreset: validPreset } : {}),
       model: isModelSlug(worker.model) ? worker.model : null,
       reasoningEffort: isReasoningEffort(worker.reasoningEffort) ? worker.reasoningEffort : null,
       runId: worker.runId

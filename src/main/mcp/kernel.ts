@@ -1711,12 +1711,13 @@ export function reviewerRefusal(name: string, readOnly: boolean, args?: unknown)
   const preset = workerPresetForConversation(conversationId);
   if (!preset || preset === 'general') return null;
   if (name === 'agents' && typeof action === 'string' && REVIEWER_AGENT_ACTIONS.has(action)) return null;
-  if (preset !== 'explorer' && REVIEWER_TOOLS.has(name)) return null;
+  if (preset === 'test-runner' && REVIEWER_TOOLS.has(name)) return null;
   logInfo(`agent preset ${preset}: ${what} refused because this role preset is restricted`);
+  const article = preset === 'explorer' ? 'an' : 'a';
   return fail(
-    preset === 'explorer'
-      ? `TOOL_DISABLED: ${what} is not available to an explorer worker (read-only role preset).`
-      : `TOOL_DISABLED: ${what} is not available to a ${preset} worker: it inspects and runs commands/tests without editing files or starting workers.`
+    preset === 'test-runner'
+      ? `TOOL_DISABLED: ${what} is not available to a test-runner worker: run tests with command tools; do not use file-edit tools or start workers.`
+      : `TOOL_DISABLED: ${what} is not available to ${article} ${preset} worker (read-only role preset).`
   );
 }
 

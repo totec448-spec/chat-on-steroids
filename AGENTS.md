@@ -4685,8 +4685,11 @@ then durably reserves the worker before handing out browser work. Model checks p
 batch mutation; unknown ids fail with observed choices. With no retained catalog, native
 selection still must confirm the exact request. Shared context carries common project/instructions;
 each worker gets its bounded assignment (with non-`general` presets carrying a compact role
-instruction prefix and kernel enforcement in `reviewerRefusal` so `explorer` stays strictly
-read-only while `reviewer` and `test-runner` can run inspection/test commands and refuse edit tools (`apply_patch` including shell-intercepted patches, `save_image`) plus sub-worker spawning, matching Goal step reviewer semantics). Invitations, active workers,
+instruction prefix and kernel enforcement in `reviewerRefusal`: `explorer` and `reviewer` are
+read-only and refuse commands. `test-runner` allows commands but refuses direct edit tools (including shell-intercepted patches) and sub-worker spawning. Commands can write artifacts; a worktree is not a process sandbox. The built-in Goal step reviewer is separate).
+On restore, missing presets retain legacy general access. An unknown worker preset in the broker
+snapshot is logged and downgraded to read-only explorer; display metadata never grants authority.
+Invitations, active workers,
 detached workers and waking workers retain their reservation; sleeping workers do not occupy
 an active slot. User/prime cancellation retires the exact incarnation, not a reused slot name.
 The worker bootstrap delegates assignment updates to the prime, including an audit becoming

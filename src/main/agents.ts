@@ -2286,7 +2286,15 @@ export function requestWorkerBootstraps(ids: readonly string[], runId?: string):
         !unpublishedAgents.has(agent) &&
         wanted.has(agent.info.id)
     )
-    .map((agent) => ({ runId: run.runId, primeConversationId: run.primeConversationId, id: agent.info.id, task: agent.info.task, model: agent.info.model, reasoningEffort: agent.info.reasoningEffort }));
+    .map((agent) => ({
+      runId: run.runId,
+      primeConversationId: run.primeConversationId,
+      id: agent.info.id,
+      task: agent.info.task,
+      ...(agent.info.workerPreset ? { workerPreset: agent.info.workerPreset } : {}),
+      model: agent.info.model,
+      reasoningEffort: agent.info.reasoningEffort
+    }));
   if (owed.length === 0) return 0;
   if (spawnRequest) spawnRequest(owed);
   else logWarn('multi-agent: no browser extension is paired, so worker chats cannot be opened automatically');
@@ -5970,6 +5978,16 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number)
       managedAllocationRunPattern.test(rawAllocation)
       ? rawAllocation.toLowerCase() : undefined;
     if (rawAllocation !== undefined && !allocation) repaired = true;
+    // Missing presets predate role support. A present but unreadable worker
+    // preset must not turn a restricted worker into a general one on restart.
+    let workerPreset = entry.info.workerPreset;
+    if (workerPreset === 'general' || entry.info.role !== 'worker') {
+      workerPreset = undefined;
+    } else if (workerPreset !== undefined && !isWorkerRolePreset(workerPreset)) {
+      repaired = true;
+      workerPreset = 'explorer';
+      logWarn(`multi-agent: invalid workerPreset for ${entry.info.id}; restored as read-only explorer`);
+    }
     const agent: Agent = {
       info: {
         ...entry.info,
@@ -5977,15 +5995,7 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number)
         managedWorktree: entry.info.managedWorktree === true,
         managedWorktreeCleaned: entry.info.managedWorktree === true && cleanupAcknowledged(entry.info),
         jobTitle: typeof entry.info.jobTitle === 'string' && entry.info.jobTitle ? entry.info.jobTitle.slice(0, 160) : undefined,
-        workerPreset: (() => {
-          if (entry.info.workerPreset === undefined) return undefined;
-          if (isWorkerRolePreset(entry.info.workerPreset) && entry.info.workerPreset !== 'general') {
-            return entry.info.workerPreset;
-          }
-          repaired = true;
-          logWarn(`multi-agent: stripped invalid or disallowed workerPreset on restore for worker ${entry.info.id}`);
-          return undefined;
-        })(),
+        workerPreset,
         model: isModelSlug(entry.info.model) ? entry.info.model : null,
         reasoningEffort: isReasoningEffort(entry.info.reasoningEffort) ? entry.info.reasoningEffort : null,
         sleptAt: typeof entry.info.sleptAt === 'number' ? entry.info.sleptAt : null,
