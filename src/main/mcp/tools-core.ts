@@ -28,7 +28,7 @@ import nodePath from 'node:path';
 import { z } from 'zod';
 import { DEFAULT_READ_BYTES, MAX_READ_BYTES, formatBytes } from '../fsops.js';
 import { BinaryReadError, listDirectoryLevel, readTextFile, statInfo, walkFiles } from '../codex/read-backend.js';
-import { fsForRoot, localFs, type ProjectFs } from '../remote/project-fs.js';
+import { fsForRoot, localFs, type ProjectFs, projectFilesystemKey } from '../remote/project-fs.js';
 import { remoteCommand, sshArgs, sshProgram } from '../remote/ssh.js';
 import os from 'node:os';
 import {
@@ -154,7 +154,6 @@ import {
 import {
   canonicalRepeatTargetKey,
   checkResolvedPatchStreak,
-  fsIdOfRoot,
   repeatCallerKey,
   type PatchRepeatTarget
 } from './repeat-guard.js';
@@ -1985,52 +1984,25 @@ async function runParsedPatch(
     effectiveArgs = { ...args, workdir: null };
   }
 
-  // Resolve canonical target identities up front (allowing missing files) so repeat-guard
-  // tracks resolved real paths across relative workdirs/cd and exempts Add File recovery.
-  const repeatTargets: PatchRepeatTarget[] = [];
+  // Use the same sandbox resolution for recovery and execution. A missing
+  // source has an identity too, but its failure is not a failure of its peers.
+  const targets = new Map<string, PatchRepeatTarget>();
+  let resolution: PatchResolution | { error: unknown };
   try {
-    const seenKeys = new Set<string>();
-    for (const hunk of effectiveArgs.hunks) {
-      const addResolved = async (spelled: string, kind: 'add' | 'mutate'): Promise<void> => {
-        const r = await resolveIn(roots, spelled, { base: effectiveBase.virtual, allowMissing: true, remote: true });
-        const key = canonicalRepeatTargetKey(fsIdOfRoot(r.root), r.real);
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          repeatTargets.push({ key, displayPath: r.virtual, kind });
-        } else if (kind === 'mutate') {
-          const entry = repeatTargets.find(t => t.key === key);
-          if (entry) entry.kind = 'mutate';
-        }
-      };
-      if (hunk.kind === 'add_file') {
-        await addResolved(hunk.path, 'add');
-      } else if (hunk.kind === 'delete_file') {
-        await addResolved(hunk.path, 'mutate');
-      } else {
-        await addResolved(hunk.path, 'mutate');
-        if (hunk.movePath !== null) await addResolved(hunk.movePath, 'mutate');
-      }
-    }
-  } catch {
-    // Fall through to resolvePatchPaths which produces the canonical SandboxError message.
-  }
-  if (repeatTargets.length > 0) {
-    noteRepeatPatchTargets(repeatTargets);
-    const patchCaller = repeatCallerKey(currentCaller());
-    const streak = checkResolvedPatchStreak(patchCaller, repeatTargets);
-    if (streak.blocked && streak.kind === 'patch_streak') {
-      logInfo(`mcp: mutation-recovery blocked apply_patch for ${patchCaller} after ${streak.count} consecutive failures on ${streak.path}`);
-      return { result: failRepeatRecovery(streak.message), content: null, exitCode: null };
-    }
-  }
-
-  // Every path the patch names is resolved through the connector environment up front, and the
-  // synchronous resolver handed into the Codex port reads that table back.
-  let resolution: PatchResolution;
-  try {
-    resolution = await resolvePatchPaths(roots, effectiveBase.virtual, effectiveArgs.hunks);
+    resolution = await resolvePatchPaths(roots, effectiveBase.virtual, effectiveArgs.hunks, targets);
   } catch (error) {
     return { result: fail(friendlyError(error)), content: null, exitCode: null };
+  }
+  const repeatTargets = [...targets.values()];
+  noteRepeatPatchTargets(repeatTargets);
+  const patchCaller = repeatCallerKey(currentCaller());
+  const streak = checkResolvedPatchStreak(patchCaller, repeatTargets);
+  if (streak.blocked && streak.kind === 'patch_streak') {
+    logInfo(`mcp: mutation-recovery blocked apply_patch for ${patchCaller} after ${streak.count} consecutive failures on ${streak.path}`);
+    return { result: failRepeatRecovery(streak.message), content: null, exitCode: null };
+  }
+  if ('error' in resolution) {
+    return { result: fail(friendlyError(resolution.error)), content: null, exitCode: null };
   }
   if (caps !== undefined) {
     try {
@@ -2216,8 +2188,9 @@ function safePatchOutput(text: string, resolution: PatchResolution): string {
 async function resolvePatchPaths(
   roots: readonly Root[],
   baseVirtual: string,
-  hunks: readonly Hunk[]
-): Promise<PatchResolution> {
+  hunks: readonly Hunk[],
+  targets: Map<string, PatchRepeatTarget>
+): Promise<PatchResolution | { error: unknown }> {
   const realBySpelling = new Map<string, string>();
   const virtualPaths = new Map<string, string>();
   const displayRewrites = new Map<string, string>();
@@ -2228,15 +2201,26 @@ async function resolvePatchPaths(
   const pathKey = (real: string): string => (process.platform === 'win32' ? real.toLowerCase() : real);
   const touchedRoots = new Map<string, Root>();
 
-  const add = async (spelledPath: string, requireExisting: boolean): Promise<string> => {
+  const add = async (spelledPath: string, kind: 'add' | 'mutate' | 'destination'): Promise<string | { error: unknown }> => {
     // First resolve the sandbox identity without requiring the leaf to exist. This gives later
     // hunks a stable real key even when the path exists only in the patch's simulated state.
     let resolved = await resolveIn(roots, spelledPath, { base: baseVirtual, allowMissing: true, remote: true });
     const state = pendingPresence.get(pathKey(resolved.real));
     // An untouched initial Update/Delete keeps the old strict Not-found behaviour. Once an
     // earlier hunk has established presence/absence, the verifier owns the sequential verdict.
-    if (requireExisting && state === undefined) {
-      resolved = await resolveIn(roots, spelledPath, { base: baseVirtual, allowMissing: false, remote: true });
+    if (kind === 'mutate' && state === undefined) {
+      try {
+        resolved = await resolveIn(roots, spelledPath, { base: baseVirtual, allowMissing: false, remote: true });
+      } catch (error) {
+        const key = canonicalRepeatTargetKey(projectFilesystemKey(resolved.root), resolved.real);
+        targets.clear();
+        targets.set(key, { key, displayPath: resolved.virtual, kind });
+        return { error };
+      }
+    }
+    const key = canonicalRepeatTargetKey(projectFilesystemKey(resolved.root), resolved.real);
+    if (kind !== 'add' || !targets.has(key)) {
+      targets.set(key, { key, displayPath: resolved.virtual, kind: kind === 'add' ? 'add' : 'mutate' });
     }
     touchedRoots.set(resolved.root.name, resolved.root);
     realBySpelling.set(spelledPath, resolved.real);
@@ -2247,25 +2231,16 @@ async function resolvePatchPaths(
   };
 
   for (const hunk of hunks) {
-    if (hunk.kind === 'add_file') {
-      const target = await add(hunk.path, false);
-      pendingPresence.set(pathKey(target), true);
-      continue;
+    const source = await add(hunk.path, hunk.kind === 'add_file' ? 'add' : 'mutate');
+    if (typeof source !== 'string') return source;
+    if (hunk.kind === 'update_file' && hunk.movePath !== null) {
+      const destination = await add(hunk.movePath, 'destination');
+      if (typeof destination !== 'string') return destination;
+      pendingPresence.set(pathKey(source), false);
+      pendingPresence.set(pathKey(destination), true);
+    } else {
+      pendingPresence.set(pathKey(source), hunk.kind !== 'delete_file');
     }
-    if (hunk.kind === 'delete_file') {
-      const target = await add(hunk.path, true);
-      pendingPresence.set(pathKey(target), false);
-      continue;
-    }
-
-    const source = await add(hunk.path, true);
-    if (hunk.movePath === null) {
-      pendingPresence.set(pathKey(source), true);
-      continue;
-    }
-    const destination = await add(hunk.movePath, false);
-    pendingPresence.set(pathKey(source), false);
-    pendingPresence.set(pathKey(destination), true);
   }
 
   // One patch is applied through one file system. A server folder's files are reached over its
@@ -2642,7 +2617,7 @@ async function readOne(
   return {
     text,
     bytes: Buffer.byteLength(text, 'utf8'),
-    resolvedKey: canonicalRepeatTargetKey(fsIdOfRoot(resolved.root), resolved.real)
+    resolvedKey: canonicalRepeatTargetKey(projectFilesystemKey(resolved.root), resolved.real)
   };
 }
 

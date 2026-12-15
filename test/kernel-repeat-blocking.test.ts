@@ -1,7 +1,8 @@
+import { readFile } from 'node:fs/promises';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-const ran = vi.hoisted(() => ({ calls: [] as Array<{ name: string; args: unknown }> }));
+const ran = vi.hoisted(() => ({ calls: [] as Array<{ name: string; args: unknown }>, lateReadOwner: false }));
 
 vi.mock('../src/main/agents.js', async (original) => ({
   ...await original<typeof import('../src/main/agents.js')>(),
@@ -13,7 +14,7 @@ vi.mock('../src/main/agents.js', async (original) => ({
 }));
 vi.mock('../src/main/session/recorder.js', async (original) => ({
   ...await original<typeof import('../src/main/session/recorder.js')>(),
-  freshCallOrigin: (_tool: string, _at: number, request: string | null) => request?.startsWith('req-') ? request.slice(4) : null,
+  freshCallOrigin: (_tool: string, _at: number, request: string | null) => request === 'req-late' ? (ran.lateReadOwner ? 'chat-1' : null) : request?.startsWith('req-') ? request.slice(4) : null,
   recordToolCall: async () => null
 }));
 vi.mock('../src/main/session/store.js', async (original) => ({
@@ -22,7 +23,9 @@ vi.mock('../src/main/session/store.js', async (original) => ({
 }));
 vi.mock('../src/main/session/input.js', () => ({
   offerToolInput: async () => ({ messages: [], reminder: '' }),
-  acknowledgeToolInput: async () => undefined,
+  acknowledgeToolInput: async (_session: unknown, _chat: unknown, request: string | null) => {
+    if (request === 'req-late') ran.lateReadOwner = true;
+  },
   TOOL_INPUT_HEADER: '\n--- New instructions from the user ---\n'
 }));
 
@@ -32,6 +35,7 @@ import { defaultConfig } from '../src/main/config.js';
 
 beforeEach(() => {
   ran.calls.length = 0;
+  ran.lateReadOwner = false;
   resetToolClock();
 });
 
@@ -53,9 +57,46 @@ function setup(behavior: (name: string, args: Record<string, unknown>) => Return
   reg('apply_patch', z.object({ patch: z.string() }));
   reg('read', z.object({ paths: z.array(z.string()) }), true);
   reg('agents', z.object({ action: z.string() }));
-  return (name: string, chat: string, args: object = {}) =>
-    withInboundRequestId(`req-${chat}`, () => calls.get(name)!(args));
+  return (name: string, chat: string, args: object = {}, provider: string | null = null) =>
+    withInboundRequestId(`req-${chat}`, () => calls.get(name)!(args), undefined, undefined, false, provider);
 }
+
+it('blocks a read when its owner becomes known before admission', async () => {
+  const call = setup(() => fail('file not found'));
+  const args = { paths: ['/workspace/missing.txt'] };
+  await call('read', 'chat-1', args);
+  await call('read', 'chat-1', args);
+  const blocked = await call('read', 'late', args);
+  expect(blocked.isError).toBe(true);
+  expect(blocked.content[0]?.text).toContain('REPEAT_BLOCKED');
+  expect(ran.calls).toHaveLength(2);
+  await call('read', 'chat-2', args);
+  expect(ran.calls).toHaveLength(3);
+});
+
+it.each([false, true])('uses provider failures only for a proven, uncontested owner (conflict: %s)', async conflict => {
+  const { observeRequestCorrelation, resetCorrelationRegistryForTests } = await import('../src/main/session/correlation.js');
+  const { recordRepeatOutcome } = await import('../src/main/mcp/repeat-guard.js');
+  const provider = 'a'.repeat(64);
+  const args = { paths: ['/proj/absent'] };
+  const call = setup(() => fail('not found'));
+  const prove = (chat: string) => observeRequestCorrelation({
+    requestId: `req-${chat}`, conversationId: chat, sessionId: `session-${chat}`,
+    messageId: `message-${chat}`, tool: 'read', observedAt: Date.now(), providerSessionKeys: [provider]
+  });
+  try {
+    recordRepeatOutcome(`psk:${provider}`, 'core', 'read', args, 'failed');
+    recordRepeatOutcome(`psk:${provider}`, 'core', 'read', args, 'failed');
+    expect(prove('primary')).toBe('stored');
+    if (conflict) expect(prove('other')).toBe('stored');
+    const result = await call('read', 'primary', args, provider);
+    expect(result.content[0]?.text).toContain(conflict ? 'not found' : 'REPEAT_BLOCKED');
+    expect(ran.calls).toHaveLength(conflict ? 1 : 0);
+    expect((await call('read', 'other', args)).content[0]?.text).toContain('not found');
+  } finally {
+    resetCorrelationRegistryForTests();
+  }
+});
 
 it('blocks the 3rd consecutive identical failing call without running the handler', async () => {
   const call = setup(() => fail('command failed'));
@@ -106,60 +147,44 @@ it('never repeat-blocks identity recovery refusals or polling/idempotent tools',
   expect(ran.calls).toHaveLength(16);
 });
 
-it('blocks a 4th consecutive failed apply_patch on the same file until read inspects it', async () => {
-  let failPatch = true;
-  const call = setup((name) => name === 'apply_patch' && failPatch ? fail('context mismatch') : ok('ok'));
-
-  for (const line of ['a', 'b', 'c']) {
-    const res = await call('apply_patch', 'chat-1', {
-      patch: `*** Begin Patch\n*** Update File: /proj/src/app.ts\n@@\n-${line}\n+x\n*** End Patch`
+it('refuses a fourth mutation until a successful ranged read of that file', async () => {
+  await withPatchServer(async (call, dir) => {
+    const patch = (line: string) => ({
+      patch: `*** Begin Patch\n*** Update File: /proj/a.ts\n@@\n-${line}\n+ok\n*** End Patch`
     });
-    expect(res.isError).toBe(true);
-    expect(res.content[0]!.text).toBe('context mismatch');
-  }
-
-  const blocked = await call('apply_patch', 'chat-1', {
-    patch: '*** Begin Patch\n*** Update File: /proj/src/app.ts\n@@\n-d\n+x\n*** End Patch'
+    for (const line of ['one', 'two', 'three']) {
+      const failure = await call('apply_patch', patch(line));
+      expect(failure.isError).toBe(true);
+      expect(failure.content?.[0]?.text).not.toContain('MUTATION_RECOVERY_REQUIRED');
+    }
+    const valid = patch('export const a = 1;');
+    const blocked = await call('apply_patch', valid);
+    expect(blocked.isError).toBe(true);
+    expect(blocked.content?.[0]?.text).toContain('MUTATION_RECOVERY_REQUIRED');
+    expect(await readFile(`${dir}/a.ts`, 'utf8')).toBe('export const a = 1;\n');
+    const read = await call('read', { paths: ['/proj/a.ts:1-40'] });
+    expect(read.isError, read.content?.[0]?.text).not.toBe(true);
+    const applied = await call('apply_patch', valid);
+    expect(applied.isError, applied.content?.[0]?.text).not.toBe(true);
+    expect(await readFile(`${dir}/a.ts`, 'utf8')).toBe('ok\n');
   });
-  expect(blocked.isError).toBe(true);
-  expect(blocked.content[0]!.text).toContain('MUTATION_RECOVERY_REQUIRED');
-  expect(ran.calls.filter(entry => entry.name === 'apply_patch')).toHaveLength(3);
-
-  // Reading the target file clears the mutation-recovery block.
-  expect((await call('read', 'chat-1', { paths: ['/proj/src/app.ts:1-40'] })).isError).not.toBe(true);
-  failPatch = false;
-  const applied = await call('apply_patch', 'chat-1', {
-    patch: '*** Begin Patch\n*** Update File: /proj/src/app.ts\n@@\n-d\n+x\n*** End Patch'
-  });
-  expect(applied.isError).not.toBe(true);
 });
 
-it('tracks providerSessionKey callers, keeps active callers via LRU, and counts shell-intercepted patches', async () => {
+it('keeps active provider sessions and evicts inactive ones at the caller limit', async () => {
   const { checkRepeatBlock, recordRepeatOutcome, repeatCallerKey } = await import('../src/main/mcp/repeat-guard.js');
-
-  const pskKey = repeatCallerKey({ providerSessionKey: 'psk-desktop-1' });
-  expect(pskKey).toBe('psk:psk-desktop-1');
-
-  for (const line of ['l1', 'l2', 'l3']) {
-    recordRepeatOutcome(pskKey, 'core', 'exec_command', {
-      cmd: `apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: /proj/src/index.ts\n@@\n-${line}\n+ok\n*** End Patch\nPATCH`
-    }, 'failed');
+  const key = repeatCallerKey({ providerSessionKey: 'psk-desktop-1' });
+  expect(key).toBe('psk:psk-desktop-1');
+  const args = { paths: ['/proj/missing.ts'] };
+  for (const caller of [key, 'chat:inactive']) {
+    recordRepeatOutcome(caller, 'core', 'read', args, 'failed');
+    recordRepeatOutcome(caller, 'core', 'read', args, 'failed');
   }
-
-  // Keep pskKey hot across >512 other callers via LRU refresh in checkRepeatBlock.
   for (let i = 0; i < 600; i++) {
-    if (i === 300) {
-      const checkMid = checkRepeatBlock(pskKey, 'core', 'read', { paths: ['/proj/other.ts'] });
-      expect(checkMid.blocked).toBe(false);
-    }
-    recordRepeatOutcome(`chat:other-${i}`, 'core', 'exec_command', { cmd: `echo ${i}` }, 'failed');
+    if (i === 300) expect(checkRepeatBlock(key, 'core', 'read', args).blocked).toBe(true);
+    recordRepeatOutcome(`chat:other-${i}`, 'core', 'read', args, 'failed');
   }
-
-  const verdict = checkRepeatBlock(pskKey, 'core', 'apply_patch', {
-    patch: '*** Begin Patch\n*** Update File: /proj/src/index.ts\n@@\n-l4\n+ok\n*** End Patch'
-  });
-  expect(verdict.blocked).toBe(true);
-  if (verdict.blocked) expect(verdict.kind).toBe('patch_streak');
+  expect(checkRepeatBlock(key, 'core', 'read', args).blocked).toBe(true);
+  expect(checkRepeatBlock('chat:inactive', 'core', 'read', args).blocked).toBe(false);
 });
 
 it('resets repeat streak on tool switch, exempts all coordination/lifecycle tools, and reconciles providerSessionKey & late proof', async () => {
@@ -183,9 +208,9 @@ it('resets repeat streak on tool switch, exempts all coordination/lifecycle tool
     }
   }
 
-  recordRepeatOutcome('psk:psk-late', 'core', 'read', { paths: ['/x'] }, 'failed');
-  recordRepeatOutcome('psk:psk-late', 'core', 'read', { paths: ['/x'] }, 'failed');
-  promoteRepeatCallerKey('psk:psk-late', 'chat:late-1');
+  recordRepeatOutcome('req:late-request', 'core', 'read', { paths: ['/x'] }, 'failed');
+  recordRepeatOutcome('req:late-request', 'core', 'read', { paths: ['/x'] }, 'failed');
+  promoteRepeatCallerKey('req:late-request', 'chat:late-1');
   expect(checkRepeatBlock('chat:late-1', 'core', 'read', { paths: ['/x'] }).blocked).toBe(true);
 });
 
@@ -218,49 +243,12 @@ it('counts nonzero exec_command process exit (isError: false) as failed while le
 });
 
 it('isolates patch streaks by resolved workdir, allows Add File after missing Update failures, and clears only read-succeeded/glob targets', async () => {
-  const fsp = await import('node:fs/promises');
-  const os = await import('node:os');
-  const nodePath = await import('node:path');
-  const { initConfigPath, saveConfig } = await import('../src/main/config.js');
-  const { initSessionStore, resetSessionStoreForTests, unsetSessionRootForTests } = await import('../src/main/session/store.js');
-  const { initDurableStore, resetDurableForTests } = await import('../src/main/durable.js');
-  const { startMcpServer } = await import('../src/main/mcp/server.js');
-  const { validateNewRoot } = await import('../src/main/sandbox.js');
-
-  const dir = await validateNewRoot(await fsp.mkdtemp(nodePath.join(os.tmpdir(), 'cos-rg-int-')), []);
-  await fsp.mkdir(nodePath.join(dir, 'a', 'src'), { recursive: true });
-  await fsp.mkdir(nodePath.join(dir, 'b', 'src'), { recursive: true });
-  await fsp.writeFile(nodePath.join(dir, 'a', 'src', 'app.ts'), 'export const v = 1;\n');
-  await fsp.writeFile(nodePath.join(dir, 'b', 'src', 'app.ts'), 'export const v = 2;\n');
-  initConfigPath(dir);
-  initSessionStore(dir);
-  initDurableStore(dir);
-  const cfg = defaultConfig();
-  await saveConfig({ ...cfg, roots: [{ name: 'proj', path: dir }], readOnly: false });
-  const endpoint = await startMcpServer(() => ({
-    roots: [{ name: 'proj', path: dir }],
-    caps: { ...cfg.capabilities, read: true, edit: true, create: true, command: true },
-    readOnly: false,
-    sessionTools: false,
-    agentTools: false
-  }));
-  let seq = 1;
-  const callTool = async (name: string, args: Record<string, unknown>, chat = 'req-rg-chat') => {
-    const res = await fetch(endpoint.urls.core, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream',
-        'x-request-id': chat
-      },
-      body: JSON.stringify({ jsonrpc: '2.0', id: seq++, method: 'tools/call', params: { name, arguments: args } })
-    });
-    const text = await res.text();
-    const dataLine = text.split(/\r?\n/).find(l => l.startsWith('data:'));
-    return JSON.parse(dataLine ? dataLine.slice(5).trim() : text).result as { isError?: boolean; content?: Array<{ text?: string }> };
-  };
-
-  try {
+  await withPatchServer(async (callTool, dir) => {
+    const { mkdir, writeFile } = await import('node:fs/promises');
+    for (const [folder, value] of [['a', 1], ['b', 2]]) {
+      await mkdir(`${dir}/${folder}/src`, { recursive: true });
+      await writeFile(`${dir}/${folder}/src/app.ts`, `export const v = ${value};\n`);
+    }
     for (const bad of ['x1', 'x2', 'x3']) {
       const r = await callTool('exec_command', {
         workdir: '/proj/a',
@@ -306,28 +294,27 @@ it('isolates patch streaks by resolved workdir, allows Add File after missing Up
       patch: '*** Begin Patch\n*** Add File: /proj/a/src/new-file.ts\n+export const created = true;\n*** End Patch'
     });
     expect(addOk.isError).not.toBe(true);
-  } finally {
-    await endpoint.stop().catch(() => undefined);
-    resetSessionStoreForTests();
-    unsetSessionRootForTests();
-    resetDurableForTests();
-    await fsp.rm(dir, { recursive: true, force: true });
-  }
+  });
 });
 
-it('preserves remote POSIX path case/backslashes and ignores recovery refusals through dispatch', async () => {
+it('keeps distinct POSIX target names separate', async () => {
+  const { canonicalRepeatTargetKey } = await import('../src/main/mcp/repeat-guard.js');
+  expect(canonicalRepeatTargetKey('ssh:srv:22', '/srv/App.ts')).not.toBe(canonicalRepeatTargetKey('ssh:srv:22', '/srv/app.ts'));
+  expect(canonicalRepeatTargetKey('ssh:srv:22', '/srv/a\\b')).not.toBe(canonicalRepeatTargetKey('ssh:srv:22', '/srv/a/b'));
+  expect(canonicalRepeatTargetKey('ssh:srv:22', '/srv/app.ts ')).not.toBe(canonicalRepeatTargetKey('ssh:srv:22', '/srv/app.ts'));
+});
+
+type ToolCall = (name: string, args: Record<string, unknown>) => Promise<{ isError?: boolean; content?: Array<{ text?: string }> }>;
+
+async function withPatchServer(run: (call: ToolCall, dir: string) => Promise<void>) {
   const fsp = await import('node:fs/promises');
   const os = await import('node:os');
   const nodePath = await import('node:path');
-  const { canonicalRepeatTargetKey } = await import('../src/main/mcp/repeat-guard.js');
   const { initConfigPath, saveConfig } = await import('../src/main/config.js');
   const { initSessionStore, resetSessionStoreForTests, unsetSessionRootForTests } = await import('../src/main/session/store.js');
   const { initDurableStore, resetDurableForTests } = await import('../src/main/durable.js');
   const { startMcpServer } = await import('../src/main/mcp/server.js');
   const { validateNewRoot } = await import('../src/main/sandbox.js');
-
-  expect(canonicalRepeatTargetKey('ssh:srv:22', '/srv/App.ts')).not.toBe(canonicalRepeatTargetKey('ssh:srv:22', '/srv/app.ts'));
-  expect(canonicalRepeatTargetKey('ssh:srv:22', '/srv/a\\b')).not.toBe(canonicalRepeatTargetKey('ssh:srv:22', '/srv/a/b'));
 
   const dir = await validateNewRoot(await fsp.mkdtemp(nodePath.join(os.tmpdir(), 'cos-rg-disp-')), []);
   await fsp.writeFile(nodePath.join(dir, 'a.ts'), 'export const a = 1;\n');
@@ -357,6 +344,48 @@ it('preserves remote POSIX path case/backslashes and ignores recovery refusals t
   };
 
   try {
+    await run(callTool, dir);
+  } finally {
+    await endpoint.stop().catch(() => undefined);
+    resetSessionStoreForTests();
+    unsetSessionRootForTests();
+    resetDurableForTests();
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+}
+
+it.skipIf(process.platform === 'win32')('does not treat ordinary shell text as a patch attempt', async () => {
+  await withPatchServer(async (call, dir) => {
+    for (const value of ['one', 'two', 'three']) {
+      const reply = await call('exec_command', {
+        cmd: `cat <<'DOC'\n*** Begin Patch\n*** Update File: a.ts\n${value}\n*** End Patch\nDOC\nexit 1`, workdir: '/proj'
+      });
+      expect(reply.content?.[0]?.text).toContain(value);
+    }
+    const applied = await call('apply_patch', {
+      patch: '*** Begin Patch\n*** Update File: a.ts\n@@\n-export const a = 1;\n+ok\n*** End Patch'
+    });
+    expect(applied.isError, applied.content?.[0]?.text).not.toBe(true);
+    expect(await readFile(`${dir}/a.ts`, 'utf8')).toBe('ok\n');
+  });
+});
+
+it('does not penalize a resolved file when another path is missing', async () => {
+  await withPatchServer(async (call, dir) => {
+    const edit = '*** Begin Patch\n*** Update File: /proj/a.ts\n@@\n-export const a = 1;\n+ok\n';
+    for (const value of ['one', 'two', 'three']) {
+      const reply = await call('apply_patch', { patch: `${edit}*** Update File: /proj/missing.ts\n@@\n-${value}\n+x\n*** End Patch` });
+      expect(reply.isError).toBe(true);
+      expect(reply.content?.[0]?.text).toContain('missing.ts');
+    }
+    const applied = await call('apply_patch', { patch: `${edit}*** End Patch` });
+    expect(applied.isError, applied.content?.[0]?.text).not.toBe(true);
+    expect(await readFile(`${dir}/a.ts`, 'utf8')).toBe('ok\n');
+  });
+});
+
+it('ignores recovery refusals through dispatch', async () => {
+  await withPatchServer(async (callTool, dir) => {
     for (const bad of ['x1', 'x2', 'x3']) {
       expect((await callTool('apply_patch', {
         patch: `*** Begin Patch\n*** Update File: /proj/a.ts\n@@\n-${bad}\n+ok\n*** End Patch`
@@ -380,12 +409,6 @@ it('preserves remote POSIX path case/backslashes and ignores recovery refusals t
       patch: '*** Begin Patch\n*** Update File: /proj/b.ts\n@@\n-export const b = 1;\n+export const b = 2;\n*** End Patch'
     });
     expect(bOk.isError).not.toBe(true);
-    expect(await fsp.readFile(nodePath.join(dir, 'b.ts'), 'utf8')).toBe('export const b = 2;\n');
-  } finally {
-    await endpoint.stop().catch(() => undefined);
-    resetSessionStoreForTests();
-    unsetSessionRootForTests();
-    resetDurableForTests();
-    await fsp.rm(dir, { recursive: true, force: true });
-  }
+    expect(await readFile(`${dir}/b.ts`, 'utf8')).toBe('export const b = 2;\n');
+  });
 });

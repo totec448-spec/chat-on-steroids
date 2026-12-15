@@ -1,6 +1,7 @@
+import { providerSessionOwner } from '../session/correlation.js';
+import { registerEndpointReset } from './endpoint-state.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import type { Root } from '../../shared/types.js';
 
 /**
  * Consecutive identical failing calls allowed before repeat-blocking intervenes.
@@ -43,6 +44,7 @@ const callerStates = new Map<string, CallerRepeatState>();
 export function resetRepeatGuard(): void {
   callerStates.clear();
 }
+registerEndpointReset(resetRepeatGuard);
 
 export function repeatCallerKey(caller: {
   conversationId?: string | null;
@@ -57,23 +59,13 @@ export function repeatCallerKey(caller: {
   return null;
 }
 
-export function fsIdOfRoot(root: Root): string {
-  return root.remote ? `ssh:${root.remote.host}:${root.remote.port ?? 22}` : 'local';
-}
-
-function normalizeTargetPath(fsId: string, raw: string): string {
-  const trimmed = raw.trim();
-  if (fsId === 'local' && process.platform === 'win32') {
-    return path.win32.normalize(trimmed).replace(/\\/g, '/').toLowerCase();
-  }
-  if (fsId === 'raw') {
-    return path.posix.normalize(trimmed.replace(/\\/g, '/'));
-  }
-  return path.posix.normalize(trimmed);
-}
-
 export function canonicalRepeatTargetKey(fsId: string, realPath: string): string {
-  return `${fsId}\0${normalizeTargetPath(fsId, realPath)}`;
+  // The sandbox already resolved the spelling. Whitespace and backslashes are
+  // significant in POSIX filenames, including SFTP paths on Windows hosts.
+  const normalized = fsId === 'local' && process.platform === 'win32'
+    ? path.win32.normalize(realPath).replace(/\\/g, '/').toLowerCase()
+    : path.posix.normalize(realPath);
+  return `${fsId}\0${normalized}`;
 }
 
 /** Merge/transfer provisional streak into the proven caller bucket when late identity resolves. */
@@ -81,6 +73,12 @@ export function promoteRepeatCallerKey(fromKey: string | null, toKey: string | n
   if (!fromKey || !toKey || fromKey === toKey) return;
   const from = callerStates.get(fromKey);
   if (!from) return;
+  // The same proof is required before admission and after a running call gains
+  // an owner. An unbound or contested provider session cannot transfer history.
+  if (fromKey.startsWith('psk:')) {
+    const owner = providerSessionOwner(fromKey.slice(4));
+    if (!owner || repeatCallerKey(owner) !== toKey) return;
+  }
   callerStates.delete(fromKey);
   const target = getOrCreateState(toKey);
   if (from.lastFailureSignature !== null) {
@@ -128,44 +126,6 @@ export function toolCallSignature(surface: string, tool: string, args: unknown):
     .update('\0')
     .update(stableJson(args))
     .digest('hex');
-}
-
-function parsePatchTargetsFallback(args: unknown, tool: string): PatchRepeatTarget[] {
-  if (!args || typeof args !== 'object') return [];
-  const obj = args as { patch?: unknown; cmd?: unknown };
-  const patch =
-    typeof obj.patch === 'string' && obj.patch
-      ? obj.patch
-      : tool === 'exec_command' && typeof obj.cmd === 'string' && obj.cmd.includes('*** Begin Patch')
-        ? obj.cmd
-        : null;
-  if (!patch) return [];
-  const byKey = new Map<string, PatchRepeatTarget>();
-  for (const line of patch.split(/\r?\n/)) {
-    const addMatch = /^\*\*\*\s+Add\s+File:\s*(.+)$/.exec(line);
-    if (addMatch?.[1]?.trim()) {
-      const display = addMatch[1].trim();
-      const key = canonicalRepeatTargetKey('raw', display);
-      if (!byKey.has(key)) byKey.set(key, { key, displayPath: display, kind: 'add' });
-      continue;
-    }
-    const modMatch = /^\*\*\*\s+(?:Update|Delete)\s+File:\s*(.+)$/.exec(line) ?? /^\*\*\*\s+Move to:\s*(.+)$/.exec(line);
-    if (modMatch?.[1]?.trim()) {
-      const display = modMatch[1].trim();
-      const key = canonicalRepeatTargetKey('raw', display);
-      byKey.set(key, { key, displayPath: display, kind: 'mutate' });
-    }
-  }
-  return [...byKey.values()];
-}
-
-function parseRawReadKeys(args: unknown): string[] {
-  if (!args || typeof args !== 'object') return [];
-  const paths = (args as { paths?: unknown }).paths;
-  if (!Array.isArray(paths)) return [];
-  return paths
-    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-    .map(item => canonicalRepeatTargetKey('raw', item.replace(/:\d+(?:-\d+)?$/, '')));
 }
 
 function trimPatchPaths(state: CallerRepeatState): void {
@@ -258,10 +218,6 @@ export function checkRepeatBlock(
     }
   }
 
-  if (tool === 'apply_patch' || tool === 'exec_command') {
-    return checkResolvedPatchStreak(callerKey, parsePatchTargetsFallback(args, tool));
-  }
-
   return { blocked: false };
 }
 
@@ -281,10 +237,8 @@ export function recordRepeatOutcome(
   if (!callerKey || outcome === 'ignored') return;
   const state = getOrCreateState(callerKey);
 
-  const patchTargets =
-    ctx?.resolvedPatchTargets && ctx.resolvedPatchTargets.length > 0
-      ? ctx.resolvedPatchTargets
-      : (tool === 'apply_patch' || tool === 'exec_command' ? parsePatchTargetsFallback(args, tool) : []);
+  // Only the patch handler knows whether a command was intercepted as a patch.
+  const patchTargets = ctx?.resolvedPatchTargets ?? [];
 
   if (outcome === 'ok') {
     if (!isExemptFromExactRepeat(tool, args)) {
@@ -295,10 +249,7 @@ export function recordRepeatOutcome(
       state.patchFailuresByPath.delete(target.key);
     }
     if (tool === 'read') {
-      const clearKeys = ctx?.resolvedReadTargets
-        ? ctx.resolvedReadTargets
-        : parseRawReadKeys(args);
-      for (const key of clearKeys) {
+      for (const key of ctx?.resolvedReadTargets ?? []) {
         state.patchFailuresByPath.delete(key);
       }
     }

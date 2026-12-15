@@ -165,11 +165,12 @@ export function setSftpOpenerForTests(open: ((remote: RemoteFolder) => Promise<S
   opener = open ?? openSftp;
   sessions.clear();
 }
-const sessionKey = (remote: RemoteFolder) => `${remote.host}\u0000${remote.port ?? ''}`;
+// An omitted port follows ssh config; it is not necessarily an explicit port 22.
+export const sshAddressKey = (remote: RemoteFolder): string => `${remote.host}:${remote.port ?? 'config'}`;
 
 /** The shared SFTP session for this address, opened on first use and again after it closed. */
 export function sftpFor(remote: RemoteFolder, options: SshOptions = {}): Promise<SftpClient> {
-  const key = sessionKey(remote);
+  const key = sshAddressKey(remote);
   const known = sessions.get(key);
   if (known) return known.then(client => client.closed ? (sessions.delete(key), sftpFor(remote, options)) : client);
   const opening = opener(remote, options);

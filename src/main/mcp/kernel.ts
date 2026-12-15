@@ -1,3 +1,4 @@
+import { resetEndpointState } from './endpoint-state.js';
 import { offerToolInput, acknowledgeToolInput, TOOL_INPUT_HEADER } from '../session/input.js';
 import { STRICT_REFUSAL_PROGRESS_PREFIX, UNPROVEN_WORKER_NOTICE, UNTRUSTED_NOTICE, UNTRUSTED_WORKER_NOTICE } from '../../shared/trust-notices.js';
 import { noteConnectorUse } from '../connector-proof.js';
@@ -36,7 +37,7 @@ import { CAPABILITY_LABELS, WRITE_CAPABILITIES } from '../../shared/types.js';
 import { FsOpError, formatBytes, type FileInfo } from '../fsops.js';
 import { logInfo, logWarn } from '../logger.js';
 import { toolSchema } from './tool-declarations.js';
-import { checkRepeatBlock, promoteRepeatCallerKey, recordRepeatOutcome, repeatCallerKey, resetRepeatGuard } from './repeat-guard.js';
+import { checkRepeatBlock, promoteRepeatCallerKey, recordRepeatOutcome, repeatCallerKey } from './repeat-guard.js';
 import {
   SandboxError,
   isAbsoluteVirtualPath,
@@ -374,10 +375,10 @@ export function lastToolCallAt(surface?: SurfaceId): number | null {
 export function resetToolClock(): void {
   identityRecovery.clear();
   untrustedNoticeEpisodes.clear();
-  resetRepeatGuard();
   toolCallSeenAt = null;
   surfaceToolCallAt.clear();
   transportIdentity = { checked: false, present: false };
+  resetEndpointState();
 }
 
 /**
@@ -1075,7 +1076,16 @@ async function dispatchTracked(
   let handlerRan = false;
   markTiming('identity');
   const preRepeatKey = repeatCallerKey(context.caller);
-  const repeatVerdict = checkRepeatBlock(preRepeatKey, surface, name, args);
+  // An absolute read can be admitted without attribution. Recheck exact proof at the
+  // last synchronous admission boundary; do not wait for the browser or reassign the call's
+  // permissions here. Proof arriving after invocation only affects the recorded outcome.
+  const lateReadOwner = name === 'read' && requestId && !context.caller.conversationId
+    ? callerConversation(name, startedAt, requestId) : null;
+  const admissionRepeatKey = lateReadOwner ? repeatCallerKey({ conversationId: lateReadOwner }) : preRepeatKey;
+  if (context.caller.providerSessionKey && (lateReadOwner || context.caller.conversationId)) {
+    promoteRepeatCallerKey(repeatCallerKey({ providerSessionKey: context.caller.providerSessionKey }), admissionRepeatKey);
+  }
+  const repeatVerdict = checkRepeatBlock(admissionRepeatKey, surface, name, args);
   const invokeHandler = (): Promise<ToolResult> => {
     handlerRan = true;
     return run();
@@ -1132,7 +1142,7 @@ async function dispatchTracked(
         ? Promise.resolve(fail('DIRECT_CALL_REQUIRED: call this lifecycle tool directly, outside exec. No action was taken.'))
         : repeatVerdict.blocked
         ? (() => {
-            logInfo(`mcp: ${repeatVerdict.kind === 'identical' ? 'repeat-blocked' : 'mutation-recovery blocked'} ${name} for ${preRepeatKey} after ${repeatVerdict.count} consecutive failures`);
+            logInfo(`mcp: ${repeatVerdict.kind === 'identical' ? 'repeat-blocked' : 'mutation-recovery blocked'} ${name} for ${admissionRepeatKey} after ${repeatVerdict.count} consecutive failures`);
             return Promise.resolve(fail(repeatVerdict.message));
           })()
         : invokeHandler()
