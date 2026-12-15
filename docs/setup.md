@@ -239,6 +239,8 @@ These continuity features do not grant additional quota or access. Do not use ne
 
 ## Troubleshooting
 
+For the cases that need the log (a start that stops at `window loaded`, calls held for 15 to 20 seconds, a refused `update_plan`) and what to send in an issue, see [Troubleshooting](troubleshooting.md).
+
 - **Missing or stale tools:** refresh the relevant CoS app in ChatGPT. Reloading the Chrome extension is a separate action.
 - **Provider usage limit or policy warning:** stop the affected workflow and disable its Goal/Loop automation. Follow the provider's stated reset or support/appeal process. Do not switch accounts, chats, models, plugins or tunnels to evade the restriction. A local retry or reconnection is not evidence that a policy restriction has been lifted. Keep account notices and appeal details private; a GitHub issue cannot resolve an account enforcement decision.
 - **`UNKNOWN_TOOL` for a tool that exists, about every second call:** two plugins share one Secure Tunnel ID. OpenAI hands calls round-robin to every client on one ID, so each plugin receives the other's calls. Give Core, Desktop and Plugins each their own tunnel. Setup and the Plugins dialog show a warning under the field while two IDs match.

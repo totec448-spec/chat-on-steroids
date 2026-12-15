@@ -6,9 +6,9 @@ Everything here was checked against the code on `main` (version 2.1.60 plus late
 
 ## Before you open an issue
 
-1. **Version.** Settings → Activity shows the exact version, for example `2.1.60`. "latest" is not enough ([Contributing](../CONTRIBUTING.md#issues)).
-2. **Diagnostics report.** Open Activity and click **Diagnostics report**, or use **Save report…** in **Send feedback**. It is one plain-text file with versions, settings (on/off values and numbers), the connection state, memory use, pending work and the app log. Your user name, folder and file names, chat titles, tasks, email addresses and keys are replaced in it. Read it before you attach it.
-3. **The log, when the app does not open.** The file is `app.log` in the app's data folder: `~/Library/Application Support/chat-on-steroids` (macOS), `%APPDATA%\chat-on-steroids` (Windows), `~/.config/chat-on-steroids` (Linux).
+1. **Version.** Settings → Activity → Update status → Component details lists **Chat On Steroids** with `Version N`, for example `2.1.60`. The first lines of the Diagnostics report carry it too. "latest" is not enough ([Contributing](../CONTRIBUTING.md#issues)).
+2. **Diagnostics report.** In Settings, open Activity and click **Diagnostics report**, or use **Save report…** in **Send feedback**. It is one plain-text file with versions, settings (on/off values and numbers), the connection state, memory use, pending work and the app log. Your user name, folder and file names, chat titles, tasks, email addresses and keys are replaced in it. Read it before you attach it.
+3. **The log, when the app does not open.** The file is `app.log` in the app's data folder: `~/Library/Application Support/chat-on-steroids` (macOS), `%APPDATA%\chat-on-steroids` (Windows), `~/.config/chat-on-steroids` (Linux; `$XDG_CONFIG_HOME/chat-on-steroids` when that variable is set). **The raw `app.log` is not scrubbed like the Diagnostics report:** it only masks anything shaped like a key or token, so names and the folder names you approved are written as they are. Read it before you attach it, and prefer the Diagnostics report when the app opens.
 4. **Send:** the version, your system, the Diagnostics report, and the log lines around the problem. **Do not send:** chat text, project paths, screenshots that show private content, tunnel IDs or keys. A note about an account limit or policy warning stays private as well ([setup](setup.md#troubleshooting)).
 
 ## The app stops at "window loaded" after an update (macOS)
@@ -54,7 +54,7 @@ The limit shown in the line is the one in force for that call. Keeping the chat 
 
 **What you see:** a plan update is refused with that text and "No plan was changed" (issue [#2541](https://github.com/totec448-spec/chat-on-steroids/issues/2541)).
 
-**What it means:** the app accepts `update_plan` in exactly two cases: the call carries an exact chat identity, or **Allow unattributed calls** is on and the call carries a request ID. The switch is in Settings, Tools & access, Chat access. With the switch on but no request ID, the app has nothing to attach the plan to and refuses it. Other tools such as `exec` do not need an owner for their result, so they can work while `update_plan` is refused.
+**What it means:** the app accepts `update_plan` in exactly two cases: the call carries an exact chat identity, or **Allow unattributed calls** is on and the call carries a request ID. The switch is **Allow unattributed calls**, in Settings → Agents → Tools & access → Chat access. With the switch on but no request ID, the app has nothing to attach the plan to and refuses it. Other tools such as `exec` do not need an owner for their result, so they can work while `update_plan` is refused.
 
 **What to check, in newer builds:** every `update_plan` call (and every `agents` call) writes a line that starts `MCP update_plan identity diagnostic:` and says only whether `request_id`, `openai_session`, `openai_subject` and `provider_key` were present. `request_id=missing` with `openai_session=present` is the "provider session" mode: ChatGPT sent an opaque session value but not the chat or request ID, and the app never treats that value as a chat. Send the line of the refused call.
 
