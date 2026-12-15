@@ -15,6 +15,7 @@ Start with **[Setup and reference](setup.md)**. It covers installing, connecting
 
 ## For contributors
 
+- [Support](../SUPPORT.md): which versions get fixes, modified builds, how to file a bug
 - [Contributing](../CONTRIBUTING.md) and the [architecture notes](../AGENTS.md)
 - [Recovery inventory](recovery-inventory.md): every way a stuck chat is brought back, in one place
 - [Compact & Resume](compact-resume.md): the ticket's states, its clocks, the log line of each step and what the panel shows
