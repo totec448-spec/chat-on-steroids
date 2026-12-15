@@ -1525,6 +1525,22 @@ describe('the reply', () => {
       expect(requests, 'no automatic continuation or retry was started').toBe(1);
     });
 
+    // #2387 (CodeRabbit on #2556): "only the user can act" is not a completion claim, so the hold does not apply to it.
+    it('does not hold a needs_user answer as an unverified completion, and keeps its action', async () => {
+      const config = (await import('../src/main/config.js')).getConfig();
+      await saveConfig({ ...config, ui: { ...config.ui, finishHoldOnStop: true } });
+      const id = 'c-needs-user-hold';
+      const sessionId = await seed(id);
+      await goal.acceptGoalReplyNow({ conversationId: id, sessionId, replyId: `assistant-${id}`, turnId: 'g-stop', eventSeq: 3, blocked: false });
+      globalThis.fetch = (async () => decision('needs_user', 'Sign in to the dashboard')) as never;
+      goal.startGoalDraft({ sessionId, conversationId: id, turnId: 'g-stop' });
+      const view = await settled(id);
+      expect(view).toMatchObject({ stage: 'no-reply', error: null, reply: '', userAction: 'Sign in to the dashboard' });
+      expect(await unverified(sessionId)).toEqual([]);
+      expect(goal.goalPendingReplyFor(id)).toBeNull();
+      // A plain stop with the same setting is still held (the existing test above), so the hold is unchanged for it.
+    });
+
     it('discards an unverified stop retired while its exact source is being resolved', async () => {
       const config = (await import('../src/main/config.js')).getConfig();
       await saveConfig({ ...config, ui: { ...config.ui, finishHoldOnStop: true } });
@@ -3605,6 +3621,17 @@ describe('a custom OpenAI-compatible provider', () => {
     expect(sent.slice(2).map(body => `${body.model}:${body.response_format?.type}`)).toEqual(['model-b:json_schema', 'model-b:json_object']);
   });
 
+  // #2387 (CodeRabbit on #2556): the words-only fallback must offer needs_user to a Goal helper, never to a Loop one.
+  it.each([['goal', true], ['loop', false]] as const)('asks for needs_user in the words-only fallback for %s: %s', async (mode, offered) => {
+    await useCustom({ provider: { kind: 'custom', baseUrl: `https://format-n-${mode}.example/v1` } });
+    const sent = refuses(['json_schema']);
+    await goal.draftOpeningMessage('build the parser', mode);
+    const words = String(sent[1].messages.at(-1).content);
+    expect(sent.map(body => body.response_format?.type)).toEqual(['json_schema', 'json_object']);
+    expect(words.includes('needs_user')).toBe(offered);
+    if (offered) expect(words).toContain('one short plain sentence');
+  });
+
   it('sends no response_format when a custom endpoint refuses json_object too', async () => {
     await useCustom({ provider: { kind: 'custom', baseUrl: 'https://format-b.example/v1' } });
     const sent = refuses(['json_schema', 'json_object']);
@@ -3914,6 +3941,19 @@ describe('the original request reaches the helper verbatim', () => {
     expect(box.raw).toContain('full text is unavailable in this reference');
     expect(box.raw).not.toContain('characters omitted before storage');
     if (text.includes('986 more characters')) expect(box.raw).toContain('986 more characters');
+  });
+
+  // #2387 (CodeRabbit on #2556): a finish check keeps the user action instead of reading it as a plain stop.
+  it('hands a needs_user stop to a finish check with its action, and a plain stop as null', async () => {
+    const session = await createSession({ title: 'finish needs user', conversationId: 'c-finish-needs-user' });
+    await appendEvent(session.id, { time: 1_000, source: 'extension', kind: 'user_message', message: { text: 'ship it', truncated: false, chars: 7 } });
+    const summary = [{ role: 'user' as const, content: 'Summary' }];
+    globalThis.fetch = (async () => decision('needs_user', ' Sign in\nto the dashboard ')) as never;
+    expect(await goal.draftFastFollowup(session.id, undefined, summary, undefined, 'goal')).toEqual({ userAction: 'Sign in to the dashboard' });
+    globalThis.fetch = (async () => decision('needs_user')) as never;
+    expect(await goal.draftFastFollowup(session.id, undefined, summary, undefined, 'goal')).toEqual({ userAction: '' });
+    globalThis.fetch = (async () => decision('stop')) as never;
+    expect(await goal.draftFastFollowup(session.id, undefined, summary, undefined, 'goal')).toBeNull();
   });
 
   it.each(['', 'x'])('clips Unicode at whole surrogate pairs with prefix %j and an exact omitted count', async prefix => {

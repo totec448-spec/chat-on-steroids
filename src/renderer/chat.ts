@@ -3544,6 +3544,8 @@ function paintActiveGoal(): void {
   const reached = mode === 'goal' && goalReachedShown();
   const needsUser = mode === 'goal' ? goalNeedsUserAction() : null;
   const label = el('span', 'queue-label', () => `${mode === 'loop' ? t("Loop") : needsUser !== null ? t("Goal needs your action") : reached ? t("Goal reached") : t("Pursuing goal")}${needsUser ? ' · ' + needsUser : objective ? ' · ' + objective : ''}`);
+  // The action is the point of this row: it wraps in a narrow dock instead of being clipped to one line.
+  label.classList.toggle('goal-action-label', needsUser !== null);
   label.title = needsUser ? `${needsUser}\n\n${objective}`.trim() : objective;
   row.replaceChildren(icon(needsUser !== null ? 'i-warning' : reached ? 'i-check' : 'i-pulse'), label,
     dockAction(() => t("Pause automation"), 'i-power', () => { const select = $<HTMLSelectElement>('chatAutomation'); select.value = 'off'; select.dispatchEvent(new Event('change')); }),

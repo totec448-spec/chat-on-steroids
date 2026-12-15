@@ -8,7 +8,7 @@ import { isChatBlocked } from './blocked-chats.js';
 // over HTTP for `/goal/draft`, and the two must not be able to disagree about it.
 import { waitingForSubAgents } from '../agents.js';
 import type { PlanCloseout } from '../goal-plan-closeout.js';
-import { draftFastFollowup, conversationMessages, automaticFinishEnabled, goalDrivingMode, goalObjectiveFor, goalProgressFor, onGoalChange } from '../goal.js';
+import { draftFastFollowup, conversationMessages, automaticFinishEnabled, goalDrivingMode, goalObjectiveFor, goalProgressFor, noteGoalUserAction, onGoalChange } from '../goal.js';
 import { hasEligibleToolInput, finishNeedsBrowserInput, onInputChange, listInputs, enqueueInput } from './input.js';
 
 import { logInfo, logWarn } from '../logger.js';
@@ -171,7 +171,23 @@ async function prepareNotice(sessionId: string, summary: string, userRequested =
         void recordProgress(sessionId, progressId, draft.text, anchor, turnId);
       });
       if (!(await currentDecision())) result = 'The turn changed or new user instructions took priority; the old Goal follow-up was discarded.';
-      else if (reply) {
+      else if (reply && typeof reply === 'object') {
+        // #2387: the helper says only the user can act. That is not "no work left" and not a completion
+        // claim, so the finish hold is released (nothing is coming) and the user is told what to do.
+        const action = reply.userAction;
+        await releaseSessionFinish(sessionId, turnId);
+        noteGoalUserAction(sessionId, session.conversationId!, turnId, mode, action);
+        logInfo(`finish: ${draft.model} says only the user can act in ${session.conversationId}${action ? ` (${action})` : ''}; nothing was queued, the finish hold was released, and the user was told`);
+        notification = 'Desktop notification is unavailable.';
+        if (notify) {
+          try {
+            notification = notify('Goal needs your action', action || 'The Goal helper says only you can take the next step. Review the chat.', sessionId, turnId) === false
+              ? 'The app is open; no desktop notification was shown.'
+              : 'The user has been notified.';
+          } catch { notification = 'The desktop notification could not be shown.'; }
+        }
+        result = `Goal helper says only the user can take the next step${action ? `: ${action}` : ''}. No follow-up was queued. The finish hold was released; ChatGPT may complete its answer and tell the user. ${notification}`;
+      } else if (reply) {
         if ((await listInputs()).some(entry => entry.sessionId === sessionId && ['queued', 'browser', 'tool'].includes(entry.state))) {
           result = `${notification} New user instructions took priority; the automatic follow-up was discarded.`;
         } else {

@@ -1,4 +1,6 @@
 import { expect, it, vi } from 'vitest';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import { PLAYFUL_WORDS, T0, TOKEN, boot, dom, positionOf, projectTimeline, settle, settleHistoryFrame, summary, text, toolCall, waitFor, type InputArgs, type InputEntry, type SessionEvent } from './renderer-timeline.harness.js';
 
 vi.mock('../src/renderer/workspace-terminal.js', () => ({ createWorkspaceTerminal: () => ({
@@ -958,6 +960,28 @@ it('says the goal was reached instead of still pursuing it, and only once', asyn
   draft = null; await append([]);
   expect(goalRow.textContent).toContain('Pursuing goal · Write one poem about tides');
   expect(goalRow.querySelector('.ico')!.className).toContain('ph-activity');
+});
+
+// #2387 (CodeRabbit on #2556): the action is the point of this row, so a narrow dock wraps it instead of clipping it.
+it('names the action when the helper says only the user can act, and lets a long one wrap', async () => {
+  const { w, append } = await boot([]);
+  const api = (w as any).api;
+  const original = api.getSessionControls;
+  const action = 'Sign in to the hosting dashboard and approve the pending deployment request for the production environment';
+  let draft: unknown = { stage: 'no-reply', model: 'fixture', text: '', error: null, userAction: action };
+  api.getSessionControls = async (id: string) => ({ ok: true, data: { ...(await original(id)).data, automation: 'goal',
+    objective: 'Ship the release', goalDraft: draft } });
+  await append([]);
+  const goalRow = w.document.getElementById('activeGoalRow')!;
+  const label = goalRow.querySelector<HTMLElement>('.queue-label')!;
+  expect(label.textContent).toBe(`Goal needs your action · ${action}`);
+  expect(goalRow.textContent).not.toContain('Goal reached');
+  expect(label.classList.contains('goal-action-label')).toBe(true);
+  const css = await fs.readFile(path.join(process.cwd(), 'src', 'renderer', 'styles.css'), 'utf8');
+  expect(css).toMatch(/#activeGoalRow \.queue-label\.goal-action-label\s*\{[^}]*white-space:\s*normal[^}]*overflow-wrap:\s*anywhere/);
+  // The other states keep the one-line label.
+  draft = { stage: 'no-reply', model: 'fixture', text: '', error: null }; await append([]);
+  expect(goalRow.querySelector<HTMLElement>('.queue-label')!.classList.contains('goal-action-label')).toBe(false);
 });
 
 it('shows the immediate recovery deadline before a draft exists and clears it on fresh work', async () => {

@@ -31,7 +31,7 @@ const { defaultConfig, getConfig, initConfigPath, saveConfig } = await import('.
 const { initSessionStore, createSession, getSession, rebindSession, appendEvent, readRecentEvents, flushSessions, resetSessionStoreForTests, observeSessionModel } = await import('../src/main/session/store.js');
 const { resetRecorderForTests } = await import('../src/main/session/recorder.js');
 const { announceSessionFinish: announceTransport, sessionFinishDeadline, settleSessionFinishForTests, requestSessionFinishGoal, sessionFinishWaiting, setFinishNotifier, releaseSessionFinish, sessionFinishHeld, getSessionFinishDraft } = await import('../src/main/session/finish.js');
-const { setGoalSwitchNow, automaticFinishEnabled, snapshotGoalSwitches, restoreGoalSwitches, registerGoalDecisionChat } = await import('../src/main/goal.js');
+const { setGoalSwitchNow, automaticFinishEnabled, snapshotGoalSwitches, restoreGoalSwitches, registerGoalDecisionChat, goalOutcomeFor } = await import('../src/main/goal.js');
 const { resetAgentsForTests, spawn, bindConversation, finishAgent, waitingForSubAgents } = await import('../src/main/agents.js');
 const { makeTempDir, removeTempDir } = await import('./helpers.js');
 async function announceSessionFinish(sessionId: string, summary: string, deadline?: number): Promise<string> {
@@ -317,6 +317,32 @@ describe('session finish turn identity', () => {
         expect(prepared.accept).not.toHaveBeenCalled();
       } finally { progress.mockRestore(); }
     });
+  });
+  // #2387 (CodeRabbit on #2556): a helper that says only the user can act is not "no remaining work" and not "the goal is met".
+  it.each([undefined, false, true])('tells the user what to do when the Goal helper needs their action (finishHoldOnStop %s)', async setting => {
+    await configureUnverifiedHelperStop(setting);
+    hooks.followup.mockReset().mockResolvedValueOnce({ userAction: 'Sign in to the dashboard' });
+    await announceSessionFinish(sessionId, 'Needs the user', Date.now() + 1500);
+    expect(hooks.followup).toHaveBeenCalledOnce();
+    expect(hooks.enqueue).not.toHaveBeenCalled();
+    // Nothing is held for a step that will not come, and no completion is claimed.
+    expect((await getSession(sessionId))?.finishTurn?.released).toBe(true);
+    const events = await readRecentEvents(sessionId, 20);
+    expect(events.some(event => 'reason' in event && event.reason === 'helper_stop_unverified')).toBe(false);
+    const text = JSON.stringify(events);
+    expect(text).toContain('Sign in to the dashboard');
+    expect(text).not.toContain('no remaining requested work');
+    expect(text).not.toContain('the goal is met');
+    // The window's Goal row reads the same outcome the page-driven path keeps.
+    expect(goalOutcomeFor(hooks.caller.conversationId)).toMatchObject({ stage: 'no-reply', turnId: 'turn-one', userAction: 'Sign in to the dashboard' });
+    expect(notify).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledWith('Goal needs your action', 'Sign in to the dashboard', sessionId, 'turn-one');
+  });
+  it('keeps "no remaining work" and no Goal outcome for a plain helper stop', async () => {
+    await configureUnverifiedHelperStop(undefined);
+    await announceSessionFinish(sessionId, 'Requested work is complete', Date.now() + 1500);
+    expect(JSON.stringify(await readRecentEvents(sessionId, 20))).toContain('no remaining requested work');
+    expect(goalOutcomeFor(hooks.caller.conversationId)).toBeNull();
   });
   it('does not repeat the unverified notification when the held turn checks in again without new work', async () => {
     await configureUnverifiedHelperStop(true);

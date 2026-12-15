@@ -1077,7 +1077,7 @@ export function restoreGoalOutcomes(snapshot: GoalOutcomesSnapshot | null): void
   }
 }
 
-function noteGoalMet(draft: GoalDraft): void {
+function noteGoalMet(draft: Pick<GoalDraft, 'objective' | 'conversationId' | 'turnId' | 'model' | 'backend' | 'sessionId' | 'userAction'>): void {
   // A draft for an objective changed while it ran did not decide about the new one (CodeRabbit).
   if ((draft.objective ?? '') !== goalObjectiveFor(draft.conversationId)) return;
   goalOutcomes.delete(draft.conversationId);
@@ -1087,6 +1087,15 @@ function noteGoalMet(draft: GoalDraft): void {
   while (goalOutcomes.size > MAX_GOAL_OUTCOMES) goalOutcomes.delete(goalOutcomes.keys().next().value!);
   writeDurableSoon(GOAL_OUTCOMES_STATE, snapshotGoalOutcomes());
   notifyGoalChange({ conversationId: draft.conversationId, reached: draft.sessionId });
+}
+
+/**
+ * A finish check whose Goal helper said only the user can act keeps the same outcome the page-driven
+ * path keeps, so the window's Goal row reads "Goal needs your action" for it too (#2387).
+ */
+export function noteGoalUserAction(sessionId: string, conversationId: string, turnId: string, mode: GoalMode, userAction: string): void {
+  noteGoalMet({ sessionId, conversationId, turnId, userAction, objective: goalObjectiveFor(conversationId),
+    model: goalProgressFor(mode).model, backend: goalBackendFor(mode) });
 }
 
 function forgetGoalOutcome(conversationId: string): void {
@@ -2080,10 +2089,11 @@ type GoalResponseFormat = 'json_schema' | 'json_object' | 'none';
 const customResponseFormats = new Map<string, GoalResponseFormat>();
 /** A refusal of the format, however it is worded ("response_format", "Response format", "JSON-schema"). */
 const FORMAT_REFUSED = /response[ _-]?format|json[ _-]?schema|json[ _-]?object|structured[ _-]?outputs?/i;
-/** The shape in words, when no schema carries it; Loop's never offers "stop" (its protocol forbids it). */
+/** The shape in words, when no schema carries it; Loop's never offers "stop" or "needs_user" (its protocol forbids both). */
 const jsonInWords = (mode: GoalMode): string => mode === 'loop'
   ? 'Answer with exactly one JSON object and nothing else: {"action": "continue", "reply": "the message"}. The action is always "continue".'
-  : 'Answer with exactly one JSON object and nothing else: {"action": "stop" or "continue", "reply": "the message"}.';
+  : 'Answer with exactly one JSON object and nothing else: {"action": "stop" or "continue" or "needs_user", "reply": "the message"}. ' +
+    'Use "needs_user" only when the one thing left is an action only the user can take; then the reply is that one action, in one short plain sentence.';
 
 async function requestGoalDecision(request: GoalRequest): Promise<GoalDecision | { action: 'http'; error: string; retryAfterMs?: number }> {
   const referenceContract = request.lifetime === 'temporary-planner'
@@ -2452,7 +2462,7 @@ async function run(draft: GoalDraft): Promise<void> {
     }
     tooLongReplies.delete(draft.conversationId);
     // A stop with steps still open in update_plan is put to the chat first, at most MAX_PLAN_CLOSEOUT_ASKS times.
-    closeout = decision.action === 'stop' && draft.mode === 'goal' ? await planCloseoutAsk(draft.sessionId, draft.conversationId, draft.model) : null;
+    closeout = decision.action === 'stop' && draft.mode === 'goal' && (decision as { userAction?: string }).userAction === undefined ? await planCloseoutAsk(draft.sessionId, draft.conversationId, draft.model) : null;
     const planAsk = closeout?.text ?? null;
     if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
     if (decision.action === 'stop' && planAsk === null) {
@@ -2465,7 +2475,9 @@ async function run(draft: GoalDraft): Promise<void> {
         logWarn(`goal: the loop would not write a message in ${draft.conversationId} with ${draft.model}`);
         return settle(draft, 'failed', 'loop_stop_refused');
       }
-      if (getConfig().ui.finishHoldOnStop === true) {
+      // "Only the user can act" claims no completion, so the opt-in hold applies to plain stops only.
+      const userAction = (decision as { userAction?: string }).userAction;
+      if (userAction === undefined && getConfig().ui.finishHoldOnStop === true) {
         const { recordProgress } = await import('./session/recorder.js');
         const sourceTurn = await goalReplySourceTurn(draft.sessionId, draft.turnId);
         if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
@@ -2476,7 +2488,6 @@ async function run(draft: GoalDraft): Promise<void> {
         if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
         return settle(draft, 'failed', 'goal_helper_stop_unverified');
       }
-      const userAction = (decision as { userAction?: string }).userAction;
       if (userAction !== undefined) draft.userAction = userAction;
       logInfo(userAction !== undefined
         ? `goal: ${draft.model} says only the user can act in ${draft.conversationId}${userAction ? ` (${userAction})` : ''}; nothing was sent, and the Goal row asks for the user's action instead of saying the goal is met`
@@ -2565,8 +2576,14 @@ async function run(draft: GoalDraft): Promise<void> {
  * the standing switch, which is how a run started from "add specific loop" could open — and
  * then continue — as a Goal.
  */
+/**
+ * What a finish check answers: the message to queue, `null` for a plain stop, or `{ userAction }` for a Goal
+ * stop because only the user can act (possibly an empty line), which must not read as "no work left" (#2387).
+ */
+export type FinishFollowup = string | { userAction: string } | null;
+
 /** Finish uses the selected Goal/Loop driver; its caller owns delivery and hold release. */
-export async function draftFastFollowup(sessionId: string, signal: AbortSignal = AbortSignal.timeout(180000), preparedMessages?: ChatMessage[], publish?: GoalRequest['publish'], mode: GoalMode = 'loop', onCloseout?: (closeout: PlanCloseout) => void): Promise<string | null> {
+export async function draftFastFollowup(sessionId: string, signal: AbortSignal = AbortSignal.timeout(180000), preparedMessages?: ChatMessage[], publish?: GoalRequest['publish'], mode: GoalMode = 'loop', onCloseout?: (closeout: PlanCloseout) => void): Promise<FinishFollowup> {
   const backend = goalBackendFor(mode);
   const settings = getConfig().goal;
   const endpoint = goalEndpoint();
@@ -2602,6 +2619,9 @@ export async function draftFastFollowup(sessionId: string, signal: AbortSignal =
       });
   if (decision.action === 'stop') {
     if (mode === 'loop') throw new Error('loop_stop_refused');
+    // Only the user can act: asking the chat about unfinished plan steps cannot advance that, so no closeout ask is made.
+    const userAction = (decision as { userAction?: string }).userAction;
+    if (userAction !== undefined) return { userAction };
     // Open update_plan steps are put to the chat first, within the same bound as a drafted Goal step.
     // The caller (`onCloseout`) counts the ask once it has queued the question, ends the count once it accepts the stop,
     // and gives back what preparing held when it drops the result.
