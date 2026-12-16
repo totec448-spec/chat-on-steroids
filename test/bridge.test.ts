@@ -1077,8 +1077,82 @@ describe('who is allowed to talk to it', () => {
         await vi.advanceTimersByTimeAsync(COMPANION_DIAGNOSTICS_WAIT_MS);
         expect((await pending)?.environment?.browser?.name).toBe('Google Chrome');
       } finally { vi.useRealTimers(); }
-      expect(info.mock.calls.map(call => String(call[0])).filter(line => line.includes('diagnostics report'))).toEqual([
-        "bridge: the diagnostics report describes the external browser: the chosen one sent no snapshot within 10 s"]);
+      expect(info.mock.calls.map(call => String(call[0])).filter(line => line.includes('sent no new snapshot')))
+        .toEqual(["bridge: the diagnostics report describes the external browser: the built-in one sent no new snapshot within 10 s"]);
+      info.mockRestore();
+    });
+    it('prefers a newer snapshot of the other browser over an older one of the chosen browser when the wait times out', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await cos(3)).status).toBe(200);
+      expect((await external(7)).status).toBe(200);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const pending = companionDiagnostics();
+        await vi.advanceTimersByTimeAsync(COMPANION_DIAGNOSTICS_WAIT_MS);
+        expect((await pending)?.environment?.tabs?.open).toBe(7);
+      } finally { vi.useRealTimers(); }
+      // A report that was not waiting still describes the chosen browser, and so does the pickup line.
+      expect(browserPickupContext()).toContain('ChatGPT tabs 3 open');
+    });
+    it('settles a wait with nothing when the bridge is reset, but ignores an ordinary reply of the other browser', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await request('GET', '/cos-browser/sign-in', { host: 'cos', browser: 'cosbrowser1234567890' })).status).toBe(200);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        let settled = false;
+        const pending = companionDiagnostics().then(value => { settled = true; return value; });
+        expect((await external()).status).toBe(200);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(false);
+        resetBridgeForTests();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
+        expect(await pending).toBeNull();
+      } finally { vi.useRealTimers(); }
+    });
+    it('does not wait for the deadline when the built-in browser is chosen but absent', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        let settled = false;
+        const pending = companionDiagnostics().then(value => { settled = true; return value; });
+        expect((await external(5)).status).toBe(200);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
+        expect((await pending)?.environment?.tabs?.open).toBe(5);
+      } finally { vi.useRealTimers(); }
+    });
+    it('keeps one snapshot per host for extensions that send no browser id', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await request('POST', '/diagnostics', { host: 'cos', body: snapshot('CoS browser', 3) })).status).toBe(200);
+      expect((await request('POST', '/diagnostics', { host: 'browser', body: snapshot('Google Chrome', 1) })).status).toBe(200);
+      expect(browserPickupContext()).toContain('ChatGPT tabs 3 open');
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'chrome' } });
+      expect(browserPickupContext()).toContain('ChatGPT tabs 1 open');
+    });
+    it('says in one line each what a report waits for, what it skips and when nothing is present', async () => {
+      const logger = await import('../src/main/logger.js');
+      const info = vi.spyOn(logger, 'logInfo');
+      const lines = () => info.mock.calls.map(call => String(call[0])).filter(line => line.includes('diagnostics report'));
+      resetBridgeForTests();
+      await companionDiagnostics();
+      expect(lines()).toEqual(['bridge: the diagnostics report was asked for with no browser present; it uses the newest stored snapshot (none)']);
+      info.mockClear();
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await request('GET', '/cos-browser/sign-in', { host: 'cos', browser: 'cosbrowser1234567890' })).status).toBe(200);
+      const pending = companionDiagnostics();
+      expect((await external()).status).toBe(200);
+      expect((await cos()).status).toBe(200);
+      await pending;
+      expect(lines()).toEqual([
+        'bridge: the diagnostics report waits for a snapshot of the built-in browser',
+        'bridge: the diagnostics report skipped a snapshot of the external browser while it waits for the built-in one',
+        'bridge: the diagnostics report uses the snapshot the built-in browser just sent']);
       info.mockRestore();
     });
   });
