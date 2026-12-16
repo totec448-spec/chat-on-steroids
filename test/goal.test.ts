@@ -785,6 +785,24 @@ describe('what leaves this machine', () => {
       expect(logged('c-goal-needs-user-plan', 'asking the chat to close or retire them')).toBe(0);
     });
 
+    // #2387 (CodeRabbit on #2556): a needs_user stop skips the question but still ends the chat's count once accepted.
+    it('ends the question count when a needs_user stop is accepted, so a later plain stop is asked again', async () => {
+      const session = await planChat('c-goal-needs-user-count', [...OPEN_PLAN]);
+      globalThis.fetch = (async () => decision('stop')) as never;
+      const stages: string[] = [];
+      for (const turn of ['g-nc-1', 'g-nc-2']) {
+        goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-needs-user-count', turnId: turn });
+        stages.push((await settled('c-goal-needs-user-count')).stage);
+      }
+      globalThis.fetch = (async () => decision('needs_user', 'Sign in to the dashboard')) as never;
+      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-needs-user-count', turnId: 'g-nc-3' });
+      stages.push((await settled('c-goal-needs-user-count')).stage);
+      globalThis.fetch = (async () => decision('stop')) as never;
+      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-needs-user-count', turnId: 'g-nc-4' });
+      stages.push((await settled('c-goal-needs-user-count')).stage);
+      expect(stages).toEqual(['ready', 'ready', 'no-reply', 'ready']);
+    });
+
     it('counts a question held by a finish follow-up against a Goal draft of the same chat', async () => {
       const session = await planChat('c-goal-two-callers', [...OPEN_PLAN]);
       globalThis.fetch = (async () => decision('stop')) as never;
@@ -1439,6 +1457,24 @@ describe('the reply', () => {
     globalThis.fetch = (async () => decision('needs_user', 'NO_REPLY')) as never;
     goal.startGoalDraft({ sessionId: marker, conversationId: 'c-needs-user-marker', turnId: 'g-1' });
     expect(await settled('c-needs-user-marker')).toMatchObject({ stage: 'no-reply', userAction: '' });
+  });
+
+  // #2387 edge cases: a long reason is cut, a marker-only reason is empty (the existing 'NO_REPLY' case above), and Loop never publishes one.
+  it('cuts a reason longer than 200 characters and keeps it to one line', async () => {
+    const sessionId = await seed('c-needs-user-long');
+    globalThis.fetch = (async () => decision('needs_user', `${'Open the settings page and approve it. '.repeat(20)}`)) as never;
+    goal.startGoalDraft({ sessionId, conversationId: 'c-needs-user-long', turnId: 'g-1' });
+    const view = await settled('c-needs-user-long');
+    expect(view.userAction!.length).toBe(200);
+    expect(view.userAction!.endsWith('…')).toBe(true);
+    expect(view.userAction).not.toContain('\n');
+  });
+
+  it('shows no reason for a reply that is only a tokenizer marker', async () => {
+    const sessionId = await seed('c-needs-user-token');
+    globalThis.fetch = (async () => decision('needs_user', '<|im_end|>')) as never;
+    goal.startGoalDraft({ sessionId, conversationId: 'c-needs-user-token', turnId: 'g-1' });
+    expect(await settled('c-needs-user-token')).toMatchObject({ stage: 'no-reply', userAction: '' });
   });
 
   it('offers needs_user to a Goal helper, not a Loop one', async () => {
@@ -3469,6 +3505,21 @@ describe('the loop that never stops', () => {
       .filter((message: { role: string }) => message.role === 'system')
       .map((message: { content: string }) => message.content);
     expect(second).toContain(prompts.GOAL_LOOP_STOP_REFUSED);
+  });
+
+  // #2387: Loop's protocol has no needs_user; a stray one is refused like any stop and never becomes a user-action outcome.
+  it('retries and then refuses a stray needs_user without publishing a user-action outcome', async () => {
+    await loopMode();
+    const sessionId = await seed('c-loop-needs-user');
+    let asked = 0;
+    globalThis.fetch = (async () => { asked += 1; return decision('needs_user', 'Sign in'); }) as never;
+    await recordLoopMcpProof(sessionId, 'g-loop-needs-user');
+    goal.startGoalDraft({ sessionId, conversationId: 'c-loop-needs-user', turnId: 'g-loop-needs-user' });
+    const view = await settled('c-loop-needs-user');
+    expect(asked).toBe(3);
+    expect(view).toMatchObject({ stage: 'failed', error: 'loop_stop_refused', retryable: true });
+    expect(view).not.toHaveProperty('userAction');
+    expect(goal.goalOutcomeFor('c-loop-needs-user')).toBeNull();
   });
 
   it('gives up retryably rather than typing a sentence the model never wrote', async () => {

@@ -7,7 +7,7 @@ import { isChatBlocked } from './blocked-chats.js';
 // The one worker-wait rule, owned where worker state lives: the page asks the same question
 // over HTTP for `/goal/draft`, and the two must not be able to disagree about it.
 import { waitingForSubAgents } from '../agents.js';
-import type { PlanCloseout } from '../goal-plan-closeout.js';
+import { endPlanCloseoutCount, type PlanCloseout } from '../goal-plan-closeout.js';
 import { draftFastFollowup, conversationMessages, automaticFinishEnabled, goalDrivingMode, goalObjectiveFor, goalProgressFor, noteGoalUserAction, onGoalChange } from '../goal.js';
 import { hasEligibleToolInput, finishNeedsBrowserInput, onInputChange, listInputs, enqueueInput } from './input.js';
 
@@ -190,6 +190,7 @@ async function prepareNotice(sessionId: string, summary: string, userRequested =
           throw new Error('The turn, settings or user instructions changed; the old Goal result was discarded');
         }
         noteGoalUserAction(sessionId, session.conversationId!, turnId, mode, action, objective);
+        endPlanCloseoutCount(session.conversationId!);
         logInfo(`finish: ${draft.model} says only the user can act in ${session.conversationId}${action ? ` (${action})` : ''}; nothing was queued, the finish hold was released, and the user was told`);
         notification = 'Desktop notification is unavailable.';
         if (notify) {

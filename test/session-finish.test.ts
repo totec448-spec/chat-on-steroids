@@ -375,6 +375,24 @@ describe('session finish turn identity', () => {
     expect(goalOutcomeFor(hooks.caller.conversationId)).toMatchObject({ stage: 'no-reply', userAction: 'Sign in for the turn' });
     expect(notify).toHaveBeenCalledWith('Goal needs your action', 'Sign in for the turn', sessionId, 'turn-one');
   });
+  // #2387 (CodeRabbit on #2556): the finish path ends the plan-question count for a needs_user stop too.
+  it('ends the plan question count when a finish check accepts a needs_user stop', async () => {
+    const { planCloseoutAsk, resetPlanCloseoutForTests } = await import('../src/main/goal-plan-closeout.js');
+    const { updateSessionPlan } = await import('../src/main/session/store.js');
+    resetPlanCloseoutForTests();
+    const conversationId = hooks.caller.conversationId;
+    expect(await updateSessionPlan(sessionId, conversationId, { plan: [{ step: 'Write the migration', status: 'in_progress' }] }, 1_500)).toBe(true);
+    for (let index = 0; index < 2; index++) (await planCloseoutAsk(sessionId, conversationId, 'm')).commit();
+    expect((await planCloseoutAsk(sessionId, conversationId, 'm')).text).toBeNull();
+    await configureUnverifiedHelperStop(undefined);
+    hooks.followup.mockReset().mockResolvedValueOnce({ userAction: 'Sign in to the dashboard' });
+    await announceSessionFinish(sessionId, 'Needs the user', Date.now() + 1500);
+    expect(goalOutcomeFor(conversationId)).toMatchObject({ userAction: 'Sign in to the dashboard' });
+    const again = await planCloseoutAsk(sessionId, conversationId, 'm');
+    expect(again.text).not.toBeNull();
+    again.release();
+    resetPlanCloseoutForTests();
+  });
   it('keeps "no remaining work" and no Goal outcome for a plain helper stop', async () => {
     await configureUnverifiedHelperStop(undefined);
     await announceSessionFinish(sessionId, 'Requested work is complete', Date.now() + 1500);

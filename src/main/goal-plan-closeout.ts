@@ -40,6 +40,16 @@ export interface PlanCloseout {
   release(): void;
 }
 
+/**
+ * Ends one chat's count of used asks, keeping any held reservations. Called when a stop is accepted, and also for a stop
+ * because only the user can act: that one skips the question, but once the person acts the chat starts afresh (#2387).
+ */
+export function endPlanCloseoutCount(conversationId: string): void {
+  const entry = asked.get(conversationId);
+  if (!entry) return;
+  if (entry.held > 0) entry.count = 0; else asked.delete(conversationId);
+}
+
 /** True when one more chat can be tracked: a place is free, or counts left alone for a day were released. */
 function makeRoom(): boolean {
   if (asked.size < MAX_TRACKED_CHATS) return true;
@@ -58,11 +68,7 @@ function makeRoom(): boolean {
 export async function planCloseoutAsk(sessionId: string, conversationId: string, model: string): Promise<PlanCloseout> {
   const stands = (): PlanCloseout => ({
     text: null, commit() {}, release() {},
-    accept() {
-      const entry = asked.get(conversationId);
-      if (!entry) return;
-      if (entry.held > 0) entry.count = 0; else asked.delete(conversationId);
-    }
+    accept() { endPlanCloseoutCount(conversationId); }
   });
   let inspected;
   try {

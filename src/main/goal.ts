@@ -49,7 +49,7 @@ import { userPromptText } from '../shared/user-prompt.js';
 import { planProgressText, type TaskProgressUpdate } from '../shared/task-progress.js';
 import { TaskRequestError } from './task-request.js';
 import { GOAL_MARKER_INSTRUCTION, templateGoalDecision, toolCallFootnote } from '../shared/goal-templates.js';
-import { planCloseoutAsk, resetPlanCloseoutForTests, type PlanCloseout } from './goal-plan-closeout.js';
+import { endPlanCloseoutCount, planCloseoutAsk, resetPlanCloseoutForTests, type PlanCloseout } from './goal-plan-closeout.js';
 import type { GoalBackend } from '../shared/types.js';
 import { defaultConfig, getConfig } from './config.js';
 import { getChatModels, refreshForUnoffered } from './chat-models.js';
@@ -2505,7 +2505,7 @@ async function run(draft: GoalDraft): Promise<void> {
         : `goal: ${draft.model} says the goal is met in ${draft.conversationId}; nothing was sent${reviewLine ? ', including the reviewer\'s last findings' : ''}`);
       // The stop is accepted here, on a draft known to be current: only now does the chat's count end. A stop held for
       // review (above) is not an accepted one, and keeps its count.
-      if (drafts.get(draft.conversationId) === draft) { closeout?.accept(); noteGoalMet(draft); }
+      if (drafts.get(draft.conversationId) === draft) { if (userAction !== undefined) endPlanCloseoutCount(draft.conversationId); else closeout?.accept(); noteGoalMet(draft); }
       // Findings with no next step to carry them are shown in the chat instead (#1832).
       if (stepReview && 'text' in stepReview && reviewLine.startsWith('Reviewer: ')) {
         const { recordAppNote } = await import('./session/recorder.js');
