@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 type Handler = (event: { sender: EventEmitter }, payload?: unknown) => Promise<unknown>;
 const mock = vi.hoisted(() => ({
@@ -105,14 +107,20 @@ describe('Windows dictation child lifetime', () => {
   });
 
   it('doubles a typographic apostrophe in the stop file path, which PowerShell reads as a single quote', async () => {
-    const before = process.env['TMPDIR'];
-    process.env['TMPDIR'] = '/tmp/O\u2019Brien';
+    // os.tmpdir() reads TMPDIR on macOS and Linux and TEMP or TMP on Windows; set all three, and build the
+    // expected path with path.join as the app does, so the separator is the platform's own.
+    const names = ['TMPDIR', 'TEMP', 'TMP'];
+    const before = names.map(name => process.env[name]);
+    const folder = path.join(os.tmpdir(), 'O\u2019Brien');
+    for (const name of names) process.env[name] = folder;
     try {
       const { sender } = startTestSession();
       await mock.handlers.get('dictation:start')!({ sender });
-      expect(scriptOf(mock.spawn.mock.calls[0]!)).toContain("$cosStopFile = '/tmp/O\u2019\u2019Brien/cos-dictation-");
+      const doubled = path.join(os.tmpdir(), 'cos-dictation-').replaceAll('\u2019', '\u2019\u2019');
+      expect(os.tmpdir()).toContain('O\u2019Brien');
+      expect(scriptOf(mock.spawn.mock.calls[0]!)).toContain(`$cosStopFile = '${doubled}`);
     } finally {
-      if (before === undefined) delete process.env['TMPDIR']; else process.env['TMPDIR'] = before;
+      names.forEach((name, index) => { if (before[index] === undefined) delete process.env[name]; else process.env[name] = before[index]; });
     }
   });
 
