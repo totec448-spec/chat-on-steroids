@@ -49,6 +49,30 @@ const SIGN_IN_EXIT_MS = 260;
 /** How long the card shows that the sign-in arrived before it leaves. */
 const SIGN_IN_DONE_MS = 1100;
 const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen']);
+const FAVICON_LIMIT = 64 * 1024;
+
+/** Retain only the bounded icon bytes; stop reading as soon as the budget is exceeded. */
+async function boundedFavicon(response: Response): Promise<Buffer | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  let complete = false;
+  try {
+    const length = response.headers.get('content-length');
+    if (length !== null && Number(length) > FAVICON_LIMIT) return null;
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) { complete = true; return Buffer.concat(chunks, size); }
+      if (value.byteLength > FAVICON_LIMIT - size) return null;
+      chunks.push(value);
+      size += value.byteLength;
+    }
+  } finally {
+    if (!complete) void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
 /** COS_BROWSER_TRACE=1 logs every extension call and event: names, ids and errors, never page content. */
 const TRACE = process.env.COS_BROWSER_TRACE === '1';
 
@@ -926,9 +950,9 @@ export class CosBrowser {
       const response = await this.ses?.fetch(source);
       const type = response?.headers.get('content-type')?.split(';')[0]?.trim() ?? '';
       if (response?.ok && /^image\/(png|x-icon|vnd\.microsoft\.icon|svg\+xml|webp|gif|jpeg)$/.test(type)) {
-        const bytes = Buffer.from(await response.arrayBuffer());
-        if (bytes.length <= 64 * 1024) icon = `data:${type};base64,${bytes.toString('base64')}`;
-      }
+        const bytes = await boundedFavicon(response);
+        if (bytes) icon = `data:${type};base64,${bytes.toString('base64')}`;
+      } else if (response?.body) void response.body.cancel().catch(() => undefined);
     } catch { /* No icon: the tab shows its generic glyph. */ }
     if (this.faviconCache.size >= 64) this.faviconCache.clear();
     this.faviconCache.set(source, icon);
