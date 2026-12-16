@@ -6366,10 +6366,21 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // A page that keeps showing another last question will not stop: after half an hour of it without a
       // break, the automatic Continue would only answer the wrong question, so it ends (2026-11-02).
       // Any other reason in between means the page saw something else: the run starts over (CodeRabbit on #2030).
+      // Except an unreadable question (#2593): a page that has just reloaded reads no user message yet and says so,
+      // which shows nothing about the chat. It neither counts as a refusal nor ends the run, so it keeps the 5-minute gap rule.
       // A page holding it until its own turn ends has it: the queue says so, and it is not failed as
       // never picked up a minute later (2026-11-03: the person's Continue, while ChatGPT still answered).
       if (await noteInputHeld(inputId, reason, chat).catch(() => null) === 'new') changed();
-      if (reason !== 'recovery-question-changed') recoveryQuestionChanged.delete(inputId);
+      if (reason === 'recovery-question-unreadable') {
+        const run = recoveryQuestionChanged.get(inputId);
+        if (run && now - run.last <= QUESTION_CHANGED_GAP_MS) {
+          const key = `unreadable-kept|${inputId}`;
+          if (now - (pageNotesLogged.get(key) ?? 0) >= 60_000) {
+            notePageNoteLogged(key, now);
+            logInfo(`bridge: the page of ${chat ?? `input:${inputId}`} could not read its last question; the run of "question changed" refusals of message ${inputId} (${Math.round((now - run.since) / 1000)} s) goes on`);
+          }
+        }
+      } else if (reason !== 'recovery-question-changed') recoveryQuestionChanged.delete(inputId);
       if (reason === 'recovery-question-changed' && chat) {
         const run = recoveryQuestionChanged.get(inputId);
         const since = run && now - run.last <= QUESTION_CHANGED_GAP_MS ? run.since : now;

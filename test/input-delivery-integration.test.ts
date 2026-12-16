@@ -615,6 +615,43 @@ it('retires an automatic Continue that pages refuse for half an hour because the
   } finally { clock.mockRestore(); setQuestionChangedTimingForTests(); }
 });
 
+// #2593: right after a reload a page cannot read any user message yet and holds with 'recovery-question-unreadable'.
+// That is no sign the chat shows the same question again, but it also is not a different question: it must not
+// wipe a run of 'question changed' refusals, and it must not count as one either.
+it('keeps a question-changed run through an unreadable-question hold, and does not count that hold as a refusal (#2593)', async () => {
+  const { setQuestionChangedTimingForTests } = await import('../src/main/bridge.js');
+  setQuestionChangedTimingForTests(5_000, 30_000);
+  let now = Date.now(); const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: false } });
+    const { conversationId, row } = await silentTurnContinue('Unreadable question under the Continue', ms => now += ms);
+    const state = async () => (await input.listInputs()).find(item => item.id === row.id);
+    const hold = (reason = 'recovery-question-changed') => post('/page-note', { note: 'input-held', reason, inputId: row.id, conversationId });
+    // Twenty seconds of refusals, one unreadable hold (a reload), then eleven more seconds: thirty-one seconds in all.
+    for (let step = 0; step < 20; step++) { await hold(); now += 1_000; }
+    await hold('recovery-question-unreadable'); now += 1_000;
+    expect((await state())?.state).toBe('queued');
+    for (let step = 0; step < 11; step++) { await hold(); now += 1_000; }
+    expect(await state()).toMatchObject({ state: 'cancelled', error: expect.stringContaining('no longer the one it answers') });
+  } finally { clock.mockRestore(); setQuestionChangedTimingForTests(); }
+});
+it('still starts a new question-changed run after a gap that unreadable-question holds filled (#2593)', async () => {
+  const { setQuestionChangedTimingForTests } = await import('../src/main/bridge.js');
+  setQuestionChangedTimingForTests(5_000, 30_000);
+  let now = Date.now(); const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: false } });
+    const { conversationId, row } = await silentTurnContinue('Unreadable gap under the Continue', ms => now += ms);
+    const state = async () => (await input.listInputs()).find(item => item.id === row.id);
+    const hold = (reason = 'recovery-question-changed') => post('/page-note', { note: 'input-held', reason, inputId: row.id, conversationId });
+    for (let step = 0; step < 20; step++) { await hold(); now += 1_000; }
+    // Seven seconds in which the page only said "unreadable": the refusals are not uninterrupted, the run is over.
+    for (let step = 0; step < 7; step++) { await hold('recovery-question-unreadable'); now += 1_000; }
+    for (let step = 0; step < 29; step++) { await hold(); now += 1_000; }
+    expect((await state())?.state).toBe('queued');
+  } finally { clock.mockRestore(); setQuestionChangedTimingForTests(); }
+});
+
 it('ends a Continue the page refuses before claiming because its answer is finished', async () => {
   // Measured 2026-10-02: a Continue filed for a turn whose final the app had missed was refused by
   // every page before claiming, because ChatGPT showed that final. Nothing was reported, so the
