@@ -3287,15 +3287,24 @@ export async function conversationMessages(sessionId: string, deliveredInput: re
     .sort((left, right) => ('origin' in left ? left.origin ?? left.seq : left.seq) - ('origin' in right ? right.origin ?? right.seq : right.seq));
   const ordered: ChatMessage[] = [];
   const byStableMessage = new Map<string, number>();
+  // A full read does not start at the chat's first message; that one is recovered separately below.
+  let openingSeen = recent.length >= recentLimit || userReferences.length >= MAX_CONTEXT_MESSAGES;
+  let pageTyped = 0;
   for (const event of foldProgress(events)) {
     let next: ChatMessage | null = null;
     if (event.kind === 'user_message') {
+      // The first message is the request, even when the page typed it (a Goal opening, #1655).
+      const opening = !openingSeen;
+      openingSeen = true;
       // ChatGPT may keep a page-inserted message with its Markdown escaped.
       if (event.message.text.replace(/\\(.)/g, '$1').includes(rotationMessage())) rotationSeqs.push(event.seq);
       if (event.inputId && excludedInputIds.has(event.inputId)) continue;
       // The helper judges the user's work, not the executor's transport guidance.
       const content = clip(event.authoredText ?? userPromptText(event.message.text) ?? event.message.text, MAX_USER_MESSAGE_CHARS);
-      if (content) next = event.inputId && automaticIds.has(event.inputId)
+      // A follow-up the page typed for Goal or Loop is the app's message (#2598), like a queued finish input.
+      const typedByPage = event.automatic === true && !opening && !(event.inputId && automaticIds.has(event.inputId));
+      if (content && typedByPage) pageTyped++;
+      if (content) next = (event.inputId && automaticIds.has(event.inputId)) || typedByPage
         ? { role: 'user', origin: 'automatic', content: '[Automatic continuation; not a new human requirement]\n' + content }
         : { role: 'user', content };
     } else if ((event.kind === 'assistant_message' && (event.final || event.messageId)) || (event.kind === 'progress' && event.source === 'extension')) {
@@ -3326,6 +3335,7 @@ export async function conversationMessages(sessionId: string, deliveredInput: re
       if (callsByTurn.has(turn)) lastAnswerOfTurn.set(turn, at);
     }
   }
+  if (pageTyped) logInfo(`goal: ${pageTyped} follow-ups the page typed in ${sessionId} are read as automatic, not as the person's requests`);
   // A fresh turn (#1402) continues the turn it replaced, which ends without an answer. Its calls
   // belong to the answer that finished the work: the first one after the app's own continue.
   // Only across that continue, so the calls of an unrelated unanswered turn are never borrowed.
