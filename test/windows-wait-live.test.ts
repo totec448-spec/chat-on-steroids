@@ -25,7 +25,10 @@ describe.runIf(process.platform === 'win32' && process.env.COS_WINDOWS_WAIT_LIVE
   const stopLog = onLog(entry => {
     if (entry.message.startsWith('desktop timing op=snapshot ')) snapshots++;
     if (entry.message.startsWith('desktop timing op=act ')) acts++;
-    if (entry.message.startsWith('desktop wait ')) waitLogs.push(entry.message);
+    if (entry.message.startsWith('desktop wait ')) {
+      waitLogs.push(entry.message);
+      snapshots += Number(/snapshots=(\d+)/.exec(entry.message)?.[1] ?? 0);
+    }
   });
   const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
   async function rpc(name: string, args: object = {}, allowError = false): Promise<any> {
@@ -67,7 +70,10 @@ describe.runIf(process.platform === 'win32' && process.env.COS_WINDOWS_WAIT_LIVE
       window = windows.find((w: any) => w.title === title);
       expect(window, 'fixture PID=' + form.pid + ' exit=' + form.exitCode + ' stderr=' + fixtureError).toBeDefined();
     }, { timeout: 20_000, interval: 200 });
-    await vi.waitFor(async () => { const state = (await rpc('get_window_state', readArgs(field(1), 'Edit'))).structuredContent.value; if (!tree(state).includes('Field 1')) { const all=(await rpc('get_window_state',{window,include_screenshot:false,include_text:true,max_elements:30})).structuredContent.value; throw new Error(JSON.stringify(all)); } }, { timeout: 10000, interval: 200 });
+    await vi.waitFor(async () => {
+      const state = (await rpc('get_window_state', readArgs(field(1), 'Edit'))).structuredContent.value;
+      expect(tree(state)).toContain('Field 1');
+    }, { timeout: 10000, interval: 200 });
   }, 45_000);
   afterAll(async () => {
     stopLog();
@@ -80,7 +86,7 @@ describe.runIf(process.platform === 'win32' && process.env.COS_WINDOWS_WAIT_LIVE
   });
   async function verifyEvents(n: number) {
     const log = (await fs.readFile(path.join(root, 'events.txt'), 'utf8')).replace(/^\uFEFF/, '');
-    expect(log, JSON.stringify([...log].map(c=>c.codePointAt(0)))).toContain('submit ' + n + ' A' + n + '|B' + n + '|C' + n);
+    expect(log).toContain('submit ' + n + ' A' + n + '|B' + n + '|C' + n);
     expect(log).toContain('complete ' + n);
     expect(log.split(/\r?\n/).filter(line => line.startsWith('submit ' + n + ' '))).toHaveLength(1);
   }
@@ -107,6 +113,7 @@ describe.runIf(process.platform === 'win32' && process.env.COS_WINDOWS_WAIT_LIVE
         const n = ++count;
         outer = bytes = snapshots = acts = 0;
         const started = performance.now();
+        const previousWaitLogs = waitLogs.length;
         const first = await rpc('exec', { code: submitScript(n, useWait) });
         let last = textOf(first);
         if (!useWait) {
@@ -130,8 +137,11 @@ describe.runIf(process.platform === 'win32' && process.env.COS_WINDOWS_WAIT_LIVE
         if (useWait) {
           expect(outer).toBe(1);
           expect(last).toContain('verification');
+          expect(waitLogs.length - previousWaitLogs).toBe(1);
           const line = waitLogs.at(-1)!;
           expect(line).toMatch(/caller=[a-f0-9]{16}.*outcome=satisfied/);
+          expect(line).not.toContain('Completed ' + n);
+          expect(line).not.toContain(requestId);
           console.log(line.replace(/caller=[a-f0-9]{16}/, 'caller=<fixture>'));
         }
       }

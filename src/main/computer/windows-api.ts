@@ -13,13 +13,14 @@ const waitSchema = z.union([
   z.object({ until: z.enum(['ui_appears', 'ui_disappears']), query: z.string().trim().min(1).max(256), role: z.string().max(100).optional(), timeout_ms }).strict()
 ]);
 const textOptions = { query: z.string().max(256).optional(), role: z.string().max(100).optional(), max_elements: z.number().int().min(1).max(100).optional() };
-type WaitGuard = { check: () => void; callerId: string; validateResult: (value: WindowsWindowState, publish: () => void) => void };
+type WaitGuard = { check: () => void; reportWait?: (snapshots: number) => void; validateResult: (value: WindowsWindowState, publish: () => void) => void };
 export const WINDOWS_API_SCHEMAS = {
   list_windows: z.object({}),
   get_window: z.object({ id: z.number().int().positive(), app: z.string().min(1).optional() }),
   list_apps: z.object({}),
   launch_app: z.object({ app: z.string().min(1).max(32768) }),
-  get_window_state: z.object({ window: windowSchema, include_screenshot: z.boolean().optional(), include_text: z.boolean().optional(), ...textOptions, wait: waitSchema.optional() }).refine(a => !a.wait || (a.include_screenshot !== true && a.include_text !== false), 'wait requires text-only observation'),
+  get_window_state: z.object({ window: windowSchema, include_screenshot: z.boolean().optional(), include_text: z.boolean().optional(), ...textOptions, wait: waitSchema.optional() }).refine(a => !a.wait || (a.include_screenshot !== true && a.include_text !== false), 'wait requires text-only observation')
+    .meta({ if: { required: ['wait'] }, then: { properties: { include_screenshot: { const: false }, include_text: { const: true } } } }),
   click: z.object({ window: windowSchema, click_count: z.number().int().min(1).max(3).optional(), element_index: z.number().int().nonnegative().optional(), mouse_button: z.enum(['left', 'right', 'middle', 'l', 'r', 'm']).optional(), screenshotId, x: point.x.optional(), y: point.y.optional() }),
   press_key: z.object({ window: windowSchema, key: z.string().min(1).max(200) }),
   type_text: z.object({ window: windowSchema, text: z.string().max(100000) }),
@@ -146,7 +147,7 @@ export function createWindowsComputerApi(backend: WindowsComputerBackend = { act
       };
       const result = await backend.getWindowState({ window: args.window.id, includeScreenshot, includeUi, includeRelated: includeScreenshot, maxElements: args.max_elements ?? 100,
         ...(args.query === undefined ? {} : { query: args.query }), ...(args.role === undefined ? {} : { role: args.role }),
-        ...(args.wait ? { wait: args.wait, expectedApp: args.window.app, check: checkWait, callerId: guard?.callerId } : {}) });
+        ...(args.wait ? { wait: args.wait, expectedApp: args.window.app, check: checkWait, reportWait: guard?.reportWait, deferRefs: true } : {}) });
       if (args.wait) checkWait();
       if (states.get(args.window.id) !== pending) throw new ComputerError('STALE_WINDOW_STATE: observation was superseded.');
       const window = publicWindow(result.window);
@@ -187,7 +188,7 @@ export function createWindowsComputerApi(backend: WindowsComputerBackend = { act
         ...(result.verification ? { verification: result.verification } : {})
       };
       if (args.wait) {
-        const publish = () => { checkWait(); pending.state = state; };
+        const publish = () => { checkWait(); result.publishRefs?.(); pending.state = state; };
         if (guard) { guard.validateResult(value, publish); checkWait(); }
         else publish();
       } else pending.state = state;

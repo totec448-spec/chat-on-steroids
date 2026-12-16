@@ -248,6 +248,31 @@ describe.each(['stdio', 'addon'] as const)('Desktop reply provenance (%s)', (tra
     }
     await expect(computer.act([{ type: 'click_ref', ref: original.elements[0]!.ref }])).resolves.toBeTruthy();
   });
+  it('does not evict prior refs for acquired waits whose publication is abandoned', async () => {
+    const original = await computer.getWindowState({ window: 77, includeScreenshot: false });
+    for (let n = 0; n < 11; n++) {
+      fake.overrides.samples.push({ matched: true, scanComplete: true }, { matched: true, scanComplete: false, many: true });
+      const state = await computer.getWindowState({ window: 77, expectedApp: 'fixture.exe', maxElements: 100,
+        deferRefs: true, wait: { until: 'ui_appears', query: 'Example', timeout_ms: 0 } });
+      expect(state.elements).toHaveLength(100);
+      expect(state.publishRefs).toBeTypeOf('function');
+      await expect(computer.act([{ type: 'click_ref', ref: state.elements[0]!.ref }])).rejects.toThrow('UNKNOWN_UI_REF');
+    }
+    await expect(computer.act([{ type: 'click_ref', ref: original.elements[0]!.ref }])).resolves.toBeTruthy();
+    fake.overrides.samples.push({ matched: true, scanComplete: true }, { matched: true, scanComplete: true });
+    const final = await computer.getWindowState({ window: 77, expectedApp: 'fixture.exe', deferRefs: true,
+      wait: { until: 'ui_appears', query: 'Example', timeout_ms: 0 } });
+    final.publishRefs!();
+    await expect(computer.act([{ type: 'click_ref', ref: final.elements[0]!.ref }])).resolves.toBeTruthy();
+  });
+
+  it('reconfirms equivalent trimmed filters in the final snapshot', async () => {
+    fake.overrides.samples.push({ matched: true, scanComplete: true }, { matched: false, scanComplete: true });
+    await expect(computer.getWindowState({ window: 77, expectedApp: 'fixture.exe', query: ' Example ', role: ' Button ',
+      wait: { until: 'ui_appears', query: 'Example', role: 'Button', timeout_ms: 0 } })).rejects.toThrow('VERIFY_TIMEOUT');
+    expect(fake.requests.filter(r => r.waitEvidence).at(-1)?.confirmUntil).toBe('ui_appears');
+  });
+
   it('refuses a wait sample from a different PID', async () => {
     fake.overrides.samples.push({ matched: false, scanComplete: true, processId: 123 },
       { matched: true, scanComplete: true, processId: 456 });

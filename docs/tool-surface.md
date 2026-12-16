@@ -244,8 +244,12 @@ already dispatched provider request. The desktop lock covers each probe and
 its confirmation, but is released between polls so other callers can act.
 A changed window/app/PID/helper or superseded caller state fails the wait.
 Live Screen permission and cancellation are checked before dispatch and
-publication. Intermediate probes return no refs to the model. Incomplete
-scans never prove disappearance. A successful response includes the usual
+publication. Only controls that ordinary text observation would include (bounds or advertised
+actions) count as matches. Intermediate probes return no refs to the model;
+host refs are registered only when publishing a successful result. Incomplete
+scans never prove disappearance. At most one wait per caller and four overall
+are admitted; excess requests return VERIFY_BUSY. Exiting Windows exec cancels
+pending waits, not already dispatched input. A successful response includes the usual
 text state and `verification: {until, elapsed_ms, satisfied:true}`.
 By default the UI wait query supplies the result filter; explicit top-level
 filters may request a different view after a successful probe. When the

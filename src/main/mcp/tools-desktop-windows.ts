@@ -1,6 +1,7 @@
 /** Codex Window2 vocabulary backed by this app's existing native Desktop owner. */
-import { createHash } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod';
+import { logInfo } from '../logger.js';
 import { askBeforeDesktopStep, desktopStepEnded } from '../desktop-ask-window.js';
 import { windowsStep } from '../desktop-ask.js';
 import { act, getWindowState, ComputerError } from '../computer/index.js';
@@ -23,6 +24,10 @@ const MAX_RESPONSE_BYTES = 8 * 1024 * 1024 - 64 * 1024;
 // No images or userData are persisted.
 const contexts = new Map<string, WindowsComputerApi>();
 const MAX_CONTEXTS = 32;
+// Bound pressure on the single native UIA owner; reject rather than queue extra pollers.
+const MAX_ACTIVE_WAITS = 4;
+const activeWaits = new Map<WindowsComputerApi, string>();
+const waitLogKey = randomBytes(32);
 
 function apiForCaller(method: string): WindowsComputerApi {
   const call = currentCall();
@@ -71,7 +76,7 @@ const DESCRIPTIONS: Record<string, string> = {
   get_window: 'Resolve a returned window by id and optional app identity.',
   list_apps: 'List installed and running Windows apps with their exact owned windows.',
   launch_app: 'Launch an observed app id or explicit .exe path/name, without command arguments. Observe its window afterward.',
-  get_window_state: 'Observe without activation. Images default on; include_text adds controls. query matches name/automation id; role filters type; max_elements limits matches. Search implies text. include_screenshot:false skips pixels. Use returned image coordinates. Optional text-only wait for foreground or UI appearance/disappearance.',
+  get_window_state: 'Read without activation. Image default; include_text/search adds UI (name/automation id, role, max_elements). include_screenshot:false skips pixels. Use image coordinates. Wait is text-only.',
   click: 'Click image-pixel x/y in the selected screenshot or current element_index; supports mouse_button and click_count. Omit screenshotId for the main image. Refresh state after input.',
   press_key: 'Press a keysym-style key or chord (Control_L+s) in the exact window. The plus key accepts plus, + or Control_L++. Automatically activates its target.',
   type_text: 'Type literal text in the exact window. Multiline text uses clipboard paste and the existing clipboard-write permission.',
@@ -151,6 +156,7 @@ function nativeFailure(error: unknown, waiting = false): ToolResult | null {
     case 'VERIFY_TIMEOUT':
     case 'VERIFY_INDETERMINATE':
     case 'VERIFY_CANCELLED':
+    case 'VERIFY_BUSY':
     case 'TOOL_DISABLED':
       if (!waiting) return null;
       recovery = 'Inspect the current window state or retry a bounded read if still needed. No input was sent.';
@@ -206,24 +212,42 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
         if (waiting) {
           const call = currentCall();
           const caller = call?.caller;
-          const principal = caller?.sessionId ?? caller?.conversationId ?? caller?.requestId;
-          const callerId = principal ? createHash('sha256').update(principal).digest('hex').slice(0, 16) : 'unattributed';
+          const principal = caller?.sessionId ?? caller?.conversationId ?? caller?.providerSessionKey ?? 'unattributed';
+          const callerId = createHmac('sha256', waitLogKey).update(principal).digest('hex').slice(0, 16);
           const check = () => {
             if (call?.signal?.aborted) throw new ComputerError('VERIFY_CANCELLED: the observation request was cancelled.');
             if (!reg.caps.screen || !effectiveCapabilities(getConfig()).screen) {
               throw new ComputerError('TOOL_DISABLED: wait requires live Screen permission.');
             }
           };
-          check();
-          let prepared: ToolResult | undefined;
-          let publish: (() => void) | undefined;
-          const state = await api.get_window_state(input, { check, callerId, validateResult: (value, commit) => {
-            prepared = desktopResult(method, value);
-            publish = commit;
-          } }).catch(error => { check(); throw error; });
-          check();
-          publish?.();
-          return prepared ?? desktopResult(method, state);
+          const started = performance.now();
+          let admitted = false, snapshots = 0, outcome = 'failed';
+          try {
+            check();
+            if (activeWaits.has(api) || [...activeWaits.values()].includes(callerId) || activeWaits.size >= MAX_ACTIVE_WAITS) {
+              throw new ComputerError('VERIFY_BUSY: one wait per caller and four waits overall are allowed.');
+            }
+            activeWaits.set(api, callerId);
+            admitted = true;
+            let prepared: ToolResult | undefined;
+            let publish: (() => void) | undefined;
+            const state = await api.get_window_state(input, { check, reportWait: count => { snapshots = count; }, validateResult: (value, commit) => {
+              prepared = desktopResult(method, value);
+              publish = commit;
+            } }).catch(error => { check(); throw error; });
+            check();
+            publish?.();
+            const result = prepared ?? desktopResult(method, state);
+            outcome = 'satisfied';
+            return result;
+          } catch (error) {
+            outcome = error instanceof ComputerError ? /^([A-Z][A-Z0-9_]*):/.exec(error.message)?.[1] ?? 'failed' : 'failed';
+            throw error;
+          } finally {
+            if (admitted) activeWaits.delete(api);
+            const until = (input as { wait: { until: string } }).wait.until;
+            logInfo(`desktop wait caller=${callerId} until=${until} outcome=${outcome} elapsed_ms=${Math.round(performance.now() - started)} snapshots=${snapshots}`);
+          }
         }
         value = await invoke(input);
       }

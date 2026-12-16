@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { capabilityTools, DESKTOP_CAPABILITIES, type Capabilities } from '../src/shared/types.js';
 import { BROWSER_READ_TOOLS, BROWSER_WRITE_TOOLS } from '../src/shared/browser-control.js';
 
 const native = vi.hoisted(() => ({
-  act: vi.fn(), getWindowState: vi.fn(), call: null as any, apis: [] as any[],
+  log: vi.fn(), act: vi.fn(), getWindowState: vi.fn(), call: null as any, apis: [] as any[],
   allowUnattributed: false, browserToolsEnabled: true, liveCaps: { screen: true, control: true, clipboardRead: true, clipboardWrite: true }, correlations: new Map<string, { sessionId: string }>()
 }));
+vi.mock('../src/main/logger.js', () => ({ logInfo: native.log, logWarn: vi.fn() }));
 vi.mock('../src/main/config.js', () => ({ effectiveCapabilities: () => native.liveCaps, getConfig: () => ({ multiAgent: { allowUnattributedCalls: native.allowUnattributed }, mcp: { browserToolsEnabled: native.browserToolsEnabled } }) }));
 vi.mock('../src/main/session/correlation.js', () => ({
   requestCorrelation: (requestId: string) => native.correlations.get(requestId) ?? null,
@@ -55,7 +57,6 @@ describe('Windows Desktop public registrar', () => {
     const api = surface({ control: false });
     await api.call('list_windows');
     native.apis[0].get_window_state.mockImplementationOnce(async (_args: unknown, guard: any) => {
-      expect(guard.callerId).toMatch(/^[a-f0-9]{16}$/);
       guard.check();
       native.liveCaps.screen = false;
       guard.check();
@@ -63,6 +64,69 @@ describe('Windows Desktop public registrar', () => {
     const result = await api.call('get_window_state', { window, wait: { until: 'foreground' } });
     expect(result.structuredContent.error.code).toBe('TOOL_DISABLED');
     expect(native.act).not.toHaveBeenCalled();
+  });
+
+  it('limits waits per caller and globally, releases capacity on completion, and logs pseudonyms only', async () => {
+    const api = surface();
+    const id = '2026-12-17-01234567', query = 'private wait query';
+    const wait = { window, wait: { until: 'ui_appears', query } };
+    const pending: Array<Promise<any>> = [];
+    const release: Array<() => void> = [];
+    const admit = async (principal: string) => {
+      native.call = { caller: { sessionId: principal } };
+      await api.call('list_windows');
+      const backend = native.apis.at(-1)!;
+      backend.get_window_state.mockImplementationOnce(async (_args: unknown, guard: any) => {
+        await new Promise<void>(resolve => release.push(resolve));
+        guard.reportWait(7);
+        guard.check();
+      });
+      pending.push(api.call('get_window_state', wait));
+      expect(release).toHaveLength(pending.length);
+    };
+    try {
+      await admit(id);
+      const duplicate = await api.call('get_window_state', wait);
+      expect(duplicate.structuredContent.error.code).toBe('VERIFY_BUSY');
+      expect(native.apis.at(-1)!.get_window_state).toHaveBeenCalledOnce();
+      await admit('second'); await admit('third'); await admit('fourth');
+      native.call = { caller: { sessionId: 'fifth' } };
+      expect((await api.call('get_window_state', wait)).structuredContent.error.code).toBe('VERIFY_BUSY');
+      expect(native.apis.at(-1)!.get_window_state).not.toHaveBeenCalled();
+      release[0]!();
+      await pending[0];
+      native.call = { caller: { sessionId: 'fifth' } };
+      expect((await api.call('get_window_state', wait)).isError).not.toBe(true);
+    } finally {
+      release.forEach(resolve => resolve());
+      await Promise.all(pending);
+    }
+    const logs = native.log.mock.calls.map(([line]) => String(line)).filter(line => line.startsWith('desktop wait '));
+    expect(logs).toHaveLength(7);
+    expect(logs.join('\n')).not.toContain(id);
+    expect(logs.join('\n')).not.toContain(query);
+    expect(logs.join('\n')).not.toContain(createHash('sha256').update(id).digest('hex').slice(0, 16));
+    const first = logs[0]!.match(/caller=([a-f0-9]{16})/)?.[1];
+    expect(first).toBeTruthy();
+    expect(logs.some(line => line.includes('caller=' + first) && line.includes('outcome=satisfied') && line.includes('snapshots=7'))).toBe(true);
+  });
+
+  it('keeps the per-caller limit after request identity resolves to a session', async () => {
+    native.allowUnattributed = true;
+    native.call = { caller: { requestId: 'wait-request' } };
+    const api = surface();
+    await api.call('list_windows');
+    const original = native.apis.at(-1)!;
+    let release!: () => void;
+    original.get_window_state.mockImplementationOnce(async () => new Promise<void>(resolve => { release = resolve; }));
+    const wait = { window, wait: { until: 'foreground' } };
+    const pending = api.call('get_window_state', wait);
+    try {
+      native.correlations.set('wait-request', { sessionId: 'wait-cap-resolved-session' });
+      native.call = { caller: { sessionId: 'wait-cap-resolved-session', requestId: 'wait-cap-later-request' } };
+      expect((await api.call('get_window_state', wait)).structuredContent.error.code).toBe('VERIFY_BUSY');
+      expect(original.get_window_state).toHaveBeenCalledOnce();
+    } finally { release(); await pending; }
   });
 
   it('rejects a cancelled wait before reading and leaves ordinary read calls unchanged', async () => {

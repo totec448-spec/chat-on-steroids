@@ -834,7 +834,7 @@ function runHelper(request: Record<string, unknown>, expected?: ExpectedHelper, 
     try {
       return await sendHelperRequest(request, expected, beforeSend);
     } finally {
-      logInfo(
+      if (!request['waitEvidence']) logInfo(
         `desktop timing op=${operation} helper_queue_ms=${startedAt - queuedAt} helper_ms=${Date.now() - startedAt}`
       );
     }
@@ -880,14 +880,14 @@ const frames = new Map<number, Frame>();
  */
 let exclusiveQueue: Promise<unknown> = Promise.resolve();
 
-function exclusive<T>(task: () => Promise<T>): Promise<T> {
+function exclusive<T>(task: () => Promise<T>, logTiming = true): Promise<T> {
   const queuedAt = Date.now();
   const measured = async (): Promise<T> => {
     const startedAt = Date.now();
     try {
       return await task();
     } finally {
-      logInfo(`desktop timing exclusive_queue_ms=${startedAt - queuedAt} exclusive_ms=${Date.now() - startedAt}`);
+      if (logTiming) logInfo(`desktop timing exclusive_queue_ms=${startedAt - queuedAt} exclusive_ms=${Date.now() - startedAt}`);
     }
   };
   const result = exclusiveQueue.then(measured, measured);
@@ -908,8 +908,12 @@ const uiRefs = new Map<
  * outstanding ref is meaningless — and acting on one would click whatever now happens to
  * hold that id. Stamping the generation makes that detectable instead of silent.
  */
+function uiRefId(index: number, snapshotId: number, generation: number): string {
+  return `g${generation}_s${snapshotId}_e${index + 1}`;
+}
+
 function rememberUiRef(window: number, runtimeKey: string, index: number, snapshotId: number, generation: number): string {
-  const ref = `g${generation}_s${snapshotId}_e${index + 1}`;
+  const ref = uiRefId(index, snapshotId, generation);
   uiRefs.set(ref, { window, runtimeKey, generation, snapshotId });
   while (uiRefs.size > 1000) {
     const oldest = uiRefs.keys().next().value as string | undefined;
@@ -999,8 +1003,9 @@ async function findUiLocked(
     maxResults?: number;
   },
   frame: Frame | null,
-  suppliedReply?: Record<string, any>
-): Promise<{ window: number; snapshotId: number; elements: UiElementInfo[]; accessibility?: AccessibilityContext }> {
+  suppliedReply?: Record<string, any>,
+  deferRefs = false
+): Promise<{ window: number; snapshotId: number; elements: UiElementInfo[]; accessibility?: AccessibilityContext; publishRefs?: () => void }> {
   const request = {
     op: 'find_ui',
     ...(opts.window === undefined ? {} : { id: opts.window }),
@@ -1025,9 +1030,10 @@ async function findUiLocked(
   if (!Number.isInteger(windowId) || windowId < 1) {
     throw new ComputerError('The desktop helper returned UI elements without a valid window identity.');
   }
-  logInfo(
+  if (!deferRefs) logInfo(
     `desktop uia window_snapshot=${snapshotId} visited=${Number(reply['visited']) || 0} returned=${raw.length} truncated=${reply['truncated'] === true}`
   );
+  const pendingRefs: Array<{ runtimeKey: string; index: number }> = [];
   const elements = raw.map((item, index): UiElementInfo => {
     const bounds = item['bounds'] as Rect;
     let imageBounds: Rect | null = null;
@@ -1056,9 +1062,10 @@ async function findUiLocked(
       };
     }
     const runtimeKey = String(item['runtimeKey'] ?? '');
+    if (runtimeKey && deferRefs) pendingRefs.push({ runtimeKey, index });
     return {
       ref: runtimeKey
-        ? rememberUiRef(windowId, runtimeKey, index, snapshotId, replyGeneration)
+        ? deferRefs ? uiRefId(index, snapshotId, replyGeneration) : rememberUiRef(windowId, runtimeKey, index, snapshotId, replyGeneration)
         : `unavailable-${snapshotId}-${index + 1}`,
       name: String(item['name'] ?? ''),
       role: String(item['role'] ?? ''),
@@ -1083,7 +1090,11 @@ async function findUiLocked(
   }
   const focused = raw.findIndex(item => item['runtimeKey'] === reply['focused_element']);
   if (focused >= 0) context.focusedElement = elements[focused]!.ref;
-  return { window: windowId, snapshotId, elements, ...(Object.keys(context).length > 0 ? { accessibility: context } : {}) };
+  const publishRefs = deferRefs ? () => {
+    assertHelperGeneration(replyGeneration, { generation: replyGeneration, code: 'STALE_REF' });
+    for (const { runtimeKey, index } of pendingRefs) rememberUiRef(windowId, runtimeKey, index, snapshotId, replyGeneration);
+  } : undefined;
+  return { window: windowId, snapshotId, elements, ...(publishRefs ? { publishRefs } : {}), ...(Object.keys(context).length > 0 ? { accessibility: context } : {}) };
 }
 
 export type WindowsStateWait =
@@ -1101,7 +1112,8 @@ type WindowStateOptions = {
   expectedApp?: string;
   wait?: WindowsStateWait;
   check?: () => void;
-  callerId?: string;
+  reportWait?: (snapshots: number) => void;
+  deferRefs?: boolean;
   probeOnly?: boolean;
   confirmUntil?: WindowsStateWait['until'];
 };
@@ -1118,6 +1130,7 @@ type WindowStateResult = {
   related?: Array<{ window: WindowInfo; screenshot: Screenshot | null; error?: string }>;
   verification?: { until: WindowsStateWait['until']; elapsed_ms: number; satisfied: true };
   evidence?: { generation: number; complete: boolean; matched: boolean };
+  publishRefs?: () => void;
 };
 export async function getWindowState(opts: WindowStateOptions): Promise<WindowStateResult> {
   return opts.wait ? waitWindowState(opts) : exclusive(() => getWindowStateLocked(opts));
@@ -1177,8 +1190,8 @@ async function getWindowStateLocked(opts: WindowStateOptions, identity?: WindowS
         (opts.confirmUntil === 'foreground' && window.state !== 'foreground') ||
         (opts.confirmUntil === 'ui_disappears' && (reply['matched'] || !reply['scanComplete']));
       const found = includeUi && uiUnavailable === null && !opts.probeOnly && !rejected
-        ? await findUiLocked({ window: window.id, maxResults: opts.maxElements ?? 60 }, frame, reply)
-        : { window: window.id, snapshotId: null, elements: [] as UiElementInfo[], accessibility: undefined };
+        ? await findUiLocked({ window: window.id, maxResults: opts.maxElements ?? 60 }, frame, reply, !!opts.wait)
+        : { window: window.id, snapshotId: null, elements: [] as UiElementInfo[], accessibility: undefined, publishRefs: undefined };
       const related: Array<{ window: WindowInfo; screenshot: Screenshot | null; error?: string }> = [];
       if (process.platform === 'win32' && opts.includeRelated && !screenshotUnavailable && Array.isArray(reply['relatedWindows'])) {
         for (const relatedWindow of (reply['relatedWindows'] as WindowInfo[]).slice(0, 3)) {
@@ -1205,6 +1218,7 @@ async function getWindowStateLocked(opts: WindowStateOptions, identity?: WindowS
         ...(screenshotUnavailable ? { screenshotUnavailable } : {}),
         ...(includeUi && uiUnavailable === null && typeof reply['truncated'] === 'boolean' ? { uiTruncated: reply['truncated'] || (!!opts.expectedApp && reply['scanComplete'] === false) } : {}),
         ...(found.accessibility ? { accessibility: found.accessibility } : {}),
+        ...(found.publishRefs ? { publishRefs: found.publishRefs } : {}),
         ...(opts.expectedApp ? { evidence: { generation: generationOfReply(reply), complete: reply['scanComplete'] === true, matched: reply['matched'] === true } } : {}),
         ...(related.length > 0 ? { related } : {})
       };
@@ -1221,7 +1235,7 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
   const wait = opts.wait!;
   const timeout = wait.timeout_ms ?? 2000;
   const started = performance.now(), deadline = started + timeout;
-  let first = true, incomplete = false, pollMs = 100;
+  let first = true, incomplete = false, pollMs = 100, snapshots = 0;
   const timeoutError = () => {
     return new ComputerError(incomplete
       ? 'VERIFY_INDETERMINATE: UIA could not prove the condition before the deadline.'
@@ -1229,7 +1243,8 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
   };
   const uiWait = wait.until !== 'foreground';
   const output = uiWait && opts.query === undefined && opts.role === undefined ? { ...opts, query: wait.query, role: wait.role } : opts;
-  const sameFilter = uiWait && output.query === wait.query && output.role === wait.role;
+  const normalize = (value?: string) => value?.trim() ?? '';
+  const sameFilter = uiWait && normalize(output.query) === normalize(wait.query) && normalize(output.role) === normalize(wait.role);
   try {
     for (;;) {
       opts.check?.();
@@ -1238,6 +1253,7 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
         opts.check?.();
         if (!immediate && performance.now() >= deadline) throw timeoutError();
       };
+      const beforeSend = () => { checkDeadline(); snapshots++; };
       first = false;
       const confirmedState = await exclusive(async () => {
         checkDeadline();
@@ -1245,7 +1261,7 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
           ...opts, includeScreenshot: false, includeRelated: false, includeUi: uiWait,
           query: uiWait ? wait.query : undefined, role: uiWait ? wait.role : undefined,
           maxElements: 1, probeOnly: uiWait
-        }, identity, checkDeadline);
+        }, identity, beforeSend);
         identity ??= { window: sample.window, generation: sample.evidence!.generation };
         incomplete = uiWait && (!!sample.uiUnavailable || (!sample.evidence?.matched && !sample.evidence?.complete));
         checkDeadline();
@@ -1254,7 +1270,7 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
             sample.evidence?.complete && !sample.evidence.matched);
         if (satisfied) {
           const confirmUntil = !uiWait || sameFilter ? wait.until : undefined;
-          const result = await getWindowStateLocked({ ...output, confirmUntil }, identity, checkDeadline);
+          const result = await getWindowStateLocked({ ...output, confirmUntil }, identity, beforeSend);
           opts.check?.();
           if (result.uiUnavailable) throw new ComputerError('VERIFY_INDETERMINATE: accessibility provider unavailable.');
           const confirmed = wait.until === 'foreground' ? result.window.state === 'foreground' :
@@ -1267,11 +1283,14 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
           incomplete = uiWait && (result.evidence?.matched ? wait.until === 'ui_appears' : !result.evidence?.complete);
         }
         return null;
-      });
+      }, false);
       if (confirmedState) {
         opts.check?.();
         assertHelperGeneration(identity!.generation, { generation: identity!.generation, code: 'STALE_REF' });
-        logInfo(`desktop wait caller=${opts.callerId ?? 'local'} until=${wait.until} outcome=satisfied elapsed_ms=${confirmedState.verification!.elapsed_ms}`);
+        if (!opts.deferRefs) {
+          confirmedState.publishRefs?.();
+          delete confirmedState.publishRefs;
+        }
         return confirmedState;
       }
       opts.check?.();
@@ -1279,10 +1298,8 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
       await new Promise(resolve => setTimeout(resolve, Math.min(pollMs, Math.max(0, deadline - performance.now()))));
       pollMs = Math.min(350, Math.round(pollMs * 1.5));
     }
-  } catch (error) {
-    const code = error instanceof ComputerError ? /^([A-Z][A-Z0-9_]*):/.exec(error.message)?.[1] : undefined;
-    logInfo(`desktop wait caller=${opts.callerId ?? 'local'} until=${wait.until} outcome=${code ?? 'failed'} elapsed_ms=${Math.round(performance.now() - started)}`);
-    throw error;
+  } finally {
+    opts.reportWait?.(snapshots);
   }
 }
 

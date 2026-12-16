@@ -902,16 +902,22 @@ function Find-UiElements($request) {
         $matches = (-not $query -or $name.ToLowerInvariant().Contains($query) -or $automationId.ToLowerInvariant().Contains($query))
         $matches = $matches -and (-not $role -or $control.ToLowerInvariant().Contains($role))
         if ($matches) {
-          $matched = $true
-          if ($request.probeOnly) { break }
           $r = $current.BoundingRectangle
           $hasBounds = $r.Width -gt 0 -and $r.Height -gt 0 -and -not [double]::IsInfinity($r.X) -and -not [double]::IsInfinity($r.Y)
           $availableActions = @()
-          try { $availableActions = @(Get-UiActions $element $current) } catch { }
+          # A bounded control already meets the normal filter. For probe-only
+          # requests, inspect patterns only when they decide eligibility.
+          if (-not $request.probeOnly -or -not $hasBounds) {
+            try { $availableActions = @(Get-UiActions $element $current) } catch {
+              if ($request.waitEvidence -and -not $hasBounds) { $scanIncomplete = $true }
+            }
+          }
           # UIA Invoke/Toggle/Select/Scroll can work without a drawable rectangle,
           # for example in minimized windows or virtualized lists. Retain their
           # exact semantic identity; zero bounds never authorize a physical click.
           if ($hasBounds -or $availableActions.Count -gt 0) {
+            $matched = $true
+            if ($request.probeOnly) { break }
             $runtimeKey = Ui-RuntimeKey $element
             $entry = @{
               runtimeKey = $runtimeKey
@@ -1212,6 +1218,7 @@ function Handle-Request($request) {
           maxVisited = $request.maxVisited
           probeOnly = $request.probeOnly
           confirmUntil = $request.confirmUntil
+          waitEvidence = $request.waitEvidence
         }
         try {
           $ui = Find-UiElements $uiRequest

@@ -25,6 +25,8 @@ function fixture() {
 describe('Windows Window2 interface', () => {
   it('publishes the wait vocabulary instead of an opaque object while retaining strict runtime validation', () => {
     const schema = toolSchemaJson(WINDOWS_API_SCHEMAS.get_window_state) as any;
+    expect(schema.if).toEqual({ required: ['wait'] });
+    expect(schema.then).toEqual({ properties: { include_screenshot: { const: false }, include_text: { const: true } } });
     expect(schema.properties.wait.anyOf).toEqual([
       expect.objectContaining({ properties: expect.objectContaining({ until: expect.objectContaining({ const: 'foreground' }) }), required: ['until'] }),
       expect.objectContaining({ properties: expect.objectContaining({ until: expect.objectContaining({ enum: ['ui_appears', 'ui_disappears'] }) }), required: ['until', 'query'] })
@@ -76,7 +78,6 @@ describe('Windows Window2 interface', () => {
     result.screenshot = null; result.related = [];
     let allowed = true;
     const guard = {
-      callerId: 'fixture',
       check: () => { if (!allowed) throw new ComputerError('TOOL_DISABLED: revoked'); },
       validateResult: () => { allowed = false; }
     };
@@ -90,14 +91,15 @@ describe('Windows Window2 interface', () => {
     result.screenshot = null; result.related = [];
     let publish!: () => void;
     let allowed = true;
+    result.publishRefs = vi.fn();
     await api.get_window_state({ window, wait: { until: 'foreground' } }, {
-      callerId: 'fixture',
       check: () => { if (!allowed) throw new ComputerError('TOOL_DISABLED: revoked'); },
       validateResult: (_value, commit) => { publish = commit; }
     });
     await expect(api.click({ window, element_index: 0 })).rejects.toThrow('STALE_WINDOW_STATE');
     allowed = false;
     expect(publish).toThrow('TOOL_DISABLED');
+    expect(result.publishRefs).not.toHaveBeenCalled();
     await expect(api.click({ window, element_index: 0 })).rejects.toThrow('STALE_WINDOW_STATE');
     expect(backend.act).not.toHaveBeenCalled();
   });

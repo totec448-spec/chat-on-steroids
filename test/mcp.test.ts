@@ -1490,7 +1490,7 @@ describe('surface boundaries', () => {
           ? (tool.name === 'browser_action' ? 4_300 : 2_300)
           : IS_WINDOWS && desktopTools.includes(tool)
           // The wait union is advertised once, only on the read tool.
-          ? (tool.name === 'exec' ? 1_500 : tool.name === 'get_window_state' ? 1_550 : 950)
+          ? (tool.name === 'exec' ? 1_500 : tool.name === 'get_window_state' ? 1_530 : 950)
           : tool.name === 'computer'
           // Retain the existing legacy schema allowance on macOS.
           ? 7_400
@@ -2119,6 +2119,9 @@ describe('desktop capabilities', () => {
     expect(click.properties.element_index.type).toBe('integer');
     expect(click.properties.screenshotId.type).toBe('string');
     expect(click.properties.mouse_button.enum).toEqual(['left', 'right', 'middle', 'l', 'r', 'm']);
+    const wait = tools.find(t => t.name === 'get_window_state')!.inputSchema;
+    expect(wait.if).toEqual({ required: ['wait'] });
+    expect(wait.then).toEqual({ properties: { include_screenshot: { const: false }, include_text: { const: true } } });
     const scroll = tools.find(t => t.name === 'scroll')!.inputSchema;
     expect(scroll.properties.scrollY.minimum).toBe(-1_200_000);
     expect(scroll.properties.scrollY.maximum).toBe(1_200_000);
@@ -2139,7 +2142,9 @@ describe('desktop capabilities', () => {
       ['click', { window, element_index: -1 }],
       ['click', { window, mouse_button: 'invalid', x: 1, y: 1 }],
       ['scroll', { window, x: 1, y: 1, scrollX: 0, scrollY: 1_200_001 }],
-      ['get_window_state', { window, include_screenshot: false, include_text: false }]
+      ['get_window_state', { window, include_screenshot: false, include_text: false }],
+      ['get_window_state', { window, include_screenshot: true, wait: { until: 'foreground' } }],
+      ['get_window_state', { window, include_text: false, wait: { until: 'foreground' } }]
     ] as const) {
       const reply = await desktop('tools/call', { name, arguments: args });
       expect(failed(reply), `${name}: ${textOf(reply)}`).toBe(true);
