@@ -6,7 +6,7 @@ const native = vi.hoisted(() => {
   const fakeContents = () => Object.assign(new EventEmitter(), {
     id: nextId++, debugger: Object.assign(new EventEmitter(), { isAttached: () => false }),
     setWindowOpenHandler: vi.fn(), loadURL: vi.fn(async () => {}), loadFile: vi.fn(async () => {}), send: vi.fn(),
-    focus: vi.fn(), close: vi.fn(), isDestroyed: () => false
+    focus: vi.fn(), close: vi.fn(), isDestroyed: () => false, isFocused: vi.fn(() => true)
   });
   const panels: Array<{ webContents: ReturnType<typeof fakeContents> }> = [];
   class WebContentsView {
@@ -14,14 +14,26 @@ const native = vi.hoisted(() => {
     setBackgroundColor = vi.fn();
     setBounds = vi.fn();
     setVisible = vi.fn();
+    getVisible = vi.fn(() => true);
     constructor() { panels.push(this); }
   }
+  class BaseWindow {
+    on = vi.fn();
+    contentView = { addChildView: vi.fn(), removeChildView: vi.fn() };
+    getContentBounds = () => ({ x: 0, y: 0, width: 900, height: 700 });
+    isDestroyed = () => false;
+    isMinimized = vi.fn(() => false);
+    isMaximized = () => false;
+    isFocused = vi.fn(() => true);
+    isVisible = vi.fn(() => true);
+    removeMenu = vi.fn(); show = vi.fn(); focus = vi.fn(); setTitle = vi.fn();
+  }
   const menu = vi.fn((_template: Array<{label?: string; click?: () => void}>) => ({ popup: vi.fn() }));
-  return { panels, WebContentsView, menu, open: vi.fn(async () => 'edge'),
+  return { panels, WebContentsView, BaseWindow, menu, open: vi.fn(async () => 'edge'),
     icon: vi.fn(async () => ({ isEmpty: () => false, toDataURL: () => 'data:image/png;base64,AA==' })),
     thumbnail: vi.fn(async () => ({ isEmpty: () => false, toDataURL: () => 'data:image/png;base64,AA==' })) };
 });
-vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, WebContentsView: native.WebContentsView, nativeTheme: { shouldUseDarkColors: false },
+vi.mock('electron', () => ({ BaseWindow: native.BaseWindow, BrowserWindow: class {}, WebContentsView: native.WebContentsView, nativeTheme: { shouldUseDarkColors: false },
   app: { getFileIcon: native.icon }, nativeImage: { createThumbnailFromPath: native.thumbnail }, session: {}, shell: {},
   Menu: { buildFromTemplate: native.menu }, clipboard: { writeText: vi.fn() } }));
 vi.mock('../src/main/config.js', () => ({ getConfig: () => ({ ui: { chatBrowser: 'cos', language: 'pt-BR' } }) }));
@@ -539,6 +551,72 @@ it('opens a blank manual tab in its own window through the real tab owner', () =
   expect(host.model.tab(created.id)).toMatchObject({ url: 'about:blank', active: true });
   expect(contents.loadURL).not.toHaveBeenCalled();
   expect(toolbar.send).toHaveBeenCalledWith('cos-browser:focus-address');
+});
+
+function keyboardFixture() {
+  const host = new CosBrowser({ preloadDir: 'unused', rendererUrl: () => null, rendererDir: 'unused' }) as any;
+  host.ses = { cookies: {} };
+  const windowId = host.control.createWindow({ url: 'https://example.test/', focused: true, state: 'normal', type: 'normal' });
+  const id = host.model.activeTab(windowId);
+  const view = host.views.get(id);
+  const frame = host.frames.get(windowId);
+  const toolbar = frame.toolbar.webContents;
+  const primary = { control: process.platform !== 'darwin', meta: process.platform === 'darwin' };
+  function key(contents: EventEmitter, value: string, extra: object = {}) {
+    const event = { preventDefault: vi.fn() };
+    contents.emit('before-input-event', event, { type: 'keyDown', key: value, ...primary,
+      alt: false, shift: false, isAutoRepeat: false, isComposing: false, ...extra });
+    return event.preventDefault;
+  }
+  return { host, windowId, id, view, frame, toolbar, key };
+}
+
+it('routes primary L and T from the focused page and toolbar through their native window owner', () => {
+  const { host, windowId, id, view, toolbar, key } = keyboardFixture();
+  expect(key(view.webContents, 'l')).toHaveBeenCalledTimes(1);
+  expect(toolbar.focus).toHaveBeenCalledTimes(1);
+  expect(toolbar.send).toHaveBeenLastCalledWith('cos-browser:focus-address');
+  expect(host.model.tabsOf(windowId)).toEqual([id]);
+  expect(key(toolbar, 't')).toHaveBeenCalledTimes(1);
+  const next = host.model.activeTab(windowId);
+  expect(next).not.toBe(id);
+  expect(host.model.tabsOf(windowId)).toEqual([id, next]);
+  expect(host.views.get(next).webContents.loadURL).toHaveBeenCalledExactlyOnceWith('about:blank');
+  expect(view.webContents.loadURL).toHaveBeenCalledExactlyOnceWith('https://example.test/');
+  expect(toolbar.send).toHaveBeenLastCalledWith('cos-browser:focus-address');
+  expect(key(host.views.get(next).webContents, 't', { isAutoRepeat: true })).not.toHaveBeenCalled();
+  expect(host.model.tabsOf(windowId)).toHaveLength(2);
+});
+
+it('does not redirect unrelated input, background, hidden, detached or debugger-owned pages', () => {
+  const { host, windowId, id, view, frame, toolbar, key } = keyboardFixture();
+  const contents = view.webContents;
+  for (const [value, extra] of [
+    ['w', {}], ['ArrowLeft', { alt: true }], ['l', { shift: true }], ['t', { alt: true }],
+    ['l', { control: true, meta: true }], ['l', { isComposing: true }], ['t', { type: 'keyUp' }]
+  ] as const) expect(key(contents, value, extra)).not.toHaveBeenCalled();
+  contents.isFocused.mockReturnValue(false);
+  expect(key(contents, 't')).not.toHaveBeenCalled();
+  contents.isFocused.mockReturnValue(true);
+  frame.base.isFocused.mockReturnValue(false);
+  expect(key(toolbar, 't')).not.toHaveBeenCalled();
+  frame.base.isFocused.mockReturnValue(true);
+  frame.base.isMinimized.mockReturnValue(true);
+  expect(key(contents, 't')).not.toHaveBeenCalled();
+  frame.base.isMinimized.mockReturnValue(false);
+  view.getVisible.mockReturnValue(false);
+  expect(key(contents, 't')).not.toHaveBeenCalled();
+  view.getVisible.mockReturnValue(true);
+  contents.debugger.isAttached = () => true;
+  expect(key(contents, 't')).not.toHaveBeenCalled();
+  contents.debugger.isAttached = () => false;
+  const other = host.control.createTab(windowId, 'about:blank', { active: true });
+  expect(key(contents, 't')).not.toHaveBeenCalled();
+  expect(host.model.tabsOf(windowId)).toEqual([id, other]);
+  host.control.closeTab(id);
+  expect(key(contents, 't')).not.toHaveBeenCalled();
+  expect(host.model.tabsOf(windowId)).toEqual([other]);
+  expect(toolbar.focus).not.toHaveBeenCalled();
 });
 
 it('opens ordinary links only after the native menu action in the current owning tab', () => {

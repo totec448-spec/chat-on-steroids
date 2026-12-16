@@ -611,6 +611,7 @@ export class CosBrowser {
     base.contentView.addChildView(toolbar);
     const frame: Frame = { id, base, toolbar, shown: false, overlay: tokens['--page']! };
     this.frames.set(id, frame);
+    toolbar.webContents.on('before-input-event', (event, input) => this.navigationShortcut(id, toolbar.webContents, event, input));
     this.loadPage(toolbar.webContents, 'cos-browser.html');
     base.on('resize', () => this.layout(id));
     base.on('focus', () => this.model.focusWindow(id));
@@ -756,6 +757,35 @@ export class CosBrowser {
     }
   }
 
+  private focusAddress(frame: Frame): void {
+    frame.toolbar.webContents.focus();
+    frame.toolbar.webContents.send('cos-browser:focus-address');
+  }
+
+  /** Native window-local shortcuts only; page scripts cannot invoke a toolbar action. */
+  private navigationShortcut(windowId: number | undefined, contents: WebContents, event: Electron.Event, input: Electron.Input): void {
+    if (input.type !== 'keyDown' || input.isAutoRepeat || input.isComposing || input.alt || input.shift ||
+        (process.platform === 'darwin' ? !input.meta || input.control : !input.control || input.meta)) return;
+    const key = input.key.toLowerCase();
+    if (key !== 'l' && key !== 't') return;
+    const frame = windowId === undefined ? undefined : this.frames.get(windowId);
+    if (!this.running() || this.quitting || !frame?.shown || frame.base.isDestroyed() || !frame.base.isVisible() ||
+        frame.base.isMinimized() || !frame.base.isFocused() || contents.isDestroyed() || !contents.isFocused()) return;
+    const toolbar = frame.toolbar.webContents;
+    if (toolbar.isDestroyed() || !frame.toolbar.getVisible()) return;
+    const activeId = this.model.activeTab(frame.id);
+    if (contents !== toolbar) {
+      const view = this.views.get(contents.id);
+      // A hidden, moved, covered or debugger-driven page must never redirect input to the toolbar.
+      if (activeId !== contents.id || view?.webContents !== contents || !view.getVisible() ||
+          this.signIn?.contents === contents || contents.debugger.isAttached()) return;
+    }
+    if (key === 'l' && activeId === null) return;
+    event.preventDefault();
+    if (key === 't') this.toolbarAction(toolbar, 'new-tab', undefined);
+    else this.focusAddress(frame);
+  }
+
   /** Toolbar actions, accepted only from this window's own toolbar and for its own tabs. */
   toolbarAction(sender: WebContents, action: string, tabId: unknown, input?: unknown): void {
     const frame = [...this.frames.values()].find(candidate => candidate.toolbar.webContents === sender);
@@ -763,8 +793,7 @@ export class CosBrowser {
     if (action === 'extension') { this.openExtensionPopup(frame); return; }
     if (action === 'new-tab') {
       this.control.createTab(frame.id, 'about:blank', { active: true });
-      sender.focus();
-      sender.send('cos-browser:focus-address');
+      this.focusAddress(frame);
       return;
     }
     if (typeof tabId !== 'number' || this.model.tab(tabId)?.windowId !== frame.id) return;
@@ -815,6 +844,7 @@ export class CosBrowser {
 
   private wire(contents: WebContents): void {
     const id = contents.id;
+    contents.on('before-input-event', (event, input) => this.navigationShortcut(this.model.tab(id)?.windowId, contents, event, input));
     let menuGeneration = 0;
     const externalSignIn = (event: Electron.Event & { isMainFrame?: boolean }, url: string) => {
       if (event.isMainFrame === false || !isGoogleSignIn(url)) return;
