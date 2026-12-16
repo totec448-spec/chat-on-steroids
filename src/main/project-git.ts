@@ -58,6 +58,7 @@ async function readWorkingBytes(projectId: string, relative: string, limit: numb
 }
 
 let englishMessagesAnnounced = false;
+export function resetEnglishMessagesNoticeForTests(): void { englishMessagesAnnounced = false; }
 /** Says once, when the system language is not English, that Git is asked for English messages. */
 function announceEnglishMessages(environment: NodeJS.ProcessEnv): void {
   if (englishMessagesAnnounced) return;
