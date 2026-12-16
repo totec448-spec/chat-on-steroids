@@ -129,6 +129,35 @@ it('reports a clean repository and a non-repository without inventing changes', 
   expect(await readProjectGitSnapshot(plain.id)).toMatchObject({ state: 'not-repository', changes: [] });
 });
 
+// A Git whose messages follow the system language, as a real one does when its translation catalogue is installed:
+// the same refusal reads in Russian unless the child is told to speak the C locale. The host's own Git may have no catalogue.
+it.skipIf(process.platform === 'win32')('tells a folder that is not a repository apart under a non-English system language', async () => {
+  const bin = path.join(directory, 'fake-bin');
+  await fs.mkdir(bin);
+  await fs.writeFile(path.join(bin, 'git'), [
+    '#!/bin/sh',
+    'if [ "$LC_ALL" = "C" ]; then echo "fatal: not a git repository (or any of the parent directories): .git" >&2',
+    'else echo "fatal: не найден git репозиторий (или один из его каталогов вплоть до точки монтирования /)" >&2; fi',
+    'exit 128',
+    ''
+  ].join('\n'), { mode: 0o755 });
+  const plainRoot = path.join(approved, 'plain-ru');
+  await fs.mkdir(plainRoot);
+  const plain = await addProject(plainRoot);
+  const saved = { PATH: process.env['PATH'], LC_ALL: process.env['LC_ALL'], LANGUAGE: process.env['LANGUAGE'] };
+  process.env['PATH'] = `${bin}${path.delimiter}${saved.PATH ?? ''}`;
+  process.env['LC_ALL'] = 'ru_RU.UTF-8';
+  process.env['LANGUAGE'] = 'ru';
+  try {
+    expect(await readProjectGitSnapshot(plain.id)).toMatchObject({ state: 'not-repository', changes: [] });
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
 it('compares committed branch history without changing the checkout or including local edits', async () => {
   const { root, id } = await committedProject();
   const original = (await exec('git', ['branch', '--show-current'], { cwd: root })).stdout.trim();
