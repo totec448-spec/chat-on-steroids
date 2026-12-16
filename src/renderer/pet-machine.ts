@@ -6,7 +6,6 @@ export type PetAction = 'openai' | 'anthropic';
 export interface Point { x: number; y: number }
 export interface PetPreference extends Point { visible: boolean }
 export const PET_SIZE = 160;
-export const PET_KEY = 'cos.ui.turTurPet.v1';
 export const DRAG_DISTANCE = 6;
 export const SPECIAL_COOLDOWN = 45_000;
 export const DEFAULT_PET_MANIFEST = manifest as unknown as PetAnimationManifest;
