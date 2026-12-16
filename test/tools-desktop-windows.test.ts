@@ -4,9 +4,9 @@ import { BROWSER_READ_TOOLS, BROWSER_WRITE_TOOLS } from '../src/shared/browser-c
 
 const native = vi.hoisted(() => ({
   act: vi.fn(), getWindowState: vi.fn(), call: null as any, apis: [] as any[],
-  allowUnattributed: false, browserToolsEnabled: true, correlations: new Map<string, { sessionId: string }>()
+  allowUnattributed: false, browserToolsEnabled: true, liveCaps: { screen: true, control: true, clipboardRead: true, clipboardWrite: true }, correlations: new Map<string, { sessionId: string }>()
 }));
-vi.mock('../src/main/config.js', () => ({ getConfig: () => ({ multiAgent: { allowUnattributedCalls: native.allowUnattributed }, mcp: { browserToolsEnabled: native.browserToolsEnabled } }) }));
+vi.mock('../src/main/config.js', () => ({ effectiveCapabilities: () => native.liveCaps, getConfig: () => ({ multiAgent: { allowUnattributedCalls: native.allowUnattributed }, mcp: { browserToolsEnabled: native.browserToolsEnabled } }) }));
 vi.mock('../src/main/session/correlation.js', () => ({
   requestCorrelation: (requestId: string) => native.correlations.get(requestId) ?? null,
   onRequestCorrelation: () => () => undefined
@@ -45,10 +45,36 @@ let principalSequence = 0;
 beforeEach(() => {
   vi.clearAllMocks(); native.apis.length = 0; native.correlations.clear(); native.allowUnattributed = false;
   native.browserToolsEnabled = true;
+  native.liveCaps = { screen: true, control: true, clipboardRead: true, clipboardWrite: true };
   native.call = { caller: { sessionId: `test-${++principalSequence}` } };
 });
 
 describe('Windows Desktop public registrar', () => {
+
+  it('allows a read wait with Screen but no Control, and rechecks Screen while waiting', async () => {
+    const api = surface({ control: false });
+    await api.call('list_windows');
+    native.apis[0].get_window_state.mockImplementationOnce(async (_args: unknown, guard: any) => {
+      expect(guard.callerId).toMatch(/^[a-f0-9]{16}$/);
+      guard.check();
+      native.liveCaps.screen = false;
+      guard.check();
+    });
+    const result = await api.call('get_window_state', { window, wait: { until: 'foreground' } });
+    expect(result.structuredContent.error.code).toBe('TOOL_DISABLED');
+    expect(native.act).not.toHaveBeenCalled();
+  });
+
+  it('rejects a cancelled wait before reading and leaves ordinary read calls unchanged', async () => {
+    const api = surface();
+    native.call.signal = AbortSignal.abort();
+    const result = await api.call('get_window_state', { window, wait: { until: 'foreground' } });
+    expect(result.structuredContent.error.code).toBe('VERIFY_CANCELLED');
+    expect(native.apis[0].get_window_state).not.toHaveBeenCalled();
+    await api.call('get_window_state', { window });
+    expect(native.apis[0].get_window_state).toHaveBeenCalledExactlyOnceWith({ window });
+  });
+
   it('asks before a step that takes the mouse or keyboard (#1804), runs nothing when refused, and never asks to look', async () => {
     ask.refusal = null; ask.asked.length = 0; ask.ended = 0;
     const { call } = surface();

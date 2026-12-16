@@ -1,4 +1,5 @@
 /** Codex Window2 vocabulary backed by this app's existing native Desktop owner. */
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { askBeforeDesktopStep, desktopStepEnded } from '../desktop-ask-window.js';
 import { windowsStep } from '../desktop-ask.js';
@@ -6,7 +7,7 @@ import { act, getWindowState, ComputerError } from '../computer/index.js';
 import { createWindowsComputerApi, parseWindowsKeyChord, WINDOWS_API_METHODS, WINDOWS_API_SCHEMAS, type WindowsComputerApi } from '../computer/windows-api.js';
 import { browserTabChord, isBrowserProcess } from '../computer/browser-chords.js';
 import { currentCall, noteCount } from './call-context.js';
-import { getConfig } from '../config.js';
+import { getConfig, effectiveCapabilities } from '../config.js';
 import { requestCorrelation } from '../session/correlation.js';
 import { fail, type SurfaceRegistrar, type ToolContent, type ToolResult } from './kernel.js';
 import { WINDOWS_COMPUTER_READ_METHODS, WINDOWS_COMPUTER_STATE_INPUT_METHODS } from '../../shared/windows-computer.js';
@@ -70,7 +71,7 @@ const DESCRIPTIONS: Record<string, string> = {
   get_window: 'Resolve a returned window by id and optional app identity.',
   list_apps: 'List installed and running Windows apps with their exact owned windows.',
   launch_app: 'Launch an observed app id or explicit .exe path/name, without command arguments. Observe its window afterward.',
-  get_window_state: 'Observe without activation. Images default on; include_text adds controls. query matches name/automation id; role filters type; max_elements limits matches. Search implies text. include_screenshot:false skips pixels. Use returned image coordinates.',
+  get_window_state: 'Observe without activation. Images default on; include_text adds controls. query matches name/automation id; role filters type; max_elements limits matches. Search implies text. include_screenshot:false skips pixels. Use returned image coordinates. Optional text-only wait for foreground or UI appearance/disappearance.',
   click: 'Click image-pixel x/y in the selected screenshot or current element_index; supports mouse_button and click_count. Omit screenshotId for the main image. Refresh state after input.',
   press_key: 'Press a keysym-style key or chord (Control_L+s) in the exact window. The plus key accepts plus, + or Control_L++. Automatically activates its target.',
   type_text: 'Type literal text in the exact window. Multiline text uses clipboard paste and the existing clipboard-write permission.',
@@ -115,7 +116,7 @@ async function refuseBrowserChord(key: string, window: { id: number }): Promise<
 }
 
 /** Describe a usable next observation without dispatching another action. */
-function nativeFailure(error: unknown): ToolResult | null {
+function nativeFailure(error: unknown, waiting = false): ToolResult | null {
   if (!(error instanceof ComputerError)) return null;
   // Partial completion wraps the native code. Keep the original message and exact
   // completed-action evidence; zero completed actions does not prove zero effects.
@@ -146,6 +147,13 @@ function nativeFailure(error: unknown): ToolResult | null {
       break;
     case 'ELEMENT_NOT_FOUND':
       recovery = 'Use get_window_state with include_text:true and query (control name or automation id) or role to locate the control beyond a truncated tree. Use an index from that new result.';
+      break;
+    case 'VERIFY_TIMEOUT':
+    case 'VERIFY_INDETERMINATE':
+    case 'VERIFY_CANCELLED':
+    case 'TOOL_DISABLED':
+      if (!waiting) return null;
+      recovery = 'Inspect the current window state or retry a bounded read if still needed. No input was sent.';
       break;
     case 'UIA_FAILED':
       recovery = 'Use get_window_state({window,include_text:false}) to inspect the target pixels. An unavailable accessibility provider does not imply screenshots or other tools are disabled.';
@@ -193,9 +201,34 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
       const api = apiForCaller(method);
       const invoke = api[method] as (args: unknown) => Promise<unknown>;
       let value: unknown;
-      try { value = await invoke(input); }
+      const waiting = method === 'get_window_state' && 'wait' in input && input.wait !== undefined;
+      try {
+        if (waiting) {
+          const call = currentCall();
+          const caller = call?.caller;
+          const principal = caller?.sessionId ?? caller?.conversationId ?? caller?.requestId;
+          const callerId = principal ? createHash('sha256').update(principal).digest('hex').slice(0, 16) : 'unattributed';
+          const check = () => {
+            if (call?.signal?.aborted) throw new ComputerError('VERIFY_CANCELLED: the observation request was cancelled.');
+            if (!reg.caps.screen || !effectiveCapabilities(getConfig()).screen) {
+              throw new ComputerError('TOOL_DISABLED: wait requires live Screen permission.');
+            }
+          };
+          check();
+          let prepared: ToolResult | undefined;
+          let publish: (() => void) | undefined;
+          const state = await api.get_window_state(input, { check, callerId, validateResult: (value, commit) => {
+            prepared = desktopResult(method, value);
+            publish = commit;
+          } }).catch(error => { check(); throw error; });
+          check();
+          publish?.();
+          return prepared ?? desktopResult(method, state);
+        }
+        value = await invoke(input);
+      }
       catch (error) {
-        const failure = nativeFailure(error);
+        const failure = nativeFailure(error, waiting);
         if (failure) return failure;
         throw error;
       } finally {

@@ -7119,6 +7119,12 @@ accepts bounded `query` (name/automation id), `role` and `max_elements` search o
 text unless explicitly disabled and filter during traversal, rather than slicing the first 100
 controls. Filtered results issue fresh indexes. Zero-bounds controls with advertised UIA actions
 remain semantically targetable; they never receive image coordinates or supply document text.
+Windows `get_window_state.wait` is a bounded, text-only read of an exact window/app/PID
+and helper generation. The global Desktop lock covers each probe and its confirmation,
+not the polling delay. Recheck Screen permission, cancellation and pending caller state
+before dispatch and publication; incomplete UIA scans cannot prove disappearance.
+Internal probes do not retain refs. The deadline bounds admission of native calls, not
+an already dispatched provider request. Calls without wait retain their original contract.
 Operational Desktop errors expose their original code, nullable completion evidence and a concrete
 recovery step. Recovery never dispatches another input or treats a target failure as global
 read-only mode. Preserve exact identity, generation, geometry, clipboard and browser policy checks.

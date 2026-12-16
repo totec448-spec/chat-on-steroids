@@ -7,12 +7,19 @@ const windowSchema = z.object({ app: z.string().min(1), id: z.number().int().pos
 const point = { x: z.number().finite(), y: z.number().finite() };
 const wheelDelta = z.number().finite().min(-1_200_000).max(1_200_000);
 const screenshotId = z.string().min(1).optional();
+const timeout_ms = z.number().int().min(0).max(10_000).optional();
+const waitSchema = z.union([
+  z.object({ until: z.literal('foreground'), timeout_ms }).strict(),
+  z.object({ until: z.enum(['ui_appears', 'ui_disappears']), query: z.string().trim().min(1).max(256), role: z.string().max(100).optional(), timeout_ms }).strict()
+]);
+const textOptions = { query: z.string().max(256).optional(), role: z.string().max(100).optional(), max_elements: z.number().int().min(1).max(100).optional() };
+type WaitGuard = { check: () => void; callerId: string; validateResult: (value: WindowsWindowState, publish: () => void) => void };
 export const WINDOWS_API_SCHEMAS = {
   list_windows: z.object({}),
   get_window: z.object({ id: z.number().int().positive(), app: z.string().min(1).optional() }),
   list_apps: z.object({}),
   launch_app: z.object({ app: z.string().min(1).max(32768) }),
-  get_window_state: z.object({ window: windowSchema, include_screenshot: z.boolean().optional(), include_text: z.boolean().optional(), query: z.string().max(256).optional(), role: z.string().max(100).optional(), max_elements: z.number().int().min(1).max(100).optional() }),
+  get_window_state: z.object({ window: windowSchema, include_screenshot: z.boolean().optional(), include_text: z.boolean().optional(), ...textOptions, wait: waitSchema.optional() }).refine(a => !a.wait || (a.include_screenshot !== true && a.include_text !== false), 'wait requires text-only observation'),
   click: z.object({ window: windowSchema, click_count: z.number().int().min(1).max(3).optional(), element_index: z.number().int().nonnegative().optional(), mouse_button: z.enum(['left', 'right', 'middle', 'l', 'r', 'm']).optional(), screenshotId, x: point.x.optional(), y: point.y.optional() }),
   press_key: z.object({ window: windowSchema, key: z.string().min(1).max(200) }),
   type_text: z.object({ window: windowSchema, text: z.string().max(100000) }),
@@ -31,6 +38,7 @@ export interface WindowsWindowState {
   accessibility_error?: { code: string; message: string };
   screenshot_error?: { code: string; message: string };
   screenshots: Array<{ id: string; url: string; width: number; height: number; originX: number; originY: number; zIndex: number }>;
+  verification?: Awaited<ReturnType<typeof getWindowState>>['verification'];
 }
 export interface WindowsComputerBackend {
   act: typeof act;
@@ -122,18 +130,24 @@ export function createWindowsComputerApi(backend: WindowsComputerBackend = { act
     async launch_app(input: unknown): Promise<void> {
       const args = parse('launch_app', input); await mutate(undefined, { type: 'launch_app', app: args.app });
     },
-    async get_window_state(input: unknown): Promise<WindowsWindowState> {
+    async get_window_state(input: unknown, guard?: WaitGuard): Promise<WindowsWindowState> {
       const args = parse('get_window_state', input);
-      const includeScreenshot = args.include_screenshot !== false;
+      const includeScreenshot = !args.wait && args.include_screenshot !== false;
       const hasTextOptions = args.query !== undefined || args.role !== undefined || args.max_elements !== undefined;
-      const includeUi = args.include_text ?? hasTextOptions;
+      const includeUi = args.include_text ?? (!!args.wait || hasTextOptions);
       if (hasTextOptions && !includeUi) throw new ComputerError('INVALID_ARGUMENT: query, role and max_elements need include_text:true, or omit include_text.');
       if (!includeScreenshot && !includeUi) throw new ComputerError('At least one of include_screenshot or include_text must be true.');
       const pending: { state?: State } = {};
       states.delete(args.window.id); states.set(args.window.id, pending);
       while (states.size > 32) states.delete(states.keys().next().value!);
+      const checkWait = () => {
+        guard?.check();
+        if (states.get(args.window.id) !== pending) throw new ComputerError('STALE_WINDOW_STATE: observation was superseded.');
+      };
       const result = await backend.getWindowState({ window: args.window.id, includeScreenshot, includeUi, includeRelated: includeScreenshot, maxElements: args.max_elements ?? 100,
-        ...(args.query === undefined ? {} : { query: args.query }), ...(args.role === undefined ? {} : { role: args.role }) });
+        ...(args.query === undefined ? {} : { query: args.query }), ...(args.role === undefined ? {} : { role: args.role }),
+        ...(args.wait ? { wait: args.wait, expectedApp: args.window.app, check: checkWait, callerId: guard?.callerId } : {}) });
+      if (args.wait) checkWait();
       if (states.get(args.window.id) !== pending) throw new ComputerError('STALE_WINDOW_STATE: observation was superseded.');
       const window = publicWindow(result.window);
       if (window.app !== args.window.app) throw new ComputerError('STALE_WINDOW: app identity changed.');
@@ -161,17 +175,23 @@ export function createWindowsComputerApi(backend: WindowsComputerBackend = { act
         ...(selected.length ? { selected_elements: selected } : {}),
         ...(result.accessibility?.selectedText === undefined ? {} : { selected_text: result.accessibility.selectedText })
       };
-      pending.state = state;
       // Preserve native evidence instead of hiding failed focus/text behind a
       // successful screenshot. Put pointing metadata before the longer UI tree.
-      return {
+      const value: WindowsWindowState = {
         window,
         focused: result.screenshot?.focused ?? (result.window.state ? result.window.state === 'foreground' : null),
         screenshots,
         ...(result.screenshotUnavailable ? { screenshot_error: result.screenshotUnavailable } : {}),
         ...(includeUi && result.uiUnavailable ? { accessibility_error: result.uiUnavailable } : {}),
-        accessibility
+        accessibility,
+        ...(result.verification ? { verification: result.verification } : {})
       };
+      if (args.wait) {
+        const publish = () => { checkWait(); pending.state = state; };
+        if (guard) { guard.validateResult(value, publish); checkWait(); }
+        else publish();
+      } else pending.state = state;
+      return value;
     },
     async click(input: unknown): Promise<void> {
       const a = parse('click', input);

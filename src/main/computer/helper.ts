@@ -868,6 +868,8 @@ function Find-UiElements($request) {
   $textPriority = 0
   $browserDocument = $root.Current.ClassName -eq 'BrowserRootView'
   $depthLimited = $false
+  $scanIncomplete = $false
+  $matched = $false
   try {
     # ControlView avoids the enormous raw Chromium implementation tree. TreeWalker lets the
     # limit bound traversal work as well as output; FindAll(Descendants) materialised the full
@@ -900,6 +902,8 @@ function Find-UiElements($request) {
         $matches = (-not $query -or $name.ToLowerInvariant().Contains($query) -or $automationId.ToLowerInvariant().Contains($query))
         $matches = $matches -and (-not $role -or $control.ToLowerInvariant().Contains($role))
         if ($matches) {
+          $matched = $true
+          if ($request.probeOnly) { break }
           $r = $current.BoundingRectangle
           $hasBounds = $r.Width -gt 0 -and $r.Height -gt 0 -and -not [double]::IsInfinity($r.X) -and -not [double]::IsInfinity($r.Y)
           $availableActions = @()
@@ -951,13 +955,13 @@ function Find-UiElements($request) {
             }
           }
         }
-      } catch { }
+      } catch { $scanIncomplete = $true }
 
       $sibling = $null
-      try { $sibling = $walker.GetNextSibling($element, $cache) } catch { }
+      try { $sibling = $walker.GetNextSibling($element, $cache) } catch { $scanIncomplete = $true }
       if ($null -ne $sibling) { $stack.Push(@{ element = $sibling; depth = $depth }) }
       $child = $null
-      if ($depth -lt 64) { try { $child = $walker.GetFirstChild($element, $cache) } catch { } } else { $depthLimited = $true }
+      if ($depth -lt 64) { try { $child = $walker.GetFirstChild($element, $cache) } catch { $scanIncomplete = $true } } else { $depthLimited = $true }
       if ($null -ne $child) {
         $element = $child
         $depth += 1
@@ -988,13 +992,17 @@ function Find-UiElements($request) {
       $documentText = $textPattern.DocumentRange.GetText($budget)
     } catch { }
   }
-  $snapshotId = Remember-UiSnapshot $id $root $handles
+  $snapshotId = if (-not $request.probeOnly -and -not $request.confirmUntil) { Remember-UiSnapshot $id $root $handles }
   return @{
     window = $id
     snapshotId = $snapshotId
+    root = $root
+    handles = $handles
     elements = @($found)
     visited = $visited
     truncated = ($null -ne $element -or $stack.Count -gt 0 -or $depthLimited)
+    scanComplete = (-not $scanIncomplete -and $null -eq $element -and $stack.Count -eq 0 -and -not $depthLimited)
+    matched = $matched
     document_text = $documentText
     selected_text = $selectedText
     focused_element = $focusedElement
@@ -1174,6 +1182,10 @@ function Handle-Request($request) {
       $id = if ($request.id) { [int64]$request.id } else { [Clf]::ForegroundId() }
       $window = Get-WindowRow $id
       if ($null -eq $window) { throw "WINDOW_NOT_FOUND: no matching visible window is available" }
+      if (($request.expectedApp -and $window.app -cne $request.expectedApp) -or
+          ($request.expectedPid -and $window.processId -ne $request.expectedPid)) {
+        throw 'STALE_WINDOW: observation target identity changed'
+      }
       $result.window = $window
       if ($request.includeRelated) {
         $result.relatedWindows = @([Clf]::RelatedWindows($id) | ForEach-Object { Convert-WindowRow $_ })
@@ -1198,6 +1210,8 @@ function Handle-Request($request) {
           role = if ($request.role) { $request.role } else { '' }
           maxResults = $request.maxResults
           maxVisited = $request.maxVisited
+          probeOnly = $request.probeOnly
+          confirmUntil = $request.confirmUntil
         }
         try {
           $ui = Find-UiElements $uiRequest
@@ -1205,6 +1219,10 @@ function Handle-Request($request) {
           $result.elements = @($ui.elements)
           $result.visited = $ui.visited
           $result.truncated = $ui.truncated
+          if ($request.waitEvidence) {
+            $result.scanComplete = $ui.scanComplete
+            $result.matched = $ui.matched
+          }
           $result.document_text = $ui.document_text
           $result.selected_text = $ui.selected_text
           $result.focused_element = $ui.focused_element
@@ -1214,6 +1232,22 @@ function Handle-Request($request) {
           $result.uiUnavailable = @{ code = 'UIA_FAILED'; message = $_.Exception.Message }
           $result.elements = @()
         }
+      }
+      if ($request.expectedApp) {
+        $after = Get-WindowRow $id
+        if ($null -eq $after -or $after.app -cne $window.app -or $after.processId -ne $window.processId) {
+          throw 'STALE_WINDOW: observation target changed during capture'
+        }
+        $result.window = $after
+      }
+      # Only retain handles after the final window identity and predicate checks.
+      if ($request.confirmUntil -and $request.includeUi -and -not $result.uiUnavailable) {
+        $retain = switch ([string]$request.confirmUntil) {
+          'foreground' { $result.window.state -eq 'foreground' }
+          'ui_disappears' { $ui.scanComplete -and -not $ui.matched }
+          'ui_appears' { $ui.matched -and [bool]($ui.elements | Where-Object { $_.runtimeKey } | Select-Object -First 1) }
+        }
+        if ($retain) { $result.snapshotId = Remember-UiSnapshot $id $ui.root $ui.handles }
       }
       if ($result.screenshotUnavailable -and $result.uiUnavailable) {
         throw ($result.screenshotUnavailable.message + '; UIA_FAILED: ' + $result.uiUnavailable.message)

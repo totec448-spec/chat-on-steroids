@@ -195,6 +195,9 @@ try {
   if ($browser.document_text -notmatch '^Page document body') { throw 'browser page document text missing' }
   $semantic = Handle-Request @{ op = 'snapshot'; id = $id; includeScreenshot = $false; includeUi = $true; query = 'semantic-only'; role = 'button'; maxResults = 5 }
   if ($semantic.elements.Count -ne 1 -or $semantic.elements[0].bounds.width -ne 0 -or 'invoke' -notin $semantic.elements[0].actions) { throw 'semantic control without pixel bounds was lost' }
+  $nextId = $script:NextUiSnapshotId
+  $rejected = Handle-Request @{ op = 'snapshot'; id = $id; includeUi = $true; expectedApp = $semantic.window.app; query = 'semantic-only'; confirmUntil = 'ui_disappears'; waitEvidence = $true }
+  if (-not $rejected.matched -or $rejected.snapshotId -or $script:NextUiSnapshotId -ne $nextId) { throw 'failed confirmation retained a native snapshot' }
   $beforeInvoke = [int](Read-State)[3]
   $row = $semantic.elements[0]
   $invoked = Handle-Request @{ op = 'act'; targetWindow = $id; actions = @(@{ type = 'ui_action'; window = $id; snapshotId = $semantic.snapshotId; runtimeKey = $row.runtimeKey; action = 'invoke' }) }

@@ -796,11 +796,15 @@ export async function stopComputerHelper(): Promise<void> {
   await Promise.allSettled([...helperRetirements]);
 }
 
-async function sendHelperRequest(request: Record<string, unknown>, expected?: ExpectedHelper): Promise<Record<string, any>> {
-  if (useMacOSDesktopAddon()) return sendMacOSAddonRequest(request, expected);
+async function sendHelperRequest(request: Record<string, unknown>, expected?: ExpectedHelper, beforeSend?: () => void): Promise<Record<string, any>> {
+  if (useMacOSDesktopAddon()) {
+    beforeSend?.();
+    return sendMacOSAddonRequest(request, expected);
+  }
   const runtime = await startHelper();
   assertHelperGeneration(runtime.generation, expected);
   if (runtime.pending) throw new ComputerError('Desktop helper received overlapping requests.');
+  beforeSend?.();
 
   return new Promise<Record<string, any>>((resolve, reject) => {
     let pending: PendingHelperRequest;
@@ -822,13 +826,13 @@ async function sendHelperRequest(request: Record<string, unknown>, expected?: Ex
   });
 }
 
-function runHelper(request: Record<string, unknown>, expected?: ExpectedHelper): Promise<Record<string, any>> {
+function runHelper(request: Record<string, unknown>, expected?: ExpectedHelper, beforeSend?: () => void): Promise<Record<string, any>> {
   const queuedAt = Date.now();
   const operation = typeof request['op'] === 'string' ? request['op'] : 'unknown';
   const result = helperQueue.then(async () => {
     const startedAt = Date.now();
     try {
-      return await sendHelperRequest(request, expected);
+      return await sendHelperRequest(request, expected, beforeSend);
     } finally {
       logInfo(
         `desktop timing op=${operation} helper_queue_ms=${startedAt - queuedAt} helper_ms=${Date.now() - startedAt}`
@@ -1082,7 +1086,10 @@ async function findUiLocked(
   return { window: windowId, snapshotId, elements, ...(Object.keys(context).length > 0 ? { accessibility: context } : {}) };
 }
 
-export async function getWindowState(opts: {
+export type WindowsStateWait =
+  | { until: 'foreground'; timeout_ms?: number }
+  | { until: 'ui_appears' | 'ui_disappears'; query: string; role?: string; timeout_ms?: number };
+type WindowStateOptions = {
   window?: number;
   query?: string;
   role?: string;
@@ -1091,7 +1098,15 @@ export async function getWindowState(opts: {
   includeScreenshot?: boolean;
   includeUi?: boolean;
   includeRelated?: boolean;
-}): Promise<{
+  expectedApp?: string;
+  wait?: WindowsStateWait;
+  check?: () => void;
+  callerId?: string;
+  probeOnly?: boolean;
+  confirmUntil?: WindowsStateWait['until'];
+};
+type WindowStateIdentity = { window: WindowInfo; generation: number };
+type WindowStateResult = {
   window: WindowInfo;
   snapshotId: number | null;
   screenshot: Screenshot | null;
@@ -1101,8 +1116,15 @@ export async function getWindowState(opts: {
   uiTruncated?: boolean;
   accessibility?: AccessibilityContext;
   related?: Array<{ window: WindowInfo; screenshot: Screenshot | null; error?: string }>;
-}> {
-  return exclusive(async () => {
+  verification?: { until: WindowsStateWait['until']; elapsed_ms: number; satisfied: true };
+  evidence?: { generation: number; complete: boolean; matched: boolean };
+};
+export async function getWindowState(opts: WindowStateOptions): Promise<WindowStateResult> {
+  return opts.wait ? waitWindowState(opts) : exclusive(() => getWindowStateLocked(opts));
+}
+
+async function getWindowStateLocked(opts: WindowStateOptions, identity?: WindowStateIdentity, beforeSend = opts.check): Promise<WindowStateResult> {
+    opts.check?.();
     const includeScreenshot = opts.includeScreenshot !== false;
     const includeUi = opts.includeUi !== false;
     const limit = Math.min(MAX_SCREENSHOT_WIDTH, Math.max(320, Math.floor(opts.maxWidth ?? DEFAULT_SCREENSHOT_WIDTH)));
@@ -1120,13 +1142,23 @@ export async function getWindowState(opts: {
         ...(opts.query === undefined ? {} : { query: opts.query }),
         ...(opts.role === undefined ? {} : { role: opts.role }),
         includeRelated: process.platform === 'win32' && opts.includeRelated === true,
+        ...(opts.expectedApp ? { expectedApp: opts.expectedApp, waitEvidence: true } : {}),
+        ...(opts.probeOnly ? { probeOnly: true } : {}),
+        ...(opts.confirmUntil ? { confirmUntil: opts.confirmUntil } : {}),
+        ...(identity ? { expectedPid: identity.window.processId } : {}),
         maxWidth: limit,
         maxResults: Math.min(100, Math.max(1, Math.floor(opts.maxElements ?? 60))),
         ...(file ? { file } : {})
-      });
+      }, identity && { generation: identity.generation, code: 'STALE_REF' }, beforeSend);
+      opts.check?.();
+      if (opts.expectedApp) assertHelperGeneration(generationOfReply(reply), { generation: generationOfReply(reply), code: 'STALE_REF' });
       const value = reply['window'];
       const window = value && typeof value === 'object' ? (value as WindowInfo) : null;
       if (!window) throw new ComputerError('WINDOW_NOT_FOUND: no matching visible window is available');
+      if (opts.expectedApp && (window.app !== opts.expectedApp || window.id !== opts.window ||
+          !window.processId || (identity && window.processId !== identity.window.processId))) {
+        throw new ComputerError('STALE_WINDOW: observation target identity changed.');
+      }
       const pixelFailure = reply['screenshotUnavailable'] as Record<string, unknown> | undefined;
       const screenshotUnavailable = includeScreenshot && includeUi && pixelFailure?.code === 'CAPTURE_FAILED' && typeof pixelFailure.message === 'string'
         ? { code: 'CAPTURE_FAILED', message: pixelFailure.message.slice(0, 500) } : undefined;
@@ -1140,7 +1172,11 @@ export async function getWindowState(opts: {
               message: String((unavailableValue as Record<string, unknown>)['message'] ?? 'UI controls are unavailable')
             }
           : null;
-      const found = includeUi && uiUnavailable === null
+      // Discard failed confirmations before minting refs in the shared history.
+      const rejected = (opts.confirmUntil === 'ui_appears' && reply['snapshotId'] === null) ||
+        (opts.confirmUntil === 'foreground' && window.state !== 'foreground') ||
+        (opts.confirmUntil === 'ui_disappears' && (reply['matched'] || !reply['scanComplete']));
+      const found = includeUi && uiUnavailable === null && !opts.probeOnly && !rejected
         ? await findUiLocked({ window: window.id, maxResults: opts.maxElements ?? 60 }, frame, reply)
         : { window: window.id, snapshotId: null, elements: [] as UiElementInfo[], accessibility: undefined };
       const related: Array<{ window: WindowInfo; screenshot: Screenshot | null; error?: string }> = [];
@@ -1167,14 +1203,87 @@ export async function getWindowState(opts: {
         elements: found.elements,
         uiUnavailable,
         ...(screenshotUnavailable ? { screenshotUnavailable } : {}),
-        ...(includeUi && uiUnavailable === null && typeof reply['truncated'] === 'boolean' ? { uiTruncated: reply['truncated'] } : {}),
+        ...(includeUi && uiUnavailable === null && typeof reply['truncated'] === 'boolean' ? { uiTruncated: reply['truncated'] || (!!opts.expectedApp && reply['scanComplete'] === false) } : {}),
         ...(found.accessibility ? { accessibility: found.accessibility } : {}),
+        ...(opts.expectedApp ? { evidence: { generation: generationOfReply(reply), complete: reply['scanComplete'] === true, matched: reply['matched'] === true } } : {}),
         ...(related.length > 0 ? { related } : {})
       };
     } finally {
       if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
     }
-  });
+}
+
+/** A probe and its confirmation share the native lock; the polling delay does not. */
+async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateResult> {
+  let identity: WindowStateIdentity | undefined;
+  opts = { ...opts, includeScreenshot: false, includeUi: true, includeRelated: false };
+  if (!opts.window || !opts.expectedApp) throw new ComputerError('INVALID_ARGUMENT: wait requires an exact window and app.');
+  const wait = opts.wait!;
+  const timeout = wait.timeout_ms ?? 2000;
+  const started = performance.now(), deadline = started + timeout;
+  let first = true, incomplete = false, pollMs = 100;
+  const timeoutError = () => {
+    return new ComputerError(incomplete
+      ? 'VERIFY_INDETERMINATE: UIA could not prove the condition before the deadline.'
+      : `VERIFY_TIMEOUT: ${wait.until} was not satisfied within ${timeout} ms.`);
+  };
+  const uiWait = wait.until !== 'foreground';
+  const output = uiWait && opts.query === undefined && opts.role === undefined ? { ...opts, query: wait.query, role: wait.role } : opts;
+  const sameFilter = uiWait && output.query === wait.query && output.role === wait.role;
+  try {
+    for (;;) {
+      opts.check?.();
+      const immediate = first && timeout === 0;
+      const checkDeadline = () => {
+        opts.check?.();
+        if (!immediate && performance.now() >= deadline) throw timeoutError();
+      };
+      first = false;
+      const confirmedState = await exclusive(async () => {
+        checkDeadline();
+        const sample = await getWindowStateLocked({
+          ...opts, includeScreenshot: false, includeRelated: false, includeUi: uiWait,
+          query: uiWait ? wait.query : undefined, role: uiWait ? wait.role : undefined,
+          maxElements: 1, probeOnly: uiWait
+        }, identity, checkDeadline);
+        identity ??= { window: sample.window, generation: sample.evidence!.generation };
+        incomplete = uiWait && (!!sample.uiUnavailable || (!sample.evidence?.matched && !sample.evidence?.complete));
+        checkDeadline();
+        const satisfied = wait.until === 'foreground' ? sample.window.state === 'foreground' :
+          !sample.uiUnavailable && (wait.until === 'ui_appears' ? sample.evidence?.matched :
+            sample.evidence?.complete && !sample.evidence.matched);
+        if (satisfied) {
+          const confirmUntil = !uiWait || sameFilter ? wait.until : undefined;
+          const result = await getWindowStateLocked({ ...output, confirmUntil }, identity, checkDeadline);
+          opts.check?.();
+          if (result.uiUnavailable) throw new ComputerError('VERIFY_INDETERMINATE: accessibility provider unavailable.');
+          const confirmed = wait.until === 'foreground' ? result.window.state === 'foreground' :
+            !sameFilter || (wait.until === 'ui_appears' ? result.evidence?.matched && result.elements.some(element => !element.ref.startsWith('unavailable-')) :
+              result.evidence?.complete && !result.evidence.matched);
+          if (confirmed) {
+            const verification = { until: wait.until, elapsed_ms: Math.round(performance.now() - started), satisfied: true as const };
+            return { ...result, verification };
+          }
+          incomplete = uiWait && (result.evidence?.matched ? wait.until === 'ui_appears' : !result.evidence?.complete);
+        }
+        return null;
+      });
+      if (confirmedState) {
+        opts.check?.();
+        assertHelperGeneration(identity!.generation, { generation: identity!.generation, code: 'STALE_REF' });
+        logInfo(`desktop wait caller=${opts.callerId ?? 'local'} until=${wait.until} outcome=satisfied elapsed_ms=${confirmedState.verification!.elapsed_ms}`);
+        return confirmedState;
+      }
+      opts.check?.();
+      if (performance.now() >= deadline) throw timeoutError();
+      await new Promise(resolve => setTimeout(resolve, Math.min(pollMs, Math.max(0, deadline - performance.now()))));
+      pollMs = Math.min(350, Math.round(pollMs * 1.5));
+    }
+  } catch (error) {
+    const code = error instanceof ComputerError ? /^([A-Z][A-Z0-9_]*):/.exec(error.message)?.[1] : undefined;
+    logInfo(`desktop wait caller=${opts.callerId ?? 'local'} until=${wait.until} outcome=${code ?? 'failed'} elapsed_ms=${Math.round(performance.now() - started)}`);
+    throw error;
+  }
 }
 
 export async function waitForWindow(opts: {
