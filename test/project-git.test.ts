@@ -12,6 +12,17 @@ import { getLog } from '../src/main/logger.js';
 import { addProject } from '../src/main/projects.js';
 import { validateNewRoot } from '../src/main/sandbox.js';
 
+// Records the environment of every child the app spawns, so the language Git is given can be checked on every system.
+const spawned = vi.hoisted(() => [] as Array<{ command: string; env: NodeJS.ProcessEnv | undefined }>);
+vi.mock('node:child_process', async original => {
+  const real = await original<typeof import('node:child_process')>();
+  return { ...real, spawn: ((command: string, ...rest: unknown[]) => {
+    const options = rest.find(value => value && typeof value === 'object' && !Array.isArray(value)) as { env?: NodeJS.ProcessEnv } | undefined;
+    spawned.push({ command, env: options?.env });
+    return (real.spawn as (...all: unknown[]) => unknown)(command, ...rest);
+  }) as typeof real.spawn };
+});
+
 const exec = promisify(execFile);
 let directory: string;
 let approved: string;
@@ -184,6 +195,28 @@ it.skipIf(process.platform === 'win32').each([
   const { snapshot, notices } = await plainFolderUnder(locale);
   expect(snapshot).toMatchObject({ state: 'not-repository', changes: [] });
   expect(notices).toBe(0);
+});
+
+it('starts every Git child with LC_ALL=C and LANGUAGE=C under a non-English system language, on every system', async () => {
+  const keys = ['LC_ALL', 'LC_MESSAGES', 'LANG', 'LANGUAGE'];
+  const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  delete process.env['LC_ALL']; delete process.env['LC_MESSAGES'];
+  process.env['LANG'] = 'ru_RU.UTF-8';
+  process.env['LANGUAGE'] = 'ru';
+  const plainRoot = path.join(approved, 'plain-env');
+  await fs.mkdir(plainRoot);
+  const plain = await addProject(plainRoot);
+  spawned.length = 0;
+  try {
+    await readProjectGitSnapshot(plain.id);
+    expect(spawned.length).toBeGreaterThan(0);
+    for (const call of spawned) expect(call.env).toMatchObject({ LC_ALL: 'C', LANGUAGE: 'C', LANG: 'ru_RU.UTF-8' });
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });
 
 it('compares committed branch history without changing the checkout or including local edits', async () => {
