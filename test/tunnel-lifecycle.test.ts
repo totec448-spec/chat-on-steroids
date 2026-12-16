@@ -554,6 +554,63 @@ describe('OpenAI tunnel process ownership', () => {
         await handle.stop();
       }
     });
+
+    it('cuts a long failure detail at 200 characters in the replacement line', async () => {
+      vi.useFakeTimers();
+      const logger = await import('../src/main/logger.js');
+      const info = vi.spyOn(logger, 'logInfo');
+      const handle = await startTunnel({ localUrl: 'http://127.0.0.1:1234/secret', settings, apiKey: 'test', label: 'plugins', report: () => undefined });
+      try {
+        await vi.advanceTimersByTimeAsync(10);
+        // No health URL is ever published, so the startup deadline replaces the client with the
+        // client's own last error, which is kept up to 400 characters.
+        fixture.children[0].stderr.emit('data', Buffer.from(`${JSON.stringify({ level: 'ERROR', msg: 'x'.repeat(380) })}\n`));
+        await vi.advanceTimersByTimeAsync(61_000);
+        const line = info.mock.calls.map(call => String(call[0])).find(text => text.startsWith('plugins tunnel: replacing the client'));
+        expect(line, 'the replacement line is logged').toBeDefined();
+        expect(line).toContain(`(ERROR ${'x'.repeat(200 - 'ERROR '.length)});`);
+        expect(line).not.toContain('x'.repeat(200 - 'ERROR '.length + 1));
+      } finally {
+        info.mockRestore();
+        await handle.stop();
+      }
+    });
+
+    it('logs unknown when the replacement client has no pid', async () => {
+      vi.useFakeTimers();
+      const logger = await import('../src/main/logger.js');
+      const info = vi.spyOn(logger, 'logInfo');
+      const handle = await connectThenGoUnready('core');
+      try {
+        const real = fixture.spawn.getMockImplementation()!;
+        fixture.spawn.mockImplementationOnce((...args: any[]) => {
+          const child = (real as (...a: any[]) => any)(...args);
+          child.pid = undefined;
+          return child;
+        });
+        await vi.advanceTimersByTimeAsync(36_000 + 5_000);
+        expect(fixture.children).toHaveLength(2);
+        expect(info.mock.calls.map(call => String(call[0]))).toContain('core tunnel: replacement client started (pid unknown)');
+      } finally {
+        info.mockRestore();
+        await handle.stop();
+      }
+    });
+
+    it('does not log a replacement for the first launch', async () => {
+      vi.useFakeTimers();
+      const logger = await import('../src/main/logger.js');
+      const info = vi.spyOn(logger, 'logInfo');
+      const handle = await startTunnel({ localUrl: 'http://127.0.0.1:1234/secret', settings, apiKey: 'test', label: 'desktop', report: () => undefined });
+      try {
+        await vi.advanceTimersByTimeAsync(100);
+        expect(fixture.children).toHaveLength(1);
+        expect(info.mock.calls.map(call => String(call[0])).filter(text => /replac/.test(text))).toEqual([]);
+      } finally {
+        info.mockRestore();
+        await handle.stop();
+      }
+    });
   });
 
   it('does not wait on a client that already died by signal before starting its replacement', async () => {
