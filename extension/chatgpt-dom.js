@@ -4125,7 +4125,8 @@ var CLF_DOM = (() => {
   // locked. The native reasoning control then keeps the saved preference (Medium) instead of the effective
   // effort, so its value says nothing about this lane (#2571: model slug gpt-instant-fallback, effort none,
   // native medium). Only this one slug on the Instant lane is excused from the value comparison, and only
-  // while the control is still route-owned; every other model, effort and layout keeps the check.
+  // while the control is still route-owned. Elsewhere nothing changes: the comparison still runs for none/low/
+  // medium/high on a route-owned control, and still passes without one for legacy layouts and other efforts.
   const INSTANT_FALLBACK_MODEL = /^gpt-instant-fallback$/;
   function nativeReasoningMatches(choice, nativeOwned, onFallback) {
     // Fiber can retain High while the separate native control says Medium or
