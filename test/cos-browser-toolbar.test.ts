@@ -34,13 +34,14 @@ async function mount() {
   const address = doc.getElementById('address') as HTMLInputElement;
   const form = doc.getElementById('addressForm') as HTMLFormElement;
   const newTab = doc.getElementById('newTab') as HTMLButtonElement;
-  const state = (id = 1, url = 'https://example.test/', working = false) => electron.listeners.get('cos-browser:state')!({}, {
-    tabs: [{ id, title: 'Example', url, favicon: null, active: true, loading: false, working }],
+  const paint = (ids: number[], active: number | null, url = 'https://example.test/', working = false) => electron.listeners.get('cos-browser:state')!({}, {
+    tabs: ids.map(id => ({ id, title: 'Example', url, favicon: null, active: id === active, loading: false, working })),
     navigation: { back: false, forward: false, loading: false },
     connected: null, companionIcon: null, tokens: {}, insets: { left: 8, right: 138 }
   });
+  const state = (id = 1, url = 'https://example.test/', working = false) => paint([id], id, url, working);
   const edit = (value: string) => { address.value = value; address.dispatchEvent(new page.window.Event('input', { bubbles: true })); };
-  return { page, address, form, newTab, state, edit, doc };
+  return { page, address, form, newTab, state, paint, edit, doc };
 }
 
 it('keeps new tab and address controls disabled until state, and uses the real preload IPC only on user action', async () => {
@@ -83,6 +84,31 @@ it('rejects unsupported input visibly, restores on Escape, and drops stale draft
   expect(tab.tabIndex).toBe(0);
   tab.dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   expect(electron.send).toHaveBeenCalledExactlyOnceWith('cos-browser:toolbar', 'activate', 2);
+});
+
+it('keeps keyboard focus in the toolbar when the focused tab is removed', async () => {
+  const { paint, doc, newTab } = await mount();
+  paint([1, 2, 3], 2);
+  const selected = doc.querySelector('[role=tab][aria-selected=true]') as HTMLElement;
+  const close = selected.querySelector('button') as HTMLButtonElement;
+  close.focus();
+  close.click();
+  expect(electron.send).toHaveBeenCalledExactlyOnceWith('cos-browser:toolbar', 'close', 2);
+  paint([1, 3], 3);
+  expect(doc.activeElement).toBe(doc.querySelector('[role=tab][aria-selected=true]'));
+  paint([], null);
+  expect(doc.activeElement).toBe(newTab);
+});
+
+it('does not steal focus from the address field when an unrelated tab disappears', async () => {
+  const { paint, doc, address, edit } = await mount();
+  paint([1, 2], 1);
+  address.focus();
+  edit('keep my draft');
+  paint([1], 1);
+  expect(doc.activeElement).toBe(address);
+  expect(address.value).toBe('keep my draft');
+  expect(electron.send).not.toHaveBeenCalled();
 });
 
 it('interprets only web addresses, the blank page and plain search terms', () => {

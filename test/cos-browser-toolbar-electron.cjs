@@ -100,7 +100,26 @@ app.whenReady().then(async () => {
   const until = Date.now() + 1500;
   while (actions.length < 2 && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 20));
   assert.deepEqual(actions, [['navigate', 8, 'local fixture query'], ['new-tab', undefined]]);
+  await win.webContents.executeJavaScript(`(() => {
+    const close = document.querySelector('.tab[aria-selected=true] .close');
+    close.focus();
+    close.click();
+  })()`);
+  const closeUntil = Date.now() + 1500;
+  while (actions.length < 3 && Date.now() < closeUntil) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(actions[2], ['close', 8]);
+  tabs.pop();
+  tabs[6].active = true;
+  paint();
+  const focusRestored = await win.webContents.executeJavaScript(`(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const selected = document.querySelector('.tab[aria-selected=true]');
+    return document.querySelectorAll('.tab').length === 7 &&
+      selected?.textContent === 'Example tab 7' && document.activeElement === selected;
+  })()`);
+  assert.equal(focusRestored, true, 'closing the focused tab restores focus to its successor');
   console.log('Actual sandboxed preload IPC and two-width toolbar layout: PASS');
+  console.log('Actual toolbar focused-tab close and successor focus: PASS');
   win.destroy();
   clearTimeout(deadline);
   app.exit(0);
