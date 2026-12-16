@@ -15,9 +15,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   RG_BOOLEAN_FLAGS,
@@ -1046,32 +1044,28 @@ describe('repairing a bash-style escaped quote', () => {
     // PowerShell in production — not passed through an argv API that would do its own
     // escaping and prove nothing about this.
     if (process.platform !== 'win32') return;
-    const probe = join(tmpdir(), 'exec-hints-argv-probe.ps1');
-    const driver = join(tmpdir(), 'exec-hints-argv-driver.ps1');
-    writeFileSync(probe, 'foreach ($a in $args) { [Console]::Out.WriteLine("<" + $a + ">") }\n', 'utf8');
-
     const argv = (commandLine: string): string[] => {
-      writeFileSync(driver, `${commandLine}\n`, 'utf8');
-      return execFileSync('powershell.exe', ['-NoProfile', '-File', driver], { encoding: 'utf8' })
-        .split(/\r?\n/)
-        .filter((line) => line !== '');
+      // Exercise the production command-line form with a native argv reader.
+      // No .ps1 files, execution-policy changes, or fixed shared temp paths are needed.
+      return JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-Command', commandLine], { encoding: 'utf8' }));
     };
 
     // Invoked as a native executable on purpose. Passing a literal quote is a property of the
     // Win32 command line and its CommandLineToArgvW round trip, which is what ripgrep and every
     // other program here goes through; a .ps1 called in-process receives .NET strings directly
     // and would answer a question nobody asked.
-    const exe = `& 'powershell.exe' -NoProfile -File '${probe}'`;
+    const node = process.execPath.replace(/['‘’‚‛]/g, quote => quote + quote);
+    const exe = `& '${node}' -e 'console.log(JSON.stringify(process.argv.slice(1)))'`;
     const call = `${exe} "state === \\"starting" second`;
     const repaired = repairPowerShellQuoting(call, 'powershell');
     expect(repaired.cmd).toBe(`${exe} 'state === \\"starting' second`);
-    expect(argv(repaired.cmd)).toEqual(['<state === "starting>', '<second>']);
+    expect(argv(repaired.cmd)).toEqual(['state === "starting', 'second']);
 
     // Why the repair is not one of the two escapes PowerShell itself accepts. Both of these
     // parse, and both then reach the program with the quote gone and the next argument
     // swallowed into the first — a wrong answer reported as a successful one.
-    expect(argv(`${exe} "state === ""starting" second`)).toEqual(['<state === starting second>']);
-    expect(argv(`${exe} "state === \`"starting" second`)).toEqual(['<state === starting second>']);
+    expect(argv(`${exe} "state === ""starting" second`)).toEqual(['state === starting second']);
+    expect(argv(`${exe} "state === \`"starting" second`)).toEqual(['state === starting second']);
   });
 });
 
