@@ -1787,7 +1787,7 @@
   "{0} of {1} steps done": "已完成 {0}/{1} 步",
   "Weekly limit": "每周限额",
   "{0}-hour limit": "{0} 小时限额",
-  "Codex usage, not your ChatGPT chats": "Codex 用量，不是你的 ChatGPT 聊天",
+  "Usage limits shown by ChatGPT (shared with Codex on many accounts)": "ChatGPT 显示的用量上限（许多账户与 Codex 共用）",
   "Limit": "限额",
   "Estimated context processed per tool call · last {0} weeks": "每次工具调用处理的估算上下文 · 最近 {0} 周",
   "Estimated cost per day, last {0} days": "每日估算费用，最近 {0} 天",

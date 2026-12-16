@@ -1843,7 +1843,7 @@
   "{0} of {1} steps done|many": "{0} de {1} de passos concluídos",
   "Weekly limit": "Limite semanal",
   "{0}-hour limit": "Limite de {0} horas",
-  "Codex usage, not your ChatGPT chats": "Utilização do Codex, não as tuas conversas do ChatGPT",
+  "Usage limits shown by ChatGPT (shared with Codex on many accounts)": "Limites de utilização mostrados pelo ChatGPT (partilhados com o Codex em muitas contas)",
   "Limit": "Limite",
   "Estimated context processed per tool call · last {0} weeks": "Contexto estimado processado por chamada de ferramenta · últimas {0} semanas",
   "Estimated cost per day, last {0} days": "Custo estimado por dia, últimos {0} dias",

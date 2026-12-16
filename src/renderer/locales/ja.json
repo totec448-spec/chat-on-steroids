@@ -1787,7 +1787,7 @@
   "{0} of {1} steps done": "{1} ステップ中 {0} 完了",
   "Weekly limit": "週間の上限",
   "{0}-hour limit": "{0}時間の上限",
-  "Codex usage, not your ChatGPT chats": "Codex の利用量です（ChatGPT のチャットではありません）",
+  "Usage limits shown by ChatGPT (shared with Codex on many accounts)": "ChatGPT が表示する利用上限（多くのアカウントで Codex と共有）",
   "Limit": "利用枠",
   "Estimated context processed per tool call · last {0} weeks": "ツール呼び出しごとの推定処理コンテキスト · 過去{0}週間",
   "Estimated cost per day, last {0} days": "1日あたりの推定コスト、過去{0}日間",

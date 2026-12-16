@@ -1872,7 +1872,7 @@
   "{0} of {1} steps done|many": "Выполнено шагов: {0} из {1}",
   "Weekly limit": "Недельный лимит",
   "{0}-hour limit": "Лимит за {0} ч",
-  "Codex usage, not your ChatGPT chats": "Использование Codex, а не ваши чаты ChatGPT",
+  "Usage limits shown by ChatGPT (shared with Codex on many accounts)": "Лимиты использования, показанные ChatGPT (во многих аккаунтах общие с Codex)",
   "Limit": "Лимит",
   "Estimated context processed per tool call · last {0} weeks": "Оценка обработанного контекста на вызов инструмента · за последние {0} нед.",
   "Estimated cost per day, last {0} days": "Оценка стоимости в день · за последние {0} дня",

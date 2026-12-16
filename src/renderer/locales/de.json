@@ -1815,7 +1815,7 @@
   "{0} of {1} steps done|one": "{0} von {1} Schritt erledigt",
   "Weekly limit": "Wochenlimit",
   "{0}-hour limit": "{0}-Stunden-Limit",
-  "Codex usage, not your ChatGPT chats": "Codex-Nutzung, nicht deine ChatGPT-Chats",
+  "Usage limits shown by ChatGPT (shared with Codex on many accounts)": "Von ChatGPT angezeigte Nutzungslimits (bei vielen Konten mit Codex geteilt)",
   "Limit": "Limit",
   "Estimated context processed per tool call · last {0} weeks": "Geschätzter verarbeiteter Kontext pro Tool-Aufruf · letzte {0} Wochen",
   "Estimated cost per day, last {0} days": "Geschätzte Kosten pro Tag, letzte {0} Tage",

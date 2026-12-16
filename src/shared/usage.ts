@@ -1,8 +1,9 @@
 export interface ModelUsage {
   model: string;
   /**
-   * `codex`: a window from ChatGPT's `wham/usage`, which is Codex's usage (the 5-hour and weekly
-   * limits Codex's /status and ChatGPT's sidebar show), never a limit on ChatGPT chat messages.
+   * `codex`: a window from ChatGPT's `wham/usage` (the 5-hour and weekly limits ChatGPT's usage
+   * panel and Codex's /status show). They were Codex's alone; since 2026-12-14 OpenAI combines the
+   * Chat and Codex limits for many accounts, so the name is historical and the label is neutral.
    */
   scope: 'model' | 'feature' | 'codex';
   remaining: number | null;
