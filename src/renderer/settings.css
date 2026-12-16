@@ -491,3 +491,17 @@ details.connector[open] > summary .connector-chevron { transform: rotate(90deg);
 .is-found { animation: setting-found 1600ms ease-out; }
 @keyframes setting-found { from, 35% { background-color: var(--accent-wash); box-shadow: 0 0 0 8px var(--accent-wash); } }
 @media (prefers-reduced-motion: reduce) { .is-found { animation: none; background-color: var(--accent-wash); box-shadow: 0 0 0 8px var(--accent-wash); } }
+
+/* A narrow window at high zoom (the smallest window at 150% is about 365 px wide, half of it the sidebar):
+   long German and Russian words cannot break and ran out of their box. Only below 520 px, so wider
+   layouts keep exactly the sizes they have. */
+@media (max-width: 520px) {
+  .settings-page-head :is(h1, p), .settings-section-head :is(h2, p), .setting-text :is(b, em), .hint,
+  .perm-main :is(b, em), .big span, .step-lead, .ready-hero :is(h2, div), .ready-check,
+  .update-readiness :is(strong, p, summary, .btn), .settings-section-head .btn, .workspace-section-actions .btn,
+  .agent .chip { overflow-wrap: anywhere; }
+  .workspace-section-actions { flex-wrap: wrap; max-width: 100%; }
+  .settings-section-head > .btn, .update-readiness-header > #updateAll { max-width: 100%; text-align: left; }
+  .update-readiness-header { flex-wrap: wrap; }
+  .perm-main > span { min-width: 0; }
+}
