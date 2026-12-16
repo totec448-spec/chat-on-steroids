@@ -7301,6 +7301,11 @@ changes a lot. The pre-push hook typechecks (about two seconds) after the privac
 `extension/` the suite executes; the `coverage` job in `ci.yml` runs it on a push to main and on request only, never
 on a pull request, with `continue-on-error`, and writes the totals to the run summary and a 14-day artifact.
 It informs where tests are missing; no threshold gates anything. `test/coverage-config.test.ts` pins that.
+`npm run lint:report` (opt-in, informational: `oxlint` plus `oxlint-tsgolint`, dev dependencies, rules in `.oxlintrc.json`, about a second) prints the
+findings over `src/` per rule, per directory and the ten files with the most: non-null assertions, empty functions, explicit `any`, `==`,
+unused variables, floating promises and empty blocks. It always exits 0 and is neither part of `npm run verify` nor a CI step; it reads the
+baseline and gates nothing. `test/lint-report.test.ts` pins the summary and that wiring; its one test that runs the real linter over `src/`
+is skipped unless you ask: `COS_LINT_REPORT_SMOKE=1 npx vitest run test/lint-report.test.ts`.
 A `scope` job (`scripts/ci-scope.mjs`) runs first: a pull request whose every changed file is a Markdown note under
 `docs/` that no code, test or workflow reads (not `docs/licenses/`, `docs/release-notes/`, the few docs a test
 reads, nor any root document) skips the unit-test shards and both UI check jobs; the typecheck and privacy job
