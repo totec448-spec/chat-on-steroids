@@ -5313,6 +5313,10 @@ export function renderedMessage(html: StoredText | null | undefined, fallback: s
       const value = pre.textContent ?? '';
       const language = languages.get(pre);
       const panel = el('div', 'markdown-code');
+      // A long line scrolls sideways; a focusable region lets the keyboard reach the rest, as for tables.
+      pre.tabIndex = 0;
+      pre.setAttribute('role', 'region');
+      ui(pre, 'aria-label', () => language ?? t('Code'));
       const header = el('div', 'tool-output-header');
       header.append(icon('i-terminal', 'ico'), el('strong', '', language ?? (() => t('Code'))));
       const copy = el('button', 'tool-copy', () => t('Copy')) as HTMLButtonElement;
