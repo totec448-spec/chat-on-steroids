@@ -3294,12 +3294,14 @@ export async function conversationMessages(sessionId: string, deliveredInput: re
     ? (await readEvents(sessionId, { kinds: ['user_message'], limit: MAX_CONTEXT_MESSAGES }))
       .find(event => event.kind === 'user_message' && (!event.inputId || !automaticIds.has(event.inputId)))
     : events.find(event => event.kind === 'user_message' && !(event.inputId && excludedInputIds.has(event.inputId)));
+  const identity = (item: (typeof events)[number]): number => 'origin' in item ? item.origin ?? item.seq : item.seq;
   let pageTyped = 0;
   for (const event of foldProgress(events)) {
     let next: ChatMessage | null = null;
     if (event.kind === 'user_message') {
       // The first message is the request, even when the page typed it (a Goal opening, #1655).
-      const opening = event.seq === openingEvent?.seq;
+      // Same-kind revisions keep their origin but get a new seq, so compare origins.
+      const opening = !!openingEvent && identity(event) === identity(openingEvent);
       // ChatGPT may keep a page-inserted message with its Markdown escaped.
       if (event.message.text.replace(/\\(.)/g, '$1').includes(rotationMessage())) rotationSeqs.push(event.seq);
       if (event.inputId && excludedInputIds.has(event.inputId)) continue;
