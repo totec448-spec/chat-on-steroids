@@ -3680,13 +3680,18 @@ describe('desktop input delivery and helper ownership', () => {
   // out (a worker that never wakes stops its run) and the page says so; a new worker's chat still refuses.
   // 2026-11-01 (Mac): a Compact & Resume whose model the picker could not confirm was abandoned, and the
   // chat stopped for good. A resume goes on like a wake.
-  it.each(['revive', 'resume', 'worker'] as const)('types a %s only when its model is confirmed, except a wake or a resume', async type => {
-    const commandId = `cmd-wake-model-${type}`;
+  // A failed catalog Refresh may carry an exact High or Pro request forward. The browser still
+  // verifies that choice; a failed native confirmation must never be reported as successful.
+  it.each([
+    ['revive', 'gpt-5.6-sol', 'high'], ['resume', 'gpt-5.6-sol', 'high'], ['worker', 'gpt-5.6-sol', 'high'],
+    ['revive', 'gpt-6-pro', 'pro'], ['resume', 'gpt-6-pro', 'pro'], ['worker', 'gpt-6-pro', 'pro']
+  ] as const)('reports native model confirmation failure for %s with %s/%s', async (type, model, effort) => {
+    const commandId = `cmd-wake-model-${type}-${model}`;
     const diagnostic = { phase: 'select-effort', outcome: 'pending' };
     const selection = vi.fn(async (_model, _effort, _current, report) => { report(diagnostic); return false; });
     live = await harness(type === 'revive' ? `https://chatgpt.com/c/${chatA}?clf=${commandId}` : `https://chatgpt.com/?clf=${commandId}`, {
       redeem: () => ({ ok: true, command: { id: commandId, type, text: 'Now do the second half.', agent: 'worker-1',
-        model: 'gpt-5.6-sol', reasoningEffort: 'high', ...(type === 'revive' ? { conversationId: chatA } : {}) } })
+        model, reasoningEffort: effort, ...(type === 'revive' ? { conversationId: chatA } : {}) } })
     }, (document) => {
       // The page's picker is replaced before content.js starts and redeems its command.
       let dom: any;
@@ -3696,7 +3701,7 @@ describe('desktop input delivery and helper ownership', () => {
     await settle();
     await new Promise(resolve => globalThis.setTimeout(resolve, 300));
     await settle();
-    expect(selection).toHaveBeenCalledWith('gpt-5.6-sol', 'high', expect.any(Function), expect.any(Function));
+    expect(selection).toHaveBeenCalledWith(model, effort, expect.any(Function), expect.any(Function));
     expect(live.sent.find(message => message.type === 'command_step' && message.step === 'model-diagnostic')?.modelSelection).toEqual({ ...diagnostic, attempt: 1 });
     const steps = live.sent.filter(message => message.type === 'command_step' && message.step !== 'model-diagnostic').map(message => message.step);
     const modelFailure = (message: Record<string, any>) => message.type === 'ack' && String(message.error ?? '').includes('model or reasoning');
