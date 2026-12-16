@@ -1072,6 +1072,24 @@ describe('what leaves this machine', () => {
     expect(message?.content.length).toBeLessThanOrEqual(48_000);
   });
 
+  it('never cuts an emoji in half when it keeps both ends of a long message', async () => {
+    // A cut between the two halves of a surrogate pair leaves a lone surrogate, which is not valid text for the helper
+    // request. Every offset of the pair is tried, so one of them lands on each cut.
+    const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    for (let shift = 0; shift < 4; shift++) {
+      const session = await createSession({ title: `emoji ${shift}`, conversationId: `emoji-context-${shift}` });
+      const answer = 'x'.repeat(shift) + '\u{1F600}'.repeat(8_000);
+      await appendEvent(session.id, { source: 'extension', kind: 'user_message', time: 1000, message: { text: 'go', chars: 2, truncated: false } });
+      await appendEvent(session.id, { source: 'extension', kind: 'assistant_message', final: true, time: 1001,
+        message: { text: answer, chars: answer.length, truncated: false } });
+      const messages = await goal.conversationMessages(session.id);
+      const kept = messages.find(message => message.role === 'assistant')!.content;
+      expect(kept).toContain('[… cut …]');
+      expect(kept.length).toBeLessThanOrEqual(12_000);
+      expect(lone.test(kept), `a lone surrogate with ${shift} characters before the emoji`).toBe(false);
+    }
+  });
+
   it('retains the newest result when large delivered inputs follow the recorded history', async () => {
     const session = await createSession({ title: 'injected context', conversationId: 'injected-context' });
     const original = 'ORIGINAL BRIEF ' + 'x'.repeat(47_000);
