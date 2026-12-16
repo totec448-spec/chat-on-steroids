@@ -36,10 +36,16 @@ it('offers exactly the declared tools, as a list and as calls, and lets the scri
   expect(texts(output)).toEqual(['["lookup","store"]', '["lookup","store"]', 'undefined', 'true', 'undefined']);
   // A script that tries to replace a tool or the table stops with an error, and nothing runs.
   const invoke = vi.fn<Invoke>(async () => result('ok'));
-  for (const code of ['tools.lookup = async () => "x"; await tools.store({});', 'globalThis.tools = {}; await tools.store({});', 'ALL_TOOLS.push({name:"x"}); await tools.store({});']) {
+  for (const code of ['tools.lookup = async () => "x"; await tools.store({});', 'ALL_TOOLS.push({name:"x"}); await tools.store({});']) {
     const replaced = await run(code, invoke);
     expect(replaced.isError, code).toBe(true);
   }
+  expect(invoke).not.toHaveBeenCalled();
+  // Replacing the table itself must be refused at the assignment. The script ends there, so a replacement that
+  // succeeded would show as a clean finish with the marker written, not as an error raised later by a missing tool.
+  const global = await run('globalThis.tools = {}; text("replaced");', invoke);
+  expect(texts(global)).not.toContain('replaced');
+  expect(global.isError).toBe(true);
   expect(invoke).not.toHaveBeenCalled();
 });
 

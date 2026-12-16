@@ -139,9 +139,9 @@ it('copies the full text of a long message into the branch, and drops the link w
   expect(assetId).toBeTruthy();
   await ask(source.id, 'q1', 'Write a lot', 1000);
   await answer(source.id, replyId, { text: full.slice(0, 40), chars: full.length, truncated: true, assetId }, 1001);
-  // A second long message whose stored full text was removed: only the preview remains.
+  // A second long message whose stored full text was removed: a well-formed asset id whose file does not exist, so only the preview remains.
   await ask(source.id, 'q2', 'Written, then lost', 1002);
-  await answer(source.id, 'lost-reply', { text: 'Preview only', chars: 9999, truncated: true, assetId: 'a'.repeat(64) }, 1003);
+  await answer(source.id, 'lost-reply', { text: 'Preview only', chars: 9999, truncated: true, assetId: 'a'.repeat(64) + '.txt' }, 1003);
   await ask(source.id, 'q3', 'Branch from here', 1004);
   // Branch from the long one: only q1 and its reply are in the history.
   expect(await seedBranchHistory(branch.id, conversationId)).toBe(2);

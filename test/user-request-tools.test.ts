@@ -29,7 +29,7 @@ const handlers = new Map<string, Handler>();
 beforeAll(async () => {
   directory = await makeTempDir('cos-user-request-tools-');
   approved = path.join(directory, 'approved');
-  await fs.mkdir(approved);
+  await fs.mkdir(approved, { recursive: true });
   config.initConfigPath(directory);
   store.initSessionStore(directory);
 });
@@ -151,7 +151,7 @@ it('refuses the step after the open limit with one log line, and takes it again 
 it('puts a step it could not place in an approved folder out of the record, and keeps the first folder it was given', async () => {
   register();
   const { session, caller } = await chat('urt-folder');
-  await fs.mkdir(path.join(approved, 'sub'));
+  await fs.mkdir(path.join(approved, 'sub'), { recursive: true });
   const inside = await call('ask_user_to_run', { ...step('make sub'), workdir: path.join(approved, 'sub') }, caller);
   expect(inside.isError).not.toBe(true);
   const outside = await call('ask_user_to_run', { ...step('make out'), workdir: directory }, caller);
