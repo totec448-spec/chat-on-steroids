@@ -7,7 +7,7 @@
  * into the model. Windows belong to the app, so a window the extension keeps in the background is
  * simply never shown: nothing appears in a taskbar or dock on any platform.
  */
-import { BaseWindow, BrowserWindow, Menu, WebContentsView, app, clipboard, nativeImage, session, shell, type NativeImage, type Session, type WebContents } from 'electron';
+import { BaseWindow, BrowserWindow, Menu, WebContentsView, app, clipboard, dialog, nativeImage, session, shell, type NativeImage, type Session, type WebContents } from 'electron';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { defaultAppearance, paletteTokens } from '../../shared/appearance.js';
@@ -66,6 +66,27 @@ interface Frame {
   shown: boolean;
   /** The bar color the title bar overlay was last painted with. */
   overlay: string;
+}
+
+interface MicrophoneTarget {
+  frame: Frame;
+  url: string;
+  origin: string;
+}
+
+interface MicrophoneConsent extends MicrophoneTarget {
+  // Non-null until the native dialog settles. The entry itself fences late answers.
+  pending: AbortController | null;
+}
+
+/** Accept only a canonical HTTPS security origin (Electron may include a trailing slash). */
+function secureOrigin(value: string | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' && (value === parsed.origin || value === parsed.origin + '/')
+      ? parsed.origin : null;
+  } catch { return null; }
 }
 
 /** What one window's toolbar draws. Built here, painted by src/renderer/cos-browser.ts. */
@@ -160,6 +181,7 @@ export class CosBrowser {
   private readonly model = new TabModel(event => this.onModelEvent(event));
   private readonly frames = new Map<number, Frame>();
   private readonly views = new Map<number, WebContentsView>();
+  private readonly microphoneConsent = new Map<WebContents, MicrophoneConsent>();
   private link: ExtensionWorkerLink | null = null;
   /** The session outlives a stop: its preload and listeners are installed once per process. */
   private configured: Session | null = null;
@@ -278,8 +300,21 @@ export class CosBrowser {
     this.configured = ses;
     app.once('before-quit', () => { this.quitting = true; });
     ses.setUserAgent(chromiumUserAgent(app.userAgentFallback));
-    ses.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
-    ses.setPermissionCheckHandler((_contents, permission) => ALLOWED_PERMISSIONS.has(permission));
+    ses.setPermissionRequestHandler((contents, permission, callback, details) => {
+      if (permission !== 'media') { callback(ALLOWED_PERMISSIONS.has(permission)); return; }
+      const media = details as Electron.MediaAccessPermissionRequest;
+      if (media.mediaTypes?.length !== 1 || media.mediaTypes[0] !== 'audio') { callback(false); return; }
+      void this.requestMicrophone(ses, contents, media).then(consent => {
+        // The native callback is a separate microtask from the dialog continuation.
+        callback(!!consent && this.hasMicrophoneConsent(ses, contents, media, consent));
+      }, () => callback(false));
+    });
+    ses.setPermissionCheckHandler((contents, permission, origin, details) => {
+      if (permission !== 'media') return ALLOWED_PERMISSIONS.has(permission);
+      if (details.mediaType !== 'audio' || details.embeddingOrigin !== undefined ||
+          secureOrigin(origin) !== secureOrigin(details.securityOrigin)) return false;
+      return this.hasMicrophoneConsent(ses, contents, details);
+    });
     ses.registerPreloadScript({ type: 'service-worker', filePath: path.join(this.assets.preloadDir, 'cos-browser-worker.js') });
     // Signing in or out of ChatGPT, read again from the jar rather than from the one event: the
     // session cookie comes in numbered chunks, and replacing one removes it before setting it.
@@ -294,6 +329,77 @@ export class CosBrowser {
       ses.serviceWorkers.on('console-message', (_event, details) => {
         logInfo(`cos browser trace: worker console ${details.level ?? ''}: ${String(details.message).slice(0, 400)}`);
       });
+    }
+  }
+
+  /** Only the selected, exposed page of a running browser can request or reuse microphone access. */
+  private microphoneTarget(ses: Session, contents: WebContents | null,
+    details: { isMainFrame: boolean; requestingUrl?: string; securityOrigin?: string }): MicrophoneTarget | null {
+    if (!this.running() || this.ses !== ses || !contents || contents.isDestroyed() || contents.session !== ses ||
+        details.isMainFrame !== true || this.signIn?.contents === contents) return null;
+    const view = this.views.get(contents.id);
+    const tab = this.model.tab(contents.id);
+    if (view?.webContents !== contents || !tab?.active || tab.pendingUrl !== undefined) return null;
+    const frame = this.frames.get(tab.windowId);
+    if (!frame?.shown || frame.base.isDestroyed() || !frame.base.isVisible() || frame.base.isMinimized() || !view.getVisible()) return null;
+    const origin = secureOrigin(details.securityOrigin);
+    const url = contents.getURL();
+    if (!origin || url !== tab.url || details.requestingUrl !== url) return null;
+    try {
+      const parsed = new URL(url);
+      return parsed.protocol === 'https:' && !parsed.username && !parsed.password && parsed.origin === origin
+        ? { frame, url, origin } : null;
+    } catch { return null; }
+  }
+
+  private hasMicrophoneConsent(ses: Session, contents: WebContents | null,
+    details: { isMainFrame: boolean; requestingUrl?: string; securityOrigin?: string }, expected?: MicrophoneConsent): boolean {
+    const target = this.microphoneTarget(ses, contents, details);
+    const consent = contents && this.microphoneConsent.get(contents);
+    return !!target && !!consent && (!expected || consent === expected) && consent.pending === null &&
+      consent.frame === target.frame && consent.url === target.url && consent.origin === target.origin;
+  }
+
+  private async requestMicrophone(ses: Session, contents: WebContents, details: Electron.MediaAccessPermissionRequest): Promise<MicrophoneConsent | null> {
+    const target = this.microphoneTarget(ses, contents, details);
+    if (!target) return null;
+    const previous = this.microphoneConsent.get(contents);
+    if (previous?.frame === target.frame && previous.url === target.url && previous.origin === target.origin) {
+      return previous.pending === null ? previous : null;
+    }
+    this.revokeMicrophone(contents);
+    // Do not allow competing pages to stack native permission prompts.
+    if ([...this.microphoneConsent.values()].some(consent => consent.pending !== null)) return null;
+    const pending = new AbortController();
+    const consent: MicrophoneConsent = { ...target, pending };
+    this.microphoneConsent.set(contents, consent);
+    try {
+      const { response } = await dialog.showMessageBox(target.frame.base, {
+        type: 'question', title: 'Microphone permission',
+        message: `Allow ${target.origin} to use your microphone?`,
+        detail: 'New requests need consent again after navigation, switching tabs or hiding the window. Use the page to stop an ongoing microphone stream. Camera and screen sharing remain blocked.',
+        buttons: ['Deny', 'Allow microphone'], defaultId: 0, cancelId: 0, signal: pending.signal
+      });
+      const current = this.microphoneTarget(ses, contents, details);
+      if (response !== 1 || pending.signal.aborted || this.microphoneConsent.get(contents) !== consent ||
+          current?.frame !== target.frame || current.url !== target.url || current.origin !== target.origin) return null;
+      consent.pending = null;
+      return consent;
+    } finally {
+      // A failed or stale prompt must never delete a replacement decision.
+      if (consent.pending && this.microphoneConsent.get(contents) === consent) this.microphoneConsent.delete(contents);
+    }
+  }
+
+  private revokeMicrophone(contents: WebContents): void {
+    const consent = this.microphoneConsent.get(contents);
+    this.microphoneConsent.delete(contents);
+    consent?.pending?.abort();
+  }
+
+  private revokeWindowMicrophones(id: number): void {
+    for (const [contents, consent] of this.microphoneConsent) {
+      if (consent.frame.id === id) this.revokeMicrophone(contents);
     }
   }
 
@@ -315,6 +421,7 @@ export class CosBrowser {
     if (!this.ses) return;
     this.stopping = true;
     this.browserEpoch++;
+    for (const contents of this.microphoneConsent.keys()) this.revokeMicrophone(contents);
     this.closeSignIn();
     cosSignInTransfer.cancel();
     for (const id of [...this.frames.keys()]) this.control.closeWindow(id);
@@ -475,6 +582,7 @@ export class CosBrowser {
   private destroyFrame(id: number): void {
     const frame = this.frames.get(id);
     if (!frame) return;
+    this.revokeWindowMicrophones(id);
     this.frames.delete(id);
     frame.toolbar.webContents.close();
     if (!frame.base.isDestroyed()) frame.base.destroy();
@@ -501,6 +609,7 @@ export class CosBrowser {
   /** The user minimized the window: the extension sees it minimized; it stays shown in the taskbar unless the tray is chosen. */
   private userMinimize(id: number): void {
     if (!this.frames.has(id)) return;
+    this.revokeWindowMicrophones(id);
     if (this.assets.minimizeTo?.() === 'tray') return this.userHide(id);
     this.model.setWindowState(id, 'minimized');
     this.notify();
@@ -524,6 +633,7 @@ export class CosBrowser {
   private hideWindow(id: number): void {
     const frame = this.frames.get(id);
     if (!frame || (!frame.shown && !frame.base.isVisible())) return;
+    this.revokeWindowMicrophones(id);
     frame.base.hide();
     frame.shown = false;
     this.model.setWindowState(id, 'minimized');
@@ -540,6 +650,7 @@ export class CosBrowser {
     for (const tabId of this.model.tabsOf(id)) {
       const view = this.views.get(tabId);
       if (!view) continue;
+      if (tabId !== active || this.signIn?.contents === view.webContents) this.revokeMicrophone(view.webContents);
       view.setBounds({ x: 0, y: TOOLBAR_HEIGHT, width, height: Math.max(0, height - TOOLBAR_HEIGHT) });
       view.setVisible(tabId === active);
     }
@@ -631,10 +742,17 @@ export class CosBrowser {
     contents.on('will-navigate', externalSignIn);
     contents.on('will-redirect', externalSignIn);
     contents.on('did-start-navigation', details => {
+      if (details.isMainFrame) this.revokeMicrophone(contents);
       if (details.isMainFrame && !details.isSameDocument) this.model.navigationStarted(id, details.url);
     });
-    contents.on('did-navigate', (_event, url) => this.model.navigationCommitted(id, url));
-    contents.on('did-navigate-in-page', (_event, url, isMainFrame) => { if (isMainFrame) this.model.sameDocumentNavigated(id, url); });
+    contents.on('did-navigate', (_event, url) => {
+      this.revokeMicrophone(contents);
+      this.model.navigationCommitted(id, url);
+    });
+    contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      if (isMainFrame) { this.revokeMicrophone(contents); this.model.sameDocumentNavigated(id, url); }
+    });
+    contents.on('render-process-gone', () => this.revokeMicrophone(contents));
     contents.on('did-stop-loading', () => this.model.loadingStopped(id));
     contents.on('page-title-updated', (_event, title) => this.model.titleChanged(id, title));
     // Electron draws no context menu for a page view, so right-click did nothing (#2423).
@@ -659,6 +777,7 @@ export class CosBrowser {
     });
     // A page that closes itself (window.close) is a closed tab.
     contents.once('destroyed', () => {
+      this.revokeMicrophone(contents);
       if (this.signIn?.contents === contents) this.closeSignIn();
       this.views.delete(id);
       this.favicons.delete(id);
@@ -718,6 +837,7 @@ export class CosBrowser {
       phase: 'choose', browser: null, offerId: null, launching: false, notice: null, expiry: null
     };
     this.signIn = panel;
+    this.revokeMicrophone(contents);
     frame.base.contentView.addChildView(view);
     // A login that was leaving for Google has already torn its page down. ChatGPT's own login
     // goes back under the card, so it covers that page and cancelling lands on it.
@@ -983,11 +1103,14 @@ export class CosBrowser {
 
     navigate: (tabId, url) => {
       if (!loadable(url)) return logWarn(`cos browser: refused to navigate a tab to a ${url.split(':')[0]!.slice(0, 20)}: URL`);
-      void this.contentsOf(tabId).loadURL(url).catch(() => undefined);
+      const contents = this.contentsOf(tabId);
+      this.revokeMicrophone(contents);
+      void contents.loadURL(url).catch(() => undefined);
     },
 
     reload: (tabId, bypassCache) => {
       const contents = this.contentsOf(tabId);
+      this.revokeMicrophone(contents);
       if (bypassCache) contents.reloadIgnoringCache(); else contents.reload();
     },
 
@@ -995,6 +1118,7 @@ export class CosBrowser {
 
     closeTab: tabId => {
       const view = this.views.get(tabId);
+      if (view) this.revokeMicrophone(view.webContents);
       const windowId = this.model.tab(tabId)?.windowId;
       if (view && windowId !== undefined) this.frames.get(windowId)?.base.contentView.removeChildView(view);
       this.views.delete(tabId);
@@ -1009,6 +1133,7 @@ export class CosBrowser {
       const target = this.frames.get(windowId);
       if (!view || from === undefined || !target) throw new Error(`No tab with id: ${tabId}.`);
       if (from !== windowId) {
+        this.revokeMicrophone(view.webContents);
         this.frames.get(from)?.base.contentView.removeChildView(view);
         target.base.contentView.addChildView(view);
         const panel = this.signIn;
@@ -1028,6 +1153,7 @@ export class CosBrowser {
       this.model.removeWindow(windowId);
       for (const tabId of tabs) {
         const view = this.views.get(tabId);
+        if (view) this.revokeMicrophone(view.webContents);
         this.views.delete(tabId);
         if (view && !view.webContents.isDestroyed()) view.webContents.close();
       }
