@@ -15145,10 +15145,11 @@
     const onTarget = () => current() && cleanupCurrent() && catalogPageReady() &&
       CLF_DOM.composerText(composer) === draftText && CLF_DOM.hasComposerAttachments() === attachments;
     if (!onTarget()) return false;
-      let error;
-      const models = await CLF_DOM.inspectModelSettings(onTarget, reason => { error ??= reason; }, cleanupCurrent).catch(() => { error ??= 'inspection_failed'; return null; });
+      // The locked Instant fallback (#2571) is a note beside the first failure reason, not a reason: both reach the app.
+      let error, instantFallback = false;
+      const models = await CLF_DOM.inspectModelSettings(onTarget, reason => { if (reason === 'instant_fallback') instantFallback = true; else error ??= reason; }, cleanupCurrent).catch(() => { error ??= 'inspection_failed'; return null; });
       if (!onTarget()) return false;
-      const result = await ask({ type: 'model_catalog', nonce: message.nonce, models, error });
+      const result = await ask({ type: 'model_catalog', nonce: message.nonce, models, error, ...(instantFallback ? { instantFallback: true } : {}) });
       return result?.ok === true;
     } finally { modelCatalogBusy = false; }
   }
