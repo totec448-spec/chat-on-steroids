@@ -23,6 +23,7 @@ import { opensInCosBrowser } from '../../shared/cos-browser-sites.js';
 import { TabModel, WINDOW_ID_NONE, type ModelEvent, type WindowState } from './tab-model.js';
 import { shownTheme } from '../theme.js';
 import { pageContextMenuTemplate } from './page-context-menu.js';
+import { manualNavigationUrl } from '../../shared/cos-browser-navigation.js';
 
 const PARTITION = 'persist:cos-browser';
 /**
@@ -31,7 +32,8 @@ const PARTITION = 'persist:cos-browser';
  * zoom then scaled the bar and pushed the companion button under the caption controls.
  */
 const UI_PARTITION = 'cos-browser-ui';
-const TOOLBAR_HEIGHT = 40;
+const TITLEBAR_HEIGHT = 40;
+const TOOLBAR_HEIGHT = TITLEBAR_HEIGHT + 36;
 const HOME_URL = 'https://chatgpt.com/';
 const LOGIN_URL = 'https://chatgpt.com/auth/login';
 
@@ -534,7 +536,7 @@ export class CosBrowser {
       titleBarStyle: 'hidden',
       ...(process.platform === 'darwin'
         ? { trafficLightPosition: { x: 14, y: 13 } }
-        : { titleBarOverlay: { color: tokens['--page']!, symbolColor: tokens['--ink']!, height: TOOLBAR_HEIGHT } })
+        : { titleBarOverlay: { color: tokens['--page']!, symbolColor: tokens['--ink']!, height: TITLEBAR_HEIGHT } })
     });
     if (process.platform !== 'darwin') base.removeMenu();
     const toolbar = new WebContentsView({
@@ -668,8 +670,9 @@ export class CosBrowser {
     const activeId = this.model.activeTab(id);
     const tabs = this.model.tabsOf(id).map(tabId => {
       const tab = this.model.tab(tabId)!;
+      const url = tab.pendingUrl || tab.url || '';
       return {
-        id: tab.id, title: tab.title || tab.pendingUrl || tab.url || 'New tab', url: tab.url || tab.pendingUrl || '',
+        id: tab.id, title: tab.title || (url === 'about:blank' ? '' : url) || 'New tab', url,
         favicon: this.favicons.get(tabId) ?? null, active: tab.active, loading: tab.status === 'loading',
         // Answering, or being sent to: the companion holds a tab's debugger while it sends.
         working: this.generating.has(conversationOf(tab.url) ?? '') || this.views.get(tabId)?.webContents.debugger.isAttached() === true
@@ -691,16 +694,33 @@ export class CosBrowser {
     frame.base.setTitle(active ? `${active.title} — Chat On Steroids browser` : 'Chat On Steroids browser');
     if (process.platform !== 'darwin' && frame.overlay !== tokens['--page']) {
       frame.overlay = tokens['--page']!;
-      frame.base.setTitleBarOverlay({ color: tokens['--page']!, symbolColor: tokens['--ink']!, height: TOOLBAR_HEIGHT });
+      frame.base.setTitleBarOverlay({ color: tokens['--page']!, symbolColor: tokens['--ink']!, height: TITLEBAR_HEIGHT });
     }
   }
 
   /** Toolbar actions, accepted only from this window's own toolbar and for its own tabs. */
-  toolbarAction(sender: WebContents, action: string, tabId: unknown): void {
+  toolbarAction(sender: WebContents, action: string, tabId: unknown, input?: unknown): void {
     const frame = [...this.frames.values()].find(candidate => candidate.toolbar.webContents === sender);
     if (!frame) return;
     if (action === 'extension') { this.openExtensionPopup(frame); return; }
+    if (action === 'new-tab') {
+      this.control.createTab(frame.id, 'about:blank', { active: true });
+      sender.focus();
+      sender.send('cos-browser:focus-address');
+      return;
+    }
     if (typeof tabId !== 'number' || this.model.tab(tabId)?.windowId !== frame.id) return;
+    if (action === 'navigate') {
+      // A state update may have switched tabs since the user began entering the address.
+      if (this.model.activeTab(frame.id) !== tabId) return;
+      const url = manualNavigationUrl(input);
+      const contents = this.views.get(tabId)?.webContents;
+      if (!url || !contents || contents.isDestroyed()) return;
+      if (isGoogleSignIn(url)) { this.googleSignIn(contents); return; }
+      if (this.signIn?.contents === contents) this.closeSignIn();
+      this.control.navigate(tabId, url);
+      return;
+    }
     if (action === 'activate') this.model.activate(tabId);
     else if (action === 'close') this.control.closeTab(tabId);
     else if (action === 'reload') this.control.reload(tabId, false);
@@ -715,7 +735,7 @@ export class CosBrowser {
     this.popup?.destroy();
     const bounds = frame.base.getContentBounds();
     const popup = new BrowserWindow({
-      parent: frame.base, x: bounds.x + bounds.width - 396, y: bounds.y + TOOLBAR_HEIGHT, width: 380, height: 540,
+      parent: frame.base, x: bounds.x + bounds.width - 396, y: bounds.y + TITLEBAR_HEIGHT, width: 380, height: 540,
       frame: false, resizable: false, minimizable: false, maximizable: false, skipTaskbar: true, show: false,
       webPreferences: { session: this.ses, contextIsolation: true, nodeIntegration: false, sandbox: true }
     });
