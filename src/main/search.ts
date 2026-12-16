@@ -13,6 +13,7 @@ import path from 'node:path';
 import { locateRipgrep } from './ripgrep.js';
 import { isExcludedFolderName, sniffBinaryBytes, type TextEncoding } from './fsops.js';
 import type { ProjectFs } from './remote/project-fs.js';
+import { textBefore } from '../shared/text-cut.js';
 
 /**
  * Skipped by default because they are large and rarely what anyone means. The model
@@ -310,7 +311,7 @@ async function searchWithRipgrep(
       hits.push({
         path: hitPath,
         line: Number.isSafeInteger(lineNo) ? lineNo : undefined,
-        text: trimmed.length > MAX_LINE_CHARS ? `${trimmed.slice(0, MAX_LINE_CHARS)}…` : trimmed
+        text: trimmed.length > MAX_LINE_CHARS ? `${textBefore(trimmed, MAX_LINE_CHARS)}…` : trimmed
       });
       if (hits.length >= req.maxResults && stoppedBecause === null) {
         stoppedBecause = 'limit';
@@ -592,7 +593,7 @@ async function scanOneFile(
     const trimmed = line.trim();
     results.push({
       line: lineNo,
-      text: trimmed.length > MAX_LINE_CHARS ? `${trimmed.slice(0, MAX_LINE_CHARS)}…` : trimmed
+      text: trimmed.length > MAX_LINE_CHARS ? `${textBefore(trimmed, MAX_LINE_CHARS)}…` : trimmed
     });
   };
 
