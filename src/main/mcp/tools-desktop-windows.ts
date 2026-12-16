@@ -221,7 +221,7 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
             }
           };
           const started = performance.now();
-          let admitted = false, snapshots = 0, outcome = 'failed';
+          let admitted = false, snapshots = 0, unmatchedRetries = 0, incompleteRetries = 0, outcome = 'failed';
           try {
             check();
             if (activeWaits.has(api) || [...activeWaits.values()].includes(callerId) || activeWaits.size >= MAX_ACTIVE_WAITS) {
@@ -231,7 +231,9 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
             admitted = true;
             let prepared: ToolResult | undefined;
             let publish: (() => void) | undefined;
-            const state = await api.get_window_state(input, { check, reportWait: count => { snapshots = count; }, validateResult: (value, commit) => {
+            const state = await api.get_window_state(input, { check, reportWait: (count, unmatched, incomplete) => {
+              snapshots = count; unmatchedRetries = unmatched; incompleteRetries = incomplete;
+            }, validateResult: (value, commit) => {
               prepared = desktopResult(method, value);
               publish = commit;
             } }).catch(error => { check(); throw error; });
@@ -246,7 +248,7 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
           } finally {
             if (admitted) activeWaits.delete(api);
             const until = (input as { wait: { until: string } }).wait.until;
-            logInfo(`desktop wait caller=${callerId} until=${until} outcome=${outcome} elapsed_ms=${Math.round(performance.now() - started)} snapshots=${snapshots}`);
+            logInfo(`desktop wait caller=${callerId} until=${until} outcome=${outcome} elapsed_ms=${Math.round(performance.now() - started)} snapshots=${snapshots} retries_unmatched=${unmatchedRetries} retries_incomplete=${incompleteRetries}`);
           }
         }
         value = await invoke(input);

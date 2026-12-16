@@ -119,6 +119,8 @@ describe.runIf(process.platform === 'win32' && process.env.COS_WINDOWS_WAIT_LIVE
         if (!useWait) {
           const submitted = performance.now();
           const read = async () => textOf(await rpc('exec', { code: 'text((await sky.get_window_state(' + JSON.stringify(readArgs('Completed ' + n, 'Text')) + ')).accessibility.tree);' }));
+          // Long wait: intentionally replay the legacy two-read cadence on the 3s fixture.
+          // This is a separate baseline benchmark; correctness is checked against completion.
           for (const at of [1500, 3100]) {
             await pause(Math.max(0, at - (performance.now() - submitted)));
             last = await read();

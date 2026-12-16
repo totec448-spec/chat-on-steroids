@@ -23,7 +23,7 @@ const fake = vi.hoisted(() => {
   const children: Array<Transport> = [];
   const clipboard = { writeText: vi.fn(async (_text: string) => {}), readText: vi.fn(async () => '') };
   const overrides = { focusFailure: false, geometry: false, semanticOnly: false,
-    samples: [] as Array<{ matched: boolean; scanComplete: boolean; processId?: number; empty?: boolean; many?: boolean }>,
+    samples: [] as Array<{ matched: boolean; scanComplete: boolean; processId?: number; empty?: boolean; many?: boolean; uiUnavailable?: boolean }>,
     foregroundStates: [] as Array<'foreground' | 'open'> };
   class Transport extends Emitter {
     readonly pid = 9000 + children.length;
@@ -87,6 +87,7 @@ const fake = vi.hoisted(() => {
         Object.assign(reply, { matched: sample?.matched ?? true, scanComplete: sample?.scanComplete ?? true });
         if (sample?.many) reply.elements = Array.from({ length: request.maxResults ?? 100 }, (_, index) => ({ ...reply.elements[0]!, runtimeKey: 'control-' + index }));
         if (sample?.matched === false || sample?.empty || request.probeOnly) reply.elements = [];
+        if (sample?.uiUnavailable) Object.assign(reply, { uiUnavailable: { code: 'UIA_FAILED', message: 'fixture provider unavailable' }, elements: [], snapshotId: null });
         if (request.probeOnly) Object.assign(reply, { snapshotId: null });
       }
       queueMicrotask(() => {
@@ -195,6 +196,36 @@ describe.each(['stdio', 'addon'] as const)('Desktop reply provenance (%s)', (tra
       wait: { until: 'foreground', timeout_ms: 0 } })).rejects.toThrow('VERIFY_TIMEOUT');
     expect(fake.requests.filter(r => r.waitEvidence)).toHaveLength(2);
   });
+  it('confirms foreground even when the final UIA provider is unavailable', async () => {
+    fake.overrides.samples.push({ matched: false, scanComplete: false, uiUnavailable: true });
+    const result = await computer.getWindowState({ window: 77, expectedApp: 'fixture.exe',
+      wait: { until: 'foreground', timeout_ms: 0 } });
+    expect(result).toMatchObject({ window: { state: 'foreground' }, verification: { satisfied: true },
+      uiUnavailable: { code: 'UIA_FAILED' }, elements: [] });
+  });
+
+  it.each(['ui_appears', 'ui_disappears'] as const)('does not confirm %s when final UIA evidence is unavailable', async until => {
+    fake.overrides.samples.push({ matched: until === 'ui_appears', scanComplete: true },
+      { matched: false, scanComplete: false, uiUnavailable: true });
+    await expect(computer.getWindowState({ window: 77, expectedApp: 'fixture.exe',
+      wait: { until, query: 'Example', timeout_ms: 0 } })).rejects.toThrow('VERIFY_INDETERMINATE');
+  });
+
+  it('reports retry reasons together at wait completion', async () => {
+    await computer.listWindows();
+    vi.useFakeTimers();
+    fake.overrides.samples.push({ matched: false, scanComplete: false },
+      { matched: false, scanComplete: true }, { matched: true, scanComplete: true }, { matched: true, scanComplete: true });
+    const reportWait = vi.fn();
+    const waiting = computer.getWindowState({ window: 77, expectedApp: 'fixture.exe', reportWait,
+      wait: { until: 'ui_appears', query: 'Example', timeout_ms: 1000 } });
+    const checked = expect(waiting).resolves.toMatchObject({ verification: { satisfied: true } });
+    void checked.catch(() => {});
+    await vi.advanceTimersByTimeAsync(500);
+    await checked;
+    expect(reportWait).toHaveBeenCalledExactlyOnceWith(4, 1, 1);
+  });
+
   it('does not confirm a matching appearance when its final observation has no usable element', async () => {
     fake.overrides.samples.push({ matched: true, scanComplete: false }, { matched: true, scanComplete: true, empty: true });
     await expect(computer.getWindowState({ window: 77, expectedApp: 'fixture.exe', includeScreenshot: false,

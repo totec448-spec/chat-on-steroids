@@ -1112,7 +1112,7 @@ type WindowStateOptions = {
   expectedApp?: string;
   wait?: WindowsStateWait;
   check?: () => void;
-  reportWait?: (snapshots: number) => void;
+  reportWait?: (snapshots: number, unmatchedRetries: number, incompleteRetries: number) => void;
   deferRefs?: boolean;
   probeOnly?: boolean;
   confirmUntil?: WindowsStateWait['until'];
@@ -1236,6 +1236,7 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
   const timeout = wait.timeout_ms ?? 2000;
   const started = performance.now(), deadline = started + timeout;
   let first = true, incomplete = false, pollMs = 100, snapshots = 0;
+  let unmatchedRetries = 0, incompleteRetries = 0;
   const timeoutError = () => {
     return new ComputerError(incomplete
       ? 'VERIFY_INDETERMINATE: UIA could not prove the condition before the deadline.'
@@ -1272,7 +1273,7 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
           const confirmUntil = !uiWait || sameFilter ? wait.until : undefined;
           const result = await getWindowStateLocked({ ...output, confirmUntil }, identity, beforeSend);
           opts.check?.();
-          if (result.uiUnavailable) throw new ComputerError('VERIFY_INDETERMINATE: accessibility provider unavailable.');
+          if (uiWait && result.uiUnavailable) throw new ComputerError('VERIFY_INDETERMINATE: accessibility provider unavailable.');
           const confirmed = wait.until === 'foreground' ? result.window.state === 'foreground' :
             !sameFilter || (wait.until === 'ui_appears' ? result.evidence?.matched && result.elements.some(element => !element.ref.startsWith('unavailable-')) :
               result.evidence?.complete && !result.evidence.matched);
@@ -1295,11 +1296,13 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
       }
       opts.check?.();
       if (performance.now() >= deadline) throw timeoutError();
+      if (incomplete) incompleteRetries++;
+      else unmatchedRetries++;
       await new Promise(resolve => setTimeout(resolve, Math.min(pollMs, Math.max(0, deadline - performance.now()))));
       pollMs = Math.min(350, Math.round(pollMs * 1.5));
     }
   } finally {
-    opts.reportWait?.(snapshots);
+    opts.reportWait?.(snapshots, unmatchedRetries, incompleteRetries);
   }
 }
 

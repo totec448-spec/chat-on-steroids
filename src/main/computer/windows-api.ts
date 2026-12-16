@@ -13,7 +13,7 @@ const waitSchema = z.union([
   z.object({ until: z.enum(['ui_appears', 'ui_disappears']), query: z.string().trim().min(1).max(256), role: z.string().max(100).optional(), timeout_ms }).strict()
 ]);
 const textOptions = { query: z.string().max(256).optional(), role: z.string().max(100).optional(), max_elements: z.number().int().min(1).max(100).optional() };
-type WaitGuard = { check: () => void; reportWait?: (snapshots: number) => void; validateResult: (value: WindowsWindowState, publish: () => void) => void };
+type WaitGuard = { check: () => void; reportWait?: (snapshots: number, unmatchedRetries: number, incompleteRetries: number) => void; validateResult: (value: WindowsWindowState, publish: () => void) => void };
 export const WINDOWS_API_SCHEMAS = {
   list_windows: z.object({}),
   get_window: z.object({ id: z.number().int().positive(), app: z.string().min(1).optional() }),

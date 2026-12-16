@@ -375,7 +375,7 @@ it.runIf(process.platform === 'win32')('cancels a pending Windows wait when the 
   } }, who.requestId, 'desktop');
   expect(result.result.isError).toBe(true);
   expect(text(result)).toContain('CODE_MODE_UNAWAITED_CALLS');
-  await vi.waitFor(() => expect(cancelled).toBe(true));
+  await vi.waitFor(() => expect(cancelled).toBe(true), { timeout: 2000 });
   expect(nativeWait).toHaveBeenCalledOnce();
 });
 

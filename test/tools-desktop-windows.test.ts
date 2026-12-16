@@ -78,7 +78,7 @@ describe('Windows Desktop public registrar', () => {
       const backend = native.apis.at(-1)!;
       backend.get_window_state.mockImplementationOnce(async (_args: unknown, guard: any) => {
         await new Promise<void>(resolve => release.push(resolve));
-        guard.reportWait(7);
+        guard.reportWait(7, 3, 2);
         guard.check();
       });
       pending.push(api.call('get_window_state', wait));
@@ -108,7 +108,7 @@ describe('Windows Desktop public registrar', () => {
     expect(logs.join('\n')).not.toContain(createHash('sha256').update(id).digest('hex').slice(0, 16));
     const first = logs[0]!.match(/caller=([a-f0-9]{16})/)?.[1];
     expect(first).toBeTruthy();
-    expect(logs.some(line => line.includes('caller=' + first) && line.includes('outcome=satisfied') && line.includes('snapshots=7'))).toBe(true);
+    expect(logs.some(line => line.includes('caller=' + first) && line.includes('outcome=satisfied') && line.includes('snapshots=7 retries_unmatched=3 retries_incomplete=2'))).toBe(true);
   });
 
   it('keeps the per-caller limit after request identity resolves to a session', async () => {
