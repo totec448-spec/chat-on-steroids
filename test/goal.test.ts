@@ -30,9 +30,8 @@ const { defaultConfig, getConfig, initConfigPath, saveConfig } = await import('.
 const { initSecretsPath, setSecret } = await import('../src/main/secrets.js');
 const { initDurableStore } = await import('../src/main/durable.js');
 const { takeAutomaticReply } = await import('../src/main/session/automatic-replies.js');
-const { appendEvent, createSession, observeSessionModel, initSessionStore, resetSessionStoreForTests, readRecentEvents } = await import(
-  '../src/main/session/store.js'
-);
+const store = await import('../src/main/session/store.js');
+const { appendEvent, createSession, observeSessionModel, initSessionStore, resetSessionStoreForTests, readRecentEvents } = store;
 const goal = await import('../src/main/goal.js');
 const { getLog } = await import('../src/main/logger.js');
 const { makeTempDir, removeTempDir } = await import('./helpers.js');
@@ -327,6 +326,96 @@ describe('what leaves this machine', () => {
     const longMessages = await goal.conversationMessages(long.id);
     expect(longMessages.length).toBeLessThanOrEqual(120);
     expect(goal.templateDecisionText(longMessages)).toBe('All done.\n[[COS_GOAL:CONTINUE]]');
+  });
+
+  // #2598: follow-ups the page typed come back as user messages marked `automatic`. They are not
+  // the person's corrections, so ~120 of them must not push every earlier answer out of the context.
+  it('keeps earlier answers in a long Goal chat whose follow-ups the page typed', async () => {
+    const session = await createSession({ title: 'long goal chat', conversationId: 'long-goal-chat' });
+    // The opening message of a Goal chat is typed by the page as well (#1655); it is still the request.
+    await appendEvent(session.id, { time: 100, source: 'extension', kind: 'user_message', automatic: true, messageId: 'q-open',
+      message: { text: 'Fix the build', chars: 13, truncated: false } });
+    for (let n = 0; n < 140; n++) {
+      const same = n >= 137;
+      const answer = same ? 'Still not done. [[COS_GOAL:CONTINUE]]' : `Step ${n} finished.`;
+      await appendEvent(session.id, { time: 200 + n * 3, source: 'extension', kind: 'assistant_message', turnId: `g-${n}`, messageId: `a-${n}`, final: true,
+        message: { text: answer, chars: answer.length, truncated: false } });
+      await appendEvent(session.id, { time: 201 + n * 3, source: 'extension', kind: 'user_message', automatic: true, messageId: `q-${n}`,
+        message: { text: `Next step ${n}`, chars: 11, truncated: false } });
+    }
+    const messages = await goal.conversationMessages(session.id);
+    const followUps = messages.filter(message => message.role === 'user' && message.content.includes('Next step'));
+    expect(followUps.length).toBeGreaterThan(0);
+    expect(followUps.every(message => message.origin === 'automatic' && message.content.startsWith('[Automatic continuation'))).toBe(true);
+    expect(messages.filter(message => message.role === 'assistant').length).toBeGreaterThan(20);
+    expect(messages.find(message => message.content.includes('Fix the build'))).toMatchObject({ role: 'user' });
+    expect(messages.find(message => message.content.includes('Fix the build'))?.origin).toBeUndefined();
+    // Three answers in a row that are the same must still be noticed (#2598).
+    await appendEvent(session.id, { time: 9000, source: 'extension', kind: 'assistant_message', turnId: 'g-last', messageId: 'a-last', final: true,
+      message: { text: 'Still not done. [[COS_GOAL:CONTINUE]]', chars: 38, truncated: false } });
+    expect(goal.goalRepeatsItself(await goal.conversationMessages(session.id))).toBe('Still not done. [[COS_GOAL:CONTINUE]]');
+  });
+
+  it('labels a page-typed follow-up as automatic in a short chat and keeps the opening request as the person\'s', async () => {
+    const session = await createSession({ title: 'short goal chat', conversationId: 'short-goal-chat' });
+    await appendEvent(session.id, { time: 100, source: 'extension', kind: 'user_message', automatic: true, messageId: 'q-1',
+      message: { text: 'Fix the build', chars: 13, truncated: false } });
+    await appendEvent(session.id, { time: 110, source: 'extension', kind: 'assistant_message', turnId: 's-1', messageId: 'a-1', final: true,
+      message: { text: 'Done with step one.', chars: 19, truncated: false } });
+    await appendEvent(session.id, { time: 120, source: 'extension', kind: 'user_message', automatic: true, messageId: 'q-2',
+      message: { text: 'Now step two', chars: 12, truncated: false } });
+    const messages = await goal.conversationMessages(session.id);
+    expect(messages.map(message => message.origin ?? 'human')).toEqual(['human', 'human', 'automatic']);
+    expect(messages[2]!.content).toContain('[Automatic continuation; not a new human requirement]');
+  });
+
+  it('sends the opening request once when the read holds exactly 120 user messages and the text budget cuts', async () => {
+    const session = await createSession({ title: 'exactly full', conversationId: 'exactly-full' });
+    await appendEvent(session.id, { time: 100, source: 'extension', kind: 'user_message', automatic: true, messageId: 'q-open',
+      message: { text: 'Fix build', chars: 9, truncated: false } });
+    const big = 'x'.repeat(1200);
+    for (let n = 0; n < 119; n++) {
+      await appendEvent(session.id, { time: 200 + n * 3, source: 'extension', kind: 'assistant_message', turnId: `f-${n}`, messageId: `a-${n}`, final: true,
+        message: { text: `${n} ${big}`, chars: big.length + 4, truncated: false } });
+      await appendEvent(session.id, { time: 201 + n * 3, source: 'extension', kind: 'user_message', automatic: true, messageId: `q-${n}`,
+        message: { text: `${n} ${big}`, chars: big.length + 4, truncated: false } });
+    }
+    const messages = await goal.conversationMessages(session.id);
+    const openings = messages.filter(message => message.content.includes('Fix build'));
+    expect(openings).toHaveLength(1);
+    expect(openings[0]).toMatchObject({ role: 'user' });
+    expect(openings[0]!.origin).toBeUndefined();
+  });
+
+  it('still knows the opening request when a newer revision of it lands between the reads', async () => {
+    const session = await createSession({ title: 'revised opening', conversationId: 'revised-opening' });
+    const opening = { time: 100, source: 'extension' as const, kind: 'user_message' as const, automatic: true as const, messageId: 'q-open',
+      message: { text: 'Fix build', chars: 9, truncated: false } };
+    await store.upsertMessageEvent(session.id, opening);
+    const big = 'x'.repeat(1200);
+    for (let n = 0; n < 119; n++) {
+      await appendEvent(session.id, { time: 200 + n * 3, source: 'extension', kind: 'assistant_message', turnId: `v-${n}`, messageId: `a-${n}`, final: true,
+        message: { text: `${n} ${big}`, chars: big.length + 4, truncated: false } });
+      await appendEvent(session.id, { time: 201 + n * 3, source: 'extension', kind: 'user_message', automatic: true, messageId: `q-${n}`,
+        message: { text: `${n} ${big}`, chars: big.length + 4, truncated: false } });
+    }
+    // The page re-reports the opening (a reaction appears) after the recent reads and before the lookup.
+    const real = store.readEvents;
+    let revised = false;
+    const spy = vi.spyOn(store, 'readEvents').mockImplementation(async (...args: Parameters<typeof real>) => {
+      if (!revised) {
+        revised = true;
+        await store.upsertMessageEvent(session.id, { ...opening, time: 9000, reaction: 'thumbs-up' });
+      }
+      return real(...args);
+    });
+    try {
+      const messages = await goal.conversationMessages(session.id);
+      expect(revised).toBe(true);
+      const openings = messages.filter(message => message.content.includes('Fix build'));
+      expect(openings).toHaveLength(1);
+      expect(openings[0]!.origin).toBeUndefined();
+    } finally { spy.mockRestore(); }
   });
 
   // CodeRabbit on #2014: the final answer must not take a user correction's place in the helper's context.
