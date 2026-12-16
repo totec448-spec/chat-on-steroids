@@ -64,8 +64,11 @@ function paintGenerating(): void {
 // Hooks for the running browser only; while it is stopped they do no work.
 onBridgeChange(() => { if (cosBrowser.running()) paintCompanion(); });
 onSessionChange(() => { if (cosBrowser.running()) paintGenerating(); });
-ipcMain.on('cos-browser:toolbar', (event, action: unknown, tabId: unknown) => {
-  if (cosBrowser.running() && typeof action === 'string') cosBrowser.toolbarAction(event.sender, action, tabId);
+ipcMain.on('cos-browser:toolbar', (event, action: unknown, tabId: unknown, input: unknown) => {
+  if (cosBrowser.running() && typeof action === 'string') {
+    if (action === 'navigate') cosBrowser.toolbarAction(event.sender, action, tabId, input);
+    else cosBrowser.toolbarAction(event.sender, action, tabId);
+  }
 });
 ipcMain.on('cos-browser:sign-in', (event, action: unknown, value: unknown) => {
   if (cosBrowser.running() && (action === 'choose' || action === 'reopen' || action === 'back' || action === 'cancel')) {
