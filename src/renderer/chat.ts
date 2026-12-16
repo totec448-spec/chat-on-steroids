@@ -55,6 +55,7 @@ import { communicationTitle, foldAgentCommunication, participatingWorkers, worke
 import { structureTimeline, type RoundPart } from './timeline-rounds.js';
 import type { TurnTrace } from '../shared/turn-trace.js';
 import { initContextMeter, paintContextMeter } from './context-meter.js';
+import { initUsageChip } from './usage-chip.js';
 import { installComposerDockMotion, installComposerHeightMotion } from './composer-motion.js';
 import { sanitizeHtmlTree } from './sanitize-html.js';
 import { drawMath, mathExtensions, separateDisplayMath, type MathSlots } from './math.js';
@@ -1633,6 +1634,7 @@ let feedbackDialog: ReturnType<typeof initFeedbackDialog> | null = null;
 export function openFeedback(): void {
   (feedbackDialog ??= initFeedbackDialog(api, { update: () => deps.state()?.update ?? null, openActivity: () => openSettingsTab('activity') })).open();
 }
+let usageChip: ReturnType<typeof initUsageChip> | null = null;
 function openSettingsTab(tab: string): void {
   $('workspaceSettings').click();
   document.querySelector<HTMLElement>(`[data-tab="${tab}"]`)?.click();
@@ -9309,7 +9311,7 @@ const CHAT_INPUTS = [
   'chatBrowser', 'cosBrowserMinimize', 'browserBridgePort',
   'goalIncludeToolCalls',
   'planBackend',
-  'finishTool', 'finishHoldOnStop', 'finishLeadMinutes', 'rotateTurnMinutes', 'rotateStopFallback', 'idlePageCloseMinutes', 'localAppUsage', 'defaultChatModel', 'defaultChatReasoning', 'workerModel', 'workerReasoning', 'autoSelectSkills', 'backgroundChats', 'backgroundPlacement', 'browserOnly', 'autoRefreshPlugins',
+  'finishTool', 'finishHoldOnStop', 'finishLeadMinutes', 'rotateTurnMinutes', 'rotateStopFallback', 'idlePageCloseMinutes', 'localAppUsage', 'composerUsageChip', 'defaultChatModel', 'defaultChatReasoning', 'workerModel', 'workerReasoning', 'autoSelectSkills', 'backgroundChats', 'backgroundPlacement', 'browserOnly', 'autoRefreshPlugins',
   'goalBackend',
   'loopBackend',
   'helperModel', 'helperReasoning',
@@ -9434,6 +9436,7 @@ export function chatApply(state: AppState, previous?: Config): void {
   // After the picker took this state: the meter's Pro rule reads the picker, and before it could
   // still describe the previous model and fill a Pro chat toward a compaction point it never uses.
   paintContextMeter(sessions.find(session => session.id === selectedId) ?? null, config, confirmedComposerModel());
+  usageChip?.setEnabled(config.ui.composerUsageChip === true);
 
   applyChatChecked($<HTMLInputElement>('autoCompact'), config.compaction.auto, previous?.compaction.auto);
   applyChatValue(
@@ -11043,6 +11046,7 @@ export function initChat(next: Deps): void {
     }
   });
   initContextMeter();
+  usageChip = initUsageChip(() => openSettingsTab('usage'));
   {
     // Only the reader's own scrolling releases the send hold: the wheel, touch, scrolling keys and
     // the scrollbar itself. Clicking content (a tool group, a call's details, a link) never does,

@@ -5222,7 +5222,16 @@ select option::checkmark { order: 1; margin-inline-start: auto; color: var(--ink
 #activeGoalRow .queue-label.goal-action-label { white-space: normal; overflow: visible; overflow-wrap: anywhere; line-height: 1.45; }
 .goal-live-preview { max-height: 120px; overflow: auto; white-space: pre-wrap; margin: 6px 0 0; font: inherit; color: var(--soft); }
 
-.context-meter { position: relative; flex: 0 0 auto; }
+.context-meter { position: relative; display: flex; align-items: center; flex: 0 0 auto; }
+/* The opt-in usage chip (2026-12-16): read-only, beside the context meter. Muted when the reading is old. */
+.usage-chip { display: inline-flex; align-items: center; box-sizing: border-box; height: 32px; max-width: 230px; padding: 0 6px; border: 0; border-radius: 8px; background: transparent; color: var(--soft); font: inherit; font-size: calc(12px * var(--text-scale, 1)); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
+.usage-chip[hidden] { display: none; }
+.usage-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.usage-chip[data-stale] { color: var(--faint); }
+.usage-chip:hover { background: var(--hover); color: var(--ink); }
+.usage-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* Too narrow a chat column to spare the room: the model name would be cut first. */
+@container chat-session (max-width: 640px) { .usage-chip { display: none; } }
 #contextMeterButton { display: flex; align-items: center; gap: 5px; height: 32px; padding: 0 5px; border: 0; border-radius: 8px; background: transparent; color: var(--soft); cursor: pointer; }
 /* A Compact & Resume waiting too long for its summary: a dot says the popover has a way on (2026-11-01). */
 #contextMeter[data-attention] #contextMeterButton { position: relative; }

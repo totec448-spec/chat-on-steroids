@@ -338,6 +338,16 @@ describe('settings migration', () => {
     await saveConfig({ ...defaultConfig(), ui: { ...defaultConfig().ui, localAppUsage: false } });
     expect((await loadConfig()).ui.localAppUsage).toBe(false);
   });
+  it('keeps the composer usage chip off for fresh, legacy and damaged settings until it is switched on', async () => {
+    expect(defaultConfig().ui.composerUsageChip).toBe(false);
+    const legacy = defaultConfig(); delete legacy.ui.composerUsageChip;
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify(legacy), 'utf8');
+    expect((await loadConfig()).ui.composerUsageChip).toBe(false);
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...defaultConfig(), ui: { ...defaultConfig().ui, composerUsageChip: 'yes' } }), 'utf8');
+    expect((await loadConfig()).ui.composerUsageChip).toBe(false);
+    await saveConfig({ ...defaultConfig(), ui: { ...defaultConfig().ui, composerUsageChip: true } });
+    expect((await loadConfig()).ui.composerUsageChip).toBe(true);
+  });
   it('keeps Code checkpoints off for fresh, legacy and malformed configs while preserving explicit opt-in', async () => {
     expect(defaultConfig().projects).toEqual({ codeCheckpoints: false });
     const load = async (projects: unknown) => {

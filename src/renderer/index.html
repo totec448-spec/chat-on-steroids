@@ -466,6 +466,7 @@
                   </dl>
                   <select class="usage-week-start" id="usageWeekStart" title="Change start day" aria-label="Change start day" aria-describedby="usageMessagePeriod"></select>
                   <span class="sr-only" id="usageMessagePeriod"></span>
+                  <label class="setting"><span class="setting-text"><b>Show ChatGPT usage limits in the composer</b><em>A small chip beside the context meter with the numbers ChatGPT's page already showed. The app never asks ChatGPT for them, so they can be out of date; the chip then says when it was last seen.</em></span><input id="composerUsageChip" type="checkbox" /></label>
                   <div id="modelUsage"><div class="usage-limits" id="usageLimits"></div></div>
                 </div>
               </section>
@@ -1571,6 +1572,7 @@
                   <button class="composer-dictation-button" id="dictationButton" type="button" aria-label="Start dictation" aria-pressed="false" aria-describedby="dictationStatus" data-state="idle" title="Start dictation" hidden disabled><i class="ico ph ph-microphone" aria-hidden="true"></i><span class="dictation-recording-dot" aria-hidden="true"></span></button>
                 </div>
                 <div class="context-meter" id="contextMeter">
+                  <button type="button" id="usageChip" class="usage-chip" hidden><span id="usageChipText"></span></button>
                   <span id="contextMeterNotice" class="sr-only" role="status" aria-live="polite"></span>
                   <button type="button" id="contextMeterButton" aria-label="Estimated session context" aria-describedby="contextMeterNotice" aria-expanded="false" aria-controls="contextMeterInfo">
                     <svg viewBox="0 0 16 16" aria-hidden="true"><circle class="context-track" cx="8" cy="8" r="6"/><circle id="contextMeterArc" cx="8" cy="8" r="6" stroke-dasharray="0 37.7"/></svg><span id="contextMeterCompact" aria-hidden="true"></span>
