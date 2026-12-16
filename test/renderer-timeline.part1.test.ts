@@ -555,6 +555,8 @@ it.each(['immediate', 'deferred'] as const)('keeps the prior transcript inert un
   await app.append([]);
   const timeline = w.document.getElementById('timeline')!;
   expect(w.document.getElementById('chatTitle')!.textContent).toBe('Session A');
+  // The header cuts a long title with an ellipsis, so the whole title is its tooltip.
+  expect(w.document.getElementById('chatTitle')!.title).toBe('Session A');
   expect(timeline.textContent).toContain('A QUESTION');
   expect(timeline.querySelector('img[alt="a-only.png"]')).not.toBeNull();
   expect(w.document.getElementById('handoffBox')!.textContent).toContain('A HANDOFF');

@@ -75,6 +75,7 @@ import {
   WRITE_CAPABILITIES
 } from '../shared/types.js';
 import type { SwarmState } from '../shared/session.js';
+import { factRow } from './fact-row.js';
 import { $, ago, disclosureChevron, el, elapsedDurationText, icon, paintWhenShown, run, shortAgo, toast } from './dom.js';
 import { chatApply, chatSettingsPatch, chatVisible, initChat, openChatSearch, openChatView, openFeedback, openScheduledChat } from './chat.js';
 import { publishStopNoticeTexts } from './stop-notices.js';
@@ -2460,14 +2461,7 @@ function facts(next: AppState): HTMLElement[] {
     () => t(config.roots.length === 1 ? '{0} total · {1} folder' : '{0} total · {1} folders', [toolsOn(next), config.roots.length])
   ]);
 
-  return rows.map(([label, value, bad]) => {
-    const row = el('div', 'fact');
-    const code = el('code', bad ? 'is-bad' : '', value);
-    // The row is cut to fit, so the full value has to stay reachable somehow.
-    ui(code, 'title', value);
-    row.append(el('span', '', () => t(label)), code);
-    return row;
-  });
+  return rows.map(([label, value, bad]) => factRow(label, value, bad));
 }
 
 /**

@@ -170,7 +170,7 @@
 .plugin-dialog { width: min(620px, calc(100vw - 40px)); max-height: calc(100dvh - 40px); margin: auto; padding: 0; overflow-y: auto; color: var(--ink); background: var(--card); border: 1px solid var(--edge); border-radius: var(--r-xl); box-shadow: 0 24px 90px #0006; }
 .plugin-dialog::backdrop { background: #0007; backdrop-filter: blur(3px); }
 .plugin-dialog-head { position: sticky; top: 0; z-index: 1; display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 20px 24px; border-bottom: 1px solid var(--line); background: var(--card); }
-.plugin-dialog-head h2 { min-width: 0; margin: 0; font-size: calc(17px * var(--text-scale, 1)); font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-dialog-head h2 { min-width: 0; margin: 0; font-size: calc(17px * var(--text-scale, 1)); font-weight: 550; overflow-wrap: anywhere; }
 .plugin-dialog-head .btn { color: var(--soft); }
 .plugin-dialog-body { padding: 24px; font-size: calc(13px * var(--text-scale, 1)); line-height: 1.6; }
 .plugin-dialog-body > p:first-child { margin-top: 0; }
