@@ -393,6 +393,27 @@ describe('session finish turn identity', () => {
     again.release();
     resetPlanCloseoutForTests();
   });
+  // #2387 (CodeRabbit on #2556): the turn may end before the release even reads the session, not only after its receipt.
+  it('keeps a needs-your-action result when the checked turn completes before the hold release reads the session', async () => {
+    await configureUnverifiedHelperStop(undefined);
+    hooks.followup.mockReset().mockResolvedValueOnce({ userAction: 'Sign in before release' });
+    const store = await import('../src/main/session/store.js');
+    const read = store.getSession;
+    let ended = false;
+    const spy = vi.spyOn(store, 'getSession').mockImplementation(async (...args) => {
+      if (!ended && new Error().stack?.includes('releaseSessionFinish')) {
+        ended = true;
+        await appendEvent(sessionId, { source: 'extension', kind: 'turn_end', turnId: 'turn-one', outcome: 'completed', time: 3000 });
+      }
+      return read(...args);
+    });
+    try {
+      await announceSessionFinish(sessionId, 'Needs the user', Date.now() + 1500);
+    } finally { spy.mockRestore(); }
+    expect(ended).toBe(true);
+    expect(goalOutcomeFor(hooks.caller.conversationId)).toMatchObject({ stage: 'no-reply', userAction: 'Sign in before release' });
+    expect(notify).toHaveBeenCalledWith('Goal needs your action', 'Sign in before release', sessionId, 'turn-one');
+  });
   it('keeps "no remaining work" and no Goal outcome for a plain helper stop', async () => {
     await configureUnverifiedHelperStop(undefined);
     await announceSessionFinish(sessionId, 'Requested work is complete', Date.now() + 1500);

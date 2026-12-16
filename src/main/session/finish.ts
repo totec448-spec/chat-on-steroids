@@ -175,7 +175,13 @@ async function prepareNotice(sessionId: string, summary: string, userRequested =
         // #2387: the helper says only the user can act. That is not "no work left" and not a completion
         // claim, so the finish hold is released (nothing is coming) and the user is told what to do.
         const action = reply.userAction;
-        await releaseSessionFinish(sessionId, turnId);
+        try { await releaseSessionFinish(sessionId, turnId); }
+        catch (error) {
+          // The checked turn may have completed before the release read the session: no hold is left, which is what the
+          // release wanted. A different active turn, or a release that failed to be written, still fails here.
+          const ended = await getSession(sessionId);
+          if (ended?.activeTurnId !== null || ended.conversationId !== session.conversationId) throw error;
+        }
         // The release waited on session reads and recording, so the decision is checked again before it is
         // saved or shown. currentDecision() cannot be reused: it requires the hold this step just released.
         const latest = await getSession(sessionId);
