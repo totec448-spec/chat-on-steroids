@@ -753,7 +753,7 @@ describe('what leaves this machine', () => {
       type Held = { commit(): void; release(): void };
       const prepare = async (): Promise<[string | null, Held | null]> => {
         let held: Held | null = null;
-        const ask = await goal.draftFastFollowup(session.id, undefined, undefined, undefined, 'goal', closeout => { held = closeout; });
+        const ask = await goal.draftFastFollowup(session.id, undefined, undefined, undefined, 'goal', closeout => { held = closeout; }) as string | null;
         return [ask, held];
       };
       // Three questions prepared and dropped (a newer turn replaced each): the chat still has both its asks.
@@ -770,6 +770,19 @@ describe('what leaves this machine', () => {
       first!.commit(); second!.commit();
       expect(logged('c-goal-finish-drop', 'asking the chat to close or retire them (2/2)')).toBe(1);
       expect((await prepare())[0]).toBeNull();
+    });
+
+    // #2387: only the user can act, so asking the chat about unfinished plan steps would not advance anything.
+    it('does not put open plan steps to the chat when the helper says only the user can act', async () => {
+      const session = await planChat('c-goal-needs-user-plan', [...OPEN_PLAN]);
+      globalThis.fetch = (async () => decision('needs_user', 'Sign in to the dashboard')) as never;
+      let prepared = 0;
+      expect(await goal.draftFastFollowup(session.id, undefined, undefined, undefined, 'goal', () => { prepared += 1; }))
+        .toEqual({ userAction: 'Sign in to the dashboard' });
+      expect(prepared).toBe(0);
+      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-needs-user-plan', turnId: 'g-nu-1' });
+      expect(await settled('c-goal-needs-user-plan')).toMatchObject({ stage: 'no-reply', userAction: 'Sign in to the dashboard' });
+      expect(logged('c-goal-needs-user-plan', 'asking the chat to close or retire them')).toBe(0);
     });
 
     it('counts a question held by a finish follow-up against a Goal draft of the same chat', async () => {

@@ -490,7 +490,7 @@ describe('Goal decision backends', () => {
     expect(await updateSessionPlan(sessionId, id, { plan: [{ step: 'Write the migration', status: 'in_progress' }] }, 1_500)).toBe(true);
     const asked: Array<string | null> = [];
     // The caller counts an ask once it has queued it; here every question is queued.
-    for (let turn = 0; turn < 3; turn++) asked.push(await goal.draftFastFollowup(sessionId, undefined, undefined, undefined, 'goal', closeout => closeout.commit()));
+    for (let turn = 0; turn < 3; turn++) asked.push(await goal.draftFastFollowup(sessionId, undefined, undefined, undefined, 'goal', closeout => closeout.commit()) as string | null);
     expect(asked[0]).toContain('- Write the migration (in progress)');
     expect(asked[0]!.endsWith(GOAL_MARKER_INSTRUCTION)).toBe(true);
     expect(asked[1]).toBe(asked[0]);
