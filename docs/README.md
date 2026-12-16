@@ -1,12 +1,13 @@
 # Chat On Steroids documentation
 
-Start with **[Setup and reference](setup.md)**. It covers installing, connecting ChatGPT, the browser bridge, the Local control API, permissions, notifications and troubleshooting.
+Start with **[Setup and reference](setup.md)**. It covers installing, connecting ChatGPT, the browser bridge, the Local control API, permissions, notifications and troubleshooting. When something is stuck, see **[Troubleshooting](troubleshooting.md)**.
 
 ## Guides
 
 | Read this | When |
 | --- | --- |
 | [Setup and reference](setup.md) | First install, connecting, day-to-day settings, fixing problems |
+| [Troubleshooting](troubleshooting.md) | A chat or the app is stuck, and what to send in an issue |
 | [Plugins](plugins.md) | Adding Blender, Playwright, Memory or your own MCP servers |
 | [Tool reference](tool-surface.md) | What ChatGPT can call: files, terminals, workers, steps for you |
 | [Dictation on Windows](windows-dictation.md) | Speaking instead of typing |
