@@ -32,7 +32,7 @@ import type {
 } from '../../shared/session.js';
 import { CHAT_ACTIVE_MS, estimateTokens, isUnattributedSession, originTitle, UNATTRIBUTED_SESSION_TITLE } from '../../shared/session.js';
 import { isProModel } from '../../shared/chat-models.js';
-import { chatErrorMessageKey } from '../../shared/chat-error.js';
+import { chatErrorMessageKey, MAXIMUM_LENGTH_NOTICE } from '../../shared/chat-error.js';
 import { continuedRequestTurn, effectiveFinalTurnId, overlappingRequestTurns, recordedRequestTurn, responseTurnId, turnOpenAt } from '../../shared/chronology.js';
 import { getConfig } from '../config.js';
 import { logInfo, logWarn } from '../logger.js';
@@ -3180,6 +3180,9 @@ async function recordChatObservationsNow(
             item.retryAt! - item.time <= 24 * 60 * 60_000 ? { retryAt: item.retryAt } : {}),
           message: await storeText(sessionId, item.text ?? '', 2000)
         });
+        // The context meter is the app's estimate; ChatGPT's own length limit can come first (#2513).
+        if (MAXIMUM_LENGTH_NOTICE.test((item.text ?? '').trim()))
+          logInfo(`session ${sessionId}: ChatGPT reported its own maximum conversation length; the context meter is an estimate and does not know that limit`);
         activity.meaningful = true;
         break;
       }
