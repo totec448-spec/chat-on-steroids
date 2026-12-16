@@ -44,7 +44,9 @@ app.whenReady().then(async () => {
   }
   fs.writeFileSync(path.join(fixture, 'icons.css'), icons);
   const win = new BrowserWindow({ show: false, frame: false, width: 1180, height: 76,
-    webPreferences: { offscreen: true, contextIsolation: true, sandbox: true, nodeIntegration: false, preload: path.join(fixture, 'preload.cjs') } });
+    // The native compositor avoids intermittent offscreen Viz loss on Windows.
+    // Keep the window hidden, its sandbox and all geometry/IPC assertions intact.
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, preload: path.join(fixture, 'preload.cjs') } });
   win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_details, done) => done({ cancel: true }));
   const actions = [];
   ipcMain.on('cos-browser:toolbar', (event, ...args) => { if (event.sender === win.webContents) actions.push(args); });
@@ -73,12 +75,13 @@ app.whenReady().then(async () => {
         address: rect('#address'), go: rect('#go'), tabs: rect('#tabs'), selected: rect('.tab[aria-selected=true]'),
         font: document.fonts.check('16px "CoS Phosphor"'), overflow: document.documentElement.scrollWidth > innerWidth };
     })()`);
-    // Offscreen Chromium can round Windows DIP dimensions by a pixel or two.
+    // Chromium can round Windows DIP dimensions by a pixel or two.
     assert.ok(Math.abs(state.width - width) <= 2, JSON.stringify(state));
     assert.ok(Math.abs(state.height - 76) <= 2, JSON.stringify(state));
     assert.equal(state.font, true);
     assert.equal(state.overflow, false);
-    assert.ok(state.newTab.width >= 30 && state.newTab.right <= state.width - 138);
+    // The native compositor reports a 30px button as 29.999998 at fractional DPI.
+    assert.ok(Math.round(state.newTab.width * 64) / 64 >= 30 && state.newTab.right <= state.width - 138);
     assert.ok(state.companion.right <= state.width - 138);
     assert.ok(state.address.width >= 200 && state.address.y >= 40 && state.go.right <= state.width);
     assert.ok(state.go.bottom <= 76 && state.address.bottom <= 76);
