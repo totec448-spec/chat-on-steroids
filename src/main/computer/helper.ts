@@ -796,7 +796,7 @@ function Act-UiElement($request) {
     throw "BAD_ACTION: unsupported UI element action $action"
   }
   $id = [int64]$request.id
-  Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp
+  Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp $request.targetPid $request.ownerPid
   $element = Resolve-UiElement $id ([int]$request.snapshotId) ([string]$request.runtimeKey)
   if (-not $element.Current.IsEnabled) { throw "UI_ELEMENT_DISABLED: the referenced element is disabled" }
   if ($action -eq 'set_value') {
@@ -806,7 +806,7 @@ function Act-UiElement($request) {
     }
     $value = [System.Windows.Automation.ValuePattern]$pattern
     if ($value.Current.IsReadOnly) { throw "UI_VALUE_READONLY: the referenced element is read-only" }
-    Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp
+    Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp $request.targetPid $request.ownerPid
     $value.SetValue([string]$request.value)
     $route = 'uia'
   } elseif ($action -eq 'click') {
@@ -816,15 +816,15 @@ function Act-UiElement($request) {
     $semanticClick = $button -eq 'left' -and $count -eq 1
     $pattern = $null
     if ($semanticClick -and $element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
-      Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp
+      Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp $request.targetPid $request.ownerPid
       ([System.Windows.Automation.InvokePattern]$pattern).Invoke()
       $route = 'uia'
     } elseif ($semanticClick -and $element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
-      Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp
+      Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp $request.targetPid $request.ownerPid
       ([System.Windows.Automation.TogglePattern]$pattern).Toggle()
       $route = 'uia'
     } elseif ($semanticClick -and $element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
-      Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp
+      Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp $request.targetPid $request.ownerPid
       ([System.Windows.Automation.SelectionItemPattern]$pattern).Select()
       $route = 'uia'
     } else {
@@ -834,12 +834,12 @@ function Act-UiElement($request) {
       Assert-Focused $id
       $r = $element.Current.BoundingRectangle
       if ($r.Width -le 0 -or $r.Height -le 0) { throw "UI_ELEMENT_OFFSCREEN: the referenced element has no clickable bounds" }
-      Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp
+      Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp $request.targetPid $request.ownerPid
       [Clf]::Click([int][Math]::Round($r.X + $r.Width / 2), [int][Math]::Round($r.Y + $r.Height / 2), $button, $count)
       $route = 'sendinput'
     }
   } else {
-    Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp
+    Assert-InputOwner $id $request.ownerWindow $request.targetApp $request.ownerApp $request.targetPid $request.ownerPid
     Invoke-UiAction $element $action
     $route = 'uia'
   }
@@ -868,6 +868,8 @@ function Find-UiElements($request) {
   $textPriority = 0
   $browserDocument = $root.Current.ClassName -eq 'BrowserRootView'
   $depthLimited = $false
+  $scanIncomplete = $false
+  $matched = $false
   try {
     # ControlView avoids the enormous raw Chromium implementation tree. TreeWalker lets the
     # limit bound traversal work as well as output; FindAll(Descendants) materialised the full
@@ -900,6 +902,8 @@ function Find-UiElements($request) {
         $matches = (-not $query -or $name.ToLowerInvariant().Contains($query) -or $automationId.ToLowerInvariant().Contains($query))
         $matches = $matches -and (-not $role -or $control.ToLowerInvariant().Contains($role))
         if ($matches) {
+          $matched = $true
+          if ($request.probeOnly) { break }
           $r = $current.BoundingRectangle
           $hasBounds = $r.Width -gt 0 -and $r.Height -gt 0 -and -not [double]::IsInfinity($r.X) -and -not [double]::IsInfinity($r.Y)
           $availableActions = @()
@@ -951,13 +955,13 @@ function Find-UiElements($request) {
             }
           }
         }
-      } catch { }
+      } catch { $scanIncomplete = $true }
 
       $sibling = $null
-      try { $sibling = $walker.GetNextSibling($element, $cache) } catch { }
+      try { $sibling = $walker.GetNextSibling($element, $cache) } catch { $scanIncomplete = $true }
       if ($null -ne $sibling) { $stack.Push(@{ element = $sibling; depth = $depth }) }
       $child = $null
-      if ($depth -lt 64) { try { $child = $walker.GetFirstChild($element, $cache) } catch { } } else { $depthLimited = $true }
+      if ($depth -lt 64) { try { $child = $walker.GetFirstChild($element, $cache) } catch { $scanIncomplete = $true } } else { $depthLimited = $true }
       if ($null -ne $child) {
         $element = $child
         $depth += 1
@@ -988,13 +992,17 @@ function Find-UiElements($request) {
       $documentText = $textPattern.DocumentRange.GetText($budget)
     } catch { }
   }
-  $snapshotId = Remember-UiSnapshot $id $root $handles
+  $snapshotId = if (-not $request.probeOnly -and -not $request.confirmUntil) { Remember-UiSnapshot $id $root $handles }
   return @{
     window = $id
     snapshotId = $snapshotId
+    root = $root
+    handles = $handles
     elements = @($found)
     visited = $visited
     truncated = ($null -ne $element -or $stack.Count -gt 0 -or $depthLimited)
+    scanComplete = (-not $scanIncomplete -and $null -eq $element -and $stack.Count -eq 0 -and -not $depthLimited)
+    matched = $matched
     document_text = $documentText
     selected_text = $selectedText
     focused_element = $focusedElement
@@ -1065,16 +1073,16 @@ function Capture-Target($request, [Nullable[int64]]$forcedWindow) {
   }
 }
 
-function Assert-InputOwner([int64]$target, $owner, $targetApp, $ownerApp) {
-  if ($targetApp) {
+function Assert-InputOwner([int64]$target, $owner, $targetApp, $ownerApp, $targetPid, $ownerPid) {
+  if ($targetApp -or $targetPid) {
     $targetRow = Get-WindowRow $target
-    if ($null -eq $targetRow -or $targetRow.app -cne [string]$targetApp) {
+    if ($null -eq $targetRow -or ($targetApp -and $targetRow.app -cne [string]$targetApp) -or ($targetPid -and $targetRow.processId -ne $targetPid)) {
       throw 'WINDOW_APP_MISMATCH: input target no longer belongs to the observed application'
     }
   }
-  if ($ownerApp) {
+  if ($ownerApp -or $ownerPid) {
     $ownerRow = if ($owner) { Get-WindowRow ([int64]$owner) } else { $null }
-    if ($null -eq $ownerRow -or $ownerRow.app -cne [string]$ownerApp) {
+    if ($null -eq $ownerRow -or ($ownerApp -and $ownerRow.app -cne [string]$ownerApp) -or ($ownerPid -and $ownerRow.processId -ne $ownerPid)) {
       throw 'WINDOW_APP_MISMATCH: input owner no longer belongs to the observed application'
     }
   }
@@ -1174,6 +1182,10 @@ function Handle-Request($request) {
       $id = if ($request.id) { [int64]$request.id } else { [Clf]::ForegroundId() }
       $window = Get-WindowRow $id
       if ($null -eq $window) { throw "WINDOW_NOT_FOUND: no matching visible window is available" }
+      if (($request.expectedApp -and $window.app -cne $request.expectedApp) -or
+          ($request.expectedPid -and $window.processId -ne $request.expectedPid)) {
+        throw 'STALE_WINDOW: observation target identity changed'
+      }
       $result.window = $window
       if ($request.includeRelated) {
         $result.relatedWindows = @([Clf]::RelatedWindows($id) | ForEach-Object { Convert-WindowRow $_ })
@@ -1198,6 +1210,8 @@ function Handle-Request($request) {
           role = if ($request.role) { $request.role } else { '' }
           maxResults = $request.maxResults
           maxVisited = $request.maxVisited
+          probeOnly = $request.probeOnly
+          confirmUntil = $request.confirmUntil
         }
         try {
           $ui = Find-UiElements $uiRequest
@@ -1205,6 +1219,10 @@ function Handle-Request($request) {
           $result.elements = @($ui.elements)
           $result.visited = $ui.visited
           $result.truncated = $ui.truncated
+          if ($request.waitEvidence) {
+            $result.scanComplete = $ui.scanComplete
+            $result.matched = $ui.matched
+          }
           $result.document_text = $ui.document_text
           $result.selected_text = $ui.selected_text
           $result.focused_element = $ui.focused_element
@@ -1214,6 +1232,22 @@ function Handle-Request($request) {
           $result.uiUnavailable = @{ code = 'UIA_FAILED'; message = $_.Exception.Message }
           $result.elements = @()
         }
+      }
+      if ($request.expectedApp) {
+        $after = Get-WindowRow $id
+        if ($null -eq $after -or $after.app -cne $window.app -or $after.processId -ne $window.processId) {
+          throw 'STALE_WINDOW: observation target changed during capture'
+        }
+        $result.window = $after
+      }
+      # Only retain handles after the final window identity and predicate checks.
+      if ($request.confirmUntil -and $request.includeUi -and -not $result.uiUnavailable) {
+        $retain = switch ([string]$request.confirmUntil) {
+          'foreground' { $result.window.state -eq 'foreground' }
+          'ui_disappears' { $ui.scanComplete -and -not $ui.matched }
+          'ui_appears' { $ui.matched -and [bool]($ui.elements | Where-Object { $_.runtimeKey } | Select-Object -First 1) }
+        }
+        if ($retain) { $result.snapshotId = Remember-UiSnapshot $id $ui.root $ui.handles }
       }
       if ($result.screenshotUnavailable -and $result.uiUnavailable) {
         throw ($result.screenshotUnavailable.message + '; UIA_FAILED: ' + $result.uiUnavailable.message)
@@ -1254,28 +1288,28 @@ function Handle-Request($request) {
         $a = $request.actions[$index]
         try {
           $actionTarget = if ($a.type -in @('click_ui','set_value_ui','ui_action','focus')) { [int64]$a.window } elseif ($request.targetWindow) { [int64]$request.targetWindow } elseif ($request.frame.window) { [int64]$request.frame.window } else { 0 }
-          Assert-InputOwner $actionTarget $request.ownerWindow $request.targetApp $request.ownerApp
+          Assert-InputOwner $actionTarget $request.ownerWindow $request.targetApp $request.ownerApp $request.targetPid $request.ownerPid
           if ($request.targetWindow -and $a.type -in @('move','click','double_click','scroll','drag','type','keypress')) {
             Assert-Focused ([int64]$request.targetWindow)
-            Assert-InputOwner $actionTarget $request.ownerWindow $request.targetApp $request.ownerApp
+            Assert-InputOwner $actionTarget $request.ownerWindow $request.targetApp $request.ownerApp $request.targetPid $request.ownerPid
           }
           # Earlier actions may have changed focus or moved the target. Revalidate at
           # each physical action, including actions after a semantic UI invocation.
           if ($a.type -in @('move','click','double_click','scroll','drag') -and $request.frame) {
             Assert-CoordinateFrame $request.frame
           }
-          Assert-InputOwner $actionTarget $request.ownerWindow $request.targetApp $request.ownerApp
+          Assert-InputOwner $actionTarget $request.ownerWindow $request.targetApp $request.ownerApp $request.targetPid $request.ownerPid
           switch ($a.type) {
             'click_ui' {
-              $ui = Act-UiElement @{ id = $a.window; snapshotId = $a.snapshotId; runtimeKey = $a.runtimeKey; action = 'click'; button = $a.button; count = (Get-RequestedClickCount $a); ownerWindow = $request.ownerWindow; targetApp = $request.targetApp; ownerApp = $request.ownerApp }
+              $ui = Act-UiElement @{ id = $a.window; snapshotId = $a.snapshotId; runtimeKey = $a.runtimeKey; action = 'click'; button = $a.button; count = (Get-RequestedClickCount $a); ownerWindow = $request.ownerWindow; targetApp = $request.targetApp; ownerApp = $request.ownerApp; targetPid = $request.targetPid; ownerPid = $request.ownerPid }
               $routes += $ui.route
             }
             'set_value_ui' {
-              $ui = Act-UiElement @{ id = $a.window; snapshotId = $a.snapshotId; runtimeKey = $a.runtimeKey; action = 'set_value'; value = $a.value; ownerWindow = $request.ownerWindow; targetApp = $request.targetApp; ownerApp = $request.ownerApp }
+              $ui = Act-UiElement @{ id = $a.window; snapshotId = $a.snapshotId; runtimeKey = $a.runtimeKey; action = 'set_value'; value = $a.value; ownerWindow = $request.ownerWindow; targetApp = $request.targetApp; ownerApp = $request.ownerApp; targetPid = $request.targetPid; ownerPid = $request.ownerPid }
               $routes += $ui.route
             }
             'ui_action' {
-              $ui = Act-UiElement @{ id = $a.window; snapshotId = $a.snapshotId; runtimeKey = $a.runtimeKey; action = $a.action; ownerWindow = $request.ownerWindow; targetApp = $request.targetApp; ownerApp = $request.ownerApp }
+              $ui = Act-UiElement @{ id = $a.window; snapshotId = $a.snapshotId; runtimeKey = $a.runtimeKey; action = $a.action; ownerWindow = $request.ownerWindow; targetApp = $request.targetApp; ownerApp = $request.ownerApp; targetPid = $request.targetPid; ownerPid = $request.ownerPid }
               $routes += $ui.route
             }
             'launch_app' {
@@ -1289,7 +1323,7 @@ function Handle-Request($request) {
             'drag'         { $duration = if ($null -ne $a.durationMs) { [int]$a.durationMs } else { 350 }; [Clf]::Drag([int[]]$a.xs, [int[]]$a.ys, $a.button, $duration); $routes += 'sendinput' }
             'type'         { [Clf]::Type([string]$a.text); $routes += 'sendinput' }
             'keypress'     { [Clf]::Press([int[]]$a.resolvedKeys); $routes += 'sendinput' }
-            'focus'        { Assert-Focused ([int64]$a.window); Assert-InputOwner ([int64]$a.window) $request.ownerWindow $request.targetApp $request.ownerApp; $routes += 'focus' }
+            'focus'        { Assert-Focused ([int64]$a.window); Assert-InputOwner ([int64]$a.window) $request.ownerWindow $request.targetApp $request.ownerApp $request.targetPid $request.ownerPid; $routes += 'focus' }
             default        { throw "BAD_ACTION: Unknown action: $($a.type)" }
           }
           $completed += 1

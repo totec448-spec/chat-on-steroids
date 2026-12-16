@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createWindowsComputerApi, WINDOWS_API_METHODS, type WindowsComputerBackend } from '../src/main/computer/windows-api.js';
-import type { WindowInfo, Screenshot } from '../src/main/computer/index.js';
+import { createWindowsComputerApi, WINDOWS_API_METHODS, WINDOWS_API_SCHEMAS, type WindowsComputerBackend } from '../src/main/computer/windows-api.js';
+import { ComputerError, type WindowInfo, type Screenshot } from '../src/main/computer/index.js';
+import { toolSchemaJson } from '../src/main/mcp/tool-declarations.js';
 
 const window = { id: 42, app: 'C:\\Apps\\fixture.exe', title: 'Fixture' };
 const nativeWindow: WindowInfo = { ...window, process: 'fixture', dpi: 144, x: 100, y: 200, width: 600, height: 450, state: 'open' };
@@ -16,12 +17,107 @@ function fixture() {
     getWindowState: vi.fn(async () => result),
     listWindows: vi.fn(async () => ({ windows: [nativeWindow], screen: shot.region })),
     listDesktopApps: vi.fn(async () => ({ apps: [{ id: window.app, displayName: 'Fixture', windows: [nativeWindow] }], truncated: false })),
-    act: vi.fn(async () => ({ cursor: null, clipboard: [], completedCount: 1, routes: ['sendinput' as const] }))
+    act: vi.fn(async () => ({ cursor: null, clipboard: [], completedCount: 1, routes: ['sendinput' as const] })),
+    actAndObserve: vi.fn(async () => { throw new Error('unexpected actAndObserve'); })
   };
   return { backend, result, api: createWindowsComputerApi(backend) };
 }
 
 describe('Windows Window2 interface', () => {
+  it('publishes the wait vocabulary instead of an opaque object while retaining strict runtime validation', () => {
+    const schema = toolSchemaJson(WINDOWS_API_SCHEMAS.get_window_state) as any;
+    expect(schema.properties.wait.anyOf).toEqual([
+      expect.objectContaining({ properties: expect.objectContaining({ until: expect.objectContaining({ const: 'foreground' }) }), required: ['until'] }),
+      expect.objectContaining({ properties: expect.objectContaining({ until: expect.objectContaining({ enum: ['ui_appears', 'ui_disappears'] }) }), required: ['until', 'query'] })
+    ]);
+    expect(WINDOWS_API_SCHEMAS.get_window_state.safeParse({ window, wait: { until: 'ui_appears' } }).success).toBe(false);
+    expect(WINDOWS_API_SCHEMAS.get_window_state.safeParse({ window, wait: { until: 'foreground', query: 'unexpected' } }).success).toBe(false);
+  });
+  it('detects an observation replaced while an indexed action awaits approval', async () => {
+    const { api, result, backend } = fixture();
+    await api.get_window_state({ window, include_text: true });
+    const check = api.pinObservation(window);
+    result.elements = [{ ...result.elements[0]!, ref: 'different-control', name: 'Other' }];
+    await api.get_window_state({ window, include_text: true });
+    expect(check).toThrow('STALE_WINDOW_STATE');
+    expect(backend.act).not.toHaveBeenCalled();
+  });
+  it('does not pin an observation that was still pending when the action was requested', async () => {
+    const { api, result, backend } = fixture();
+    let finish!: (value: typeof result) => void;
+    vi.mocked(backend.getWindowState).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const pending = api.get_window_state({ window, include_text: true });
+    const check = api.pinObservation(window);
+    finish(result);
+    await pending;
+    expect(check).toThrow('STALE_WINDOW_STATE');
+  });
+  it('only publishes the validated result on commit and refuses a superseded commit', async () => {
+    const { api, result, backend } = fixture();
+    let publish!: () => void;
+    const guard = { checkInput: () => {}, checkObservation: () => {}, actionsDone: () => {},
+      validateResult: (_value: unknown, commit: () => void) => { publish = commit; } };
+    await api.get_window_state({ window, include_text: true }, guard);
+    await expect(api.click({ window, element_index: 0 })).rejects.toThrow('STALE_WINDOW_STATE');
+    result.elements = [{ ...result.elements[0]!, ref: 'newest' }];
+    await api.get_window_state({ window, include_text: true });
+    expect(publish).toThrow('STALE_WINDOW_STATE');
+    await api.click({ window, element_index: 0 });
+    expect(backend.act).toHaveBeenLastCalledWith([{ type: 'click_ref', ref: 'newest', button: 'left', count: 1 }], { window: 42, app: window.app });
+  });
+  it('does not authorize an unpublished observed state when result validation fails', async () => {
+    const { api, result, backend } = fixture();
+    const actAndObserve = vi.fn<WindowsComputerBackend['actAndObserve']>(async (_actions, _opts, _observation, beforeInput) => {
+      beforeInput();
+      return { result: { completedCount: 1, routes: ['uia'], cursor: null, clipboard: [] },
+        observation: { ...result, screenshot: null, related: [], elements: [{ ...result.elements[0]!, ref: 'hidden' }] } };
+    });
+    Object.assign(backend, { actAndObserve });
+    await api.get_window_state({ window, include_text: true });
+    const guard = { checkInput: () => {}, checkObservation: () => {}, actionsDone: () => {},
+      validateResult: () => { throw new ComputerError('DESKTOP_RESULT_TOO_LARGE: test'); } };
+    await expect(api.click({ window, element_index: 0, observe: {} }, guard)).rejects.toMatchObject({
+      inputStatus: 'completed', completedCount: 1, completedRoutes: ['uia']
+    });
+    await expect(api.click({ window, element_index: 0 })).rejects.toThrow('STALE_WINDOW_STATE');
+    expect(backend.act).not.toHaveBeenCalled();
+    expect(actAndObserve).toHaveBeenCalledOnce();
+  });
+  it('marks a new incomplete accessibility observation as truncated', async () => {
+    const { api, result, backend } = fixture();
+    const actAndObserve = vi.fn<WindowsComputerBackend['actAndObserve']>(async (_actions, _opts, _observation, beforeInput) => {
+      beforeInput();
+      return { result: { completedCount: 1, routes: ['uia'], cursor: null, clipboard: [] },
+        observation: { ...result, screenshot: null, related: [], elements: [], uiTruncated: false, evidence: { generation: 1, complete: false, matched: false } } };
+    });
+    Object.assign(backend, { actAndObserve });
+    const observed = await api.activate_window({ window, observe: {} });
+    expect(observed).toMatchObject({ observation: { accessibility: { tree: '', truncated: true } } });
+  });
+  it('passes a bounded text-only wait to the backend and returns its fresh state', async () => {
+    const { api, backend, result } = fixture();
+    result.screenshot = null; result.related = [];
+    const state = await api.get_window_state({ window, wait: { until: 'ui_appears', query: 'Toggle', timeout_ms: 500 } });
+    expect(backend.getWindowState).toHaveBeenLastCalledWith(expect.objectContaining({
+      includeScreenshot: false, includeUi: true, wait: { until: 'ui_appears', query: 'Toggle', timeout_ms: 500 }, expectedApp: window.app
+    }));
+    expect(state.screenshots).toEqual([]);
+    expect(state.accessibility?.tree).toContain('Toggle');
+  });
+  it('returns a fresh actionable observation after input and keeps legacy acknowledgement unchanged', async () => {
+    const { api, backend, result } = fixture();
+    const actAndObserve = vi.fn<WindowsComputerBackend['actAndObserve']>(async (_actions, _opts, _observation, beforeInput) => {
+      beforeInput();
+      return { result: { completedCount: 1, routes: ['uia' as const], cursor: null, clipboard: [] }, observation: { ...result, screenshot: null, related: [] } };
+    });
+    Object.assign(backend, { actAndObserve });
+    await api.get_window_state({ window, include_text: true });
+    const observed = await api.perform_secondary_action({ window, element_index: 0, action: 'Toggle', observe: { query: 'Toggle' } });
+    expect(observed).toMatchObject({ completed_count: 1, completed_routes: ['uia'], observation: { screenshots: [], accessibility: { tree: expect.stringContaining('Toggle') } } });
+    expect(backend.act).not.toHaveBeenCalled();
+    expect(await api.perform_secondary_action({ window, element_index: 0, action: 'Toggle' })).toBeUndefined();
+    expect(backend.act).toHaveBeenCalledOnce();
+  });
   it('exposes exactly the thirteen methods and defaults to image-only state', async () => {
     const { api, backend } = fixture();
     expect(WINDOWS_API_METHODS).toHaveLength(13);

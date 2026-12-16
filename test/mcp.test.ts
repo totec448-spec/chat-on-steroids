@@ -1489,8 +1489,9 @@ describe('surface boundaries', () => {
         (BROWSER_TOOLS as readonly string[]).includes(tool.name)
           ? (tool.name === 'browser_action' ? 4_300 : 2_300)
           : IS_WINDOWS && desktopTools.includes(tool)
-          // Largest Window2 method is click at 882 bytes; composition is 1458 bytes.
-          ? (tool.name === 'exec' ? 1_500 : 950)
+          // Publish the full discriminated wait contract once, rather than hiding
+          // it or repeating it in each input declaration. Keep the surface cap intact.
+          ? (tool.name === 'exec' ? 1_500 : tool.name === 'get_window_state' ? 1_450 : 950)
           : tool.name === 'computer'
           // Retain the existing legacy schema allowance on macOS.
           ? 7_400

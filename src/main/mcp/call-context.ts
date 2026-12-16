@@ -80,6 +80,8 @@ export interface CallCaller {
 }
 
 export interface CallContext {
+  /** Transport cancellation, inherited by nested Windows observation calls. */
+  signal?: AbortSignal;
   /** Presentation witness captured at admission; never consumed by caller/permission routing. */
   recordingContext?: import('../session/recorder.js').RecordingContext | null;
   /** Result publication belongs to the transport, not to the generation-wide request ID. */

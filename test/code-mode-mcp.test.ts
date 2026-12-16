@@ -317,7 +317,9 @@ it.runIf(process.platform === 'win32').each([true, false])('routes sky through D
   vi.spyOn(desktopBackend, 'getWindowState').mockResolvedValue({ window, elements: [{ ref: 'fixture-ref', role: 'Button', name: 'Owned button', actions: ['invoke'], bounds: { x: 0, y: 0, width: 2, height: 2 } }],
     screenshot: { frameId: 1, data, width: 2, height: 2, windowId: 77, region: { x: 0, y: 0, width: 2, height: 2 }, scale: 1 }, related: []
   } as never);
-  const action = vi.spyOn(desktopBackend, 'act').mockImplementation(async () => {
+  const action = vi.spyOn(desktopBackend, 'act').mockImplementation(async (_actions, opts) => {
+    expect(opts?.checkInput).toBeTypeOf('function');
+    opts?.checkInput?.();
     callers.push(currentCall()!.caller.sessionId!);
     return { completedCount: 1, routes: ['uia'], cursor: null, clipboard: [] };
   });
@@ -337,7 +339,7 @@ it.runIf(process.platform === 'win32').each([true, false])('routes sky through D
   const clicked = await rpc('tools/call', { name: 'exec', arguments: { code: `await sky.click({window:${JSON.stringify(publicWindow)},element_index:0}); text("accepted");` } }, who.requestId, 'desktop');
   expect(emittedText(clicked)).toBe('accepted');
   if (!attributed) expect(text(clicked)).toContain('does not switch on Read-only mode or disable tools');
-  expect(action).toHaveBeenCalledExactlyOnceWith([{ type: 'click_ref', ref: 'fixture-ref', button: 'left', count: 1 }], { window: 77, app: 'fixture.exe' });
+  expect(action).toHaveBeenCalledExactlyOnceWith([{ type: 'click_ref', ref: 'fixture-ref', button: 'left', count: 1 }], { window: 77, app: 'fixture.exe', checkInput: expect.any(Function) });
   expect(callers).toEqual([who.session.id, who.session.id]);
   ctx.caps = { ...ctx.caps, control: false };
   const revoked = await rpc('tools/call', { name: 'exec', arguments: { code: `await sky.activate_window({window:${JSON.stringify(publicWindow)}}); text("should not run");` } }, who.requestId, 'desktop');

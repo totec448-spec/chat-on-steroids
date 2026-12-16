@@ -61,15 +61,19 @@ export class ComputerError extends Error {
   readonly completedCount: number | null;
   readonly failedIndex: number | null;
   readonly completedRoutes: ActionRoute[] | null;
+  readonly inputStatus?: 'not_dispatched' | 'dispatched_unknown' | 'completed';
+  readonly causeCode?: string;
 
   constructor(
     message: string,
-    details: { completedCount?: number; failedIndex?: number; completedRoutes?: ActionRoute[] } = {}
+    details: { completedCount?: number; failedIndex?: number; completedRoutes?: ActionRoute[]; inputStatus?: ComputerError['inputStatus']; causeCode?: string } = {}
   ) {
     super(message);
     this.completedCount = details.completedCount ?? null;
     this.failedIndex = details.failedIndex ?? null;
     this.completedRoutes = details.completedRoutes ? [...details.completedRoutes] : null;
+    this.inputStatus = details.inputStatus;
+    this.causeCode = details.causeCode;
   }
 }
 
@@ -796,11 +800,15 @@ export async function stopComputerHelper(): Promise<void> {
   await Promise.allSettled([...helperRetirements]);
 }
 
-async function sendHelperRequest(request: Record<string, unknown>, expected?: ExpectedHelper): Promise<Record<string, any>> {
-  if (useMacOSDesktopAddon()) return sendMacOSAddonRequest(request, expected);
+async function sendHelperRequest(request: Record<string, unknown>, expected?: ExpectedHelper, beforeSend?: () => void): Promise<Record<string, any>> {
+  if (useMacOSDesktopAddon()) {
+    beforeSend?.();
+    return sendMacOSAddonRequest(request, expected);
+  }
   const runtime = await startHelper();
   assertHelperGeneration(runtime.generation, expected);
   if (runtime.pending) throw new ComputerError('Desktop helper received overlapping requests.');
+  beforeSend?.();
 
   return new Promise<Record<string, any>>((resolve, reject) => {
     let pending: PendingHelperRequest;
@@ -822,13 +830,13 @@ async function sendHelperRequest(request: Record<string, unknown>, expected?: Ex
   });
 }
 
-function runHelper(request: Record<string, unknown>, expected?: ExpectedHelper): Promise<Record<string, any>> {
+function runHelper(request: Record<string, unknown>, expected?: ExpectedHelper, beforeSend?: () => void): Promise<Record<string, any>> {
   const queuedAt = Date.now();
   const operation = typeof request['op'] === 'string' ? request['op'] : 'unknown';
   const result = helperQueue.then(async () => {
     const startedAt = Date.now();
     try {
-      return await sendHelperRequest(request, expected);
+      return await sendHelperRequest(request, expected, beforeSend);
     } finally {
       logInfo(
         `desktop timing op=${operation} helper_queue_ms=${startedAt - queuedAt} helper_ms=${Date.now() - startedAt}`
@@ -1082,7 +1090,10 @@ async function findUiLocked(
   return { window: windowId, snapshotId, elements, ...(Object.keys(context).length > 0 ? { accessibility: context } : {}) };
 }
 
-export async function getWindowState(opts: {
+export type WindowsStateWait =
+  | { until: 'foreground'; timeout_ms?: number }
+  | { until: 'ui_appears' | 'ui_disappears'; query: string; role?: string; timeout_ms?: number };
+type WindowStateOptions = {
   window?: number;
   query?: string;
   role?: string;
@@ -1091,7 +1102,14 @@ export async function getWindowState(opts: {
   includeScreenshot?: boolean;
   includeUi?: boolean;
   includeRelated?: boolean;
-}): Promise<{
+  expectedApp?: string;
+  wait?: WindowsStateWait;
+  check?: () => void;
+  probeOnly?: boolean;
+  confirmUntil?: WindowsStateWait['until'];
+};
+type WindowStateIdentity = { window: WindowInfo; generation: number };
+type WindowStateResult = {
   window: WindowInfo;
   snapshotId: number | null;
   screenshot: Screenshot | null;
@@ -1101,8 +1119,15 @@ export async function getWindowState(opts: {
   uiTruncated?: boolean;
   accessibility?: AccessibilityContext;
   related?: Array<{ window: WindowInfo; screenshot: Screenshot | null; error?: string }>;
-}> {
-  return exclusive(async () => {
+  verification?: { until: WindowsStateWait['until']; elapsed_ms: number; satisfied: true };
+  evidence?: { generation: number; complete: boolean; matched: boolean };
+};
+export async function getWindowState(opts: WindowStateOptions): Promise<WindowStateResult> {
+  return exclusive(() => opts.wait ? waitWindowStateLocked(opts) : getWindowStateLocked(opts));
+}
+
+async function getWindowStateLocked(opts: WindowStateOptions, identity?: WindowStateIdentity, beforeSend = opts.check): Promise<WindowStateResult> {
+    opts.check?.();
     const includeScreenshot = opts.includeScreenshot !== false;
     const includeUi = opts.includeUi !== false;
     const limit = Math.min(MAX_SCREENSHOT_WIDTH, Math.max(320, Math.floor(opts.maxWidth ?? DEFAULT_SCREENSHOT_WIDTH)));
@@ -1120,13 +1145,23 @@ export async function getWindowState(opts: {
         ...(opts.query === undefined ? {} : { query: opts.query }),
         ...(opts.role === undefined ? {} : { role: opts.role }),
         includeRelated: process.platform === 'win32' && opts.includeRelated === true,
+        ...(opts.expectedApp ? { expectedApp: opts.expectedApp, waitEvidence: true } : {}),
+        ...(opts.probeOnly ? { probeOnly: true } : {}),
+        ...(opts.confirmUntil ? { confirmUntil: opts.confirmUntil } : {}),
+        ...(identity ? { expectedPid: identity.window.processId } : {}),
         maxWidth: limit,
         maxResults: Math.min(100, Math.max(1, Math.floor(opts.maxElements ?? 60))),
         ...(file ? { file } : {})
-      });
+      }, identity && { generation: identity.generation, code: 'STALE_REF' }, beforeSend);
+      opts.check?.();
+      if (opts.expectedApp) assertHelperGeneration(generationOfReply(reply), { generation: generationOfReply(reply), code: 'STALE_REF' });
       const value = reply['window'];
       const window = value && typeof value === 'object' ? (value as WindowInfo) : null;
       if (!window) throw new ComputerError('WINDOW_NOT_FOUND: no matching visible window is available');
+      if (opts.expectedApp && (window.app !== opts.expectedApp || window.id !== opts.window ||
+          !window.processId || (identity && window.processId !== identity.window.processId))) {
+        throw new ComputerError('STALE_WINDOW: observation target identity changed.');
+      }
       const pixelFailure = reply['screenshotUnavailable'] as Record<string, unknown> | undefined;
       const screenshotUnavailable = includeScreenshot && includeUi && pixelFailure?.code === 'CAPTURE_FAILED' && typeof pixelFailure.message === 'string'
         ? { code: 'CAPTURE_FAILED', message: pixelFailure.message.slice(0, 500) } : undefined;
@@ -1140,7 +1175,11 @@ export async function getWindowState(opts: {
               message: String((unavailableValue as Record<string, unknown>)['message'] ?? 'UI controls are unavailable')
             }
           : null;
-      const found = includeUi && uiUnavailable === null
+      // Discard failed confirmations before minting refs in the shared history.
+      const rejected = (opts.confirmUntil === 'ui_appears' && reply['snapshotId'] === null) ||
+        (opts.confirmUntil === 'foreground' && window.state !== 'foreground') ||
+        (opts.confirmUntil === 'ui_disappears' && (reply['matched'] || !reply['scanComplete']));
+      const found = includeUi && uiUnavailable === null && !opts.probeOnly && !rejected
         ? await findUiLocked({ window: window.id, maxResults: opts.maxElements ?? 60 }, frame, reply)
         : { window: window.id, snapshotId: null, elements: [] as UiElementInfo[], accessibility: undefined };
       const related: Array<{ window: WindowInfo; screenshot: Screenshot | null; error?: string }> = [];
@@ -1169,10 +1208,120 @@ export async function getWindowState(opts: {
         ...(screenshotUnavailable ? { screenshotUnavailable } : {}),
         ...(includeUi && uiUnavailable === null && typeof reply['truncated'] === 'boolean' ? { uiTruncated: reply['truncated'] } : {}),
         ...(found.accessibility ? { accessibility: found.accessibility } : {}),
+        ...(opts.expectedApp ? { evidence: { generation: generationOfReply(reply), complete: reply['scanComplete'] === true, matched: reply['matched'] === true } } : {}),
         ...(related.length > 0 ? { related } : {})
       };
     } finally {
       if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+}
+
+/** Poll under the existing desktop lock; never infer disappearance from an incomplete scan.
+ * The deadline bounds admission of polls, not an already dispatched native provider call. */
+async function waitWindowStateLocked(opts: WindowStateOptions, identity?: WindowStateIdentity): Promise<WindowStateResult> {
+  if (!opts.window || !opts.expectedApp) throw new ComputerError('INVALID_ARGUMENT: wait requires an exact window and app.');
+  const wait = opts.wait!;
+  const timeout = wait.timeout_ms ?? 2000;
+  const started = performance.now(), deadline = started + timeout;
+  let first = true, incomplete = false, pollMs = 100;
+  const timeoutError = () => {
+    logInfo(`desktop wait until=${wait.until} outcome=${incomplete ? 'indeterminate' : 'timeout'}`);
+    return new ComputerError(incomplete
+      ? 'VERIFY_INDETERMINATE: UIA could not prove the condition before the deadline.'
+      : `VERIFY_TIMEOUT: ${wait.until} was not satisfied within ${timeout} ms.`);
+  };
+  const uiWait = wait.until !== 'foreground';
+  const output = uiWait && opts.query === undefined && opts.role === undefined ? { ...opts, query: wait.query, role: wait.role } : opts;
+  const sameFilter = uiWait && output.query === wait.query && output.role === wait.role;
+  for (;;) {
+    opts.check?.();
+    const immediate = first && timeout === 0;
+    const checkDeadline = () => {
+      opts.check?.();
+      if (!immediate && performance.now() >= deadline) throw timeoutError();
+    };
+    checkDeadline();
+    first = false;
+    const sample = await getWindowStateLocked({
+      ...opts, includeScreenshot: false, includeRelated: false, includeUi: uiWait,
+      query: uiWait ? wait.query : undefined, role: uiWait ? wait.role : undefined,
+      maxElements: 1, probeOnly: uiWait
+    }, identity, checkDeadline);
+    identity ??= { window: sample.window, generation: sample.evidence!.generation };
+    incomplete = uiWait && (!!sample.uiUnavailable || (!sample.evidence?.matched && !sample.evidence?.complete));
+    checkDeadline();
+    const satisfied = wait.until === 'foreground' ? sample.window.state === 'foreground' :
+      !sample.uiUnavailable && (wait.until === 'ui_appears' ? sample.evidence?.matched :
+        sample.evidence?.complete && !sample.evidence.matched);
+    if (satisfied) {
+      const confirmUntil = !uiWait || sameFilter ? wait.until : undefined;
+      const result = await getWindowStateLocked({ ...output, confirmUntil }, identity, checkDeadline);
+      opts.check?.();
+      if (result.uiUnavailable) throw new ComputerError('VERIFY_INDETERMINATE: accessibility provider unavailable.');
+      const confirmed = wait.until === 'foreground' ? result.window.state === 'foreground' :
+        !sameFilter || (wait.until === 'ui_appears' ? result.evidence?.matched && result.elements.some(element => !element.ref.startsWith('unavailable-')) :
+          result.evidence?.complete && !result.evidence.matched);
+      if (confirmed) {
+        const verification = { until: wait.until, elapsed_ms: Math.round(performance.now() - started), satisfied: true as const };
+        logInfo(`desktop wait until=${wait.until} outcome=satisfied elapsed_ms=${verification.elapsed_ms}`);
+        return { ...result, verification };
+      }
+      incomplete = uiWait && (result.evidence?.matched ? wait.until === 'ui_appears' : !result.evidence?.complete);
+    }
+    if (performance.now() >= deadline) throw timeoutError();
+    await new Promise(resolve => setTimeout(resolve, Math.min(pollMs, Math.max(0, deadline - performance.now()))));
+    pollMs = Math.min(350, Math.round(pollMs * 1.5));
+  }
+}
+
+export function afterInputFailure(error: unknown, result: ActionResult, waited: boolean): ComputerError {
+  const message = error instanceof Error ? error.message : String(error);
+  return new ComputerError(`${waited ? 'POSTCONDITION_FAILED' : 'CAPTURE_AFTER_FAILED'}: completed_count=${result.completedCount}. ${message}`, {
+    completedCount: result.completedCount, completedRoutes: result.routes, inputStatus: 'completed',
+    causeCode: /^([A-Z][A-Z0-9_]*):/.exec(message)?.[1]
+  });
+}
+
+/** One native lock owns identity validation, input and its text-only observation. */
+export async function actAndObserve(
+  actions: Action[], opts: Parameters<typeof act>[1] & { checkInput?: () => void },
+  observation: WindowStateOptions, beforeInput: () => void, actionsDone?: () => void
+): Promise<{ result: ActionResult; observation: WindowStateResult }> {
+  return exclusive(async () => {
+    let dispatched = false;
+    let result: ActionResult;
+    let identity: WindowStateIdentity;
+    try {
+      opts.checkInput?.();
+      const before = await getWindowStateLocked({ ...observation, wait: undefined, includeUi: false });
+      identity = { window: before.window, generation: before.evidence!.generation };
+      result = await actLocked(actions, {
+        ...opts, expectedGeneration: identity.generation, expectedPid: identity.window.processId,
+        checkInput: () => {
+          opts.checkInput?.();
+          // Consume the pinned observation at first dispatch, after the helper queue.
+          // Paste rechecks permissions for each step but consumes the observation once.
+          if (!dispatched) {
+            beforeInput();
+            dispatched = true;
+          }
+        }
+      });
+    } catch (error) {
+      const native = error instanceof ComputerError ? error : null;
+      throw new ComputerError(error instanceof Error ? error.message : String(error), {
+        completedCount: native?.completedCount ?? (dispatched ? undefined : 0),
+        completedRoutes: native?.completedRoutes ?? undefined, failedIndex: native?.failedIndex ?? undefined,
+        inputStatus: native?.inputStatus ?? (dispatched ? 'dispatched_unknown' : 'not_dispatched')
+      });
+    }
+    try {
+      actionsDone?.();
+      const state = observation.wait ? await waitWindowStateLocked(observation, identity) : await getWindowStateLocked(observation, identity);
+      if (state.uiUnavailable) throw new ComputerError('VERIFY_INDETERMINATE: accessibility provider unavailable.');
+      return { result, observation: state };
+    } catch (error) {
+      throw afterInputFailure(error, result, !!observation.wait);
     }
   });
 }
@@ -1427,7 +1576,7 @@ export interface PointerResult {
 
 export async function act(
   actions: Action[],
-  opts: { frameId?: number; window?: number; ownerWindow?: number; app?: string; ownerApp?: string } = {}
+  opts: { frameId?: number; window?: number; ownerWindow?: number; app?: string; ownerApp?: string; checkInput?: () => void } = {}
 ): Promise<ActionResult> {
   return exclusive(() => actLocked(actions, opts));
 }
@@ -1594,7 +1743,7 @@ async function verifyDesktopLocked(spec: VerificationSpec): Promise<Verification
 
 async function actLocked(
   actions: Action[],
-  opts: { frameId?: number; window?: number; ownerWindow?: number; app?: string; ownerApp?: string; inputDone?: () => void }
+  opts: { frameId?: number; window?: number; ownerWindow?: number; app?: string; ownerApp?: string; inputDone?: () => void; expectedGeneration?: number; expectedPid?: number; checkInput?: () => void }
 ): Promise<ActionResult> {
   if (process.platform !== 'win32' && actions.some(action => action.type === 'paste' || action.type === 'launch_app' || action.type === 'ui_action')) {
     throw new ComputerError('ACTION_UNSUPPORTED: paste, launch_app and ui_action are currently Windows only.');
@@ -1783,8 +1932,8 @@ async function actLocked(
   let completedCount = 0;
   // Validation above is synchronous; pin its helper through every queued native segment,
   // including a segment reached after a local wait or clipboard operation.
-  const expected: ExpectedHelper | undefined = needsFrame || uiTargets.size > 0
-    ? { generation: helperGeneration, code: uiTargets.size > 0 ? 'STALE_REF' : 'STALE_FRAME' }
+  const expected: ExpectedHelper | undefined = needsFrame || uiTargets.size > 0 || opts.expectedGeneration !== undefined
+    ? { generation: opts.expectedGeneration ?? helperGeneration, code: uiTargets.size > 0 || !needsFrame ? 'STALE_REF' : 'STALE_FRAME' }
     : undefined;
   let batch: ReturnType<typeof mapOne>[] = [];
   let batchIndices: number[] = [];
@@ -1804,6 +1953,7 @@ async function actLocked(
         ...(opts.ownerWindow === undefined ? {} : { ownerWindow: opts.ownerWindow }),
         ...(opts.app === undefined ? {} : { targetApp: opts.app }),
         ...(opts.ownerApp === undefined ? {} : { ownerApp: opts.ownerApp }),
+        ...(opts.expectedPid === undefined ? {} : opts.ownerWindow === undefined ? { targetPid: opts.expectedPid } : { ownerPid: opts.expectedPid }),
         ...(needsFrame
           ? {
               frame: {
@@ -1819,7 +1969,7 @@ async function actLocked(
               }
             }
           : {})
-      }, expected);
+      }, expected, opts.checkInput);
       helperUsed = true;
       const helperRoutes = Array.isArray(reply['routes']) ? reply['routes'].map(String) : [];
       for (let index = 0; index < sending.length; index++) {
@@ -1868,11 +2018,13 @@ async function actLocked(
           targetWindow: opts.window,
           ...(opts.app === undefined ? {} : { targetApp: opts.app }),
           ...(opts.ownerWindow === undefined ? {} : { ownerWindow: opts.ownerWindow }),
-          ...(opts.ownerApp === undefined ? {} : { ownerApp: opts.ownerApp }) }, expected);
+          ...(opts.ownerApp === undefined ? {} : { ownerApp: opts.ownerApp }),
+          ...(opts.expectedPid === undefined ? {} : { targetPid: opts.expectedPid }) }, expected, opts.checkInput);
         // Clipboard publication remains owned by Electron. The next native action targets
         // the explicitly selected window; it is one authored paste, not two counted steps.
         const nativeClipboard = await electronClipboard();
         assertHelperGeneration(helperGeneration, expected);
+        opts.checkInput?.();
         await nativeClipboard.writeText(action.text);
       } catch (err) {
         throw localActionFailure(err, completedCount, index);
@@ -1904,6 +2056,7 @@ async function actLocked(
       try {
         const nativeClipboard = await electronClipboard();
         assertHelperGeneration(helperGeneration, expected);
+        opts.checkInput?.();
         clipboard.push(await nativeClipboard.readText());
         assertHelperGeneration(helperGeneration, expected);
       } catch (err) {
@@ -1918,6 +2071,7 @@ async function actLocked(
       try {
         const nativeClipboard = await electronClipboard();
         assertHelperGeneration(helperGeneration, expected);
+        opts.checkInput?.();
         await nativeClipboard.writeText(action.text);
       } catch (err) {
         throw localActionFailure(err, completedCount, index);
@@ -1935,8 +2089,13 @@ async function actLocked(
   // sample after any trailing local wait/clipboard work so the pointer report remains current.
   if (batch.length > 0) {
     await flush();
-  } else if (helperUsed) {
-    reply = await runHelper({ op: 'cursor' });
+  } else if (helperUsed && actions.at(-1)?.type !== 'paste') {
+    try { reply = await runHelper({ op: 'cursor' }, expected); }
+    catch (error) {
+      throw new ComputerError(error instanceof Error ? error.message : String(error), {
+        completedCount, completedRoutes: routes, ...(completedCount === actions.length ? { inputStatus: 'completed' as const } : {})
+      });
+    }
   }
 
   if (reply === null) return { cursor: null, clipboard, completedCount, routes };
@@ -1945,7 +2104,9 @@ async function actLocked(
   const sx = Number(raw?.x);
   const sy = Number(raw?.y);
   if (!Number.isFinite(sx) || !Number.isFinite(sy)) {
-    throw new ComputerError('The desktop helper returned an invalid pointer position.');
+    throw new ComputerError('The desktop helper returned an invalid pointer position.', {
+      completedCount, completedRoutes: routes, inputStatus: 'completed'
+    });
   }
   const current = qualifiedFrame(requestedFrame ?? lastFrame, generationOfReply(reply));
   const image = current

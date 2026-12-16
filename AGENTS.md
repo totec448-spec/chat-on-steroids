@@ -7119,6 +7119,14 @@ accepts bounded `query` (name/automation id), `role` and `max_elements` search o
 text unless explicitly disabled and filter during traversal, rather than slicing the first 100
 controls. Filtered results issue fresh indexes. Zero-bounds controls with advertised UIA actions
 remain semantically targetable; they never receive image coordinates or supply document text.
+Windows text-only `wait` and post-input `observe` share the existing exclusive native queue.
+Pin the exact window/app/PID and helper generation across samples. A negative UI query is
+satisfied only by a complete scan; provider errors or traversal bounds are not absence.
+Recheck live Screen (and Control for observed input) and cancellation before native dispatch
+and before publishing the new state. An observation failure after completed input carries
+completion evidence; never retry the input. Preserve the old response for calls without
+these optional arguments. The wait deadline bounds new polls, not an already dispatched
+native provider call.
 Operational Desktop errors expose their original code, nullable completion evidence and a concrete
 recovery step. Recovery never dispatches another input or treats a target failure as global
 read-only mode. Preserve exact identity, generation, geometry, clipboard and browser policy checks.

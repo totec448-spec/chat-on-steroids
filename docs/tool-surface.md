@@ -226,6 +226,51 @@ Linux does not advertise or execute these schemas. Windows publishes one tool pe
 `activate_window` act; `read_clipboard` and `write_clipboard` follow the clipboard permissions.
 macOS publishes `observe` and `computer`, described below.
 
+Windows can wait for an exact window's foreground state or for an accessibility
+query to appear/disappear without repeated MCP calls. For example:
+
+```js
+const state = await sky.get_window_state({
+  window, wait: { until: 'ui_appears', query: 'Save', role: 'Button', timeout_ms: 5000 }
+});
+const result = await sky.click({
+  window, element_index: 0,
+  observe: { wait: { until: 'ui_appears', query: 'Saved', timeout_ms: 5000 } }
+});
+text(result.observation.accessibility.tree);
+```
+
+Choose the element index from the returned tree before acting. `wait` is text-only:
+it defaults to 2000 ms, accepts 0 (one predicate check plus a fresh result on
+success) through 10000 ms, and requires a
+nonempty query for UI conditions. Disappearance requires a complete UIA scan,
+not just an empty or truncated result. Matching is within the target's exposed
+accessibility tree. Explicit observation filters are independent of wait filters;
+otherwise the UI wait query supplies the result filter. With the same filter,
+appearance returns a usable element and disappearance is confirmed again in the
+returned state. A foreground result confirms focus in the final snapshot.
+Intermediate UI probes do not retain element references.
+
+All eight window input methods accept optional `observe` with `query`, `role`,
+`max_elements` and `wait`. An empty object requests immediate text observation.
+Both Screen and Control must remain granted; clipboard and Desktop Ask rules
+still apply. Input and observation share the native desktop lock, including the
+polling intervals; time spent waiting for that lock is outside the polling deadline.
+Indexed or coordinate input is refused if its observation changes during approval
+or before dispatch. The result
+contains `completed_count`, `completed_routes`, `observation` and optional
+`verification`. Without these options the previous contract is unchanged.
+
+For a positive timeout, both the probe and the final snapshot must start before
+the deadline. A late probe cannot trigger a new snapshot. A final snapshot
+already dispatched may finish after the deadline. Cancellation stops new
+requests and does not undo an operation already dispatched. Failure after
+input reports `POSTCONDITION_FAILED` or `CAPTURE_AFTER_FAILED` with completion
+evidence; do not retry an already completed input. `completed_count` counts
+confirmed actions, not possible unacknowledged effects. An incomplete scan may
+return `VERIFY_INDETERMINATE` rather than claiming disappearance; incomplete
+text observations report `truncated:true`.
+
 ### `linux_observe` (read-only screenshots and semantic observation, Linux)
 
 The screenshot-only part 2 first published `linux_observe` after a person enabled

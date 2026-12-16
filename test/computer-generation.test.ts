@@ -22,7 +22,9 @@ const fake = vi.hoisted(() => {
   const requests: Array<Record<string, any>> = [];
   const children: Array<Transport> = [];
   const clipboard = { writeText: vi.fn(async (_text: string) => {}), readText: vi.fn(async () => '') };
-  const overrides = { focusFailure: false, geometry: false, semanticOnly: false };
+  const overrides = { focusFailure: false, geometry: false, semanticOnly: false, closeAfterPaste: false,
+    samples: [] as Array<{ matched: boolean; scanComplete: boolean; processId?: number; empty?: boolean; many?: boolean }>,
+    foregroundStates: [] as Array<'foreground' | 'open'> };
   class Transport extends Emitter {
     readonly pid = 9000 + children.length;
     exitCode: number | null = null;
@@ -60,7 +62,7 @@ const fake = vi.hoisted(() => {
         ok: true, window: request.op === 'find_ui' ? 77 : window, windows: [window], screen: rect,
         region: rect, image: { width: 100, height: 100 }, windowGeometry: rect,
         displays: [rect], captureMode: 'window', focused: true,
-        snapshotId: 41, truncated: request.maxResults === 1,
+        snapshotId: 40 + requests.length, truncated: request.maxResults === 1,
         elements: [{ runtimeKey: 'button', name: 'Example', role: 'Button', enabled: true,
           offscreen: false, bounds: { x: 10, y: 10, width: 20, height: 20 } }],
         cursor: { x: 20, y: 20 },
@@ -78,6 +80,15 @@ const fake = vi.hoisted(() => {
         elements: [{ runtimeKey: 'semantic', name: 'Invoke fixture', role: 'Button', enabled: true, offscreen: true,
           actions: ['invoke'], bounds: { x: 0, y: 0, width: 0, height: 0 } }]
       });
+      if (request.waitEvidence) {
+        const sample = request.includeUi ? overrides.samples.shift() : undefined;
+        Object.assign(window, { app: 'fixture.exe', processId: sample?.processId ?? 123 });
+        if (overrides.foregroundStates.length) window.state = overrides.foregroundStates.shift()!;
+        Object.assign(reply, { matched: sample?.matched ?? true, scanComplete: sample?.scanComplete ?? true });
+        if (sample?.many) reply.elements = Array.from({ length: request.maxResults ?? 100 }, (_, index) => ({ ...reply.elements[0]!, runtimeKey: 'control-' + index }));
+        if (sample?.matched === false || sample?.empty || request.probeOnly) reply.elements = [];
+        if (request.probeOnly) Object.assign(reply, { snapshotId: null });
+      }
       queueMicrotask(() => {
         if (addon) this.emit('message', { type: 'reply', reply });
         else {
@@ -86,6 +97,7 @@ const fake = vi.hoisted(() => {
           this.stdout.emit('data', bytes.subarray(0, split));
           this.stdout.emit('data', bytes.subarray(split));
         }
+        if (overrides.closeAfterPaste && request.actions?.some((action: any) => action.type === 'keypress' && action.keys?.includes('v'))) this.close();
       });
     }
   }
@@ -120,9 +132,13 @@ describe.each(['stdio', 'addon'] as const)('Desktop reply provenance (%s)', (tra
     fake.children.length = 0;
     fake.requests.length = 0;
     fake.clipboard.writeText.mockClear();
+    fake.clipboard.readText.mockClear();
     fake.overrides.focusFailure = false;
     fake.overrides.geometry = false;
     fake.overrides.semanticOnly = false;
+    fake.overrides.closeAfterPaste = false;
+    fake.overrides.samples.length = 0;
+    fake.overrides.foregroundStates.length = 0;
     Object.defineProperty(process, 'platform', { ...platform, value: transport === 'addon' ? 'darwin' : 'linux' });
     vi.stubEnv('COS_MACOS_DESKTOP_HELPER', '');
     computer = await import('../src/main/computer/index.js');
@@ -139,6 +155,207 @@ describe.each(['stdio', 'addon'] as const)('Desktop reply provenance (%s)', (tra
     await computer.listWindows();
   };
 
+  it('requires complete UIA evidence for disappearance, even when the old truncated flag is false', async () => {
+    const opts = { window: 77, expectedApp: 'fixture.exe', includeScreenshot: false, maxElements: 100,
+      wait: { until: 'ui_disappears' as const, query: 'Example', timeout_ms: 0 } };
+    fake.overrides.samples.push({ matched: false, scanComplete: false });
+    await expect(computer.getWindowState(opts)).rejects.toThrow('VERIFY_INDETERMINATE');
+    fake.overrides.samples.push({ matched: false, scanComplete: true }, { matched: false, scanComplete: true });
+    await expect(computer.getWindowState(opts)).resolves.toMatchObject({ verification: { satisfied: true } });
+  });
+
+  it('checks a zero timeout once and stops on cancellation', async () => {
+    const opts = { window: 77, expectedApp: 'fixture.exe', includeScreenshot: false,
+      wait: { until: 'ui_appears' as const, query: 'Example', timeout_ms: 0 } };
+    fake.overrides.samples.push({ matched: false, scanComplete: true });
+    await expect(computer.getWindowState(opts)).rejects.toThrow('VERIFY_TIMEOUT');
+    expect(fake.requests.filter(r => r.waitEvidence)).toHaveLength(1);
+    let checks = 0;
+    await expect(computer.getWindowState({ ...opts, check: () => {
+      if (++checks > 2) throw new computer.ComputerError('VERIFY_CANCELLED: cancelled');
+    }})).rejects.toThrow('VERIFY_CANCELLED');
+  });
+
+  it.each(['probe', 'helper queue'])('refuses a final snapshot when the deadline expires in the %s', async phase => {
+    vi.useFakeTimers();
+    let listing: ReturnType<typeof computer.listWindows> | undefined;
+    const waiting = computer.getWindowState({ window: 77, expectedApp: 'fixture.exe', includeScreenshot: false,
+      wait: { until: 'ui_appears', query: 'Example', timeout_ms: 100 },
+      check: () => {
+        const last = fake.requests.at(-1);
+        if (phase === 'helper queue' && last?.probeOnly) listing ??= computer.listWindows();
+        if ((phase === 'probe' ? last?.probeOnly : last?.op === 'windows') && performance.now() < 100) vi.advanceTimersByTime(125);
+      }
+    });
+    await expect(waiting).rejects.toThrow('VERIFY_TIMEOUT');
+    await listing;
+    expect(fake.requests.filter(r => r.waitEvidence)).toHaveLength(1);
+  });
+
+  it('does not confirm foreground from a snapshot preceding a loss of focus', async () => {
+    fake.overrides.foregroundStates.push('foreground', 'open');
+    await expect(computer.getWindowState({ window: 77, expectedApp: 'fixture.exe', includeScreenshot: false,
+      wait: { until: 'foreground', timeout_ms: 0 } })).rejects.toThrow('VERIFY_TIMEOUT');
+    expect(fake.requests.filter(r => r.waitEvidence)).toHaveLength(2);
+  });
+  it('does not confirm a matching appearance when its final observation has no usable element', async () => {
+    fake.overrides.samples.push({ matched: true, scanComplete: false }, { matched: true, scanComplete: true, empty: true });
+    await expect(computer.getWindowState({ window: 77, expectedApp: 'fixture.exe', includeScreenshot: false,
+      wait: { until: 'ui_appears', query: 'Example', timeout_ms: 0 } })).rejects.toThrow('VERIFY_INDETERMINATE');
+  });
+  it('keeps actionable refs across long internal UI polls that are not returned', async () => {
+    const original = await computer.getWindowState({ window: 77, includeScreenshot: false });
+    fake.overrides.samples.push(...Array.from({ length: 12 }, () => ({ matched: true, scanComplete: false, many: true })),
+      { matched: false, scanComplete: true }, { matched: false, scanComplete: true });
+    vi.useFakeTimers();
+    const pending = computer.getWindowState({ window: 77, expectedApp: 'fixture.exe', includeScreenshot: false, maxElements: 100,
+      wait: { until: 'ui_disappears', query: 'Example', timeout_ms: 5000 } });
+    const checked = expect(pending).resolves.toMatchObject({ verification: { satisfied: true } });
+    void checked.catch(() => {});
+    await vi.advanceTimersByTimeAsync(5000);
+    await checked;
+    expect(fake.requests.filter(r => r.probeOnly)).toHaveLength(13);
+    expect(fake.requests.filter(r => r.probeOnly).every(r => r.maxResults === 1)).toBe(true);
+    vi.useRealTimers();
+    await expect(computer.act([{ type: 'click_ref', ref: original.elements[0]!.ref }])).resolves.toBeTruthy();
+  });
+  it('distinguishes an incomplete confirmation from a known match', async () => {
+    const wait = (until: 'ui_appears' | 'ui_disappears') => computer.getWindowState({
+      window: 77, expectedApp: 'fixture.exe', includeScreenshot: false, wait: { until, query: 'Example', timeout_ms: 0 }
+    });
+    fake.overrides.samples.push({ matched: true, scanComplete: false }, { matched: false, scanComplete: false });
+    await expect(wait('ui_appears')).rejects.toThrow('VERIFY_INDETERMINATE');
+    fake.overrides.samples.push({ matched: false, scanComplete: true }, { matched: true, scanComplete: false });
+    await expect(wait('ui_disappears')).rejects.toThrow('VERIFY_TIMEOUT');
+  });
+  it.each([0, 100])('accepts a final snapshot dispatched in time even if it finishes late (timeout %i)', async timeout_ms => {
+    vi.useFakeTimers();
+    let advanced = false;
+    const state = await computer.getWindowState({ window: 77, expectedApp: 'fixture.exe', includeScreenshot: false,
+      wait: { until: 'ui_appears', query: 'Example', timeout_ms },
+      check: () => {
+        if (!advanced && fake.requests.some(r => r.waitEvidence && !r.probeOnly)) {
+          advanced = true;
+          vi.advanceTimersByTime(250);
+        }
+      } });
+    expect(state.verification?.elapsed_ms).toBe(250);
+  });
+  it('does not evict refs when focus is repeatedly lost during confirmation', async () => {
+    const original = await computer.getWindowState({ window: 77, includeScreenshot: false });
+    for (let n = 0; n < 11; n++) {
+      fake.overrides.foregroundStates.push('foreground', 'open');
+      fake.overrides.samples.push({ matched: true, scanComplete: false, many: true });
+      await expect(computer.getWindowState({ window: 77, expectedApp: 'fixture.exe', includeScreenshot: false,
+        maxElements: 100, wait: { until: 'foreground', timeout_ms: 0 } })).rejects.toThrow('VERIFY_TIMEOUT');
+    }
+    await expect(computer.act([{ type: 'click_ref', ref: original.elements[0]!.ref }])).resolves.toBeTruthy();
+  });
+  it('rechecks clipboard access inside the desktop queue before touching Electron', async () => {
+    let allowed = true;
+    const opts = { checkInput: () => { if (!allowed) throw new computer.ComputerError('TOOL_DISABLED: revoked'); } };
+    const read = computer.act([{ type: 'read_clipboard' }], opts);
+    const write = computer.act([{ type: 'write_clipboard', text: 'blocked' }], opts);
+    allowed = false;
+    await Promise.all([expect(read).rejects.toThrow('TOOL_DISABLED'), expect(write).rejects.toThrow('TOOL_DISABLED')]);
+    expect(fake.clipboard.readText).not.toHaveBeenCalled();
+    expect(fake.clipboard.writeText).not.toHaveBeenCalled();
+  });
+  it('checks Control at dispatch for ordinary queued input', async () => {
+    vi.useFakeTimers();
+    let allowed = true;
+    const busy = computer.act([{ type: 'wait', ms: 100 }]);
+    const input = computer.act([{ type: 'type', text: 'must not run' }], {
+      checkInput: () => { if (!allowed) throw new computer.ComputerError('TOOL_DISABLED: revoked'); }
+    });
+    const checked = expect(input).rejects.toThrow('TOOL_DISABLED');
+    void checked.catch(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+    allowed = false;
+    await vi.advanceTimersByTimeAsync(100);
+    await busy;
+    await checked;
+    expect(fake.requests.filter(r => r.op === 'act')).toHaveLength(0);
+  });
+  it.runIf(transport === 'stdio')('refuses an observed click superseded while awaiting native dispatch', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    const { createWindowsComputerApi } = await import('../src/main/computer/windows-api.js');
+    const api = createWindowsComputerApi();
+    const window = { id: 77, app: 'fixture.exe' };
+    const read = () => api.get_window_state({ window, wait: { until: 'ui_appears', query: 'Example', timeout_ms: 0 } });
+    await read();
+    // listWindows queues behind preflight without taking the desktop lock. While it
+    // owns the helper, the same caller can reserve a new observation before the click.
+    const { stdin } = fake.children.at(-1)!;
+    const write = stdin.write;
+    let listing!: ReturnType<typeof computer.listWindows>, replacement!: ReturnType<typeof read>;
+    vi.spyOn(stdin, 'write').mockImplementationOnce((...args) => {
+      listing = computer.listWindows();
+      return write(...args);
+    }).mockImplementationOnce((...args) => {
+      setImmediate(() => {
+        replacement = read();
+        write(...args);
+      });
+      return true;
+    });
+    const click = api.click({ window, element_index: 0, observe: {} });
+    await expect(click).rejects.toMatchObject({
+      message: expect.stringContaining('STALE_WINDOW_STATE'), inputStatus: 'not_dispatched', completedCount: 0
+    });
+    await listing;
+    await expect(replacement).resolves.toMatchObject({ verification: { satisfied: true } });
+    expect(fake.requests.filter(r => r.op === 'act')).toHaveLength(0);
+  });
+
+  it.runIf(transport === 'stdio')('retains a confirmed paste when its helper exits before observation', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    fake.overrides.closeAfterPaste = true;
+    const beforeInput = vi.fn();
+    await expect(computer.actAndObserve([{ type: 'paste', text: 'line 1\nline 2' }], { window: 77, app: 'fixture.exe' },
+      { window: 77, expectedApp: 'fixture.exe', includeScreenshot: false }, beforeInput))
+      .rejects.toMatchObject({ inputStatus: 'completed', completedCount: 1, completedRoutes: ['uia'] });
+    expect(beforeInput).toHaveBeenCalledOnce();
+    expect(fake.requests.filter(r => r.actions?.some((a: any) => a.type === 'keypress'))).toHaveLength(1);
+    expect(fake.requests.filter(r => r.op === 'cursor')).toHaveLength(0);
+  });
+
+  it('preserves completed input on failed observation and never retries it', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    if (transport === 'addon') return;
+    fake.overrides.samples.push({ matched: false, scanComplete: true });
+    const opts = { window: 77, app: 'fixture.exe' };
+    const obs = { window: 77, expectedApp: 'fixture.exe', includeScreenshot: false,
+      wait: { until: 'ui_appears' as const, query: 'Example', timeout_ms: 0 } };
+    await expect(computer.actAndObserve([{ type: 'focus', window: 77 }], opts, obs, () => {}))
+      .rejects.toMatchObject({ inputStatus: 'completed', completedCount: 1, causeCode: 'VERIFY_TIMEOUT' });
+    expect(fake.requests.filter(r => r.op === 'act')).toHaveLength(1);
+  });
+  it('refuses a wait sample from a different PID', async () => {
+    fake.overrides.samples.push({ matched: false, scanComplete: true, processId: 123 },
+      { matched: true, scanComplete: true, processId: 456 });
+    await expect(computer.getWindowState({ window: 77, expectedApp: 'fixture.exe', includeScreenshot: false,
+      wait: { until: 'ui_appears', query: 'Example' } })).rejects.toThrow('STALE_WINDOW');
+    expect(fake.requests.filter(r => r.waitEvidence).at(-1)?.expectedPid).toBe(123);
+  });
+  it('rejects a sample whose helper retired before publication', async () => {
+    await expect(computer.getWindowState({ window: 77, expectedApp: 'fixture.exe', includeScreenshot: false,
+      wait: { until: 'ui_appears', query: 'Example', timeout_ms: 0 },
+      check: () => { if (fake.requests.some(r => r.waitEvidence)) fake.children.at(-1)!.close(); }
+    })).rejects.toThrow('STALE_REF');
+  });
+  it('retains completed routes if permission is revoked after input', async () => {
+    if (transport === 'addon') return;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    let allowed = true;
+    const check = () => { if (!allowed) throw new computer.ComputerError('TOOL_DISABLED: revoked'); };
+    await expect(computer.actAndObserve([{ type: 'focus', window: 77 }], { window: 77, app: 'fixture.exe', checkInput: check },
+      { window: 77, expectedApp: 'fixture.exe', includeScreenshot: false, check,
+        wait: { until: 'ui_appears', query: 'Example' } }, () => {}, () => { allowed = false; }))
+      .rejects.toMatchObject({ inputStatus: 'completed', completedCount: 1, completedRoutes: ['uia'], causeCode: 'TOOL_DISABLED' });
+    expect(fake.requests.filter(r => r.op === 'act')).toHaveLength(1);
+    expect(fake.requests.filter(r => r.waitEvidence)).toHaveLength(1);
+  });
   it('keeps older frames and refs usable while the same helper remains active', async () => {
     expect((await computer.listWindows()).windows[0]!.title).toBe('Example ä😀');
     const first = await computer.screenshot({ window: 77 });
