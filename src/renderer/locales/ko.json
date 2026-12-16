@@ -1,4 +1,8 @@
 {
+  "Microphone permission": "마이크 권한",
+  "Allow {0} to use your microphone?": "{0}에서 마이크를 사용하도록 허용하시겠습니까?",
+  "New requests need consent again after navigation, switching tabs or hiding the window. Use the page to stop an ongoing microphone stream. Camera and screen sharing remain blocked.": "페이지 이동, 탭 전환 또는 창 숨김 후 새 요청에는 다시 동의해야 합니다. 사용 중인 마이크는 페이지에서 중지하세요. 카메라와 화면 공유는 계속 차단됩니다.",
+  "Allow microphone": "마이크 허용",
   "Native desktop apps.": "기본 데스크톱 앱.",
   "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "이 플러그인를 사용하려면 브라우저 MCP 도구 또는 지원되는 기본 데스크톱 접근을 활성화하세요.",
   "Enable browser MCP tools": "브라우저 MCP 도구 활성화",

@@ -23,6 +23,7 @@ import { opensInCosBrowser } from '../../shared/cos-browser-sites.js';
 import { TabModel, WINDOW_ID_NONE, type ModelEvent, type WindowState } from './tab-model.js';
 import { shownTheme } from '../theme.js';
 import { pageContextMenuTemplate } from './page-context-menu.js';
+import { mainText } from '../main-texts.js';
 
 const PARTITION = 'persist:cos-browser';
 /**
@@ -429,10 +430,10 @@ export class CosBrowser {
     this.microphoneConsent.set(contents, consent);
     try {
       const { response } = await dialog.showMessageBox(target.frame.base, {
-        type: 'question', title: 'Microphone permission',
-        message: `Allow ${target.origin} to use your microphone?`,
-        detail: 'New requests need consent again after navigation, switching tabs or hiding the window. Use the page to stop an ongoing microphone stream. Camera and screen sharing remain blocked.',
-        buttons: ['Deny', 'Allow microphone'], defaultId: 0, cancelId: 0, signal: pending.signal
+        type: 'question', title: mainText('Microphone permission'),
+        message: mainText('Allow {0} to use your microphone?').replace('{0}', () => target.origin),
+        detail: mainText('New requests need consent again after navigation, switching tabs or hiding the window. Use the page to stop an ongoing microphone stream. Camera and screen sharing remain blocked.'),
+        buttons: [mainText('Deny'), mainText('Allow microphone')], defaultId: 0, cancelId: 0, signal: pending.signal
       });
       const current = this.microphoneTarget(ses, contents, details);
       if (response !== 1 || pending.signal.aborted || this.microphoneConsent.get(contents) !== consent ||
