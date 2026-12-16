@@ -1092,11 +1092,16 @@ it('limits a chosen project\'s inbox to its tree page across cards and settled l
   const doc = mounted.window.document;
   const row = (id: string) => doc.querySelector<HTMLElement>(`#chatList .sess[data-id="${id}"]`);
   const settledIds = () => [...doc.querySelectorAll<HTMLElement>('.inbox-settled > .sess')].map(entry => entry.dataset.id);
+  expect(globalThis.CSS).toBe(mounted.window.CSS);
+  expect(globalThis.NodeFilter).toBe(mounted.window.NodeFilter);
   await waitFor(() => expect(row('sel')).not.toBeNull());
   row('sel')!.querySelector<HTMLElement>('.sess-top')!.click();
   await settle();
   // Five pinned chats lead the list, so the blocked one comes after a whole page of them.
-  for (const id of ['p0', 'p1', 'p2', 'p3', 'p4']) rowMenuItem(row(id)!, 'pin')!.click();
+  for (const id of ['p0', 'p1', 'p2', 'p3', 'p4']) {
+    rowMenuItem(row(id)!, 'pin')!.click();
+    expect(doc.activeElement).toBe(row(id)!.querySelector('[data-row-menu]'));
+  }
   expect(inboxCardIds(doc).slice(0, 6)).toEqual(['p0', 'p1', 'p2', 'p3', 'p4', 'needs']);
   doc.querySelector<HTMLButtonElement>('#chatList [data-inbox-control="picker"]')!.click();
   [...doc.querySelectorAll<HTMLButtonElement>('.inbox-project-picker [role="option"]')].find(option => option.textContent === 'Alpha')!.click();
