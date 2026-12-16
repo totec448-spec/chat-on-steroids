@@ -1482,7 +1482,10 @@ main {
   transform: rotate(90deg);
 }
 
-.perm.is-locked {
+.perm.is-locked .perm-main > .ico:first-child,
+.perm.is-locked .perm-main b,
+.perm.is-locked .perm-main .chev,
+.perm.is-locked .sw {
   opacity: 0.55;
 }
 
