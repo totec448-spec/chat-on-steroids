@@ -95,6 +95,7 @@ import {
 import type { GoalMode, GoalProviderKind, GoalReasoning } from '../shared/types.js';
 import { parseGoalModelReasoning, type GoalModel } from '../shared/goal-reasoning.js';
 import { APP_NOTES } from '../shared/app-notes.js';
+import { textBefore, textFrom } from '../shared/text-cut.js';
 export type { GoalModel } from '../shared/goal-reasoning.js';
 
 /** Where OpenRouter lives. One host, both routes. */
@@ -3633,7 +3634,7 @@ function clip(text: string, limit = MAX_MESSAGE_CHARS): string {
   const contentBudget = limit - marker.length;
   const head = Math.ceil(contentBudget / 2);
   const tail = contentBudget - head;
-  return `${trimmed.slice(0, head)}${marker}${trimmed.slice(-tail)}`;
+  return `${textBefore(trimmed, head)}${marker}${textFrom(trimmed, trimmed.length - tail)}`;
 }
 
 let modelCache: { at: number; keyScope: string; models: GoalModel[] } | null = null;

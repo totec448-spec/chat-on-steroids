@@ -22,6 +22,15 @@ it('gives the goal, the step, each changed file with its counts, and the diffs i
   expect(brief.indexOf('+++ b/src/export.ts')).toBeLessThan(brief.indexOf('+++ b/test/export.test.ts'));
 });
 
+it('never cuts an emoji in half when it shortens the goal, the step or a path', () => {
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  for (let shift = 0; shift < 2; shift++) {
+    const text = 'x'.repeat(shift) + '\u{1F600}'.repeat(2_000);
+    const brief = reviewBrief({ objective: text, step: text, files: [file('a'.repeat(shift) + '\u{1F600}'.repeat(400))], more: 0 });
+    expect(lone.test(brief), `a lone surrogate with ${shift} characters before the emoji`).toBe(false);
+  }
+});
+
 it('says what it cannot see, that it only reads, and how to answer', () => {
   const brief = reviewBrief({ objective: 'x', step: 'y', files: [file('a.ts')], more: 0 });
   expect(brief).toMatch(/files changed by commands are not listed/i);

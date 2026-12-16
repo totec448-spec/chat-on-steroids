@@ -3595,6 +3595,11 @@ describe('naming the chats this app opened', () => {
 
   it('names a worker chat for its agent and task', () => {
     expect(originTitle(worker, null)).toBe('worker-1 · Port the recorder tests to the new fixture');
+    // A name cut at its limit never keeps half of an emoji.
+    for (let shift = 0; shift < 2; shift++) {
+      const name = originTitle({ kind: 'resume', fromSessionId: 's1', agentId: null, task: '' }, 'x'.repeat(shift) + '\u{1F600}'.repeat(100));
+      expect(name, `a lone surrogate with ${shift} characters before the emoji`).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    }
   });
 
   it('names a resumed chat after the session it continues', () => {
