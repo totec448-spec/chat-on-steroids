@@ -90,9 +90,9 @@ describe('lint report command', () => {
   // Hooks, not a test: a filtered run (`-t`) still creates and removes the directory around the tests it selects.
   beforeAll(() => { dir = mkdtempSync(path.join(os.tmpdir(), 'lint-report-')); });
   afterAll(() => { rmSync(dir, { recursive: true, force: true }); });
-  const run = (linter?: string) => spawnSync(process.execPath, [script], {
-    cwd: root, encoding: 'utf8', env: { ...process.env, ...(linter ? { COS_LINT_REPORT_LINTER: linter } : {}) }
-  });
+  // An inherited COS_LINT_REPORT_LINTER must not leak in: no stand-in means the installed linter (the script treats '' as unset).
+  const childEnv = (linter?: string) => ({ ...process.env, COS_LINT_REPORT_LINTER: linter ?? '' });
+  const run = (linter?: string) => spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8', env: childEnv(linter) });
   const stub = (name: string, source: string) => {
     const file = path.join(dir, name);
     writeFileSync(file, source);
@@ -118,6 +118,17 @@ describe('lint report command', () => {
       const result = run(stub('bad.mjs', source));
       expect(result.status).toBe(0);
       expect(result.stdout).toContain('Lint report skipped');
+    }
+  });
+
+  it('does not let an inherited stand-in replace the installed linter, and still honours an explicit one', () => {
+    const before = process.env.COS_LINT_REPORT_LINTER;
+    process.env.COS_LINT_REPORT_LINTER = path.join(dir, 'inherited.mjs');
+    try {
+      expect(childEnv().COS_LINT_REPORT_LINTER).toBe('');
+      expect(childEnv('explicit.mjs').COS_LINT_REPORT_LINTER).toBe('explicit.mjs');
+    } finally {
+      if (before === undefined) delete process.env.COS_LINT_REPORT_LINTER; else process.env.COS_LINT_REPORT_LINTER = before;
     }
   });
 
