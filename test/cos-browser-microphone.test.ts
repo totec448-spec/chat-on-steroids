@@ -90,6 +90,32 @@ it('requires explicit native consent, remembers only audio for the exact visible
   expect(await f.request({}, f.contents, 'geolocation')).toBe(false);
 });
 
+it('shows the permission dialog in the interface language and preserves the exact origin and default denial', async () => {
+  const { setMainTextTranslations } = await import('../src/main/main-texts.js');
+  setMainTextTranslations({
+    'Microphone permission': 'Mikrofon izni',
+    'Allow {0} to use your microphone?': '{0} mikrofonunuzu kullanabilsin mi?',
+    'New requests need consent again after navigation, switching tabs or hiding the window. Use the page to stop an ongoing microphone stream. Camera and screen sharing remain blocked.':
+      'Yeni istekler için sayfa değiştiğinde, sekme değiştirildiğinde veya pencere gizlendiğinde yeniden izin gerekir. Etkin mikrofon akışını sayfadan durdurun. Kamera ve ekran paylaşımı engelli kalır.',
+    'Deny': 'Reddet',
+    'Allow microphone': 'Mikrofona izin ver'
+  });
+  try {
+    const f = fixture();
+    native.prompt.mockResolvedValueOnce({ response: 0 });
+    expect(await f.request()).toBe(false);
+    expect(native.prompt).toHaveBeenCalledExactlyOnceWith(f.base, expect.objectContaining({
+      title: 'Mikrofon izni',
+      message: origin + ' mikrofonunuzu kullanabilsin mi?',
+      detail: expect.stringContaining('Kamera ve ekran paylaşımı engelli kalır.'),
+      buttons: ['Reddet', 'Mikrofona izin ver'], defaultId: 0, cancelId: 0
+    }));
+    expect(f.check()).toBe(false);
+  } finally {
+    setMainTextTranslations({});
+  }
+});
+
 it('denies cancellation, native errors and mismatched, unknown or unmanaged requests without prompting', async () => {
   const f = fixture();
   native.prompt.mockResolvedValueOnce({ response: 0 });
