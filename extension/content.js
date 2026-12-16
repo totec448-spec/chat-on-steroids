@@ -10316,7 +10316,7 @@
             : t(
               'content_chatgpt_message_box_not_ready',
               'The ChatGPT message box is not ready ($1). Wait for the page to load and retry.',
-              CLF_DOM.composer() ? 'composer_unavailable' : 'composer_missing'
+              CLF_DOM.hasMountedComposer() ? 'composer_unavailable' : 'composer_missing'
             )
           : t(
             'content_compact_chat_changed_preparing',
@@ -10800,7 +10800,7 @@
         true
       ));
       if (!ready) {
-        const reason = CLF_DOM.composer() ? 'composer_unavailable' : 'composer_missing';
+        const reason = CLF_DOM.hasMountedComposer() ? 'composer_unavailable' : 'composer_missing';
         return void (await abandonBeforeSend(
           t(
             'content_chatgpt_message_box_not_ready',
