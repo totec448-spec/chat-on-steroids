@@ -189,11 +189,16 @@ it('expires granted audio on same-document navigation and rejects check mismatch
     { ...checkDetails, isMainFrame: false },
     { ...checkDetails, mediaType: 'unknown' },
     { ...checkDetails, mediaType: undefined },
-    { ...checkDetails, securityOrigin: undefined },
     { ...checkDetails, securityOrigin: 'https://other.test' },
     { ...checkDetails, embeddingOrigin: 'https://other.test' },
     { ...checkDetails, requestingUrl: origin + '/other' }
   ]) expect(f.check(details)).toBe(false);
+  // Native Electron permission-status queries carry the origin argument and may omit
+  // securityOrigin while reporting the top-level origin as embeddingOrigin.
+  expect(f.check({ ...checkDetails, securityOrigin: undefined, embeddingOrigin: origin + '/' }, f.contents, origin + '/')).toBe(true);
+  expect(f.check({ ...checkDetails, securityOrigin: undefined, embeddingOrigin: origin, isMainFrame: false })).toBe(false);
+  expect(f.check({ ...checkDetails, securityOrigin: undefined, embeddingOrigin: origin, requestingUrl: undefined })).toBe(false);
+  expect(f.check({ ...checkDetails, securityOrigin: undefined, embeddingOrigin: origin }, f.contents, 'http://chatgpt.com')).toBe(false);
   expect(f.check(checkDetails, f.contents, 'https://other.test')).toBe(false);
   expect(f.check(checkDetails, null)).toBe(false);
   f.setVisible(false);

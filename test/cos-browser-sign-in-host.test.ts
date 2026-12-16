@@ -70,7 +70,7 @@ function browserFixture(url = 'https://auth.openai.com/log-in') {
   host.frames.set(windowId, { id: windowId, base, toolbar: { setBounds: vi.fn(), webContents: { isDestroyed: () => true, close: vi.fn() } }, shown: false, overlay: '' });
   const contents = Object.assign(new EventEmitter(), { id: 41, isDestroyed: (): boolean => false,
     debugger: Object.assign(new EventEmitter(), { isAttached: () => false }),
-    loadURL: vi.fn(async () => {}), setWindowOpenHandler: vi.fn(), focus: vi.fn(), getURL: () => url });
+    loadURL: vi.fn(async () => {}), setWindowOpenHandler: vi.fn(), focus: vi.fn(), close: vi.fn(), getURL: () => url });
   host.ses = { cookies: {} };
   host.views.set(contents.id, { webContents: contents, setBounds: vi.fn(), setVisible: vi.fn() });
   host.model.addTab(contents.id, windowId, { url, active: true });
@@ -82,7 +82,7 @@ const panelState = (panel = native.panels.at(-1)!) => panel.webContents.send.moc
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
 it('bounds streamed favicon custody before buffering a whole response', async () => {
-  const { host } = browserFixture();
+  const { host, contents, request } = faviconFixture();
   let chunks = 0;
   let cancelled = false;
   const body = new ReadableStream<Uint8Array>({
@@ -94,14 +94,195 @@ it('bounds streamed favicon custody before buffering a whole response', async ()
     cancel() { cancelled = true; }
   });
   host.ses.fetch = vi.fn(async () => new Response(body, { headers: {'content-type':'image/png'} }));
-  expect(await host.faviconData('https://example.test/icon.png')).toBeNull();
+  request(contents, 'https://example.test/icon.png');
+  await settle();
+  expect(host.favicons.has(contents.id)).toBe(false);
   expect(cancelled).toBe(true);
   expect(chunks).toBeLessThanOrEqual(6);
   // A normal small response is still retained and its repeated lookup is cached.
   host.ses.fetch = vi.fn(async () => new Response(new Uint8Array([1,2,3]), {headers:{'content-type':'image/png'}}));
-  expect(await host.faviconData('https://example.test/small.png')).toBe('data:image/png;base64,AQID');
-  expect(await host.faviconData('https://example.test/small.png')).toBe('data:image/png;base64,AQID');
+  request(contents, 'https://example.test/small.png');
+  await settle();
+  expect(host.favicons.get(contents.id)).toBe('data:image/png;base64,AQID');
+  request(contents, 'https://example.test/small.png');
+  expect(host.favicons.get(contents.id)).toBe('data:image/png;base64,AQID');
   expect(host.ses.fetch).toHaveBeenCalledTimes(1);
+});
+
+// Actual WHATWG stream, held at the read boundary until the test settles or cancels it.
+function delayedIcon() {
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const cancel = vi.fn();
+  const response = new Response(new ReadableStream<Uint8Array>({
+    start(controller) { stream = controller; },
+    cancel
+  }), { headers: { 'content-type': 'image/png' } });
+  return { response, cancel, finish(byte: number) { stream.enqueue(Uint8Array.of(byte)); stream.close(); } };
+}
+
+function faviconFixture() {
+  const { host, contents } = browserFixture('https://example.test/');
+  const windowId = host.model.tab(contents.id).windowId;
+  const tab = (id: number) => {
+    const next = Object.assign(new EventEmitter(), {
+      id, isDestroyed: () => false, close: vi.fn(), setWindowOpenHandler: vi.fn(),
+      debugger: Object.assign(new EventEmitter(), { isAttached: () => false })
+    });
+    host.views.set(id, { webContents: next, setBounds: vi.fn(), setVisible: vi.fn() });
+    host.model.addTab(id, windowId, { url: 'https://example.test/', active: false });
+    host.wire(next);
+    next.emit('did-navigate', {}, 'https://example.test/');
+    return next;
+  };
+  host.wire(contents);
+  contents.emit('did-navigate', {}, 'https://example.test/');
+  const request = (page: EventEmitter, source: string) => page.emit('page-favicon-updated', {}, [source]);
+  const navigate = (page: EventEmitter, url: string) => {
+    page.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url });
+    page.emit('did-navigate', {}, url);
+  };
+  return { host, contents, windowId, tab, request, navigate };
+}
+
+it('deduplicates favicon streams across tabs and cancels only when the last consumer leaves', async () => {
+  const { host, contents, tab, request, navigate } = faviconFixture();
+  const second = tab(42);
+  const icon = delayedIcon();
+  host.ses.fetch = vi.fn(async () => icon.response);
+  const source = 'https://example.test/shared.png';
+  request(contents, source);
+  request(contents, source);
+  request(second, source);
+  await settle();
+  expect(host.ses.fetch).toHaveBeenCalledTimes(1);
+  navigate(contents, 'https://example.test/next');
+  expect(icon.cancel).not.toHaveBeenCalled();
+  icon.finish(1);
+  await settle();
+  expect(host.favicons.has(contents.id)).toBe(false);
+  expect(host.favicons.get(second.id)).toBe('data:image/png;base64,AQ==');
+});
+
+it('bounds aggregate favicon streams and cancels navigation, close, and browser stop', async () => {
+  const { host, contents, tab, request, navigate } = faviconFixture();
+  const icons = Array.from({ length: 24 }, delayedIcon);
+  const signals: AbortSignal[] = [];
+  host.ses.fetch = vi.fn(async (_url: string, init: RequestInit) => {
+    signals.push(init?.signal as AbortSignal);
+    return icons[signals.length - 1]!.response;
+  });
+  const pages = [contents, ...Array.from({ length: 23 }, (_, i) => tab(42 + i))];
+  pages.forEach((page, i) => request(page, `https://example.test/${i}.png`));
+  await settle();
+  expect(host.ses.fetch).toHaveBeenCalledTimes(4);
+  expect(host.faviconJobs.size).toBe(20);
+  expect(host.faviconRequests.size).toBe(20);
+  navigate(contents, 'https://example.test/next');
+  expect(signals[0]?.aborted).toBe(true);
+  await settle();
+  expect(icons[0]!.cancel).toHaveBeenCalledTimes(1);
+  expect(host.ses.fetch).toHaveBeenCalledTimes(5);
+  host.control.closeTab(pages[1]!.id);
+  expect(signals[1]?.aborted).toBe(true);
+  await settle();
+  expect(icons[1]!.cancel).toHaveBeenCalledTimes(1);
+  expect(host.ses.fetch).toHaveBeenCalledTimes(6);
+  host.stop();
+  await settle();
+  expect(signals.every(signal => signal.aborted)).toBe(true);
+  expect(icons.slice(0, 6).every(icon => icon.cancel.mock.calls.length === 1)).toBe(true);
+  expect(host.ses).toBeNull();
+  expect(host.favicons.size).toBe(0);
+  expect(host.faviconJobs.size).toBe(0);
+  expect(host.faviconRequests.size).toBe(0);
+  expect(host.activeFaviconJobs).toBe(0);
+});
+
+it('times out a delayed favicon body, frees its slot, and never publishes the retired result', async () => {
+  vi.useFakeTimers();
+  try {
+    const { host, contents, request } = faviconFixture();
+    const slow = delayedIcon();
+    let signal: AbortSignal | undefined;
+    host.ses.fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      signal = init?.signal as AbortSignal;
+      return slow.response;
+    });
+    request(contents, 'https://example.test/slow.png');
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(signal?.aborted).toBe(true);
+    expect(slow.cancel).toHaveBeenCalledTimes(1);
+    expect(host.favicons.has(contents.id)).toBe(false);
+    host.ses.fetch = vi.fn(async () => new Response(Uint8Array.of(2), { headers: { 'content-type': 'image/png' } }));
+    request(contents, 'https://example.test/new.png');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.favicons.get(contents.id)).toBe('data:image/png;base64,Ag==');
+  } finally { vi.useRealTimers(); }
+});
+
+it('fences a favicon whose fetch resolves after navigation and a newer icon', async () => {
+  const { host, contents, request, navigate } = faviconFixture();
+  let resolveOld!: (response: Response) => void;
+  const old = delayedIcon();
+  host.ses.fetch = vi.fn()
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { resolveOld = resolve; }))
+    .mockImplementationOnce(async () => new Response(Uint8Array.of(2), { headers: { 'content-type': 'image/png' } }));
+  request(contents, 'https://example.test/old.png');
+  navigate(contents, 'https://example.test/next');
+  request(contents, 'https://example.test/new.png');
+  await settle();
+  expect(host.favicons.get(contents.id)).toBe('data:image/png;base64,Ag==');
+  resolveOld(old.response);
+  await settle();
+  expect(old.cancel).toHaveBeenCalledTimes(1);
+  expect(host.favicons.get(contents.id)).toBe('data:image/png;base64,Ag==');
+});
+
+it('fences a cancelled favicon even when the same source is requested again', async () => {
+  const { host, contents, request, navigate } = faviconFixture();
+  let resolveOld!: (response: Response) => void;
+  const old = delayedIcon();
+  const fresh = delayedIcon();
+  const source = 'https://example.test/same.png';
+  host.ses.fetch = vi.fn()
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { resolveOld = resolve; }))
+    .mockImplementationOnce(async () => fresh.response);
+  request(contents, source);
+  navigate(contents, 'https://example.test/next');
+  request(contents, source);
+  await settle();
+  expect(host.ses.fetch).toHaveBeenCalledTimes(2);
+  resolveOld(old.response);
+  await settle();
+  expect(old.cancel).toHaveBeenCalledTimes(1);
+  expect(host.favicons.has(contents.id)).toBe(false);
+  expect(host.faviconJobs.size).toBe(1);
+  fresh.finish(3);
+  await settle();
+  expect(host.favicons.get(contents.id)).toBe('data:image/png;base64,Aw==');
+  request(contents, source);
+  expect(host.ses.fetch).toHaveBeenCalledTimes(2);
+});
+
+it('expires a favicon waiting for headers and accepts a later retry', async () => {
+  vi.useFakeTimers();
+  try {
+    const { host, contents, request } = faviconFixture();
+    const source = 'https://example.test/retry.png';
+    host.ses.fetch = vi.fn()
+      .mockImplementationOnce((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init.signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+      }))
+      .mockImplementationOnce(async () => new Response(Uint8Array.of(4), { headers: { 'content-type': 'image/png' } }));
+    request(contents, source);
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(host.activeFaviconJobs).toBe(0);
+    expect(host.faviconJobs.size).toBe(0);
+    request(contents, source);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.ses.fetch).toHaveBeenCalledTimes(2);
+    expect(host.favicons.get(contents.id)).toBe('data:image/png;base64,BA==');
+  } finally { vi.useRealTimers(); }
 });
 
 it('covers the Google tab with one CoS panel and opens only the browser the person chose', async () => {
