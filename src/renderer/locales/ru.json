@@ -579,6 +579,7 @@
   "Opening message cancelled": "Первое сообщение отменено",
   "Automation paused · task text preserved": "Автоматизация приостановлена · текст задачи сохранён",
   "Goal reached": "Цель достигнута",
+  "Goal needs your action": "Для цели нужно ваше действие",
   "Provider busy · retry {0}{1}": "Провайдер занят · повтор {0}{1}",
   "Stop requested": "Запрошена остановка",
   "Stop turn": "Остановить ход",

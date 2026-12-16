@@ -554,6 +554,7 @@
   "Opening message cancelled": "Mensagem inicial cancelada",
   "Automation paused · task text preserved": "Automação pausada · texto da tarefa preservado",
   "Goal reached": "Goal alcançado",
+  "Goal needs your action": "O Goal precisa da sua ação",
   "Provider busy · retry {0}{1}": "Fornecedor ocupado · nova tentativa {0}{1}",
   "Stop requested": "Parada solicitada.",
   "Stop turn": "Interromper o turno",

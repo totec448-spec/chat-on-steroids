@@ -3356,7 +3356,7 @@ function cancelGoalRequest(): void {
   if (requestId) void api.cancelTaskRequest?.(requestId);
   paintGoalProgress();
 }
-type GoalDraftPresentation = { stage: string; model: string; text: string; error: string | null };
+type GoalDraftPresentation = { stage: string; model: string; text: string; error: string | null; userAction?: string };
 let goalDraftView: GoalDraftPresentation | null = null;
 let goalWaitView: import('../shared/goal.js').GoalWait | null = null;
 let finishGoalDraftView: GoalDraftPresentation | null = null;
@@ -3393,7 +3393,7 @@ function paintGoalProgress(): void {
     preparing: t("Preparing the opening message…"), generating: t("Generating the opening message…"), ready: t("Message ready · awaiting ChatGPT delivery"),
     sending: t("Preparing a continuation…"), answering: t("Generating a continuation…"), queued: t("Opening message queued"),
     browser: t("Sending opening message to ChatGPT…"), sent: t("Opening message sent"), tool: t('Opening message delivered to the active turn'),
-    failed: t("Task could not continue"), cancelled: t("Opening message cancelled"), paused: t("Automation paused · task text preserved"), 'no-reply': t("Goal reached") };
+    failed: t("Task could not continue"), cancelled: t("Opening message cancelled"), paused: t("Automation paused · task text preserved"), 'no-reply': goalNeedsUserAction() !== null ? t("Goal needs your action") : t("Goal reached") };
   if (phase === 'retrying') { text = ''; error = undefined; }
   labels.retrying = t("Provider busy · retry {0}{1}", [progress?.attempt ?? '', progress?.retryAt ? t(' at {0}', [new Date(progress.retryAt).toLocaleTimeString(currentLanguage())]) : '']);
   const mode = $<HTMLSelectElement>('chatAutomation').value === 'loop' ? t('Loop') : t('Goal');
@@ -3530,17 +3530,36 @@ function goalReachedShown(): boolean {
   return controlledSessionId === selectedId && controlledSelection === selectionGeneration && goalDraftView?.stage === 'no-reply' &&
     !finishGoalDraftView;
 }
+/** The action a Goal stopped on because only the user can take it (possibly an empty line), or null for any other state (#2387). */
+function goalNeedsUserAction(): string | null {
+  return goalReachedShown() ? goalDraftView?.userAction ?? null : null;
+}
+/** What the stable live region last announced, so a repaint of the same decision is not read out again. */
+let goalActionAnnounced = '';
+function announceGoalAction(needsUser: string | null): void {
+  const live = document.getElementById('goalActionLive');
+  if (!live) return;
+  const key = needsUser === null ? '' : `${selectedId}\n${needsUser}`;
+  if (key === goalActionAnnounced) return;
+  goalActionAnnounced = key;
+  live.textContent = needsUser === null ? '' : `${t("Goal needs your action")}${needsUser ? ': ' + needsUser : ''}`;
+}
 function paintActiveGoal(): void {
   const row = $('activeGoalRow');
   const mode = $<HTMLSelectElement>('chatAutomation').value;
   row.hidden = mode === 'off';
-  if (row.hidden) { row.replaceChildren(); return; }
+  if (row.hidden) { row.replaceChildren(); announceGoalAction(null); return; }
   const objective = $<HTMLTextAreaElement>('sessionObjective').value.trim();
   // A run whose helper decided the goal is met has ended; the objective stays for a later message.
   const reached = mode === 'goal' && goalReachedShown();
-  const label = el('span', 'queue-label', () => `${mode === 'loop' ? t("Loop") : reached ? t("Goal reached") : t("Pursuing goal")}${objective ? ' · ' + objective : ''}`);
-  label.title = objective;
-  row.replaceChildren(icon(reached ? 'i-check' : 'i-pulse'), label,
+  const needsUser = mode === 'goal' ? goalNeedsUserAction() : null;
+  // The row itself is not a live region (it is rebuilt on every paint); this stable one carries the news.
+  announceGoalAction(needsUser);
+  const label = el('span', 'queue-label', () => `${mode === 'loop' ? t("Loop") : needsUser !== null ? t("Goal needs your action") : reached ? t("Goal reached") : t("Pursuing goal")}${needsUser !== null ? (needsUser ? ' · ' + needsUser : '') : objective ? ' · ' + objective : ''}`);
+  // The action is the point of this row: it wraps in a narrow dock instead of being clipped to one line.
+  label.classList.toggle('goal-action-label', needsUser !== null);
+  label.title = needsUser ? `${needsUser}\n\n${objective}`.trim() : objective;
+  row.replaceChildren(icon(needsUser !== null ? 'i-warning' : reached ? 'i-check' : 'i-pulse'), label,
     dockAction(() => t("Pause automation"), 'i-power', () => { const select = $<HTMLSelectElement>('chatAutomation'); select.value = 'off'; select.dispatchEvent(new Event('change')); }),
     dockAction(() => t("Edit task"), 'i-pencil', event => {
       // This opener is outside the menu; its click must not immediately dismiss it.
