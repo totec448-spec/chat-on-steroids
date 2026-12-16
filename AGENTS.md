@@ -3386,7 +3386,7 @@ version was skipped is refused as `unreadable`, never as absent, and an effort i
 With the shared ChatGPT allowance used up the account is forced onto the locked Instant fallback and the
 native reasoning control keeps the saved preference instead of `none` (#2571: slug `gpt-instant-fallback`,
 effort `none`, native `medium`). `nativeReasoningMatches` excuses only that exact slug on the Instant lane,
-and only while the trigger is route-owned; discovery names it as `error: 'instant_fallback'` beside its models
+and only while the trigger is route-owned; discovery names it as `instantFallback: true` beside its models (a note independent of `error`, so a skipped version's `versions_skipped` reaches the app too)
 and a selection reports `lockedFallback: true` in the diagnostic (logged at info when confirmed). Every other
 model, effort and layout keeps the native comparison.
 Unreadable reads retain the last observed pair/version. The service worker authorizes reports in
