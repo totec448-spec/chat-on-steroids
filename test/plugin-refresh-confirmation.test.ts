@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { initDurableStore, readDurable, resetDurableForTests } from '../src/main/durable.js';
 import { authorizedPluginRefreshPublications, claimPluginRefresh, completePluginRefresh, failPluginRefresh, pendingPluginRefreshes, pluginRefreshStatuses, publishPluginSurface, rearmPluginRefresh, requestPluginRefreshes, resetPluginRefreshForTests, setPluginRefreshTunnelGraceForTests } from '../src/main/plugin-refresh.js';
@@ -118,4 +120,32 @@ it.each([false, true])('keeps Update all scoped to a settling publication (catal
     resetPluginRefreshForTests();
     vi.useRealTimers();
   }
+});
+
+it('removes the obsolete Refresh mark when a native card reuses connected buttons', async () => {
+  const dom = new JSDOM('<main><button id="a">Refresh tools</button><button id="b">Edit</button></main>', {
+    runScripts: 'outside-only', url: 'https://chatgpt.com/settings/plugins-settings/plugin_' + appId
+  });
+  try {
+    const win = dom.window;
+    Object.defineProperty(win.HTMLElement.prototype, 'getClientRects', { value() { return [{}]; } });
+    win.postMessage = (data: unknown) => queueMicrotask(() => win.dispatchEvent(new win.MessageEvent('message', { data, source: win as unknown as Window, origin: win.location.origin })));
+    const a = win.document.getElementById('a') as any, b = win.document.getElementById('b') as any;
+    const connector = { id: appId, name: connectorName, tunnel_id: 'tunnel_synthetic01', actions: stale.map(({name, description, inputSchema}) => ({name, description, params: inputSchema})) };
+    const owner = { memoizedProps: { connector } };
+    const set = (node: any, refresh: boolean) => { node.__reactFiber$fixture = { memoizedProps: { color: 'secondary', ...(refresh ? { loading: false } : {}) }, return: owner }; };
+    set(a, true); set(b, false);
+    win.eval(readFileSync(new URL('../extension/fiber.js', import.meta.url), 'utf8'));
+    win.eval(readFileSync(new URL('../extension/chatgpt-dom.js', import.meta.url), 'utf8'));
+    const api = (win as any).CLF_DOM;
+    expect((await api.pluginRefreshView(connectorName, current, appId, 'plugins'))?.refresh.id).toBe('a');
+    connector.actions = current.map(({name, description, inputSchema}) => ({name, description, params: inputSchema})) as any;
+    set(a, false); set(b, true);
+    expect((await api.pluginRefreshView(connectorName, current, appId, 'plugins'))).toMatchObject({ tools: current, refresh: b });
+    expect(a.hasAttribute('data-clf-plugin-refresh')).toBe(false);
+    expect(b.hasAttribute('data-clf-plugin-refresh')).toBe(true);
+    set(b, false);
+    expect((await api.pluginRefreshView(connectorName, current, appId, 'plugins'))).toMatchObject({ tools: current, refresh: null });
+    expect(b.hasAttribute('data-clf-plugin-refresh')).toBe(false);
+  } finally { dom.window.close(); }
 });

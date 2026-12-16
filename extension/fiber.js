@@ -3109,6 +3109,16 @@
     return result;
   }
 
+  // A management card can reuse its connected DOM buttons while moving or
+  // removing the native Refresh action. The mark belongs to this observation,
+  // not to a previous role of the same element.
+  function markPluginRefreshControl(appId, control) {
+    for (const marked of document.querySelectorAll('[data-clf-plugin-refresh]')) {
+      if (marked !== control) marked.removeAttribute('data-clf-plugin-refresh');
+    }
+    if (control && control.getAttribute('data-clf-plugin-refresh') !== appId) control.setAttribute('data-clf-plugin-refresh', appId);
+  }
+
   /**
    * The newer shell moved plugin management out of the settings dialog onto a full page,
    * `/settings/plugins-settings/plugin_<app>`, and ChatGPT now drops the old `#settings/Plugins`
@@ -3158,7 +3168,7 @@
     const tools = connector.actions.map(action => ({ name: action.name, description: copySchema(action.description_model || action.description, budget), inputSchema: copySchema(action.params, budget) }));
     if (tools.some(tool => !NAME.test(tool.name) || typeof tool.description !== 'string' || !tool.inputSchema || tool.inputSchema.type !== 'object') ||
         new Set(tools.map(tool => tool.name)).size !== tools.length) return null;
-    if (control && control.getAttribute('data-clf-plugin-refresh') !== appId) control.setAttribute('data-clf-plugin-refresh', appId);
+    markPluginRefreshControl(appId, control);
     // `settled`: the actions arrive in the same response as the connector itself, so an empty
     // list here is the installed state (a stale Plugins connector), not a list still loading.
     const tunnelId = typeof connector.tunnel_id === 'string' && /^tunnel_[a-zA-Z0-9]{8,80}$/.test(connector.tunnel_id) ? connector.tunnel_id : null;
@@ -3209,7 +3219,7 @@
     if (!result || !observedCard) return null;
     // Stamp only the native button wired to this connector's header action. Never
     // invoke page callbacks; the isolated world still owns the durable claim and click.
-    if (control && control.getAttribute('data-clf-plugin-refresh') !== route[1]) control.setAttribute('data-clf-plugin-refresh', route[1]);
+    markPluginRefreshControl(route[1], control);
     return { ...result, refreshAvailable: !!control };
   }
 
