@@ -664,7 +664,7 @@ describe('staging the new version', () => {
     expect(markInstallOnQuit(NEXT)).toBe(true);
     await asPlatform('win32', undefined, () => applyStagedUpdate());
     expect(spawned).toHaveLength(1);
-    expect(spawned[0]!.args.at(-1)).toContain(`Start-Process -FilePath '${staged.replaceAll('\u2019', '\u2019\u2019')}'`);
+    expect(spawned[0]!.args.at(-1)).toContain(`Start-Process -FilePath '${staged.replace(/['\u2018\u2019\u201a\u201b]/g, quote => quote + quote)}'`);
   });
 
   it('waits for Windows to answer, with the permission step attached to this app', async () => {

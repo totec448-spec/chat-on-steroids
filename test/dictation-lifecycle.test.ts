@@ -116,7 +116,7 @@ describe('Windows dictation child lifetime', () => {
     try {
       const { sender } = startTestSession();
       await mock.handlers.get('dictation:start')!({ sender });
-      const doubled = path.join(os.tmpdir(), 'cos-dictation-').replaceAll('\u2019', '\u2019\u2019');
+      const doubled = path.join(os.tmpdir(), 'cos-dictation-').replace(/['\u2018\u2019\u201a\u201b]/g, quote => quote + quote);
       expect(os.tmpdir()).toContain('O\u2019Brien');
       expect(scriptOf(mock.spawn.mock.calls[0]!)).toContain(`$cosStopFile = '${doubled}`);
     } finally {
