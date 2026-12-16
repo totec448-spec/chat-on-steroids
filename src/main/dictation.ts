@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DictationEvent } from '../shared/dictation.js';
+import { escapePowershellSingleQuoted } from './powershell-quote.js';
 import { parseDictationEvent } from '../shared/dictation.js';
 
 const SCRIPT = [
@@ -242,7 +243,7 @@ export function registerDictationIpc(getWindow: () => BrowserWindow | null): voi
       return { ok: false as const, error: 'Dictation is already running' };
     const stopFile = path.join(os.tmpdir(), `cos-dictation-${process.pid}-${randomUUID()}.stop`);
     const script = SCRIPT.replace('__COS_PARENT_PID__', String(process.pid))
-      .replace('__COS_STOP_FILE__', () => stopFile.replaceAll("'", "''"));
+      .replace('__COS_STOP_FILE__', () => escapePowershellSingleQuoted(stopFile));
     const encoded = Buffer.from(script, 'utf16le').toString('base64');
     let child: ChildProcessWithoutNullStreams;
     try {
