@@ -3287,15 +3287,19 @@ export async function conversationMessages(sessionId: string, deliveredInput: re
     .sort((left, right) => ('origin' in left ? left.origin ?? left.seq : left.seq) - ('origin' in right ? right.origin ?? right.seq : right.seq));
   const ordered: ChatMessage[] = [];
   const byStableMessage = new Map<string, number>();
-  // A full read does not start at the chat's first message; that one is recovered separately below.
-  let openingSeen = recent.length >= recentLimit || userReferences.length >= MAX_CONTEXT_MESSAGES;
+  // The chat's first message, by identity. A full read may or may not still contain it (exactly
+  // 120 user messages include it), so the position in the read proves nothing.
+  const saturated = recent.length >= recentLimit || userReferences.length >= MAX_CONTEXT_MESSAGES;
+  const openingEvent = saturated
+    ? (await readEvents(sessionId, { kinds: ['user_message'], limit: MAX_CONTEXT_MESSAGES }))
+      .find(event => event.kind === 'user_message' && (!event.inputId || !automaticIds.has(event.inputId)))
+    : events.find(event => event.kind === 'user_message' && !(event.inputId && excludedInputIds.has(event.inputId)));
   let pageTyped = 0;
   for (const event of foldProgress(events)) {
     let next: ChatMessage | null = null;
     if (event.kind === 'user_message') {
       // The first message is the request, even when the page typed it (a Goal opening, #1655).
-      const opening = !openingSeen;
-      openingSeen = true;
+      const opening = event.seq === openingEvent?.seq;
       // ChatGPT may keep a page-inserted message with its Markdown escaped.
       if (event.message.text.replace(/\\(.)/g, '$1').includes(rotationMessage())) rotationSeqs.push(event.seq);
       if (event.inputId && excludedInputIds.has(event.inputId)) continue;
@@ -3375,7 +3379,7 @@ export async function conversationMessages(sessionId: string, deliveredInput: re
   // once in that case, while keeping everything sent to the provider bounded below.
   let firstUserAt = ordered.findIndex((message) => message.role === 'user' && message.origin !== 'automatic');
   let firstUser = firstUserAt >= 0 ? ordered[firstUserAt]! : null;
-  if (recent.length >= recentLimit || userReferences.length >= MAX_CONTEXT_MESSAGES) {
+  if (saturated) {
     const original = await firstUserMessage(sessionId, automaticIds);
     if (original) {
       firstUser = original;

@@ -370,6 +370,24 @@ describe('what leaves this machine', () => {
     expect(messages[2]!.content).toContain('[Automatic continuation; not a new human requirement]');
   });
 
+  it('sends the opening request once when the read holds exactly 120 user messages and the text budget cuts', async () => {
+    const session = await createSession({ title: 'exactly full', conversationId: 'exactly-full' });
+    await appendEvent(session.id, { time: 100, source: 'extension', kind: 'user_message', automatic: true, messageId: 'q-open',
+      message: { text: 'Fix build', chars: 9, truncated: false } });
+    const big = 'x'.repeat(1200);
+    for (let n = 0; n < 119; n++) {
+      await appendEvent(session.id, { time: 200 + n * 3, source: 'extension', kind: 'assistant_message', turnId: `f-${n}`, messageId: `a-${n}`, final: true,
+        message: { text: `${n} ${big}`, chars: big.length + 4, truncated: false } });
+      await appendEvent(session.id, { time: 201 + n * 3, source: 'extension', kind: 'user_message', automatic: true, messageId: `q-${n}`,
+        message: { text: `${n} ${big}`, chars: big.length + 4, truncated: false } });
+    }
+    const messages = await goal.conversationMessages(session.id);
+    const openings = messages.filter(message => message.content.includes('Fix build'));
+    expect(openings).toHaveLength(1);
+    expect(openings[0]).toMatchObject({ role: 'user' });
+    expect(openings[0]!.origin).toBeUndefined();
+  });
+
   // CodeRabbit on #2014: the final answer must not take a user correction's place in the helper's context.
   it('keeps user corrections in the context and still reads the Offline marker when the final answer does not fit', async () => {
     const session = await createSession({ title: 'corrections first', conversationId: 'corrections-first' });
