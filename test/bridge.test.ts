@@ -1112,6 +1112,23 @@ describe('who is allowed to talk to it', () => {
         expect(await pending).toBeNull();
       } finally { vi.useRealTimers(); }
     });
+    it('reports the browser the wait began with when the selection changes during the wait', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'chrome' } });
+      expect((await cos(3)).status).toBe(200);
+      const logger = await import('../src/main/logger.js');
+      const info = vi.spyOn(logger, 'logInfo');
+      const pending = companionDiagnostics();
+      // The person switches to the built-in browser, whose older snapshot is still stored, before Chrome replies.
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await external(7)).status).toBe(200);
+      const report = await pending;
+      expect(report?.environment?.browser?.name).toBe('Google Chrome');
+      expect(report?.environment?.tabs?.open).toBe(7);
+      expect(info.mock.calls.map(call => String(call[0])).filter(line => line.includes('just sent')))
+        .toEqual(['bridge: the diagnostics report uses the snapshot the external browser just sent']);
+      info.mockRestore();
+    });
     it('does not wait for the deadline when the built-in browser is chosen but absent', async () => {
       await pair();
       await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });

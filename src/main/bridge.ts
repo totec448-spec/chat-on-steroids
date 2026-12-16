@@ -1390,9 +1390,10 @@ export function companionDiagnostics(): Promise<CompanionDiagnostics | null> {
         logInfo('bridge: the diagnostics report stopped waiting: the bridge was reset, so there is no snapshot');
         return resolve(null);
       }
-      // A report that got its answer describes the chosen browser. One that did not takes the newest snapshot of any
+      // A report that got its answer describes the browser it waited for, chosen when it began: the selection may have
+      // changed since, and the log line names that browser. One that did not takes the newest snapshot of any
       // browser: an older one of the chosen browser must not hide a newer one of the other (#2592).
-      const report = how === 'answered' ? companionReport() : newestCompanionReport();
+      const report = how === 'answered' ? newestCompanionReport(wantCos) : newestCompanionReport();
       if (how === 'answered') logInfo(`bridge: the diagnostics report uses the snapshot the ${browserName(wantCos)} browser just sent`);
       else if (!report) logInfo(`bridge: the diagnostics report has no snapshot: the ${browserName(wantCos)} browser sent none within ${COMPANION_DIAGNOSTICS_WAIT_MS / 1000} s`);
       else logInfo(`bridge: the diagnostics report describes the ${browserName(report.cos)} browser: the ${browserName(wantCos)} one sent no new snapshot within ${COMPANION_DIAGNOSTICS_WAIT_MS / 1000} s`);
