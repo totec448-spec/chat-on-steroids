@@ -815,6 +815,7 @@ export class CosBrowser {
 
   private wire(contents: WebContents): void {
     const id = contents.id;
+    let menuGeneration = 0;
     const externalSignIn = (event: Electron.Event & { isMainFrame?: boolean }, url: string) => {
       if (event.isMainFrame === false || !isGoogleSignIn(url)) return;
       event.preventDefault();
@@ -823,13 +824,14 @@ export class CosBrowser {
     contents.on('will-navigate', externalSignIn);
     contents.on('will-redirect', externalSignIn);
     contents.on('did-start-navigation', details => {
-      if (details.isMainFrame) this.revokeMicrophone(contents);
+      if (details.isMainFrame) { menuGeneration++; this.revokeMicrophone(contents); }
       if (details.isMainFrame && !details.isSameDocument) {
         this.beginFaviconNavigation(contents);
         this.model.navigationStarted(id, details.url);
       }
     });
     contents.on('did-navigate', (_event, url) => {
+      menuGeneration++;
       this.revokeMicrophone(contents);
       this.retireFavicon(contents);
       this.faviconNavigating.delete(contents);
@@ -837,6 +839,7 @@ export class CosBrowser {
     });
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
       if (isMainFrame) {
+        menuGeneration++;
         this.revokeMicrophone(contents);
         this.retireFavicon(contents, false);
         this.faviconNavigating.delete(contents);
@@ -844,6 +847,7 @@ export class CosBrowser {
       }
     });
     contents.on('render-process-gone', () => {
+      menuGeneration++;
       this.revokeMicrophone(contents);
       this.retireFavicon(contents);
       this.faviconNavigating.delete(contents);
@@ -856,11 +860,25 @@ export class CosBrowser {
     // Electron draws no context menu for a page view, so right-click did nothing (#2423).
     contents.on('context-menu', (_event, params) => {
       const windowId = this.model.tab(id)?.windowId;
-      const base = windowId === undefined ? undefined : this.frames.get(windowId)?.base;
+      if (windowId === undefined) return;
+      const base = this.frames.get(windowId)?.base;
       if (!base || base.isDestroyed() || contents.isDestroyed()) return;
+      const generation = ++menuGeneration;
+      const ses = this.ses;
+      const link = params.linkURL;
+      const ordinaryWebLink = /^https?:/i.test(link) && loadable(link) && !opensInCosBrowser(link) && !isGoogleSignIn(link);
+      let consumed = false;
       const template = pageContextMenuTemplate(params, {
         copyLink: url => clipboard.writeText(url),
-        copyImage: () => { if (!contents.isDestroyed()) contents.copyImageAt(params.x, params.y); }
+        copyImage: () => { if (!contents.isDestroyed()) contents.copyImageAt(params.x, params.y); },
+        ...(ordinaryWebLink && ses ? { openLinkInTab: (url: string) => {
+          if (consumed || generation !== menuGeneration || url !== link || this.stopping || this.ses !== ses ||
+              this.views.get(id)?.webContents !== contents || contents.isDestroyed() ||
+              this.model.tab(id)?.windowId !== windowId || this.model.activeTab(windowId) !== id ||
+              this.frames.get(windowId)?.base !== base || base.isDestroyed() || !base.isVisible()) return;
+          consumed = true;
+          this.control.createTab(windowId, url, { active: true, openerTabId: id });
+        } } : {})
       });
       if (template.length) Menu.buildFromTemplate(template).popup({ window: base, ...(params.frame ? { frame: params.frame } : {}) });
     });

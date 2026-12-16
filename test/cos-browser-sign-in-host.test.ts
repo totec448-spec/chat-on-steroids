@@ -16,12 +16,14 @@ const native = vi.hoisted(() => {
     setVisible = vi.fn();
     constructor() { panels.push(this); }
   }
-  return { panels, WebContentsView, open: vi.fn(async () => 'edge'),
+  const menu = vi.fn((_template: Array<{label?: string; click?: () => void}>) => ({ popup: vi.fn() }));
+  return { panels, WebContentsView, menu, open: vi.fn(async () => 'edge'),
     icon: vi.fn(async () => ({ isEmpty: () => false, toDataURL: () => 'data:image/png;base64,AA==' })),
     thumbnail: vi.fn(async () => ({ isEmpty: () => false, toDataURL: () => 'data:image/png;base64,AA==' })) };
 });
 vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, WebContentsView: native.WebContentsView, nativeTheme: { shouldUseDarkColors: false },
-  app: { getFileIcon: native.icon }, nativeImage: { createThumbnailFromPath: native.thumbnail }, session: {}, shell: {} }));
+  app: { getFileIcon: native.icon }, nativeImage: { createThumbnailFromPath: native.thumbnail }, session: {}, shell: {},
+  Menu: { buildFromTemplate: native.menu }, clipboard: { writeText: vi.fn() } }));
 vi.mock('../src/main/config.js', () => ({ getConfig: () => ({ ui: { chatBrowser: 'cos', language: 'pt-BR' } }) }));
 vi.mock('../src/main/browser.js', () => ({
   installedSignInBrowsers: () => process.platform === 'darwin'
@@ -41,6 +43,7 @@ afterEach(() => {
   native.panels.length = 0;
   native.icon.mockClear();
   native.thumbnail.mockClear();
+  native.menu.mockClear();
   setCosBrowserSignedIn(null);
 });
 
@@ -536,6 +539,34 @@ it('opens a blank manual tab in its own window through the real tab owner', () =
   expect(host.model.tab(created.id)).toMatchObject({ url: 'about:blank', active: true });
   expect(contents.loadURL).not.toHaveBeenCalled();
   expect(toolbar.send).toHaveBeenCalledWith('cos-browser:focus-address');
+});
+
+it('opens ordinary links only after the native menu action in the current owning tab', () => {
+  const { host, contents } = browserFixture('https://example.test/');
+  host.wire(contents);
+  contents.emit('did-navigate', {}, 'https://example.test/');
+  const windowId = host.model.tab(contents.id).windowId;
+  const menu = (linkURL: string) => {
+    contents.emit('context-menu', {}, { isEditable: false, selectionText: '', linkURL, mediaType: 'none', hasImageContents: false });
+    return native.menu.mock.calls.at(-1)![0].find(item => item.label === 'Open link in new tab')?.click;
+  };
+  expect(menu('https://accounts.google.com/signin')).toBeUndefined();
+  expect(menu('https://chatgpt.com/')).toBeUndefined();
+  const stale = menu('https://example.test/stale');
+  expect(stale).toBeTypeOf('function');
+  contents.emit('did-start-navigation', {isMainFrame:true,isSameDocument:false,url:'https://example.test/'});
+  contents.emit('did-navigate', {}, 'https://example.test/');
+  stale?.();
+  expect(native.panels).toHaveLength(0);
+  const click = menu('https://example.test/new');
+  expect(click).toBeTypeOf('function');
+  expect(native.panels).toHaveLength(0);
+  click?.();
+  click?.();
+  expect(native.panels).toHaveLength(1);
+  const created = native.panels[0]!.webContents;
+  expect(host.model.activeTab(windowId)).toBe(created.id);
+  expect(created.loadURL).toHaveBeenCalledExactlyOnceWith('https://example.test/new');
 });
 
 it('routes manual address input only from the owning toolbar to its current active tab', () => {
