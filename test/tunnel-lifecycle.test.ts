@@ -43,8 +43,10 @@ const fixture = vi.hoisted(() => {
   });
 
   const health: { url: string | null } = { url: null };
-  const termination: { held: boolean; release: (() => void) | null } = { held: false, release: null };
+  const termination: { held: boolean; ignored: boolean; release: (() => void) | null } = { held: false, ignored: false, release: null };
   const terminate = vi.fn(async (pid: number) => {
+    // A process that survives the kill: nothing exits and no close event ever arrives.
+    if (termination.ignored) return;
     if (termination.held) {
       await new Promise<void>((resolve) => {
         termination.release = resolve;
@@ -103,6 +105,7 @@ beforeEach(() => {
   fixture.terminate.mockClear();
   fixture.health.url = null;
   fixture.termination.held = false;
+  fixture.termination.ignored = false;
   fixture.termination.release = null;
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -457,6 +460,100 @@ describe('OpenAI tunnel process ownership', () => {
     expect(fixture.children, 'a client that stays unready is still replaced').toHaveLength(2);
 
     await handle.stop();
+  });
+
+  // #2572: two of the three tunnels went unready after a network drop and then never wrote another
+  // line. Every step of the replacement is a decision the supervisor makes, so each one is logged.
+  describe('logs each decision of the supervisor (#2572)', () => {
+    const unreadyFetch = (ready: () => boolean) => vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/readyz') return ready() ? new Response('ok') : new Response('mcp probe failed', { status: 503 });
+      if (url.pathname === '/metrics') return new Response('commands_poll_last_successful_timestamp_seconds 1\ncommands_poll_errors_total 0\n');
+      if (url.pathname === '/api/status') return Response.json({ uptime_seconds: 50, channels: [] });
+      return new Response('missing', { status: 404 });
+    }));
+
+    const connectThenGoUnready = async (label: string, report: (r: any) => void = () => undefined) => {
+      let ready = true;
+      unreadyFetch(() => ready);
+      const handle = await startTunnel({ localUrl: 'http://127.0.0.1:1234/secret', settings, apiKey: 'test', label, report });
+      await vi.advanceTimersByTimeAsync(10);
+      fixture.health.url = 'http://127.0.0.1:34567';
+      await vi.advanceTimersByTimeAsync(1_000);
+      ready = false;
+      return handle;
+    };
+
+    it('says why a client is replaced, and when the replacement has started', async () => {
+      vi.useFakeTimers();
+      const logger = await import('../src/main/logger.js');
+      const info = vi.spyOn(logger, 'logInfo');
+      const handle = await connectThenGoUnready('plugins');
+      try {
+        await vi.advanceTimersByTimeAsync(36_000);
+        expect(fixture.children).toHaveLength(2);
+        const lines = info.mock.calls.map(call => String(call[0]));
+        expect(lines).toContainEqual(expect.stringMatching(/^plugins tunnel: replacing the client \(mcp probe failed\); attempt 1, next start in 2s$/));
+        expect(lines).toContainEqual(expect.stringMatching(/^plugins tunnel: replacement client started \(pid \d+\)$/));
+      } finally {
+        info.mockRestore();
+        await handle.stop();
+      }
+    });
+
+    it('says when the old client could not be stopped and no replacement is started', async () => {
+      vi.useFakeTimers();
+      const logger = await import('../src/main/logger.js');
+      const warn = vi.spyOn(logger, 'logWarn');
+      const handle = await connectThenGoUnready('core');
+      try {
+        fixture.termination.ignored = true;
+        await vi.advanceTimersByTimeAsync(36_000 + 5_000);
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(fixture.children, 'the unstopped client is never replaced by a second one').toHaveLength(1);
+        expect(warn.mock.calls.map(call => String(call[0]))).toContainEqual(
+          expect.stringMatching(/^core tunnel: the old client could not be confirmed stopped, so no replacement is started; Disconnect and reconnect to try again$/)
+        );
+      } finally {
+        warn.mockRestore();
+        await handle.stop();
+      }
+    });
+
+    it('logs an error thrown while starting the replacement instead of dropping it', async () => {
+      vi.useFakeTimers();
+      const logger = await import('../src/main/logger.js');
+      const error = vi.spyOn(logger, 'logError');
+      const handle = await connectThenGoUnready('desktop');
+      try {
+        fixture.spawn.mockImplementationOnce(() => { throw new Error('spawn EPERM'); });
+        await vi.advanceTimersByTimeAsync(36_000 + 5_000);
+        expect(error.mock.calls.map(call => String(call[0]))).toContainEqual(
+          expect.stringMatching(/^desktop tunnel: starting the replacement client threw \(spawn EPERM\); no further retries are scheduled for it$/)
+        );
+      } finally {
+        error.mockRestore();
+        await handle.stop();
+      }
+    });
+
+    it('logs an error thrown by a readiness pass instead of dropping it', async () => {
+      vi.useFakeTimers();
+      const logger = await import('../src/main/logger.js');
+      const error = vi.spyOn(logger, 'logError');
+      const handle = await connectThenGoUnready('core', report => {
+        if (String(report.detail).includes('Reconnecting in')) throw new Error('listener failed');
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(36_000 + 5_000);
+        expect(error.mock.calls.map(call => String(call[0]))).toContainEqual(
+          expect.stringMatching(/^core tunnel: the readiness check threw \(listener failed\); no further retries are scheduled for it$/)
+        );
+      } finally {
+        error.mockRestore();
+        await handle.stop();
+      }
+    });
   });
 
   it('does not wait on a client that already died by signal before starting its replacement', async () => {
