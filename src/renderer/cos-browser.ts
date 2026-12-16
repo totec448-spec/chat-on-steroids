@@ -92,7 +92,12 @@ function paint(state: ToolbarState): void {
     const key = `${tab.loading}|${tab.favicon}`;
     if (key !== item.key) { item.key = key; paintGlyph(item.glyph, tab); }
   });
-  for (const [id, item] of tabs) if (!seen.has(id)) { item.root.remove(); tabs.delete(id); }
+  let removedFocus = false;
+  for (const [id, item] of tabs) if (!seen.has(id)) {
+    if (item.root.contains(document.activeElement)) removedFocus = true;
+    item.root.remove();
+    tabs.delete(id);
+  }
 
   const active = state.tabs.find(tab => tab.active);
   const previousId = activeId;
@@ -105,6 +110,11 @@ function paint(state: ToolbarState): void {
   address.disabled = activeId === null;
   button('go').disabled = activeId === null;
   button('newTab').disabled = false;
+  // Restore keyboard continuity only when the focused tab (or its close
+  // button) disappeared. Never take focus from an unrelated control.
+  if (removedFocus && document.activeElement === document.body) {
+    (activeId === null ? button('newTab') : tabs.get(activeId)?.root ?? button('newTab')).focus();
+  }
   loading = state.navigation.loading;
   button('back').disabled = activeId === null || !state.navigation.back;
   button('forward').disabled = activeId === null || !state.navigation.forward;
