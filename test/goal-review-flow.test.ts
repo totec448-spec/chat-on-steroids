@@ -163,3 +163,19 @@ it('shows the reviewer\'s last findings in the chat when the Goal ends without a
   expect((await readRecentEvents(clean.sessionId, 20)).filter(event => event.kind === 'note')).toEqual([]);
 });
 
+it('puts the reviewer\'s note after the plan question, and the question is not changed by it', async () => {
+  const conversationId = 'c-plan-review';
+  const session = await createSession({ title: 'goal', conversationId });
+  const { updateSessionPlan } = await import('../src/main/session/store.js');
+  expect(await updateSessionPlan(session.id, conversationId, { plan: [{ step: 'Write the migration', status: 'pending' }] }, 1_050)).toBe(true);
+  await appendEvent(session.id, { time: 1_000, source: 'extension', kind: 'user_message', message: { text: 'ship it', truncated: false, chars: 7 } });
+  await goal.setGoalSwitchNow(conversationId, 'goal', true);
+  await goal.acceptGoalReplyNow({ conversationId, sessionId: session.id, replyId: `assistant-${conversationId}`, turnId: 'g-1', eventSeq: 3, blocked: false });
+  review.current = { text: 'src/a.ts:12 the new branch never runs.' };
+  globalThis.fetch = (async () => decision('stop')) as never;
+  goal.startGoalDraft({ sessionId: session.id, conversationId, turnId: 'g-1' });
+  const view = await settled(conversationId);
+  expect(view.stage).toBe('ready');
+  expect(view.reply.startsWith('Before this is finished: update_plan still lists these steps as unfinished:\n- Write the migration (pending)\n')).toBe(true);
+  expect(view.reply.endsWith('Then give the final answer.\n\nReviewer: src/a.ts:12 the new branch never runs.')).toBe(true);
+});

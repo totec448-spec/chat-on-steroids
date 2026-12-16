@@ -262,6 +262,62 @@ describe('session finish turn identity', () => {
     const events = await readRecentEvents(sessionId, 10);
     expect(events.some(event => 'reason' in event && event.reason === 'helper_stop_unverified')).toBe(false);
   });
+  describe('the plan question count', () => {
+    const closeout = () => ({ text: 'Before this is finished', commit: vi.fn(), accept: vi.fn(), release: vi.fn() });
+    const withCloseout = (prepared: ReturnType<typeof closeout>) =>
+      hooks.followup.mockReset().mockImplementationOnce(async (_id: unknown, _signal: unknown, _context: unknown, _publish: unknown, _mode: unknown, onCloseout?: (value: unknown) => void) => {
+        onCloseout?.(prepared);
+        return null;
+      });
+
+    it('ends the count when the stop is accepted and the hold is released', async () => {
+      const prepared = closeout();
+      await configureUnverifiedHelperStop(false);
+      withCloseout(prepared);
+      expect(await announceSessionFinish(sessionId, 'Requested work is complete', Date.now() + 1500)).toContain('RELEASED:');
+      expect(prepared.accept).toHaveBeenCalledOnce();
+      expect(prepared.commit).not.toHaveBeenCalled();
+      expect(prepared.release).toHaveBeenCalled();
+    });
+
+    /** A finish that stays held until its deadline, on a fake clock: the deadline passes by advancing it, not by waiting. */
+    const announceHeldUntilDeadline = async (): Promise<string> => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        const call = announceTransport(sessionId, 'Requested work is complete', Date.now() + 1_500);
+        await vi.waitFor(() => expect(hooks.followup).toHaveBeenCalledOnce(), WAIT);
+        await vi.advanceTimersByTimeAsync(1_500);
+        return await call;
+      } finally {
+        vi.useRealTimers();
+        await settleSessionFinishForTests();
+      }
+    };
+
+    it('keeps the count while the stop is held for review', async () => {
+      const prepared = closeout();
+      await configureUnverifiedHelperStop(true);
+      withCloseout(prepared);
+      expect(await announceHeldUntilDeadline()).toContain('HELD:');
+      expect(prepared.accept).not.toHaveBeenCalled();
+      expect(prepared.release).toHaveBeenCalled();
+    });
+
+    it('keeps the count when the release receipt cannot be saved', async () => {
+      const prepared = closeout();
+      await configureUnverifiedHelperStop(false);
+      withCloseout(prepared);
+      const recorder = await import('../src/main/session/recorder.js');
+      const record = recorder.recordProgress;
+      const progress = vi.spyOn(recorder, 'recordProgress').mockImplementation((...args) =>
+        String(args[1]).startsWith('finish-release:') ? Promise.resolve(null) : record(...args));
+      try {
+        await announceHeldUntilDeadline();
+        expect((await getSession(sessionId))?.finishTurn?.released).toBe(false);
+        expect(prepared.accept).not.toHaveBeenCalled();
+      } finally { progress.mockRestore(); }
+    });
+  });
   it('does not repeat the unverified notification when the held turn checks in again without new work', async () => {
     await configureUnverifiedHelperStop(true);
     hooks.followup.mockResolvedValue(null);

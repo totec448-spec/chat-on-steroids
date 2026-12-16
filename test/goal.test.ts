@@ -563,6 +563,254 @@ describe('what leaves this machine', () => {
     }
   });
 
+  // A helper that says "done" while update_plan still lists work is asked about it twice at most, then believed
+  // (#2508 follow-up): the chat can close the steps or say why they are obsolete, but Goal never loops on them.
+  describe('open plan steps when the helper says the goal is met', () => {
+    const OPEN_PLAN = [{ step: 'Audit the importer', status: 'pending' }, { step: 'Write the migration', status: 'in_progress' }, { step: 'Plan the work', status: 'completed' }] as const;
+
+    async function planChat(conversationId: string, plan: ReadonlyArray<{ step: string; status: 'pending' | 'in_progress' | 'completed' }> | null) {
+      const session = await createSession({ title: 'goal', conversationId });
+      if (plan) {
+        const { updateSessionPlan } = await import('../src/main/session/store.js');
+        expect(await updateSessionPlan(session.id, conversationId, { plan: [...plan] }, 1_050)).toBe(true);
+      }
+      await appendEvent(session.id, { time: 1_000, source: 'extension', kind: 'user_message', message: { text: 'migrate the importer', truncated: false, chars: 20 } });
+      await appendEvent(session.id, { time: 1_100, source: 'extension', kind: 'assistant_message', final: true, message: { text: 'All done', truncated: false, chars: 8 } });
+      return session;
+    }
+
+    const logged = (conversationId: string, needle: string): number => getLog().filter(entry => entry.message.includes(conversationId) && entry.message.includes(needle)).length;
+
+    it('re-asks the chat to close or retire the open steps instead of stopping', async () => {
+      const session = await planChat('c-goal-reask', [...OPEN_PLAN]);
+      let calls = 0;
+      globalThis.fetch = (async () => { calls += 1; return decision('stop'); }) as never;
+      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-reask', turnId: 'g-reask-1' });
+      const view = await settled('c-goal-reask');
+      expect(view.stage).toBe('ready');
+      expect(view.reply).toContain('- Audit the importer (pending)');
+      expect(view.reply).toContain('- Write the migration (in progress)');
+      expect(view.reply).not.toContain('Plan the work');
+      expect(view.reply).toContain('update_plan');
+      expect(takeAutomaticReply('c-goal-reask', view.reply)).toBe(true);
+      expect(calls).toBe(1);
+      expect(logged('c-goal-reask', 'asking the chat to close or retire them (1/2)')).toBe(1);
+    });
+
+    it('asks at most twice, then accepts the completion and says so in the log', async () => {
+      const session = await planChat('c-goal-bounded', [...OPEN_PLAN]);
+      globalThis.fetch = (async () => decision('stop')) as never;
+      const stages: string[] = [];
+      for (const turn of ['g-b-1', 'g-b-2', 'g-b-3']) {
+        goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-bounded', turnId: turn });
+        stages.push((await settled('c-goal-bounded')).stage);
+      }
+      expect(stages).toEqual(['ready', 'ready', 'no-reply']);
+      expect(logged('c-goal-bounded', 'asking the chat to close or retire them (1/2)')).toBe(1);
+      expect(logged('c-goal-bounded', 'asking the chat to close or retire them (2/2)')).toBe(1);
+      expect(logged('c-goal-bounded', 'asked 2 times about 2 unfinished step(s); accepting completion')).toBe(1);
+    });
+
+    it.each([
+      ['every step completed', [{ step: 'Audit the importer', status: 'completed' }] as const],
+      ['no plan', null]
+    ])('stops as before with %s', async (_name, plan) => {
+      const session = await planChat('c-goal-reask-none', plan);
+      globalThis.fetch = (async () => decision('stop')) as never;
+      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-reask-none', turnId: 'g-none' });
+      expect((await settled('c-goal-reask-none')).stage).toBe('no-reply');
+      expect(logged('c-goal-reask-none', 'asking the chat to close or retire them')).toBe(0);
+    });
+
+    it('starts counting again once the plan is closed', async () => {
+      const session = await planChat('c-goal-reset', [...OPEN_PLAN]);
+      globalThis.fetch = (async () => decision('stop')) as never;
+      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-reset', turnId: 'g-r-1' });
+      expect((await settled('c-goal-reset')).stage).toBe('ready');
+      const { updateSessionPlan } = await import('../src/main/session/store.js');
+      expect(await updateSessionPlan(session.id, 'c-goal-reset', { plan: OPEN_PLAN.map(step => ({ ...step, status: 'completed' as const })) }, 1_200)).toBe(true);
+      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-reset', turnId: 'g-r-2' });
+      expect((await settled('c-goal-reset')).stage).toBe('no-reply');
+      expect(await updateSessionPlan(session.id, 'c-goal-reset', { plan: [...OPEN_PLAN] }, 1_300)).toBe(true);
+      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-reset', turnId: 'g-r-3' });
+      expect((await settled('c-goal-reset')).stage).toBe('ready');
+      expect(logged('c-goal-reset', 'asking the chat to close or retire them (1/2)')).toBe(2);
+    });
+
+    it('warns about a damaged plan.json and accepts the stop, but stays quiet about a missing one', async () => {
+      const fs = await import('node:fs/promises');
+      const path = await import('node:path');
+      const { sessionsRoot } = await import('../src/main/session/store.js');
+      globalThis.fetch = (async () => decision('stop')) as never;
+      const warned = (conversationId: string) => getLog().filter(entry => entry.level === 'warn' && entry.message.includes(conversationId) && entry.message.includes('is damaged')).length;
+      const cases: Array<[string, string | null, string | null]> = [
+        ['c-damaged-torn', '{', 'unparsable'], ['c-damaged-schema', '{"plan":[],"updatedAt":-1}', 'invalid'],
+        ['c-damaged-big', 'x'.repeat(2_000_000), 'oversized'], ['c-damaged-none', null, null]
+      ];
+      for (const [conversationId, bytes, why] of cases) {
+        const session = await planChat(conversationId, null);
+        if (bytes !== null) await fs.writeFile(path.join(sessionsRoot(), session.id, 'plan.json'), bytes);
+        goal.startGoalDraft({ sessionId: session.id, conversationId, turnId: `g-${conversationId}` });
+        expect((await settled(conversationId)).stage).toBe('no-reply');
+        expect(warned(conversationId), conversationId).toBe(why ? 1 : 0);
+        if (why) expect(getLog().some(entry => entry.message.includes(conversationId) && entry.message.includes(`(${why})`))).toBe(true);
+        expect(logged(conversationId, 'asking the chat to close or retire them')).toBe(0);
+      }
+    });
+
+    it('says why a plan with nothing open lets the stop stand', async () => {
+      globalThis.fetch = (async () => decision('stop')) as never;
+      const done = await planChat('c-why-done', [{ step: 'Audit the importer', status: 'completed' }]);
+      goal.startGoalDraft({ sessionId: done.id, conversationId: 'c-why-done', turnId: 'g-why-1' });
+      await settled('c-why-done');
+      expect(logged('c-why-done', 'every update_plan step is completed in c-why-done')).toBe(1);
+      const none = await planChat('c-why-none', null);
+      goal.startGoalDraft({ sessionId: none.id, conversationId: 'c-why-none', turnId: 'g-why-2' });
+      await settled('c-why-none');
+      expect(logged('c-why-none', 'there is no update_plan in c-why-none')).toBe(1);
+    });
+
+    it('sends the whole question as written, with a step only the person can do, and no typing mistakes', async () => {
+      const steps = [
+        { step: 'Ask the owner to approve the release on the dashboard, because only the owner has access', status: 'pending' },
+        { step: 'Rewrite the receipt export so that the totals appear definitely separate', status: 'in_progress' }
+      ] as const;
+      const session = await planChat('c-goal-verbatim', [...steps]);
+      globalThis.fetch = (async () => decision('stop')) as never;
+      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-verbatim', turnId: 'g-verbatim' });
+      const view = await settled('c-goal-verbatim');
+      expect(view.reply).toBe(
+        'Before this is finished: update_plan still lists these steps as unfinished:\n' +
+        `- ${steps[0].step} (pending)\n- ${steps[1].step} (in progress)\n` +
+        'For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed ' +
+        '(for example because the request changed). If only I can do a step, say which one. Then give the final answer.'
+      );
+    });
+
+    /**
+     * Starts a draft and retires it while the closeout is reading the plan (the second read of plan.json), then returns
+     * once that read has finished: its file handle is closed, which is the last thing the inspection does, and the
+     * microtasks that follow have run. Nothing of the retired draft is still moving when the next draft starts.
+     */
+    /** Only a guard against a hang: a passing test never waits for it. */
+    const FAILURE_GUARD_MS = 20_000;
+
+    async function retireWhileInspecting(conversationId: string, sessionId: string, turnId: string): Promise<void> {
+      const fsPromises = (await import('node:fs')).promises;
+      const real = fsPromises.open.bind(fsPromises);
+      let reads = 0;
+      let finished!: () => void;
+      const inspected = new Promise<void>(resolve => { finished = resolve; });
+      // The first read of plan.json builds the helper's context; the second is the closeout's own.
+      const spy = vi.spyOn(fsPromises, 'open').mockImplementation(((file: string, ...rest: unknown[]) => {
+        const opened = (real as (...args: unknown[]) => Promise<Awaited<ReturnType<typeof real>>>)(file, ...rest);
+        if (!String(file).endsWith('plan.json') || ++reads !== 2) return opened;
+        goal.retireGoalDraftsFor(conversationId);
+        return opened.then(handle => {
+          const close = handle.close.bind(handle);
+          handle.close = async () => { try { await close(); } finally { finished(); } };
+          return handle;
+        });
+      }) as never);
+      try {
+        goal.startGoalDraft({ sessionId, conversationId, turnId });
+        await Promise.race([inspected, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the plan was never read')), FAILURE_GUARD_MS).unref())]);
+        await new Promise(resolve => setImmediate(resolve));
+      } finally { spy.mockRestore(); }
+    }
+
+    it('does not use up an ask when its draft was retired while the plan was read', async () => {
+      const session = await planChat('c-goal-retired', [...OPEN_PLAN]);
+      globalThis.fetch = (async () => decision('stop')) as never;
+      await retireWhileInspecting('c-goal-retired', session.id, 'g-retired-1');
+      expect(logged('c-goal-retired', 'asking the chat to close or retire them')).toBe(0);
+      const stages: string[] = [];
+      for (const turn of ['g-retired-2', 'g-retired-3', 'g-retired-4']) {
+        goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-retired', turnId: turn });
+        stages.push((await settled('c-goal-retired')).stage);
+      }
+      expect(stages).toEqual(['ready', 'ready', 'no-reply']);
+    });
+
+    it('keeps a chat\'s two asks when a draft that would have accepted the stop is retired first', async () => {
+      const session = await planChat('c-goal-retired-stop', [...OPEN_PLAN]);
+      globalThis.fetch = (async () => decision('stop')) as never;
+      for (const turn of ['g-rs-1', 'g-rs-2']) {
+        goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-retired-stop', turnId: turn });
+        expect((await settled('c-goal-retired-stop')).stage).toBe('ready');
+      }
+      // The chat has had both asks. A draft that would accept the stop is retired before it can: nothing is accepted.
+      await retireWhileInspecting('c-goal-retired-stop', session.id, 'g-rs-3');
+      // Were its count forgotten, this draft would send a third ask.
+      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-retired-stop', turnId: 'g-rs-4' });
+      expect((await settled('c-goal-retired-stop')).stage).toBe('no-reply');
+      expect(logged('c-goal-retired-stop', 'asking the chat to close or retire them')).toBe(2);
+    });
+
+    it('lets a finish follow-up drop its question without using up an ask', async () => {
+      const session = await planChat('c-goal-finish-drop', [...OPEN_PLAN]);
+      globalThis.fetch = (async () => decision('stop')) as never;
+      type Held = { commit(): void; release(): void };
+      const prepare = async (): Promise<[string | null, Held | null]> => {
+        let held: Held | null = null;
+        const ask = await goal.draftFastFollowup(session.id, undefined, undefined, undefined, 'goal', closeout => { held = closeout; });
+        return [ask, held];
+      };
+      // Three questions prepared and dropped (a newer turn replaced each): the chat still has both its asks.
+      for (let index = 0; index < 3; index++) {
+        const [ask, held] = await prepare();
+        expect(ask).toContain('Before this is finished');
+        held!.release();
+      }
+      expect(logged('c-goal-finish-drop', 'asking the chat to close or retire them')).toBe(0);
+      const [, first] = await prepare();
+      const [, second] = await prepare();
+      // Held, a question already counts: a third is not prepared while both are on their way.
+      expect((await prepare())[0]).toBeNull();
+      first!.commit(); second!.commit();
+      expect(logged('c-goal-finish-drop', 'asking the chat to close or retire them (2/2)')).toBe(1);
+      expect((await prepare())[0]).toBeNull();
+    });
+
+    it('counts a question held by a finish follow-up against a Goal draft of the same chat', async () => {
+      const session = await planChat('c-goal-two-callers', [...OPEN_PLAN]);
+      globalThis.fetch = (async () => decision('stop')) as never;
+      const held: Array<{ release(): void }> = [];
+      for (let index = 0; index < 2; index++) {
+        await goal.draftFastFollowup(session.id, undefined, undefined, undefined, 'goal', closeout => { held.push(closeout); });
+      }
+      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-two-callers', turnId: 'g-two-1' });
+      expect((await settled('c-goal-two-callers')).stage).toBe('no-reply');
+      expect(logged('c-goal-two-callers', 'asked 2 times about 2 unfinished step(s)')).toBe(1);
+      for (const closeout of held) closeout.release();
+      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-two-callers', turnId: 'g-two-2' });
+      expect((await settled('c-goal-two-callers')).stage).toBe('ready');
+    });
+
+    it('keeps a chat\'s two asks when its stop is only held for review', async () => {
+      const session = await planChat('c-goal-held-review', [...OPEN_PLAN]);
+      globalThis.fetch = (async () => decision('stop')) as never;
+      for (const turn of ['g-hr-1', 'g-hr-2']) {
+        goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-held-review', turnId: turn });
+        expect((await settled('c-goal-held-review')).stage).toBe('ready');
+      }
+      const config = getConfig();
+      await saveConfig({ ...config, ui: { ...config.ui, finishHoldOnStop: true } });
+      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-held-review', turnId: 'g-hr-3' });
+      const held = await settled('c-goal-held-review');
+      expect(held.stage).toBe('failed');
+      expect(held.error).toBe('goal_helper_stop_unverified');
+      // Nothing was accepted, so the count stays: once the hold is off, the stop is accepted at once, with no third ask.
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, finishHoldOnStop: false } });
+      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-held-review', turnId: 'g-hr-4' });
+      expect((await settled('c-goal-held-review')).stage).toBe('no-reply');
+      expect(logged('c-goal-held-review', 'asking the chat to close or retire them')).toBe(2);
+      // That stop was accepted: the count ended, and a new completion is asked about again.
+      goal.startGoalDraft({ sessionId: session.id, conversationId: 'c-goal-held-review', turnId: 'g-hr-5' });
+      expect((await settled('c-goal-held-review')).stage).toBe('ready');
+    });
+  });
+
   it('sends the whole conversation with the instruction in front of it', async () => {
     const customPrompt = 'CUSTOM GOAL PROMPT: stop with NO_REPLY; otherwise name the missing requested item.';
     await saveConfig({

@@ -4266,5 +4266,11 @@
   "2 hours": "2 horas",
   "4 hours": "4 horas",
   "8 hours": "8 horas",
-  "24 hours": "24 horas"
+  "24 hours": "24 horas",
+  "Before this is finished: update_plan still lists these steps as unfinished:": "Antes de encerrar: o update_plan ainda lista estes passos como não concluídos:",
+  "- {0} (in progress)": "- {0} (em andamento)",
+  "- {0} (pending)": "- {0} (pendente)",
+  "- and {0} more": "- e mais {0}",
+  "For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed (for example because the request changed).": "Para cada um, conclua-o e marque-o como concluído no update_plan, ou marque-o como concluído e diga em uma linha por que não é mais necessário (por exemplo, porque o pedido mudou).",
+  "If only I can do a step, say which one. Then give the final answer.": "Se apenas eu puder fazer um passo, diga qual. Depois dê a resposta final."
 }

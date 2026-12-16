@@ -4096,5 +4096,11 @@
   "2 hours": "2 小時",
   "4 hours": "4 小時",
   "8 hours": "8 小時",
-  "24 hours": "24 小時"
+  "24 hours": "24 小時",
+  "Before this is finished: update_plan still lists these steps as unfinished:": "在結束之前：update_plan 中仍有這些步驟未完成：",
+  "- {0} (in progress)": "- {0}（進行中）",
+  "- {0} (pending)": "- {0}（待處理）",
+  "- and {0} more": "- 還有 {0} 個",
+  "For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed (for example because the request changed).": "請逐一處理：完成該步驟並在 update_plan 中標記為已完成，或標記為已完成並用一行說明為何不再需要（例如因為需求已變更）。",
+  "If only I can do a step, say which one. Then give the final answer.": "如果某個步驟只有我能做，請說明是哪一步。然後給出最終答覆。"
 }
