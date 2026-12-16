@@ -14307,7 +14307,7 @@
         const reason = moved ? (moved === 'source-question-missing' ? 'question-gone'
           : ['new-user-message', 'turn-changed'].includes(moved) || moved.startsWith('turn-progressed') ? 'chat-moved-on' : 'page-moved')
           : stillAnswering ? (CLF_DOM.generating() ? 'still-answering' : 'turn-held')
-          : pendingTools > 0 && !message.directTurn ? 'tool-running' : !CLF_DOM.composer() ? 'no-composer' : 'composer-hidden';
+          : pendingTools > 0 && !message.directTurn ? 'tool-running' : !CLF_DOM.hasMountedComposer() ? 'no-composer' : 'composer-hidden';
         return held(reason);
       }
       const reply = await ask({ type: 'desktop_input', id: message.id, conversationId: target, requiresAuthorization: true,
@@ -15102,7 +15102,7 @@
     if (!alive) return 'page_changed';
     if (desktopInputBusy || pendingTools > 0) return 'input_busy';
     if (generating || CLF_DOM.generating()) return 'generating';
-    if (!CLF_DOM.composer()) return 'composer_missing';
+    if (!CLF_DOM.composer()) return CLF_DOM.hasMountedComposer() ? 'composer_hidden' : 'composer_missing';
     if (!CLF_DOM.composerVisible()) return 'composer_hidden';
     if (CLF_DOM.hasComposerAttachments()) return 'attachments';
     if (CLF_DOM.composerText().trim()) return 'draft';
