@@ -1059,9 +1059,20 @@ function inputHeldElsewhere(input: { id: string; conversationId: string | null }
 let versionWarned = false;
 /** The send-check hold (by attempt) each held message's claim was last logged for. */
 const heldClaimsLogged = new Map<string, number>();
-let latestCompanionDiagnostics: CompanionDiagnostics | null = null;
-/** When this app received that report: the browser's own clock may differ. */
-let latestCompanionDiagnosticsAt = 0;
+/**
+ * The newest diagnostics snapshot of each browser, keyed by host and the browser's own id (#2592). One shared
+ * "latest" let an idle external Chrome's snapshot stand for the report while the built-in browser was the one in use.
+ */
+interface CompanionReport {
+  diagnostics: CompanionDiagnostics;
+  /** When this app received it: the browser's own clock may differ. */
+  at: number;
+  /** The value of `companionDiagnosticsRevision` this snapshot set. */
+  revision: number;
+  cos: boolean;
+}
+const companionReports = new Map<string, CompanionReport>();
+const COMPANION_REPORTS_MAX = 16;
 let companionDiagnosticsRevision = 0;
 const companionDiagnosticsWaiters = new Set<() => void>();
 
@@ -1250,7 +1261,7 @@ const ERROR_PAGE_SKIPS: Record<string, (nextIn: number) => string> = {
   backoff: nextIn => `the next reload is in ${nextIn} s (it backs off after each reload)`,
   unreadable: () => 'not reloaded, because the extension could not read when it last reloaded it'
 };
-function recordCompanionDiagnostics(value: unknown, browser = ''): void {
+function recordCompanionDiagnostics(value: unknown, browser = '', cos = false): void {
   const next = sanitiseCompanionDiagnostics(value);
   if (!next) return;
   const decision = diagnosticObject(diagnosticObject(value)?.closeOutboxDecision);
@@ -1308,9 +1319,11 @@ function recordCompanionDiagnostics(value: unknown, browser = ''): void {
   // Remember what the extension holds, but only values it actually stored: a fresh install
   // reports its defaults, and those must not overwrite the choices it is about to get back.
   if (diagnosticObject(value)?.preferencesStored === true) rememberBrowserPreferences(next.preferences);
-  latestCompanionDiagnostics = next;
-  latestCompanionDiagnosticsAt = Date.now();
   companionDiagnosticsRevision += 1;
+  const reportKey = `${cos ? 'cos' : 'browser'}:${browser}`;
+  companionReports.delete(reportKey);
+  companionReports.set(reportKey, { diagnostics: next, at: Date.now(), revision: companionDiagnosticsRevision, cos });
+  if (companionReports.size > COMPANION_REPORTS_MAX) companionReports.delete(companionReports.keys().next().value!);
   for (const waiter of companionDiagnosticsWaiters) waiter();
 }
 
@@ -1320,11 +1333,31 @@ function recordCompanionDiagnostics(value: unknown, browser = ''): void {
  */
 export function browserPickupContext(now = Date.now()): string {
   const wake = `wake channel ${browserWakeConnected() ? 'connected' : 'not connected'}`;
-  const tabs = latestCompanionDiagnostics?.environment?.tabs;
-  if (!tabs) return `${wake}; no tab report from the browser yet`;
-  const age = Math.max(0, Math.round((now - latestCompanionDiagnosticsAt) / 1000));
+  const report = companionReport();
+  const tabs = report?.diagnostics.environment?.tabs;
+  if (!report || !tabs) return `${wake}; no tab report from the browser yet`;
+  const age = Math.max(0, Math.round((now - report.at) / 1000));
   return `${wake}; ChatGPT tabs ${tabs.open} open, ${tabs.discarded} discarded, ${tabs.frozen} frozen, ${tabs.loading} loading, ` +
     `${tabs.inBackgroundWindow} in the background window, reported ${age} s ago`;
+}
+
+/** The browser the person chose is the one the report is about: the built-in one while it is chosen and present, else the external one. */
+function chosenCompanionIsCos(): boolean {
+  return getConfig().ui.chatBrowser === 'cos' && cosExtensionPresent();
+}
+/** The newest snapshot of the chosen browser, or of any browser when the chosen one has sent none. */
+function companionReport(): CompanionReport | null {
+  const chosen = chosenCompanionReport();
+  if (chosen) return chosen;
+  let newest: CompanionReport | null = null;
+  for (const report of companionReports.values()) if (!newest || report.revision > newest.revision) newest = report;
+  return newest;
+}
+function chosenCompanionReport(): CompanionReport | null {
+  const cos = chosenCompanionIsCos();
+  let newest: CompanionReport | null = null;
+  for (const report of companionReports.values()) if (report.cos === cos && (!newest || report.revision > newest.revision)) newest = report;
+  return newest;
 }
 
 /**
@@ -1334,33 +1367,44 @@ export function browserPickupContext(now = Date.now()): string {
  * snapshot arrives; only an extension that never answers holds it for the whole time.
  */
 export const COMPANION_DIAGNOSTICS_WAIT_MS = 10_000;
-/** Ask the companion for a fresh popup-equivalent snapshot, but keep a bounded wait. */
+/**
+ * Ask the companion for a fresh popup-equivalent snapshot, but keep a bounded wait. The wait ends when the chosen
+ * browser answers (#2592); if it never does, the newest snapshot of any browser is better than none.
+ */
 export function companionDiagnostics(): Promise<CompanionDiagnostics | null> {
   const before = companionDiagnosticsRevision;
+  const wantCos = chosenCompanionIsCos();
   wakeBrowserWork();
-  if (!browserPresent()) return Promise.resolve(latestCompanionDiagnostics ? structuredClone(latestCompanionDiagnostics) : null);
+  const resolveNow = (timedOut: boolean): CompanionDiagnostics | null => {
+    const report = companionReport();
+    if (timedOut && report && report.cos !== wantCos) {
+      logInfo(`bridge: the diagnostics report describes the ${report.cos ? 'built-in' : 'external'} browser: the chosen one sent no snapshot within ${COMPANION_DIAGNOSTICS_WAIT_MS / 1000} s`);
+    }
+    return report ? structuredClone(report.diagnostics) : null;
+  };
+  if (!browserPresent()) return Promise.resolve(resolveNow(false));
+  const answered = (): boolean => [...companionReports.values()].some(report => report.cos === wantCos && report.revision > before);
   return new Promise((resolve) => {
     let done = false;
-    const finish = (): void => {
+    const finish = (timedOut: boolean): void => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       companionDiagnosticsWaiters.delete(onUpdate);
-      resolve(latestCompanionDiagnostics ? structuredClone(latestCompanionDiagnostics) : null);
+      resolve(resolveNow(timedOut));
     };
     const onUpdate = (): void => {
-      if (companionDiagnosticsRevision > before) finish();
+      if (answered()) finish(false);
     };
-    const timer = setTimeout(finish, COMPANION_DIAGNOSTICS_WAIT_MS);
+    const timer = setTimeout(() => finish(true), COMPANION_DIAGNOSTICS_WAIT_MS);
     timer.unref?.();
     companionDiagnosticsWaiters.add(onUpdate);
-    if (companionDiagnosticsRevision > before) finish();
+    if (answered()) finish(false);
   });
 }
 
 function clearCompanionDiagnostics(): void {
-  latestCompanionDiagnostics = null;
-  latestCompanionDiagnosticsAt = 0;
+  companionReports.clear();
   companionDiagnosticsRevision++;
   for (const waiter of companionDiagnosticsWaiters) waiter();
 }
@@ -3814,7 +3858,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   }
 
   if (route === '/diagnostics' && req.method === 'POST') {
-    recordCompanionDiagnostics(await readBody(req), browserOf(req) ?? '');
+    recordCompanionDiagnostics(await readBody(req), browserOf(req) ?? '', req.headers['x-extension-host'] === 'cos');
     return json(res, 200, { ok: true }, origin);
   }
 
