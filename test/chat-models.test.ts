@@ -78,6 +78,15 @@ describe('durable observed ChatGPT model catalog', () => {
     expect(getChatModels().error).toBeUndefined();
     expect(getLog().some(entry => entry.message.includes(`model discovery observed id=${nonce} models=1`) && entry.message.includes('error=versions_skipped'))).toBe(true);
   });
+  // #2571: the locked Instant fallback is the account's catalog; the extension names the decision beside it.
+  it('accepts the models of a locked Instant fallback together with its note, and logs it', async () => {
+    const { getLog } = await import('../src/main/logger.js');
+    requestChatModels(); const nonce = pendingChatModelRequest()!.nonce;
+    expect(observeChatModels({ nonce, models, error: 'instant_fallback' })).toBe(true);
+    expect(getChatModels()).toMatchObject({ state: 'ready', models });
+    expect(getChatModels().error).toBeUndefined();
+    expect(getLog().some(entry => entry.message.includes(`model discovery observed id=${nonce} models=1`) && entry.message.includes('error=instant_fallback'))).toBe(true);
+  });
   it('keeps usable choices through refresh and a failed refresh', () => {
     requestChatModels(); observeChatModels({ nonce: pendingChatModelRequest()!.nonce, models });
     requestChatModels();

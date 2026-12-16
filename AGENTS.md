@@ -3383,6 +3383,12 @@ submenu) is skipped, not fatal: `selectModelSettings` and `inspectModelSettings`
 read, and name the others in the optional `skippedVersions` of the diagnostic (absent when none) and as the
 catalog observation's `error: 'versions_skipped'` beside its models. A model or effort found nowhere while a
 version was skipped is refused as `unreadable`, never as absent, and an effort is never rounded then.
+With the shared ChatGPT allowance used up the account is forced onto the locked Instant fallback and the
+native reasoning control keeps the saved preference instead of `none` (#2571: slug `gpt-instant-fallback`,
+effort `none`, native `medium`). `nativeReasoningMatches` excuses only that exact slug on the Instant lane,
+and only while the trigger is route-owned; discovery names it as `error: 'instant_fallback'` beside its models
+and a selection reports `lockedFallback: true` in the diagnostic (logged at info when confirmed). Every other
+model, effort and layout keeps the native comparison.
 Unreadable reads retain the last observed pair/version. The service worker authorizes reports in
 the existing tab queue, but sends telemetry outside it: one HTTP flight and one coalesced successor
 per tab. It preserves attempt/final ordering and rechecks document, navigation and connection
