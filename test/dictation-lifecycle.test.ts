@@ -104,6 +104,18 @@ describe('Windows dictation child lifetime', () => {
     expect(fs.existsSync(stopFile!)).toBe(false);
   });
 
+  it('doubles a typographic apostrophe in the stop file path, which PowerShell reads as a single quote', async () => {
+    const before = process.env['TMPDIR'];
+    process.env['TMPDIR'] = '/tmp/O\u2019Brien';
+    try {
+      const { sender } = startTestSession();
+      await mock.handlers.get('dictation:start')!({ sender });
+      expect(scriptOf(mock.spawn.mock.calls[0]!)).toContain("$cosStopFile = '/tmp/O\u2019\u2019Brien/cos-dictation-");
+    } finally {
+      if (before === undefined) delete process.env['TMPDIR']; else process.env['TMPDIR'] = before;
+    }
+  });
+
   it("dictates with Windows' online speech engine and falls back to System.Speech only when it cannot run", async () => {
     const { sender } = startTestSession();
     await mock.handlers.get('dictation:start')!({ sender });

@@ -654,6 +654,19 @@ describe('staging the new version', () => {
     expect(script).toContain('-Verb RunAs');
   });
 
+  it('doubles a typographic apostrophe in the installer path, which PowerShell reads as a single quote', async () => {
+    rmSync(userData, { recursive: true, force: true });
+    userData = mkdtempSync(path.join(tmpdir(), 'cos-update-O\u2019Brien-'));
+    github();
+    await asPlatform('win32', undefined, () => checkForUpdates());
+    const staged = path.join(userData, 'updates', NEXT, WINDOWS_ASSET);
+    setInstallFolderAccessForTests(async () => false);
+    expect(markInstallOnQuit(NEXT)).toBe(true);
+    await asPlatform('win32', undefined, () => applyStagedUpdate());
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]!.args.at(-1)).toContain(`Start-Process -FilePath '${staged.replaceAll('\u2019', '\u2019\u2019')}'`);
+  });
+
   it('waits for Windows to answer, with the permission step attached to this app', async () => {
     // 2026-10-15, Windows VM: started detached, PowerShell had no console and ran nothing, so no
     // prompt ever showed. Attached, it ends with this app unless the handoff waits for the answer.

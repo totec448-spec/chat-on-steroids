@@ -1334,3 +1334,23 @@ describe('hinting at a search path that does not exist', () => {
     expect(execRecoveryHints('rg -n "os error" src', line)).toHaveLength(0);
   });
 });
+
+describe('names with a typographic apostrophe, which PowerShell reads as a single quote', () => {
+  // PowerShell closes a single-quoted string at any of ' ‘ ’ ‚ ‛ and takes the doubled form as one literal
+  // character, so a name holding one must double that character, not only the straight quote.
+  it('doubles a curly apostrophe in an expanded glob name', () => {
+    const list = (): readonly string[] => ['Don\u2019t Stop.md', 'plain.md'];
+    const result = normalizeShellCommand('rg needle *.md', 'powershell', list);
+    expect(result.cmd).toBe("rg needle 'Don\u2019\u2019t Stop.md' 'plain.md'");
+  });
+
+  it('doubles every kind of single quote in an expanded brace name', () => {
+    const result = normalizeShellCommand('rg needle {it\u2018s,it\u201as,it\u201bs,it\u2019s}.md', 'powershell');
+    expect(result.cmd).toBe("rg needle 'it\u2018\u2018s.md' 'it\u201a\u201as.md' 'it\u201b\u201bs.md' 'it\u2019\u2019s.md'");
+  });
+
+  it('doubles a curly apostrophe in the path of the bundled ripgrep', () => {
+    const bound = bindBundledRipgrep('rg needle src', 'powershell', 'C:\\Users\\O\u2019Brien\\resources\\rg.exe');
+    expect(bound).toBe("& 'C:\\Users\\O\u2019\u2019Brien\\resources\\rg.exe' needle src");
+  });
+});

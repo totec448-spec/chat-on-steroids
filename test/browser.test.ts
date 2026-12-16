@@ -160,6 +160,22 @@ describe('browser-backed ChatGPT commands', () => {
     expect(calls).toEqual([`$ErrorActionPreference='Stop'; Start-Process -FilePath '${browser}' -ArgumentList '"--disable-renderer-backgrounding" "--disable-background-timer-throttling" "--window-size=800,600" "https://chatgpt.com/?cos-model-catalog=owned"' -WorkingDirectory '${path.win32.dirname(browser)}' -WindowStyle Minimized`]);
     expect(launch).not.toHaveBeenCalled();
   });
+  it('doubles a typographic apostrophe in the folder names of the background launch script, as PowerShell reads it as a single quote', async () => {
+    const calls: string[] = [];
+    const browser = 'C:\\Users\\O\u2019Brien\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe';
+    await openInPreferredBrowser('https://chatgpt.com/?cos-model-catalog=owned', {
+      platform: 'win32', env: { LOCALAPPDATA: 'C:\\Users\\O\u2019Brien\\AppData\\Local' }, backgroundStartup: true,
+      usable: candidate => candidate === browser,
+      launch: vi.fn(),
+      powershell: async script => {
+        calls.push(script);
+        return { stdout: '', stderr: '', exitCode: 0, timedOut: false, truncated: false, durationMs: 1 };
+      }
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain("-FilePath 'C:\\Users\\O\u2019\u2019Brien\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe'");
+    expect(calls[0]).toContain("-WorkingDirectory 'C:\\Users\\O\u2019\u2019Brien\\AppData\\Local\\Google\\Chrome\\Application'");
+  });
   it.runIf(process.platform === 'win32')('keeps executable, cwd and quoted URL literal through PowerShell without launching a browser', async () => {
     const root = "C:\\O'Brien $(Write-Error injected)";
     const browser = `${root}\\Google\\Chrome\\Application\\chrome.exe`;
