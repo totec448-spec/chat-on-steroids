@@ -454,6 +454,88 @@ describe.each(['stdio', 'addon'] as const)('Desktop reply provenance (%s)', (tra
     expect(fake.requests.filter(r => r.waitEvidence || r.op === 'act').map(r => r.op)).toEqual(['snapshot', 'act', 'snapshot', 'act', 'snapshot', 'snapshot']);
   });
 
+  it.runIf(transport === 'stdio')('rejects a superseded observed input without losing its completion or publishing over the newer observation', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    const { createWindowsComputerApi } = await import('../src/main/computer/windows-api.js');
+    const api = createWindowsComputerApi();
+    const window = { id: 77, app: 'fixture.exe' };
+    await computer.listWindows();
+    vi.useFakeTimers();
+    fake.overrides.samples.push({ matched: false, scanComplete: true });
+    const first = api.type_text({ window, text: 'first', observe: { wait: { until: 'ui_appears', query: 'Example', timeout_ms: 1000 } } });
+    const checked = expect(first).rejects.toMatchObject({
+      message: expect.stringContaining('STALE_WINDOW_STATE'), completedCount: 1, completedRoutes: ['uia']
+    });
+    void checked.catch(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.requests.filter(r => r.probeOnly)).toHaveLength(1);
+    const second = api.type_text({ window, text: 'second', observe: {} });
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(second).resolves.toMatchObject({ completed_count: 1, observation: { accessibility: { tree: expect.stringContaining('Example') } } });
+    await vi.advanceTimersByTimeAsync(100);
+    await checked;
+    expect(fake.requests.filter(r => r.op === 'act')).toHaveLength(2);
+    expect(fake.requests.filter(r => r.probeOnly)).toHaveLength(1);
+    await expect(api.click({ window, element_index: 0, observe: {} })).resolves.toMatchObject({ completed_count: 1 });
+  });
+
+  it.runIf(transport === 'stdio')('aborts between observed input wait probes without repeating input or publishing indexes', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    const { createWindowsComputerApi } = await import('../src/main/computer/windows-api.js');
+    const api = createWindowsComputerApi();
+    const window = { id: 77, app: 'fixture.exe' };
+    await computer.listWindows();
+    vi.useFakeTimers();
+    fake.overrides.samples.push({ matched: false, scanComplete: true });
+    const abort = new AbortController();
+    const publish = vi.fn();
+    const waiting = api.type_text({ window, text: 'once', observe: { wait: { until: 'ui_appears', query: 'Example', timeout_ms: 1000 } } }, {
+      check: () => { if (abort.signal.aborted) throw new computer.ComputerError('VERIFY_CANCELLED: cancelled'); },
+      actionsDone: () => {}, validateResult: publish
+    });
+    const checked = expect(waiting).rejects.toMatchObject({
+      message: expect.stringContaining('VERIFY_CANCELLED'), completedCount: 1, completedRoutes: ['uia']
+    });
+    void checked.catch(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.requests.filter(r => r.probeOnly)).toHaveLength(1);
+    abort.abort();
+    await vi.advanceTimersByTimeAsync(100);
+    await checked;
+    expect(fake.requests.filter(r => r.op === 'act')).toHaveLength(1);
+    expect(fake.requests.filter(r => r.probeOnly)).toHaveLength(1);
+    expect(publish).not.toHaveBeenCalled();
+    await expect(api.click({ window, element_index: 0 })).rejects.toThrow('STALE_WINDOW_STATE');
+  });
+
+  it.runIf(transport === 'stdio')('preserves completed input on accessibility provider failure and invalidates old indexes', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    const { createWindowsComputerApi } = await import('../src/main/computer/windows-api.js');
+    const api = createWindowsComputerApi();
+    const window = { id: 77, app: 'fixture.exe' };
+    await api.get_window_state({ window, wait: { until: 'foreground' } });
+    fake.overrides.samples.push({ matched: false, scanComplete: false, uiUnavailable: true });
+    await expect(api.type_text({ window, text: 'once', observe: {} })).rejects.toMatchObject({
+      message: expect.stringContaining('CAPTURE_AFTER_FAILED'), completedCount: 1, completedRoutes: ['uia']
+    });
+    expect(fake.requests.filter(r => r.op === 'act')).toHaveLength(1);
+    await expect(api.click({ window, element_index: 0 })).rejects.toThrow('STALE_WINDOW_STATE');
+    expect(fake.requests.filter(r => r.op === 'act')).toHaveLength(1);
+  });
+
+  it.runIf(transport === 'stdio')('returns foreground verification with a provider error and only one input', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    const { createWindowsComputerApi } = await import('../src/main/computer/windows-api.js');
+    const api = createWindowsComputerApi();
+    const window = { id: 77, app: 'fixture.exe' };
+    fake.overrides.samples.push({ matched: true, scanComplete: true, uiUnavailable: true });
+    await expect(api.type_text({ window, text: 'once', observe: { wait: { until: 'foreground' } } })).resolves.toMatchObject({
+      completed_count: 1, completed_routes: ['uia'],
+      observation: { accessibility: null, accessibility_error: { code: 'UIA_FAILED' }, verification: { satisfied: true } }
+    });
+    expect(fake.requests.filter(r => r.op === 'act')).toHaveLength(1);
+  });
+
   it('fails a queued probe if its deadline expires before the desktop lock is acquired', async () => {
     vi.useFakeTimers();
     const busy = computer.act([{ type: 'wait', ms: 200 }]);

@@ -5,11 +5,11 @@ import { BROWSER_READ_TOOLS, BROWSER_WRITE_TOOLS } from '../src/shared/browser-c
 
 const native = vi.hoisted(() => ({
   log: vi.fn(), act: vi.fn(), getWindowState: vi.fn(), call: null as any, apis: [] as any[],
-  screenEpoch: 0, correlationListener: undefined as ((owner: any) => void) | undefined,
+  epochs: { screen: 0, control: 0, clipboardWrite: 0 }, correlationListener: undefined as ((owner: any) => void) | undefined,
   allowUnattributed: false, browserToolsEnabled: true, liveCaps: { screen: true, control: true, clipboardRead: true, clipboardWrite: true }, correlations: new Map<string, { sessionId: string }>()
 }));
 vi.mock('../src/main/logger.js', () => ({ logInfo: native.log, logWarn: vi.fn() }));
-vi.mock('../src/main/config.js', () => ({ effectiveCapabilities: () => native.liveCaps, getScreenPermissionEpoch: () => native.screenEpoch, getConfig: () => ({ multiAgent: { allowUnattributedCalls: native.allowUnattributed }, mcp: { browserToolsEnabled: native.browserToolsEnabled } }) }));
+vi.mock('../src/main/config.js', () => ({ effectiveCapabilities: () => native.liveCaps, getDesktopPermissionEpoch: (cap: keyof typeof native.epochs) => native.epochs[cap], getConfig: () => ({ multiAgent: { allowUnattributedCalls: native.allowUnattributed }, mcp: { browserToolsEnabled: native.browserToolsEnabled } }) }));
 vi.mock('../src/main/session/correlation.js', () => ({
   requestCorrelation: (requestId: string) => native.correlations.get(requestId) ?? null,
   onRequestCorrelation: (listener: (owner: any) => void) => { native.correlationListener = listener; return () => undefined; }
@@ -19,9 +19,9 @@ vi.mock('../src/main/computer/index.js', async importOriginal => {
   return { ComputerError: original.ComputerError, afterInputFailure: original.afterInputFailure, act: native.act, getWindowState: native.getWindowState };
 });
 vi.mock('../src/main/mcp/call-context.js', () => ({ currentCall: () => native.call, noteCount: vi.fn() }));
-const ask = vi.hoisted(() => ({ refusal: null as string | null, asked: [] as unknown[], ended: 0, onAsk: undefined as (() => void) | undefined }));
+const ask = vi.hoisted(() => ({ refusal: null as string | null, asked: [] as unknown[], ended: 0, onAsk: undefined as (() => void | Promise<void>) | undefined }));
 vi.mock('../src/main/desktop-ask-window.js', () => ({
-  askBeforeDesktopStep: async (...step: unknown[]) => { ask.asked.push(step); ask.onAsk?.(); return ask.refusal; },
+  askBeforeDesktopStep: async (...step: unknown[]) => { ask.asked.push(step); await ask.onAsk?.(); return ask.refusal; },
   desktopStepEnded: () => { ask.ended++; }
 }));
 vi.mock('../src/main/computer/windows-api.js', async importOriginal => {
@@ -61,8 +61,15 @@ describe('Windows Desktop public registrar', () => {
     const api = surface({ screen: false });
     const response = await api.call('type_text', { window, text: 'hello', observe: {} });
     expect(response.structuredContent.error.code).toBe('TOOL_DISABLED');
+    expect(response.content[0].text).toContain('No input was sent.');
+    expect(response.content[0].text).not.toContain('Do not infer');
     expect(ask.asked).toHaveLength(0);
     expect(native.apis[0].type_text).not.toHaveBeenCalled();
+  });
+  it('advertises observe only with exposed Screen, even when declaration caching switches surfaces', () => {
+    expect(surface().tools.get('click')!.config.description).toContain('Optional observe');
+    expect(surface({ screen: false }).tools.get('click')!.config.description).not.toContain('Optional observe');
+    expect(surface().tools.get('click')!.config.description).toContain('Optional observe');
   });
   it('asks about reading, ends the input step before polling, and publishes observed text', async () => {
     const api = surface();
@@ -79,7 +86,7 @@ describe('Windows Desktop public registrar', () => {
     });
     expect((await api.call('type_text', { window, text: 'hello', observe: {} })).structuredContent.value).toEqual(value);
     expect(publish).toHaveBeenCalledOnce();
-    expect(ask.asked).toEqual([['type', window.app, undefined, true]]);
+    expect(ask.asked).toEqual([['type', window.app, undefined, true, undefined]]);
     expect(ask.ended).toBe(1);
   });
   it('does not use a superseded index after Desktop Ask', async () => {
@@ -103,7 +110,7 @@ describe('Windows Desktop public registrar', () => {
     native.apis[0].type_text.mockImplementationOnce(async (_args: unknown, guard: any) => {
       guard.actionsDone();
       guard.validateResult(value, publish);
-      native.screenEpoch++;
+      native.epochs.screen++;
       return value;
     });
     const response = await api.call('type_text', { window, text: 'once', observe: {} });
@@ -112,6 +119,132 @@ describe('Windows Desktop public registrar', () => {
     expect(publish).not.toHaveBeenCalled();
     expect(native.apis[0].type_text).toHaveBeenCalledOnce();
     expect(ask.ended).toBe(1);
+  });
+  it.each(['control', 'clipboardWrite'] as const)('does not publish completed input after %s is revoked and restored between polls', async cap => {
+    const api = surface();
+    await api.call('list_windows');
+    const publish = vi.fn();
+    const value = { completed_count: 1, completed_routes: ['sendinput'], observation: { screenshots: [] } };
+    native.apis[0].type_text.mockImplementationOnce(async (_args: unknown, guard: any) => {
+      guard.actionsDone();
+      guard.check();
+      native.liveCaps[cap] = false;
+      native.epochs[cap]++;
+      native.liveCaps[cap] = true;
+      guard.validateResult(value, publish);
+      return value;
+    });
+    const response = await api.call('type_text', { window, text: 'one\ntwo', observe: { wait: { until: 'foreground' } } });
+    expect(response.structuredContent.error).toMatchObject({ code: 'POSTCONDITION_FAILED', completed_count: 1, completed_routes: ['sendinput'] });
+    expect(response.content[0].text).not.toContain('No input was sent');
+    expect(publish).not.toHaveBeenCalled();
+    expect(native.apis[0].type_text).toHaveBeenCalledOnce();
+  });
+  it('does not require ClipboardWrite to remain granted for single-line input', async () => {
+    const api = surface();
+    await api.call('list_windows');
+    const publish = vi.fn();
+    const value = { completed_count: 1, completed_routes: ['sendinput'], observation: { screenshots: [] } };
+    native.apis[0].type_text.mockImplementationOnce(async (_args: unknown, guard: any) => {
+      guard.actionsDone();
+      native.liveCaps.clipboardWrite = false;
+      native.epochs.clipboardWrite++;
+      guard.check();
+      guard.validateResult(value, publish);
+      return value;
+    });
+    expect((await api.call('type_text', { window, text: 'one line', observe: {} })).structuredContent.value).toEqual(value);
+    expect(publish).toHaveBeenCalledOnce();
+  });
+  it('leaves wait admission available during four unanswered Ask prompts and after refusal', async () => {
+    const api = surface();
+    const release: (() => void)[] = [];
+    ask.onAsk = () => new Promise<void>(resolve => release.push(resolve));
+    const pending: Promise<any>[] = [];
+    const caller = native.call;
+    try {
+      for (let i = 0; i < 4; i++) {
+        native.call = { caller: { sessionId: caller.caller.sessionId + '-ask-' + i } };
+        pending.push(api.call('type_text', { window, text: 'hello', observe: {} }));
+      }
+      expect(release).toHaveLength(4);
+      const wait = { window, wait: { until: 'foreground' } };
+      expect((await api.call('get_window_state', wait)).isError).not.toBe(true);
+      native.call = caller;
+      expect((await api.call('get_window_state', wait)).isError).not.toBe(true);
+      ask.refusal = 'DECLINED_BY_USER: No input ran.';
+    } finally {
+      release.forEach(resolve => resolve());
+      const results = await Promise.all(pending);
+      expect(results.every(result => result.isError && result.content[0].text.includes('DECLINED_BY_USER'))).toBe(true);
+    }
+    expect(native.apis.every(a => a.type_text.mock.calls.length === 0)).toBe(true);
+    expect(ask.ended).toBe(0);
+    expect((await api.call('get_window_state', { window, wait: { until: 'foreground' } })).isError).not.toBe(true);
+  });
+  it('refuses observed input when admission is full, without ambiguous recovery advice', async () => {
+    const api = surface();
+    const wait = { window, wait: { until: 'foreground' } };
+    const release: (() => void)[] = [];
+    const pending: Promise<any>[] = [];
+    const caller = native.call;
+    try {
+      for (let i = 0; i < 4; i++) {
+        native.call = { caller: { sessionId: caller.caller.sessionId + '-wait-' + i } };
+        await api.call('list_windows');
+        native.apis.at(-1)!.get_window_state.mockImplementationOnce(async () => {
+          await new Promise<void>(resolve => release.push(resolve));
+          return { window, screenshots: [] };
+        });
+        pending.push(api.call('get_window_state', wait));
+      }
+      expect(release).toHaveLength(4);
+      native.call = caller;
+      const response = await api.call('type_text', { window, text: 'hello', observe: {} });
+      expect(response.structuredContent.error.code).toBe('VERIFY_BUSY');
+      expect(response.content[0].text).toContain('No input was sent.');
+      expect(response.content[0].text).not.toContain('Do not infer');
+      expect(ask.asked).toHaveLength(0);
+      expect(native.apis.at(-1)!.type_text).not.toHaveBeenCalled();
+    } finally { release.forEach(resolve => resolve()); await Promise.all(pending); }
+  });
+  it('rechecks admission after an approved Ask rather than dispatching over a same-caller wait', async () => {
+    const api = surface();
+    await api.call('list_windows');
+    let approve!: () => void, release!: () => void;
+    ask.onAsk = () => new Promise<void>(resolve => { approve = resolve; });
+    native.apis[0].get_window_state.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return { window, screenshots: [] };
+    });
+    const input = api.call('type_text', { window, text: 'hello', observe: {} });
+    const waiting = api.call('get_window_state', { window, wait: { until: 'foreground' } });
+    try {
+      expect(release).toBeTypeOf('function');
+      approve();
+      const response = await input;
+      expect(response.structuredContent.error.code).toBe('VERIFY_BUSY');
+      expect(response.content[0].text).toContain('No input was sent.');
+      expect(native.apis[0].type_text).not.toHaveBeenCalled();
+      expect(ask.ended).toBe(1);
+    } finally { approve?.(); release?.(); await Promise.all([input, waiting]); }
+  });
+  it('passes the caller abort signal into Ask and leaves no input or wait slot on cancellation', async () => {
+    const api = surface();
+    const abort = new AbortController();
+    native.call.signal = abort.signal;
+    ask.onAsk = () => {
+      abort.abort();
+      ask.refusal = 'VERIFY_CANCELLED: No input ran.';
+    };
+    const result = await api.call('type_text', { window, text: 'once', observe: {} });
+    expect(ask.asked[0]).toEqual(['type', window.app, undefined, true, abort.signal]);
+    expect(result.structuredContent.error.code).toBe('VERIFY_CANCELLED');
+    expect(result.content[0].text).toContain('No input was sent.');
+    expect(native.apis[0].type_text).not.toHaveBeenCalled();
+    expect(ask.ended).toBe(0);
+    native.call.signal = undefined;
+    expect((await api.call('get_window_state', { window, wait: { until: 'foreground' } })).isError).not.toBe(true);
   });
 
   it('allows a read wait with Screen but no Control, and rechecks Screen while waiting', async () => {
@@ -277,7 +410,7 @@ describe('Windows Desktop public registrar', () => {
     const wait = { window, wait: { until: 'foreground' } };
     const pending = api.call('get_window_state', wait);
     native.liveCaps.screen = false;
-    native.screenEpoch++;
+    native.epochs.screen++;
     native.liveCaps.screen = true;
     release();
     expect((await pending).structuredContent.error.code).toBe('TOOL_DISABLED');

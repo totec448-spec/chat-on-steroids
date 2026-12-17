@@ -8,7 +8,7 @@ import { act, getWindowState, afterInputFailure, ComputerError, type WindowsWait
 import { createWindowsComputerApi, parseWindowsKeyChord, WINDOWS_API_METHODS, WINDOWS_API_SCHEMAS, type WindowsComputerApi, type ObserveGuard, type WindowsObservedInput, type WindowsWindow } from '../computer/windows-api.js';
 import { browserTabChord, isBrowserProcess } from '../computer/browser-chords.js';
 import { currentCall, noteCount } from './call-context.js';
-import { getConfig, effectiveCapabilities, getScreenPermissionEpoch } from '../config.js';
+import { getConfig, effectiveCapabilities, getDesktopPermissionEpoch } from '../config.js';
 import { onRequestCorrelation, requestCorrelation } from '../session/correlation.js';
 import { fail, type SurfaceRegistrar, type ToolContent, type ToolResult } from './kernel.js';
 import { WINDOWS_COMPUTER_READ_METHODS, WINDOWS_COMPUTER_STATE_INPUT_METHODS } from '../../shared/windows-computer.js';
@@ -177,6 +177,10 @@ function nativeFailure(error: unknown, waiting = false, observing = false): Tool
   const code = /^(?:PARTIAL_BATCH:[^\r\n]*?\. )?([A-Z][A-Z0-9_]*):/.exec(error.message)?.[1] ??
     (observing && error.completedCount !== null ? 'INPUT_FAILED' : undefined);
   if (!code) return null;
+  // Dispatch failures carry nullable/partial completion evidence even when zero
+  // actions completed. Only unwrapped admission/permission/cancellation errors
+  // are proof that observed input was never sent.
+  const beforeInput = observing && error.completedCount === null && ['VERIFY_BUSY', 'TOOL_DISABLED', 'VERIFY_CANCELLED'].includes(code);
   let recovery: string;
   switch (code) {
     case 'CAPTURE_FAILED':
@@ -209,7 +213,15 @@ function nativeFailure(error: unknown, waiting = false, observing = false): Tool
     case 'VERIFY_BUSY':
     case 'TOOL_DISABLED':
       if (!waiting && !observing) return null;
-      recovery = 'Inspect the current window state or retry a bounded read if still needed.' + (observing ? ' Do not infer that input had no effect.' : ' No input was sent.');
+      if (beforeInput) {
+        recovery = 'No input was sent. ' + (code === 'VERIFY_BUSY'
+          ? 'Retry when a wait slot is free if the action is still needed.'
+          : code === 'TOOL_DISABLED' ? 'Retry only if the required permission is granted and the action is still needed.'
+          : 'Retry only if the action is still requested.');
+      } else {
+        recovery = 'Inspect the current window state or retry a bounded read if still needed.' +
+          (observing ? ' Do not infer that input had no effect.' : ' No input was sent.');
+      }
       break;
     case 'UIA_FAILED':
       recovery = 'Use get_window_state({window,include_text:false}) to inspect the target pixels. An unavailable accessibility provider does not imply screenshots or other tools are disabled.';
@@ -225,7 +237,8 @@ function nativeFailure(error: unknown, waiting = false, observing = false): Tool
   }
   const detail = { code, message: error.message, recovery, completed_count: error.completedCount ?? null,
     failed_index: error.failedIndex ?? null, completed_routes: error.completedRoutes ?? null };
-  return { ...fail(`${error.message}\nNext step: ${recovery}\nDo not repeat completed input. Inspect the current result before deciding which action is still needed.`),
+  const completedAdvice = beforeInput ? '' : '\nDo not repeat completed input. Inspect the current result before deciding which action is still needed.';
+  return { ...fail(`${error.message}\nNext step: ${recovery}${completedAdvice}`),
     structuredContent: { error: detail } };
 }
 
@@ -234,11 +247,12 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
     const read = READ_METHODS.has(method);
     const capability = read ? 'screen' : 'control';
     if (!reg.exposedCaps[capability]) continue;
+    const advertiseObserve = reg.exposedCaps.screen && !read && method !== 'launch_app';
     reg.register(method, toolDeclaration(method, () => ({
-      description: DESCRIPTIONS[method]! + (!read && method !== 'launch_app' ? ' Optional observe returns fresh text after input, with optional wait.' : ''),
+      description: DESCRIPTIONS[method]! + (advertiseObserve ? ' Optional observe returns fresh text after input, with optional wait.' : ''),
       inputSchema: WINDOWS_API_SCHEMAS[method],
       annotations: { readOnlyHint: read, destructiveHint: !read, idempotentHint: read, openWorldHint: true }
-    }), 'windows'), input => reg.guarded(capability, method, async () => {
+    }), advertiseObserve ? 'windows-observe' : 'windows'), input => reg.guarded(capability, method, async () => {
       // The schema is checked by the same registrar for direct calls and code-mode children.
       if (method === 'type_text' && 'text' in input && /[\r\n]/.test(String(input.text)) && !reg.caps.clipboardWrite) {
         return fail('TOOL_DISABLED: multiline text needs the existing Replace clipboard text permission. No input ran.');
@@ -273,18 +287,18 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
         if (waiting || observing) {
           const call = currentCall();
           const callerId = createHmac('sha256', waitLogKey).update(principals[0]!).digest('hex').slice(0, 16);
-          const screenEpoch = getScreenPermissionEpoch();
+          const needsClipboard = observing && method === 'type_text' && 'text' in input && /[\r\n]/.test(String(input.text));
+          const permissions: ('screen' | 'control' | 'clipboardWrite')[] = ['screen'];
+          if (observing) permissions.push('control');
+          if (needsClipboard) permissions.push('clipboardWrite');
+          const epochs = permissions.map(cap => getDesktopPermissionEpoch(cap));
           const pending: ActiveWait = { principals, invalidated: false };
           const check = () => {
             if (call?.signal?.aborted) throw new ComputerError('VERIFY_CANCELLED: the observation request was cancelled.');
             const live = effectiveCapabilities(getConfig());
-            if (!reg.caps.screen || !live.screen || getScreenPermissionEpoch() !== screenEpoch) {
-              throw new ComputerError(`TOOL_DISABLED: ${observing ? 'observe' : 'wait'} requires unchanged live Screen permission.`);
-            }
-            if (observing) {
-              if (!reg.caps.control || !live.control ||
-                  (method === 'type_text' && 'text' in input && /[\r\n]/.test(String(input.text)) && (!reg.caps.clipboardWrite || !live.clipboardWrite))) {
-                throw new ComputerError('TOOL_DISABLED: observe requires live input permissions.');
+            for (const [index, cap] of permissions.entries()) {
+              if (!reg.caps[cap] || !live[cap] || getDesktopPermissionEpoch(cap) !== epochs[index]) {
+                throw new ComputerError(`TOOL_DISABLED: ${observing ? 'observe' : 'wait'} requires unchanged live ${cap} permission.`);
               }
             }
             reconcileWaitContexts();
@@ -293,25 +307,40 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
           const started = performance.now();
           let admitted = false, outcome = 'failed';
           let stats: WindowsWaitStats = { snapshots: 0, polls: 0, unmatchedRetries: 0, incompleteRetries: 0, lastReason: 'none' };
-          try {
-            check();
+          const checkAdmission = () => {
             const keys = waitPrincipals(principals);
             if (activeWaits.has(api) || activeWaits.size >= MAX_ACTIVE_WAITS ||
                 [...activeWaits.values()].some(active => [...waitPrincipals(active.principals)].some(key => keys.has(key)))) {
               throw new ComputerError('VERIFY_BUSY: one wait per caller and four waits overall are allowed.');
             }
-            activeWaits.set(api, pending);
+          };
+          try {
+            check();
+            checkAdmission();
+            // Ask may wait for a person. It must not consume bounded poller capacity.
+            const pin = observing && STATE_INPUT_METHODS.has(method) ? api.pinObservation((input as { window: WindowsWindow }).window) : undefined;
             waitContexts.add(api);
+            if (observing && step) {
+              const retained = principals.some(key => contexts.get(key) === api);
+              const refusal = await askBeforeDesktopStep(step.words, step.app, undefined, true, call?.signal);
+              if (refusal) {
+                if (call?.signal?.aborted) check();
+                outcome = 'declined';
+                return fail(refusal);
+              }
+              stepAdmitted = true;
+              check();
+              // An evicted or reconciled caller context must not regain authority after Ask.
+              if (retained && apiForCaller(method).api !== api) {
+                throw new ComputerError('STALE_WINDOW_STATE: caller observation changed during Desktop Ask.');
+              }
+              checkAdmission();
+            }
+            activeWaits.set(api, pending);
             admitted = true;
             let prepared: ToolResult | undefined;
             let publish: (() => void) | undefined;
             if (observing) {
-              const pin = STATE_INPUT_METHODS.has(method) ? api.pinObservation((input as { window: WindowsWindow }).window) : undefined;
-              if (step) {
-                const refusal = await askBeforeDesktopStep(step.words, step.app, undefined, true);
-                if (refusal) { outcome = 'declined'; return fail(refusal); }
-                stepAdmitted = true;
-              }
               check();
               pin?.();
               const observed = await invoke(input, { check, actionsDone: endStep, reportWait: value => { stats = value; }, validateResult: (value, commit) => {

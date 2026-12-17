@@ -3,13 +3,17 @@ const { app, BrowserWindow } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const os = require('node:os');
 const { buildSync } = require('esbuild');
 const root = path.resolve(__dirname, '..');
 const output = path.join(root, 'outputs/desktop-ask-observe');
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cos-ask-observe-'));
-const bundle = path.join(root, 'out/main', 'ask-proof-' + process.pid + '.cjs');
+fs.mkdirSync(output, { recursive: true });
+const profile = fs.mkdtempSync(path.join(output, 'profile-'));
+const bundle = path.join(profile, 'ask-proof.cjs');
 app.setPath('userData', profile);
+app.setPath('sessionData', profile);
+app.setPath('crashDumps', profile);
+app.setAppLogsPath(path.join(profile, 'logs'));
+delete process.env.ELECTRON_RENDERER_URL;
 // Closing one prompt must not end the fixture before the next prompt is opened.
 app.on('window-all-closed', () => {});
 const waitFor = async (probe) => {
@@ -25,9 +29,10 @@ const waitFor = async (probe) => {
 app.whenReady().then(async () => {
   buildSync({ stdin: { contents: "export {showDesktopAskPrompt, currentDesktopAsk, answerDesktopAsk} from './src/main/desktop-ask-window.ts'; export {getConfig} from './src/main/config.ts'; export {setMainTextTranslations} from './src/main/main-texts.ts';",
     resolveDir: root, loader: 'ts' }, outfile: bundle, bundle: true, platform: 'node', format: 'cjs',
+    // Keep the production renderer/preload paths without writing to the build tree.
+    define: { __dirname: JSON.stringify(path.join(root, 'out/main')) },
     packages: 'external', logLevel: 'error' });
   const { showDesktopAskPrompt, currentDesktopAsk, answerDesktopAsk, getConfig, setMainTextTranslations } = require(bundle);
-  fs.mkdirSync(output, { recursive: true });
   getConfig().ui.theme = 'light';
   const capture = async (name, prompt, expected) => {
     const answer = showDesktopAskPrompt(prompt);
@@ -60,7 +65,16 @@ app.whenReady().then(async () => {
   const long = '界'.repeat(80);
   const expected = ja['{0}, then read the window'].replace('{0}', ja['{0} in {1}'].replace('{0}', ja.Click).replace('{1}', long));
   await capture(null, { ...prompt, app: long, observe: true }, expected);
-  console.log('PASS: real Desktop Ask renders ordinary and observed input, including a long localized app name.');
+  const abort = new AbortController();
+  const cancelled = showDesktopAskPrompt({ ...prompt, observe: true }, abort.signal);
+  const panel = await waitFor(() => BrowserWindow.getAllWindows().find(w => w.isVisible()));
+  const pending = currentDesktopAsk();
+  abort.abort();
+  assert.equal(await cancelled, 'cancelled');
+  assert.equal(currentDesktopAsk(), null);
+  assert.equal(panel.isDestroyed(), true);
+  assert.equal(answerDesktopAsk(pending.id, 'go'), false);
+  console.log('PASS: real Desktop Ask renders ordinary and observed input, long localized names, and closes on cancellation.');
   app.exit(0);
 }).catch(error => { console.error(error); app.exit(1); });
 process.on('exit', () => {

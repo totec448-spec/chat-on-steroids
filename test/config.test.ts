@@ -6,7 +6,7 @@ import {
   DEFAULT_GOAL_MODEL,
   defaultConfig,
   initConfigPath,
-  getScreenPermissionEpoch,
+  getDesktopPermissionEpoch,
   loadConfig,
   saveConfig,
   settingsRecovered,
@@ -26,17 +26,34 @@ afterAll(async () => {
   await removeTempDir(dir);
 });
 
-describe('Screen permission epoch', () => {
-  it('advances on a committed revocation and stays advanced after re-enabling', async () => {
-    const config = defaultConfig();
-    await saveConfig({ ...config, capabilities: { ...config.capabilities, screen: true } });
-    const before = getScreenPermissionEpoch();
-    await updateConfig(latest => ({ ...latest, capabilities: { ...latest.capabilities, screen: false } }));
-    expect(getScreenPermissionEpoch()).toBe(before + 1);
-    await updateConfig(latest => ({ ...latest, capabilities: { ...latest.capabilities, screen: true } }));
-    expect(getScreenPermissionEpoch()).toBe(before + 1);
-    await updateConfig(latest => ({ ...latest, ui: { ...latest.ui, announceTurns: !latest.ui.announceTurns } }));
-    expect(getScreenPermissionEpoch()).toBe(before + 1);
+describe('Desktop permission epochs', () => {
+  it.each(['screen', 'control', 'clipboardWrite'] as const)('advances %s on committed revocation and stays advanced after re-enabling', async capability => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const config = defaultConfig();
+      await saveConfig({ ...config, capabilities: { ...config.capabilities, [capability]: true } });
+      const before = getDesktopPermissionEpoch(capability);
+      await updateConfig(latest => ({ ...latest, capabilities: { ...latest.capabilities, [capability]: false } }));
+      expect(getDesktopPermissionEpoch(capability)).toBe(before + 1);
+      await updateConfig(latest => ({ ...latest, capabilities: { ...latest.capabilities, [capability]: true } }));
+      expect(getDesktopPermissionEpoch(capability)).toBe(before + 1);
+      await updateConfig(latest => ({ ...latest, ui: { ...latest.ui, announceTurns: !latest.ui.announceTurns } }));
+      expect(getDesktopPermissionEpoch(capability)).toBe(before + 1);
+    } finally { Object.defineProperty(process, 'platform', platform); }
+  });
+  it('fences write permissions when Read-only is enabled then disabled', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const config = defaultConfig();
+      await saveConfig({ ...config, capabilities: { ...config.capabilities, screen: true, control: true, clipboardWrite: true } });
+      const before = (['screen', 'control', 'clipboardWrite'] as const).map(getDesktopPermissionEpoch);
+      await updateConfig(latest => ({ ...latest, readOnly: true }));
+      await updateConfig(latest => ({ ...latest, readOnly: false }));
+      expect((['screen', 'control', 'clipboardWrite'] as const).map(getDesktopPermissionEpoch))
+        .toEqual([before[0], before[1]! + 1, before[2]! + 1]);
+    } finally { Object.defineProperty(process, 'platform', platform); }
   });
 });
 

@@ -35,8 +35,8 @@ export interface DesktopAskDeps {
   now(): number;
   /** When anyone last used this computer (null when the system cannot say), and whether it is locked. */
   idle(): { lastInputAt: number | null; locked: boolean };
-  /** Shows the question; resolves with the answer, or 'timeout' after ASK_ANSWER_MS. */
-  prompt(request: DesktopAskPrompt): Promise<'go' | 'not-now' | 'timeout'>;
+  /** Shows the question; resolves with the answer, timeout, or cancellation. */
+  prompt(request: DesktopAskPrompt, signal?: AbortSignal): Promise<'go' | 'not-now' | 'timeout' | 'cancelled'>;
   chatName(caller: DesktopAskCaller): Promise<string | null>;
 }
 
@@ -49,10 +49,11 @@ export const DECLINED_TEXT = 'DECLINED_BY_USER: The person is using the computer
   'Do not retry it by yourself: carry on with work that does not need the mouse and keyboard, or ask them in the chat.';
 export const UNANSWERED_TEXT = 'DECLINED_BY_USER: The person did not answer within 60 seconds. No input ran. ' +
   'Do not retry it by yourself: carry on with work that does not need the mouse and keyboard, or ask them in the chat.';
+const CANCELLED_TEXT = 'VERIFY_CANCELLED: the observation request was cancelled before Desktop Ask completed. No input ran.';
 
 export function createDesktopAsk(deps: DesktopAskDeps): {
   /** Null when the step may run now; else the refusal to return instead of running it. */
-  admit(step: { words: DesktopStepWords; app: string | null; observe?: boolean }, caller: DesktopAskCaller): Promise<string | null>;
+  admit(step: { words: DesktopStepWords; app: string | null; observe?: boolean }, caller: DesktopAskCaller, signal?: AbortSignal): Promise<string | null>;
   /** Call when a desktop step has finished, whether it worked or not. */
   stepEnded(): void;
 } {
@@ -67,18 +68,26 @@ export function createDesktopAsk(deps: DesktopAskDeps): {
     : caller.sessionId ? `s:${caller.sessionId}`
       : caller.conversationId ? `c:${caller.conversationId}` : caller.transportKey ? `t:${caller.transportKey}` : null;
 
-  async function decide(step: { words: DesktopStepWords; app: string | null; observe?: boolean }, caller: DesktopAskCaller): Promise<string | null> {
+  async function decide(step: { words: DesktopStepWords; app: string | null; observe?: boolean }, caller: DesktopAskCaller, signal?: AbortSignal): Promise<string | null> {
+    const what = LOG_WORDS[step.words];
+    const cancelled = () => {
+      logInfo(`desktop ask: cancelled for ${what}`);
+      return CANCELLED_TEXT;
+    };
+    if (signal?.aborted) return cancelled();
     const mode = deps.mode();
     const key = keyOf(caller);
     const { lastInputAt, locked } = deps.idle();
     const decision = desktopAskDecision({ mode, now: deps.now(), lastPersonInputAt: lastInputAt, locked, lastAppStepEndedAt,
       grant: key ? grants.get(key) ?? null : null });
-    const what = LOG_WORDS[step.words];
     if (!decision.ask) {
       logInfo(`desktop ask: not asked (${decision.why}) for ${what}`);
       return null;
     }
-    const answer = await deps.prompt({ ...step, chat: await deps.chatName(caller).catch(() => null) });
+    const chat = await deps.chatName(caller).catch(() => null);
+    if (signal?.aborted) return cancelled();
+    const answer = await deps.prompt({ ...step, chat }, signal);
+    if (signal?.aborted || answer === 'cancelled') return cancelled();
     if (answer === 'go') {
       const since = deps.now();
       // A call with no known chat (ChatGPT's connector has no session id) has nothing to grant.
@@ -96,9 +105,9 @@ export function createDesktopAsk(deps: DesktopAskDeps): {
   }
 
   return {
-    admit(step, caller) {
+    admit(step, caller, signal) {
       if (deps.mode() === 'off') return Promise.resolve(null);
-      const turn = queue.then(() => decide(step, caller));
+      const turn = queue.then(() => decide(step, caller, signal));
       queue = turn.catch(() => undefined);
       return turn;
     },

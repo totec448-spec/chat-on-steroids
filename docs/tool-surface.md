@@ -278,8 +278,11 @@ text(result.observation.accessibility.tree);
 The result includes `completed_count`, `completed_routes` and `observation`
 (fresh text state and indexes, no pixels). Input and the first probe share the
 desktop lock; later polls release it. The wait timeout starts after input.
-Observe requires live Screen, Control and any applicable clipboard permission.
-Desktop Ask discloses the subsequent read. If observation fails after input,
+Observe requires unchanged live Screen, Control and any applicable clipboard permission;
+revocation invalidates the pending observation even if re-enabled between polls.
+Desktop Ask discloses the subsequent read before acquiring a wait slot; cancellation
+skips a queued question or closes an open question without input.
+If observation fails after input,
 completion evidence is retained: read again rather than repeat completed input.
 The same bounded wait admission and publication rules apply. Without observe,
 the original input acknowledgement is unchanged.
