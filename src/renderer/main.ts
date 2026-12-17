@@ -968,6 +968,7 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
       turnNotifications: $<HTMLInputElement>('turnNotifications').checked,
       sounds: $<HTMLInputElement>('soundCues').checked,
       localAppUsage: $<HTMLInputElement>('localAppUsage').checked,
+      composerUsageChip: $<HTMLInputElement>('composerUsageChip').checked,
       keepAwake: $<HTMLSelectElement>('keepAwake').value !== 'off',
       keepScreenAwake: $<HTMLSelectElement>('keepAwake').value === 'screen',
       minimizeToTray: $<HTMLInputElement>('minimizeToTray').checked,
@@ -1085,6 +1086,11 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config'], 
     // A focused checkbox must roll back too, unless a newer save still owns the choice.
     if (state && !requestedSettings) {
       $<HTMLInputElement>('showTrayIcon').checked = state.config.ui.showTrayIcon !== false;
+    }
+    // And the usage chip: a keyboard user's ticked box stays focused through the refresh, and left on it would show a
+    // chip that is off and be sent again by the next unrelated save.
+    if (state && (!requestedSettings || requestedSettings.ui.composerUsageChip === patch.ui.composerUsageChip)) {
+      $<HTMLInputElement>('composerUsageChip').checked = state.config.ui.composerUsageChip === true;
     }
     // And message times: a switch left on after a failed save would show what the setting hides.
     if (state && (!requestedSettings || requestedSettings.ui.showMessageTimes === patch.ui.showMessageTimes)) {
@@ -2010,6 +2016,10 @@ function apply(next: AppState): void {
   applyChecked($<HTMLInputElement>('startAtLogin'), config.ui.startAtLogin === true, previousState?.config.ui.startAtLogin);
   applyChecked($<HTMLInputElement>('turnNotifications'), config.ui.turnNotifications !== false, previousState ? previousState.config.ui.turnNotifications !== false : undefined);
   applyChecked($<HTMLInputElement>('soundCues'), config.ui.sounds === true, previousState?.config.ui.sounds);
+  // While a save is queued the box shows the newest choice, not the older save's answer: a box turned on and
+  // off again before the first reply must not flip back on when that reply lands.
+  if (requestedSettings) $<HTMLInputElement>('composerUsageChip').checked = requestedSettings.ui.composerUsageChip === true;
+  else applyChecked($<HTMLInputElement>('composerUsageChip'), config.ui.composerUsageChip === true, previousState ? previousState.config.ui.composerUsageChip === true : undefined);
   applyChecked($<HTMLInputElement>('localAppUsage'), config.ui.localAppUsage !== false, previousState ? previousState.config.ui.localAppUsage !== false : undefined);
   // The saved switch, not the click, decides what the main process reads.
   if (previousState && (previousState.config.ui.localAppUsage !== false) !== (config.ui.localAppUsage !== false)) void refreshOtherApps(true);

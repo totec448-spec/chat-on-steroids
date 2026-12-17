@@ -2923,6 +2923,23 @@ reading permission is on, like `read`) answers with ChatGPT's reported limits
 each with its source and age; `src/main/usage-tool.ts` writes that text. Its answer depends on no chat, so the kernel never appends the Unattributed identity notice to it (`IDENTITY_FREE_TOOLS`): it answers before the page's evidence for its request arrives. Tests:
 `provider-usage-parse`, `provider-usage`, `usage-tool`, `renderer-usage`.
 
+**Composer usage chip** (`ui.composerUsageChip`, missing means off; Settings > Usage > Messages and
+limits). A read-only button inside `#contextMeter` showing the base `wham/usage` windows
+(`scope: 'codex'`, model "Codex") the app already holds: "5 h: N% left, resets <time>" and
+"Weekly: N% left, resets <time>", shortest window first. It makes no request to ChatGPT and
+reads no new field: IPC `usage:limits` / preload `getUsageLimits()` return `reportedUsageLimits()`
+(rows of any age, a local in-memory read) and `src/shared/usage-chip.ts` `usageChipState` decides
+what may be shown. Fresh (observed within 10 minutes, like the Usage tab) shows the value; an
+older reading, or a window whose reset has passed, shows only "Last seen <age>" with no percent;
+nothing known hides it. A window that reset while another is still current is left out. The
+renderer (`src/renderer/usage-chip.ts`) re-reads every 30 seconds while the setting is on and when
+the window is shown again; a new reading appears on the next tick. The main process logs each
+change of what the chip may show once (`usage chip: ...`), not each poll. The toolbar shows
+the percentages only ("5 h: 72% left · Weekly: 41% left"): the reset times are in the chip's
+accessible name and title, because the composer has no room for them beside the model name. Below
+a 640 px chat column the chip is hidden. Click opens Settings > Usage. Tests: `usage-chip`, `usage-chip-renderer`,
+`ipc` (`usage:limits`), `config`.
+
 ## 13. Extension, account models and browser preferences
 
 **Intent:** make native ChatGPT observable and controllable for an exact authorized operation,
