@@ -46,21 +46,26 @@ it('refreshes Inbox ages in place while visible and stops outside Inbox or when 
     expect(row.querySelector('.sess-age')).toBe(age);
     expect(doc.querySelector('#chatList .sess[data-id="quiet"]')).toBe(row);
 
-    chat.chatVisible(false);
-    expect(clearInterval).toHaveBeenCalledWith(700);
+    expect(setInterval).toHaveBeenCalledWith(expect.any(Function), 30_000);
 
+    // Leaving Inbox must stop the active timer even while Chat remains visible.
     const projects = structuredClone(mounted.state);
     projects.config.ui.appearance.sidebarLayout = 'projects';
     mounted.push(projects);
     await settle();
-    chat.chatVisible(true);
+    expect(clearInterval).toHaveBeenCalledWith(700);
     expect(setInterval).toHaveBeenCalledTimes(1);
 
+    // Returning to Inbox starts a fresh timer; hiding Chat stops that timer too.
     const inbox = structuredClone(projects);
     inbox.config.ui.appearance.sidebarLayout = 'inbox';
     mounted.push(inbox);
     await settle();
     expect(setInterval).toHaveBeenCalledTimes(2);
+    expect(setInterval).toHaveBeenLastCalledWith(expect.any(Function), 30_000);
+
+    chat.chatVisible(false);
+    expect(clearInterval).toHaveBeenCalledWith(701);
   } finally {
     hideChat?.();
     for (const restore of restoreSpies.reverse()) restore();
