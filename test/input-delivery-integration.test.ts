@@ -45,10 +45,13 @@ const { makeTempDir, removeTempDir } = await import('./helpers.js');
 let directory: string;
 let bearer: string;
 const pushed = vi.fn();
-async function post(route: string, body: unknown) {
+// Explicit native companion fixture: stays valid after the independent reporter PR merges.
+const chosenCatalogBrowser = { 'x-extension-host': 'browser', 'x-extension-browser': 'c'.repeat(32),
+  'x-extension-browser-kind': 'chrome' };
+async function post(route: string, body: unknown, extensionHeaders: Record<string, string> = {}) {
   const response = await fetch(`http://127.0.0.1:${bridgePort()}${route}`, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-extension-version': APP_VERSION,
-      'x-extension-protocol': String(BRIDGE_PROTOCOL), ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) }, body: JSON.stringify(body)
+      'x-extension-protocol': String(BRIDGE_PROTOCOL), ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), ...extensionHeaders }, body: JSON.stringify(body)
   });
   return { status: response.status, body: await response.json() as any };
 }
@@ -863,7 +866,7 @@ it('keeps a failed explicit Refresh across restart without changing the legacy c
     expect(catalog.wantsSelectionCatalog()).toBe(false);
     catalog.requestChatModels(true);
     const nonce = catalog.pendingChatModelRequest()!.nonce;
-    expect((await post('/models', { nonce, models: null, error: 'picker_unavailable' })).status).toBe(200);
+    expect((await post('/models', { nonce, models: null, error: 'picker_unavailable' }, chosenCatalogBrowser)).status).toBe(200);
     expect(await durable.readDurable('chat-models')).toEqual({ observedAt, models });
     // An accepted failure must reach a separate durable receipt before HTTP ACK.
     expect(await durable.readDurable('chat-model-refresh')).toMatchObject({ observedAt, failed: true });
@@ -872,7 +875,7 @@ it('keeps a failed explicit Refresh across restart without changing the legacy c
     expect(catalog.getChatModels()).toMatchObject({ state: 'ready', observedAt, models, error: expect.any(String) });
     expect(catalog.wantsSelectionCatalog()).toBe(true);
     catalog.requestChatModels(true);
-    expect((await post('/models', { nonce: catalog.pendingChatModelRequest()!.nonce, models })).status).toBe(200);
+    expect((await post('/models', { nonce: catalog.pendingChatModelRequest()!.nonce, models }, chosenCatalogBrowser)).status).toBe(200);
     await flushDurable();
     catalog.resetChatModelsForTests();
     await catalog.restoreChatModels();
@@ -894,16 +897,16 @@ it('offers native catalog collection on only the first eligible Send after faile
     await catalog.restoreChatModels();
     catalog.requestChatModels(false);
     const failed = await post('/models', { nonce: catalog.pendingChatModelRequest()!.nonce,
-      models: null, error: 'picker_unavailable' });
+      models: null, error: 'picker_unavailable' }, chosenCatalogBrowser);
     expect(failed.status).toBe(200);
     for (let i = 0; i < 3; i++) {
       const row = await input.enqueueInput({ ...message(null, 'off'), mode: 'auto',
         model: 'gpt-example', reasoningEffort: 'high' });
       const claim = { id: row.id, owner: `catalog-retry-${i}`, conversationId: null, requiresAuthorization: true };
-      const response = (await post('/input/claim', claim)).body;
+      const response = (await post('/input/claim', claim, chosenCatalogBrowser)).body;
       expect(response.input?.id).toBe(row.id);
       expect(response.collectSelectionCatalog).toBe(i === 0 ? true : undefined);
-      expect((await post('/input/claim', { ...claim, authorize: true })).body.ok).toBe(true);
+      expect((await post('/input/claim', { ...claim, authorize: true }, chosenCatalogBrowser)).body.ok).toBe(true);
     }
     expect(catalog.pendingChatModelRequest()).toBeNull();
   } finally {
