@@ -2,7 +2,7 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { defaultConfig, initConfigPath, loadConfig, saveConfig } from '../src/main/config.js';
-import { openInPreferredBrowser, preferredBrowserCandidates } from '../src/main/browser.js';
+import { listChromeProfileDirectories, openInPreferredBrowser, preferredBrowserCandidates } from '../src/main/browser.js';
 import { makeTempDir, removeTempDir } from './helpers.js';
 
 let dir: string;
@@ -26,12 +26,14 @@ it('uses the persisted Edge choice for cold minimized discovery without an optio
   expect(launch).not.toHaveBeenCalled();
 });
 
-it('migrates a config without a browser choice to Chrome without losing its other settings', async () => {
+it('migrates missing or damaged profile settings without losing other settings', async () => {
   const old = defaultConfig();
   delete old.ui.chatBrowser;
   old.ui.autoConnect = true;
   await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify(old));
-  expect((await loadConfig()).ui).toMatchObject({ chatBrowser: 'chrome', autoConnect: true });
+  expect((await loadConfig()).ui).toMatchObject({ chatBrowser: 'chrome', chromeProfile: null, autoConnect: true });
+  await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...old, ui: { ...old.ui, chromeProfile: {} } }));
+  expect((await loadConfig()).ui).toMatchObject({ chatBrowser: 'chrome', chromeProfile: null, autoConnect: true });
 });
 
 it('finds Edge installations on each platform without mixing in Chrome', () => {
@@ -60,4 +62,51 @@ it('finds Brave installations on each platform without mixing in Chrome or Edge'
   expect(linux).toContain('/opt/brave.com/brave/brave-browser');
   expect(linux).toContain('/snap/bin/brave');
   expect(linux.every(candidate => !/chrome|chromium|edge/.test(candidate))).toBe(true);
+});
+
+it('launches Windows Chrome only in the explicitly selected existing profile', async () => {
+  const local = path.join(dir, 'profile-launch');
+  const root = path.join(local, 'Google', 'Chrome', 'User Data');
+  await fs.mkdir(path.join(root, 'Default'), { recursive: true });
+  await fs.mkdir(path.join(root, 'Profile 3'), { recursive: true });
+  await fs.mkdir(path.join(root, 'Guest Profile'), { recursive: true });
+  await fs.mkdir(path.join(root, 'Profile 10'), { recursive: true });
+  await fs.writeFile(path.join(root, 'Profile 4'), '');
+  expect(listChromeProfileDirectories('win32', { LOCALAPPDATA: local })).toEqual(['Default', 'Profile 3', 'Profile 10']);
+  expect(listChromeProfileDirectories('linux', { LOCALAPPDATA: local })).toEqual([]);
+  const config = defaultConfig();
+  await saveConfig({ ...config, ui: { ...config.ui, chatBrowser: 'chrome', chromeProfile: 'Profile 3' } });
+  const url = 'https://chatgpt.com/';
+  const launch = vi.fn(async (_command: string, _args: readonly string[], _cwd: string) => ({ pid: 1 }));
+  const env = { LOCALAPPDATA: local };
+  await openInPreferredBrowser(url, { platform: 'win32', env, usable: () => true, launch });
+  expect(launch.mock.calls).toEqual([[expect.any(String), [
+    '--disable-renderer-backgrounding', '--disable-background-timer-throttling',
+    '--profile-directory=Profile 3', url
+  ], expect.any(String)]]);
+  const powershell = vi.fn(async () => ({ stdout: '', stderr: '', exitCode: 0, timedOut: false, truncated: false, durationMs: 1 }));
+  await openInPreferredBrowser(url, { platform: 'win32', env, usable: () => true, launch, powershell, backgroundStartup: true });
+  expect(powershell).toHaveBeenCalledWith(expect.stringContaining('"--profile-directory=Profile 3"'), expect.any(String), 10_000);
+  await fs.rmdir(path.join(root, 'Profile 3'));
+  launch.mockClear();
+  await expect(openInPreferredBrowser(url, { platform: 'win32', env, usable: () => true, launch }))
+    .rejects.toThrow(/profile.*no longer exists/i);
+  expect(launch).not.toHaveBeenCalled();
+});
+
+it('omits the profile flag for the Chrome default and other browser families', async () => {
+  const config = defaultConfig();
+  const url = 'https://chatgpt.com/';
+  const launch = vi.fn(async (_command: string, _args: readonly string[], _cwd: string) => ({ pid: 1 }));
+  const env = { LOCALAPPDATA: dir };
+  await saveConfig({ ...config, ui: { ...config.ui, chatBrowser: 'chrome', chromeProfile: null } });
+  await openInPreferredBrowser(url, { platform: 'win32', env, usable: () => true, launch });
+  expect(launch.mock.calls[0]).toEqual([expect.any(String), [
+    '--disable-renderer-backgrounding', '--disable-background-timer-throttling', url
+  ], expect.any(String)]);
+  await saveConfig({ ...config, ui: { ...config.ui, chatBrowser: 'edge', chromeProfile: 'Profile 3' } });
+  await openInPreferredBrowser(url, { platform: 'win32', env, usable: () => true, launch });
+  expect(launch.mock.calls[1]).toEqual([expect.stringContaining('msedge.exe'), [
+    '--disable-renderer-backgrounding', '--disable-background-timer-throttling', url
+  ], expect.any(String)]);
 });

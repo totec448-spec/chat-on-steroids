@@ -255,6 +255,8 @@ export interface UiPrefs {
   commitFlow?: CommitFlow;
   /** Browser for app-originated launches; connected source tabs retain placement ownership. */
   chatBrowser?: ChatBrowser;
+  /** Optional standard profile directory for new Windows Chrome launches. */
+  chromeProfile?: string | null;
   /** Where a minimized built-in browser window goes (default: the taskbar or Dock). */
   cosBrowserMinimize?: 'taskbar' | 'tray';
   /**

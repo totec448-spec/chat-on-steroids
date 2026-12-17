@@ -196,7 +196,7 @@ import { cosBrowserSignedIn, onCosBrowserSignInChange } from './cos-browser/sign
 import { loadCosBrowser, syncCosBrowser } from './cos-browser/selection.js';
 import { onConnectorProofChange } from './connector-proof.js';
 import { opensInCosBrowser } from '../shared/cos-browser-sites.js';
-import { openInPreferredBrowser } from './browser.js';
+import { listChromeProfileDirectories, openInPreferredBrowser } from './browser.js';
 import { checkForUpdatesIfStale, manualDownloadUrl, markInstallOnQuit, onUpdateChange, updateStatus } from './update.js';
 import { updateAll } from './update-all.js';
 import {
@@ -265,6 +265,7 @@ const settingsPatch = z.object({
     defaultChatModel: z.string().trim().min(1).max(80).optional(),
     defaultChatReasoning: z.enum(REASONING_EFFORTS).optional(),
     chatBrowser: z.enum(CHAT_BROWSERS).optional(),
+    chromeProfile: z.string().max(32).nullable().optional(),
     cosBrowserMinimize: z.enum(['taskbar', 'tray']).optional(),
     desktopAsk: z.enum(['off', 'active', 'always']).optional(),
     desktopUnattributed: z.boolean().optional(),
@@ -513,6 +514,8 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
       defaultChatModel: pick(current.ui.defaultChatModel, base.ui.defaultChatModel, wanted.ui.defaultChatModel),
       defaultChatReasoning: pick(current.ui.defaultChatReasoning, base.ui.defaultChatReasoning, wanted.ui.defaultChatReasoning),
       chatBrowser: pick(current.ui.chatBrowser, base.ui.chatBrowser, wanted.ui.chatBrowser),
+      chromeProfile: wanted.ui.chromeProfile === undefined ? current.ui.chromeProfile
+        : pick(current.ui.chromeProfile ?? null, base.ui.chromeProfile ?? null, wanted.ui.chromeProfile),
       cosBrowserMinimize: pick(current.ui.cosBrowserMinimize, base.ui.cosBrowserMinimize, wanted.ui.cosBrowserMinimize),
       // None saved is the default, off: a stale snapshot without the field and the form's Off are the same
       // choice, so the live value stays (also when none is saved, so nothing reads as changed).
@@ -913,6 +916,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     const setAside = (await setAsideUnreadableSecrets()) !== null;
     return { state: await buildState(), setAside };
   });
+  handle('browser:chrome-profiles', async () => listChromeProfileDirectories());
   handle('state:get', async () => {
     const state = await buildState();
     // Native package smoke uses this as the end-to-end renderer readiness barrier. Unlike

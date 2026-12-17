@@ -1,11 +1,31 @@
-import { accessSync, constants, existsSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, readdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { launchCommand, runCommand, runPowerShell } from './exec.js';
 import { getConfig } from './config.js';
+import { logWarn } from './logger.js';
+import { mainText } from './main-texts.js';
+import { CHROME_PROFILE_UNAVAILABLE } from '../shared/main-texts.js';
 import type { ChatBrowser } from '../shared/types.js';
 import { browserWindowBounds } from './browser-window-layout.js';
 import { powershellLiteral } from './powershell-quote.js';
+
+/** Local folder names only; never read Chrome's profile state or browser data files. */
+export function listChromeProfileDirectories(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env
+): string[] {
+  if (platform !== 'win32' || !env.LOCALAPPDATA || !path.isAbsolute(env.LOCALAPPDATA)) return [];
+  const root = path.join(env.LOCALAPPDATA, 'Google', 'Chrome', 'User Data');
+  try {
+    return readdirSync(root, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && /^(?:Default|Profile [1-9]\d{0,7})$/.test(entry.name))
+      .map(entry => entry.name)
+      .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+  } catch {
+    return [];
+  }
+}
 
 type Exists = (candidate: string) => boolean;
 type Launch = typeof launchCommand;
@@ -281,6 +301,11 @@ export async function openInPreferredBrowser(
     await cosBrowser.open(url, { reveal: options.reveal === true });
     return 'cos';
   }
+  const profile = selected === 'chrome' && platform === 'win32' ? getConfig().ui.chromeProfile : null;
+  if (profile && !listChromeProfileDirectories(platform, env).includes(profile)) {
+    logWarn('browser launch: selected Chrome profile unavailable, launch skipped');
+    throw new Error(mainText(CHROME_PROFILE_UNAVAILABLE));
+  }
   const label = selected === 'edge' ? 'Microsoft Edge' : selected === 'brave' ? 'Brave Browser' : selected === 'firefox' ? 'Firefox' : 'Google Chrome / Chromium';
   const bounds = browserWindowBounds();
   // These switches only affect a newly started Chrome process; handing a URL to an
@@ -290,6 +315,7 @@ export async function openInPreferredBrowser(
   const args = selected === 'firefox' ? [url] : [
     ...(platform === 'win32' ? ['--disable-renderer-backgrounding', '--disable-background-timer-throttling'] : []),
     ...(options.backgroundStartup ? [`--window-size=${bounds.width},${bounds.height}`] : []),
+    ...(profile ? [`--profile-directory=${profile}`] : []),
     url
   ];
   let lastError: unknown = null;
