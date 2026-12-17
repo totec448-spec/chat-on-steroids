@@ -325,7 +325,27 @@ export class SftpClient {
    * or 0644 for a new one), which then takes its place, so a reader never sees half a write and
    * a failed write leaves the old file as it was.
    */
-  async writeFile(target: string, data: Buffer, options: { mode?: number } = {}): Promise<void> {
+  async writeFile(target: string, data: Buffer, options: { mode?: number; exclusive?: boolean } = {}): Promise<void> {
+    if (options.exclusive) {
+      const mode = options.mode ?? 0o644;
+      const handle = (await this.expect(Packet.Handle, this.request(Packet.Open,
+        w => w.string(target).u32(OPEN_WRITE | OPEN_CREAT | OPEN_EXCL).attrs(mode), target))).bytes();
+      let closed = false;
+      try {
+        const writes: Array<Promise<void>> = [];
+        for (let offset = 0; offset < data.length; offset += CHUNK) {
+          const piece = data.subarray(offset, offset + CHUNK);
+          writes.push(this.ok(this.request(Packet.Write, w => w.bytes(handle).u64(offset).bytes(piece), target)));
+          if (writes.length >= IN_FLIGHT) await Promise.all(writes.splice(0));
+        }
+        await Promise.all(writes);
+        closed = true;
+        await this.ok(this.request(Packet.Close, w => w.bytes(handle), target));
+      } finally {
+        if (!closed) await this.closeHandle(handle);
+      }
+      return;
+    }
     const existing = await this.stat(target).catch((error: SftpError) => { if (error.code === 'ENOENT') return null; throw error; });
     if (existing?.isDirectory) throw new SftpError('EISDIR', 'Is a directory', target);
     const mode = options.mode ?? (existing ? existing.mode & 0o7777 : 0o644);

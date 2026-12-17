@@ -23,6 +23,8 @@
  * decode and would turn every UTF-16 file this connector reads today into an error.
  */
 
+import { createHash } from 'node:crypto';
+import { lineEndings } from './line-endings.js';
 import { MAX_WALK_DEPTH, MAX_WALK_DIRECTORIES, MAX_WALK_ENTRIES } from './filesystem.js';
 import { localFs, type ProjectFs } from '../remote/project-fs.js';
 import {
@@ -68,7 +70,11 @@ export interface ReadTextResult {
   totalLines: number | null;
   bytesReturned: number;
   fileBytes: number;
+  /** Whole-file compact sha256 (base64url, 22 chars) computed during streaming read when <= 1 MiB. */
+  sha256: string | null;
 }
+
+const MAX_READ_SHA256_BYTES = 1024 * 1024;
 
 function detectTextFormat(head: Buffer): TextFormat {
   if (head.length >= 2 && head[0] === 0xff && head[1] === 0xfe) return { encoding: 'utf-16le', bom: true };
@@ -262,6 +268,7 @@ export async function readTextFile(
   let sawAllLines = true;
   let decoder: TextDecoder | null = null;
   let bytesScanned = 0;
+  let hash = metadata.size <= MAX_READ_SHA256_BYTES ? createHash('sha256') : null;
   /** Set once a line beyond the requested range exists. Output-budget truncation is tracked separately. */
   let passedRange = false;
 
@@ -296,8 +303,28 @@ export async function readTextFile(
     return true;
   };
 
+  // A CR at the end of a decoded chunk might be the first half of CRLF. Hold it until
+  // the next chunk (or EOF). The rest of carry has already been scanned for endings.
+  const scanLines = (text: string, eof = false): boolean => {
+    const from = carry.length - (carry.endsWith('\r') ? 1 : 0);
+    carry += text;
+    let offset = 0;
+    for (const match of lineEndings(carry, from)) {
+      const index = match.index!;
+      if (!eof && match[0] === '\r' && index === carry.length - 1) break;
+      if (!pushLine(carry.slice(offset, index))) return false;
+      offset = index + match[0].length;
+    }
+    carry = carry.slice(offset);
+    return !eof || carry.length === 0 || pushLine(carry);
+  };
+
   for await (const chunk of fs.readFileStream(realPath)) {
     bytesScanned += chunk.length;
+    if (hash) {
+      if (bytesScanned <= MAX_READ_SHA256_BYTES) hash.update(chunk);
+      else hash = null;
+    }
     // The pre-open metadata is only a hint. A live log can grow after that stat, and without
     // this streamed high-water a 20-line range could keep reading gigabytes solely to compute
     // an advisory total. Once the actual read crosses the cheap-count budget, finish only the
@@ -311,17 +338,9 @@ export async function readTextFile(
       }
       decoder = new TextDecoder(detectTextFormat(chunk).encoding);
     }
-    carry += decoder.decode(chunk, { stream: true });
-    let index = carry.indexOf('\n');
-    while (index !== -1) {
-      const line = carry.slice(0, index).replace(/\r$/, '');
-      carry = carry.slice(index + 1);
-      if (!pushLine(line)) {
-        sawAllLines = false;
-        carry = '';
-        break;
-      }
-      index = carry.indexOf('\n');
+    if (!scanLines(decoder.decode(chunk, { stream: true }))) {
+      sawAllLines = false;
+      break;
     }
     if (carry.length > MAX_DECODED_LINE_CHARS) {
       throw new LongLineReadError(
@@ -332,10 +351,7 @@ export async function readTextFile(
   }
 
   if (sawAllLines && decoder !== null) {
-    carry += decoder.decode();
-    if (carry.length > 0) {
-      if (!pushLine(carry.replace(/\r$/, ''))) sawAllLines = false;
-    }
+    sawAllLines = scanLines(decoder.decode(), true);
   }
 
   if (firstLine === 0) {
@@ -356,6 +372,7 @@ export async function readTextFile(
     // is missing in one case: a range inside a file too big to be worth counting.
     totalLines: sawAllLines ? lineNo : null,
     bytesReturned,
-    fileBytes: metadata.size
+    fileBytes: metadata.size,
+    sha256: sawAllLines && hash ? hash.digest('base64url').slice(0, 22) : null
   };
 }

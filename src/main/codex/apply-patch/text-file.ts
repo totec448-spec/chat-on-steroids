@@ -1,3 +1,5 @@
+import { lineEndingKind, lineEndings } from '../line-endings.js';
+
 /**
  * Port of `codex-rs/apply-patch/src/text_file.rs`.
  *
@@ -18,9 +20,6 @@ interface SourceLine {
   ending: LineEnding | null;
 }
 
-const CARRIAGE_RETURN = 13;
-const LINE_FEED = 10;
-
 export class SourceFile {
   private lines: SourceLine[];
   private readonly preferredEnding: LineEnding;
@@ -40,29 +39,12 @@ export class SourceFile {
     const lines: SourceLine[] = [];
     let preferredEnding: LineEnding | null = null;
     let lineStart = 0;
-    let cursor = 0;
-
-    while (cursor < contents.length) {
-      let ending: LineEnding;
-      let endingLength: number;
-      const unit = contents.charCodeAt(cursor);
-      if (unit === CARRIAGE_RETURN && contents.charCodeAt(cursor + 1) === LINE_FEED) {
-        ending = 'crlf';
-        endingLength = 2;
-      } else if (unit === CARRIAGE_RETURN) {
-        ending = 'cr';
-        endingLength = 1;
-      } else if (unit === LINE_FEED) {
-        ending = 'lf';
-        endingLength = 1;
-      } else {
-        cursor += 1;
-        continue;
-      }
+    for (const match of lineEndings(contents)) {
+      const cursor = match.index!;
+      const ending = lineEndingKind(match[0]);
       preferredEnding ??= ending;
       lines.push({ text: contents.slice(lineStart, cursor), ending });
-      cursor += endingLength;
-      lineStart = cursor;
+      lineStart = cursor + match[0].length;
     }
 
     if (lineStart < contents.length) {
@@ -81,11 +63,26 @@ export class SourceFile {
    *
    * Unchanged lines retain their original endings, inserted lines use the preferred ending, and
    * every resulting line receives an ending to match apply-patch's historical trailing-newline
-   * behavior.
+   * behavior. Optional trace offsets are half-open UTF-16 spans in the serialized output.
+   * A null source index marks an insertion, or a deletion if the span is empty.
    */
-  applyReplacements(replacements: readonly Replacement[]): void {
+  applyReplacements(
+    replacements: readonly Replacement[],
+    trace?: (start: number, end: number, sourceIndex: number | null) => void
+  ): void {
     const sourceLines = this.lines;
     const newLines: SourceLine[] = [];
+    let offset = 0;
+    const append = (line: SourceLine, origin: number | null): void => {
+      line.ending ??= this.preferredEnding;
+      newLines.push(line);
+      if (trace) {
+        const start = offset;
+        offset += line.text.length + LINE_ENDING_TEXT[line.ending].length;
+        trace(start, offset, origin);
+      }
+    };
+
     // Stands in for Rust's `by_ref().take(n)`: a shared cursor that a short source simply
     // exhausts rather than overruns.
     let cursor = 0;
@@ -93,18 +90,19 @@ export class SourceFile {
 
     for (const [startIndex, oldLength, newSegment] of replacements) {
       for (let taken = 0; taken < startIndex - sourceIndex && cursor < sourceLines.length; taken++) {
-        newLines.push(sourceLines[cursor++] as SourceLine);
+        append(sourceLines[cursor]!, cursor);
+        cursor++;
       }
       for (let taken = 0; taken < oldLength && cursor < sourceLines.length; taken++) cursor++;
-      for (const text of newSegment) newLines.push({ text, ending: this.preferredEnding });
+      if (oldLength && !newSegment.length) trace?.(offset, offset, null);
+      for (const text of newSegment) append({ text, ending: this.preferredEnding }, null);
       sourceIndex = startIndex + oldLength;
     }
-    while (cursor < sourceLines.length) newLines.push(sourceLines[cursor++] as SourceLine);
+    while (cursor < sourceLines.length) {
+      append(sourceLines[cursor]!, cursor);
+      cursor++;
+    }
     this.lines = newLines;
-
-    // Updates have historically added a trailing newline. This also gives an unterminated last
-    // line an ending if an insertion moved it inward.
-    for (const line of this.lines) line.ending ??= this.preferredEnding;
   }
 
   intoContents(): string {

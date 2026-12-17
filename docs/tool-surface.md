@@ -41,7 +41,8 @@ bounded globs, supports line ranges, and can return supported image content. Pat
 and result-size limits are enforced by the app: the per-file default payload is 256 KB, which
 covers an ordinary source file whole, and the aggregate payload for one call stays bounded at
 512 KB. The defaults are set so that batching paths into one call and reading a file whole are
-the cheap path, because the round trip costs far more than the bytes.
+the cheap path, because the round trip costs far more than the bytes. Line ranges count LF,
+CRLF, and bare CR consistently with text patches.
 
 ### `view_image`
 
@@ -64,6 +65,8 @@ the image on its page. `nth` counts back from the newest generated image.
 The text mutation primitive. It uses the V4A patch envelope and preflights a multi-file patch
 before writing. Create, edit, move and delete-file permissions are checked independently.
 Directory deletion and arbitrary binary writes are deliberately not hidden patch operations.
+An absent target is created exclusively; prior content checks and best-effort rollback on
+existing files do not make a patch an atomic transaction against concurrent editors.
 
 ### `exec_command`
 

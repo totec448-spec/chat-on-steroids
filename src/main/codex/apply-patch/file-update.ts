@@ -78,6 +78,26 @@ export async function deriveNewContentsFromChunks(
   return { originalContents, newContents: mark + newContents };
 }
 
+/** Locate per-chunk line replacements using the exact same matching passes as `deriveNewContentsFromChunks`. */
+export function locatePatchReplacements(
+  originalContents: string,
+  path: string,
+  chunks: readonly UpdateFileChunk[],
+  updateFileMode: ApplyPatchFileUpdateMode = 'preserve_line_endings'
+): { lines: readonly string[]; replacements: Replacement[] } {
+  const mark = originalContents.startsWith(BYTE_ORDER_MARK) ? BYTE_ORDER_MARK : '';
+  const text = mark ? originalContents.slice(mark.length) : originalContents;
+  const lines = updateFileMode === 'normalize_to_lf'
+    ? (() => {
+        const split = text.split('\n');
+        if (split.at(-1) === '') split.pop();
+        return split;
+      })()
+    : SourceFile.parse(text).lineTexts();
+  const replacements = computeReplacements(lines, path, chunks, updateFileMode);
+  return { lines, replacements };
+}
+
 /** Diagnostics only: never retry a replacement at a different location. */
 function matchFailure(
   heading: string,

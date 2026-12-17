@@ -3,6 +3,16 @@ import { registerPlanTool } from './plan-tool.js';
 import { registerUserRequestTools } from './user-request-tools.js';
 import { goalWorkerChat, imageExportCapable } from '../bridge.js';
 import { exportImage, ImageExportError } from '../image-export.js';
+import {
+  type ExpectedDiskState,
+  guardPatchBeforeVerify,
+  markObservationUnverifiable,
+  MAX_GUARD_FILE_BYTES,
+  patchGuardCallerIdFor,
+  recordReadObservation,
+  shortSha256,
+  syncPatchAndBuildPostEditContext
+} from '../codex/patch-guard.js';
 import { awaitRequestCorrelation } from '../session/correlation.js';
 import { announceSessionFinish, sessionFinishDeadline } from '../session/finish.js';
 import { getConfig } from '../config.js';
@@ -28,7 +38,7 @@ import nodePath from 'node:path';
 import { z } from 'zod';
 import { DEFAULT_READ_BYTES, MAX_READ_BYTES, formatBytes } from '../fsops.js';
 import { BinaryReadError, listDirectoryLevel, readTextFile, statInfo, walkFiles } from '../codex/read-backend.js';
-import { fsForRoot, localFs, type ProjectFs } from '../remote/project-fs.js';
+import { fsForRoot, localFs, type ProjectFs, projectFilesystemKey } from '../remote/project-fs.js';
 import { remoteCommand, sshArgs, sshProgram } from '../remote/ssh.js';
 import os from 'node:os';
 import {
@@ -1936,6 +1946,91 @@ async function rollbackFailedPatch(
 }
 
 /** Shared execution path for the standalone tool and exec_command's upstream apply_patch intercept. */
+function patchGuardCallerId(): string | null {
+  return patchGuardCallerIdFor(currentCall()?.caller);
+}
+
+function diskStateLabel(state: ExpectedDiskState | { unavailable: string }): string {
+  if ('unavailable' in state) return `unavailable (${state.unavailable})`;
+  if (state.kind === 'absent') return 'absent';
+  if (state.kind === 'oversized') return `oversized (${state.size} bytes)`;
+  return `sha256 ${state.sha256}`;
+}
+
+function expectedDiskStatesEqual(left: ExpectedDiskState, right: ExpectedDiskState | { unavailable: string }): boolean {
+  if ('unavailable' in right || left.kind !== right.kind) return false;
+  if (left.kind === 'absent') return true;
+  if (left.kind === 'oversized' && right.kind === 'oversized') return left.size === right.size;
+  if (left.kind === 'sha256' && right.kind === 'sha256') return left.sha256 === right.sha256;
+  return false;
+}
+
+async function inspectActualDiskState(
+  real: string,
+  projectFs: ProjectFs,
+  expected: ExpectedDiskState,
+  snapshotBytes?: Buffer | null
+): Promise<ExpectedDiskState | { unavailable: string }> {
+  if (snapshotBytes !== undefined) {
+    if (snapshotBytes === null) return { kind: 'absent' };
+    if (snapshotBytes.length > MAX_GUARD_FILE_BYTES) {
+      return { kind: 'oversized', size: snapshotBytes.length };
+    }
+    return { kind: 'sha256', sha256: shortSha256(snapshotBytes) };
+  }
+  if (expected.kind === 'oversized') {
+    try {
+      const size = projectFs !== localFs
+        ? await (async () => {
+            const meta = await projectFs.getMetadata(real);
+            if (meta.isSymlink || !meta.isFile) throw new Error('target is no longer a regular file');
+            return meta.size;
+          })()
+        : await (async () => {
+            const stat = await fs.lstat(real);
+            if (!stat.isFile()) throw new Error('target is no longer a regular file');
+            return stat.size;
+          })();
+      if (size > MAX_GUARD_FILE_BYTES) return { kind: 'oversized', size };
+      const bytes = await readOptionalPatchBytes(real, projectFs);
+      if (bytes === null) return { kind: 'absent' };
+      if (bytes.length > MAX_GUARD_FILE_BYTES) return { kind: 'oversized', size: bytes.length };
+      return { kind: 'sha256', sha256: shortSha256(bytes) };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'absent' };
+      return { unavailable: friendlyError(error) };
+    }
+  }
+  try {
+    const bytes = await readOptionalPatchBytes(real, projectFs);
+    if (bytes === null) return { kind: 'absent' };
+    if (bytes.length > MAX_GUARD_FILE_BYTES) return { kind: 'oversized', size: bytes.length };
+    return { kind: 'sha256', sha256: shortSha256(bytes) };
+  } catch (error) {
+    return { unavailable: friendlyError(error) };
+  }
+}
+
+async function verifyPreExecutionDiskStates(
+  checkedStates: ReadonlyMap<string, ExpectedDiskState>,
+  resolution: PatchResolution,
+  rollbackSnapshots: ReadonlyMap<string, PatchRollbackSnapshot> | null
+): Promise<{ message: string; logLine: string } | null> {
+  for (const [real, expected] of checkedStates) {
+    const snap = rollbackSnapshots?.get(real);
+    const actual = await inspectActualDiskState(real, resolution.fs, expected, snap?.bytes);
+    if (!expectedDiskStatesEqual(expected, actual)) {
+      const vPath = resolution.virtualPaths.get(real) ?? real;
+      const summary = `E_STALE_CHECKSUM: ${vPath} changed on disk before patch execution (was ${diskStateLabel(expected)}, now ${diskStateLabel(actual)})`;
+      return {
+        message: `${summary}; inspect the updated file before patching.`,
+        logLine: summary
+      };
+    }
+  }
+  return null;
+}
+
 async function runParsedPatch(
   args: { patch: string; hunks: Hunk[]; workdir: string | null; environmentId: string | null },
   roots: readonly Root[],
@@ -1990,6 +2085,27 @@ async function runParsedPatch(
       return { result: fail(friendlyError(error)), content: null, exitCode: null };
     }
   }
+  const callerId = patchGuardCallerId();
+  const guardOutcome = await guardPatchBeforeVerify({
+    callerId,
+    fsId: resolution.fsId,
+    hunks: effectiveArgs.hunks,
+    cwd: effectiveBase.real,
+    resolvePath: resolution.resolve,
+    virtualPaths: resolution.virtualPaths,
+    fs: resolution.fs,
+    includeSourceContext: caps?.read === true
+  });
+  if (guardOutcome.error !== null) {
+    const safeReason = safePatchOutput(guardOutcome.error, resolution);
+    logInfo(`tool apply_patch blocked for ${callerId ?? 'anonymous'}: ${safeReason.split(/\r?\n/, 1)[0]}`);
+    return {
+      result: fail(`apply_patch verification failed: ${safeReason}`),
+      content: null,
+      exitCode: null
+    };
+  }
+
   // Upstream's default update mode splits on LF only: lines outside a hunk keep their CR while
   // the hunk's context and new lines lose it, so one edit leaves a CRLF file with mixed endings
   // (and a context-only move under Move alone would rewrite bytes). Keep each file's own endings.
@@ -2020,13 +2136,35 @@ async function runParsedPatch(
     }
   }
 
+  const preExecMismatch = await verifyPreExecutionDiskStates(
+    guardOutcome.checkedStates,
+    resolution,
+    rollbackSnapshots
+  );
+  if (preExecMismatch !== null) {
+    const safeMsg = safePatchOutput(preExecMismatch.message, resolution);
+    const safeLog = safePatchOutput(preExecMismatch.logLine, resolution);
+    logInfo(`tool apply_patch blocked for ${callerId ?? 'anonymous'}: ${safeLog}`);
+    return {
+      result: fail(`apply_patch verification failed: ${safeMsg}`),
+      content: null,
+      exitCode: null
+    };
+  }
+
+  const expectedAbsentPaths = new Set<string>();
+  for (const [real, state] of guardOutcome.checkedStates) {
+    if (state.kind === 'absent') expectedAbsentPaths.add(real);
+  }
+
   await checkpointBeforePatch([...resolution.virtualPaths.keys()]);
   const execution = await executeApplyPatch({
     patch: effectiveArgs.patch,
     cwd: effectiveBase.real,
     updateFileMode: patchUpdateMode,
     resolvePath: resolution.resolve,
-    fs: resolution.fs
+    fs: resolution.fs,
+    expectedAbsentPaths
   });
   let rollbackNote = '';
   if (execution.exitCode !== 0 && rollbackSnapshots !== null) {
@@ -2051,10 +2189,28 @@ async function runParsedPatch(
   const recordedChanges = patchFileChanges(execution.delta, resolution.virtualPaths);
   noteChanges(recordedChanges.map(entry => entry.change), execution.exitCode === 0 && execution.delta.exact
     ? recordedChanges.map(({ before, after }) => ({ before, after })) : undefined);
+  const postEditContext = execution.exitCode === 0
+    ? safePatchOutput(
+      await syncPatchAndBuildPostEditContext({
+        callerId,
+        fsId: resolution.fsId,
+        hunks: effectiveArgs.hunks,
+        cwd: effectiveBase.real,
+        resolvePath: resolution.resolve,
+        delta: execution.delta,
+        virtualPaths: resolution.virtualPaths,
+        fs: resolution.fs,
+        includeSourceContext: caps?.read === true,
+        checkedStates: guardOutcome.checkedStates
+      }),
+      resolution
+    )
+    : '';
+  const finalContent = postEditContext ? `${content}${postEditContext}` : content;
   logInfo(`tool apply_patch (${execution.delta.changes.length} file(s), exit ${execution.exitCode})`);
   return {
-    result: execution.exitCode === 0 ? ok(content) : fail(content),
-    content,
+    result: execution.exitCode === 0 ? ok(finalContent) : fail(content),
+    content: finalContent,
     exitCode: execution.exitCode
   };
 }
@@ -2144,6 +2300,7 @@ interface PatchResolution {
   displayRewrites: Map<string, string>;
   /** Where every path of the patch lives: this computer, or the one server folder (#1469). */
   fs: ProjectFs;
+  fsId: string;
 }
 
 function safePatchOutput(text: string, resolution: PatchResolution): string {
@@ -2235,7 +2392,7 @@ async function resolvePatchPaths(
     }
     return resolved;
   };
-  return { resolve, virtualPaths, displayRewrites, fs: remote ? fsForRoot(remote) : localFs };
+  return { resolve, virtualPaths, displayRewrites, fs: remote ? fsForRoot(remote) : localFs, fsId: remote ? projectFilesystemKey(remote) : 'local' };
 }
 
 function patchFileChanges(delta: AppliedPatchDelta, virtualPaths: ReadonlyMap<string, string>): Array<{ change: FileChange; before: string; after: string }> {
@@ -2587,7 +2744,22 @@ async function readOne(
     : result.hasMore
       ? `\n(more lines follow — continue from line ${visibleLastLine + 1})`
       : '';
-  const header = `--- ${resolved.virtual} — ${range}, ${formatBytes(info.bytes)}, modified ${info.modified} ---`;
+  const fileSha256 = result.sha256;
+  if (fileSha256 !== null) {
+    recordReadObservation(
+      patchGuardCallerId(),
+      projectFilesystemKey(resolved.root),
+      resolved.real,
+      fileSha256,
+      result.firstLine,
+      visibleLastLine >= result.firstLine ? visibleLastLine : result.firstLine - 1
+    );
+  } else {
+    // Transition any prior <=1 MiB observation to unverifiable once a checksum-less read runs.
+    markObservationUnverifiable(patchGuardCallerId(), projectFilesystemKey(resolved.root), resolved.real, info.bytes);
+  }
+  const shaNote = fileSha256 ? `, sha256 ${fileSha256}` : '';
+  const header = `--- ${resolved.virtual} — ${range}, ${formatBytes(info.bytes)}, modified ${info.modified}${shaNote} ---`;
   const text = `${header}${numbered.text === '' && visibleLastLine < result.firstLine ? '' : `\n${numbered.text}`}${note}`;
   return {
     text,

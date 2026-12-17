@@ -189,7 +189,8 @@ export async function applyPatchWithMode(
   stdout: Writer,
   stderr: Writer,
   resolvePath: PatchPathResolver = defaultPathResolver,
-  fs: ProjectFs = localFs
+  fs: ProjectFs = localFs,
+  expectedAbsentPaths?: Set<string>
 ): Promise<AppliedPatchDelta> {
   let hunks: Hunk[];
   try {
@@ -204,7 +205,7 @@ export async function applyPatchWithMode(
     throw new ApplyPatchFailure(ApplyPatchError.fromParseError(error), emptyDelta());
   }
 
-  return await applyHunksWithMode(hunks, updateFileMode, cwd, stdout, stderr, resolvePath, fs);
+  return await applyHunksWithMode(hunks, updateFileMode, cwd, stdout, stderr, resolvePath, fs, expectedAbsentPaths);
 }
 
 /** `apply_hunks_with_mode`. */
@@ -215,11 +216,12 @@ export async function applyHunksWithMode(
   stdout: Writer,
   stderr: Writer,
   resolvePath: PatchPathResolver = defaultPathResolver,
-  fs: ProjectFs = localFs
+  fs: ProjectFs = localFs,
+  expectedAbsentPaths?: Set<string>
 ): Promise<AppliedPatchDelta> {
   const delta = emptyDelta();
   try {
-    const affectedPaths = await applyHunksToFiles(hunks, updateFileMode, cwd, resolvePath, delta, fs);
+    const affectedPaths = await applyHunksToFiles(hunks, updateFileMode, cwd, resolvePath, delta, fs, expectedAbsentPaths);
     printSummary(affectedPaths, stdout);
     return delta;
   } catch (error) {
@@ -235,13 +237,29 @@ export async function applyHunksWithMode(
  * `apply_hunks_to_files`: applies each parsed patch hunk to the filesystem, reporting which files
  * were added, modified, or deleted.
  */
+function consumeExpectedAbsent(expectedAbsent: Set<string> | undefined, fs: ProjectFs, target: string): boolean {
+  if (!expectedAbsent || expectedAbsent.size === 0) return false;
+  if (expectedAbsent.delete(target)) return true;
+  if (fs === localFs && process.platform === 'win32') {
+    const folded = target.toLowerCase();
+    for (const candidate of expectedAbsent) {
+      if (candidate.toLowerCase() === folded) {
+        expectedAbsent.delete(candidate);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 async function applyHunksToFiles(
   hunks: readonly Hunk[],
   updateFileMode: ApplyPatchFileUpdateMode,
   cwd: string,
   resolvePath: PatchPathResolver,
   delta: AppliedPatchDelta,
-  fs: ProjectFs
+  fs: ProjectFs,
+  expectedAbsentPaths?: Set<string>
 ): Promise<AffectedPaths> {
   if (hunks.length === 0) throw new Error('No files were modified.');
 
@@ -267,7 +285,8 @@ async function applyHunksToFiles(
     if (hunk.kind === 'add_file') {
       await ensurePatchSourceWithinBudget(fs, resolved, true);
       const overwrittenContent = await readOptionalFileTextForDelta(fs, resolved, delta);
-      await tryWrite(writeFileWithMissingParentRetry(fs, resolved, hunk.contents));
+      const exclusive = consumeExpectedAbsent(expectedAbsentPaths, fs, resolved);
+      await tryWrite(writeFileWithMissingParentRetry(fs, resolved, hunk.contents, exclusive));
       delta.changes.push({
         path: resolved,
         change: { kind: 'add', content: hunk.contents, overwrittenContent }
@@ -316,7 +335,8 @@ async function applyHunksToFiles(
     if (hunk.movePath !== null) {
       const destination = resolvePath(hunk.movePath, cwd);
       const overwrittenMoveContent = await readOptionalFileTextForDelta(fs, destination, delta);
-      await tryWrite(writeFileWithMissingParentRetry(fs, destination, newContents));
+      const exclusive = consumeExpectedAbsent(expectedAbsentPaths, fs, destination);
+      await tryWrite(writeFileWithMissingParentRetry(fs, destination, newContents, exclusive));
       const destinationChangeIndex = delta.changes.length;
       delta.changes.push({
         path: destination,
@@ -440,9 +460,10 @@ async function noteExistingPathDeltaSupport(fs: ProjectFs, path: string, delta: 
   }
 }
 
-async function writeFileWithMissingParentRetry(fs: ProjectFs, path: string, contents: string): Promise<void> {
+async function writeFileWithMissingParentRetry(fs: ProjectFs, path: string, contents: string, exclusive = false): Promise<void> {
+  const writeOpts = exclusive ? { exclusive: true } : undefined;
   try {
-    await fs.writeFile(path, contents);
+    await fs.writeFile(path, contents, writeOpts);
     return;
   } catch (error) {
     if (errorCode(error) !== 'ENOENT') {
@@ -454,7 +475,7 @@ async function writeFileWithMissingParentRetry(fs: ProjectFs, path: string, cont
     fs.createDirectory(parent, { recursive: true }),
     () => `Failed to create parent directories for ${path}`
   );
-  await withContext(fs.writeFile(path, contents), () => `Failed to write file ${path}`);
+  await withContext(fs.writeFile(path, contents, writeOpts), () => `Failed to write file ${path}`);
 }
 
 /** `print_summary`: the summary of changes, in git-style format. */
@@ -483,6 +504,8 @@ export async function executeApplyPatch(options: {
   resolvePath?: PatchPathResolver;
   /** Where the files are: this computer by default, or a server folder's SFTP (#1469). */
   fs?: ProjectFs;
+  /** Paths observed absent before execution whose first write must fail if created concurrently. */
+  expectedAbsentPaths?: ReadonlySet<string>;
 }): Promise<ApplyPatchExecution> {
   const startedAt = performance.now();
   const stdout: Writer = { text: '' };
@@ -497,7 +520,8 @@ export async function executeApplyPatch(options: {
       stdout,
       stderr,
       options.resolvePath ?? defaultPathResolver,
-      options.fs ?? localFs
+      options.fs ?? localFs,
+      options.expectedAbsentPaths ? new Set(options.expectedAbsentPaths) : undefined
     );
   } catch (error) {
     failed = true;

@@ -5,6 +5,7 @@ import { BinaryReadError, listDirectoryLevel, readTextFile, walkFiles } from '..
 import { MAX_READ_FILE_BYTES, MAX_WALK_DEPTH } from '../src/main/codex/filesystem.js';
 import { FsOpError } from '../src/main/fsops.js';
 import { rawPromises } from '../src/main/rawfs.js';
+import { localFs, type ProjectFs } from '../src/main/remote/project-fs.js';
 import { DIR_LINK, makeTempDir, removeTempDir, writeTree } from './helpers.js';
 
 /*
@@ -48,6 +49,17 @@ afterAll(async () => {
 const at = (name: string): string => path.join(dir, name);
 
 describe('readTextFile', () => {
+  it('counts bare CR and CRLF consistently when CRLF spans chunks', async () => {
+    const file = at('mixed-endings.txt');
+    await fs.writeFile(file, 'first\rsecond\r\nthird\nfourth\r');
+    const projectFs: ProjectFs = { ...localFs, async *readFileStream() {
+      yield Buffer.from('first\rsecond\r');
+      yield Buffer.from('\nthird\nfourth\r');
+    } };
+    const result = await readTextFile(file, { startLine: 2, endLine: 3, fs: projectFs });
+    expect(result).toMatchObject({ text: 'second\nthird', firstLine: 2, lastLine: 3, totalLines: 4 });
+  });
+
   it('keeps Codex\'s 512 MiB full-file primitive ceiling instead of regressing it to 64 MiB', () => {
     expect(MAX_READ_FILE_BYTES).toBe(512 * 1024 * 1024);
   });
