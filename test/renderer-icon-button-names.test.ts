@@ -10,7 +10,8 @@ const NAMED_WHEN_SHOWN: Record<string, string> = {
   scheduleLinePause: 'paintScheduleLine (chat.ts) sets title and aria-label',
   scheduleLineEdit: 'paintScheduleLine (chat.ts) sets title and aria-label',
   commitStepAction: 'commit-dialog.ts writes the step label as its text before showing it',
-  chatBranchOrigin: 'chat.ts writes "Branched from ..." as its text before showing it'
+  chatBranchOrigin: 'chat.ts writes "Branched from ..." as its text before showing it',
+  usageChip: 'usage-chip.ts paint() sets aria-label and title before showing it'
 };
 
 const page = new JSDOM(readFileSync(new URL('../src/renderer/index.html', import.meta.url), 'utf8'));
@@ -50,5 +51,22 @@ it('keeps the Checks close button named, in the new words, after a language chan
   expect(words()).toEqual(['Schließen', 'Schließen']);
   setLanguage('en');
   expect(words()).toEqual(['Close', 'Close']);
+  own.window.close();
+});
+
+it('names the usage chip, which starts empty and hidden, before it is shown', async () => {
+  const own = new JSDOM(readFileSync(new URL('../src/renderer/index.html', import.meta.url), 'utf8'), { url: 'https://local.test/' });
+  vi.stubGlobal('window', own.window); vi.stubGlobal('document', own.window.document); vi.stubGlobal('localStorage', own.window.localStorage);
+  const reading = { model: 'Codex', scope: 'codex', remaining: null, remainingPercent: 75, resetAt: Date.now() + 3_600_000, windowSeconds: 18000, observedAt: Date.now() };
+  Object.assign(own.window, { api: { getUsageLimits: async () => ({ ok: true, data: [reading] }) } });
+  const { initUsageChip } = await import('../src/renderer/usage-chip.js');
+  const chip = own.window.document.getElementById('usageChip') as HTMLButtonElement;
+  expect(chip.hidden).toBe(true);
+  const controller = initUsageChip(() => undefined);
+  controller.setEnabled(true);
+  await vi.waitFor(() => expect(chip.hidden).toBe(false));
+  expect(chip.getAttribute('aria-label')).toMatch(/^ChatGPT usage limits\. 5 h: 75% left/);
+  expect(chip.getAttribute('title')).toContain('Open Usage settings');
+  controller.setEnabled(false);
   own.window.close();
 });
