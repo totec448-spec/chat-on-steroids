@@ -7151,11 +7151,12 @@ Windows input tools except launch_app accept optional `observe` (query, role, ma
 and the same bounded wait). Return `{completed_count,completed_routes,observation}` with the
 normal text-only state; without observe the input acknowledgement is unchanged. Input and
 the first probe share the exclusive lock; wait delays do not. Check live Control, Screen
-and applicable ClipboardWrite permission epochs and pending caller state before input and
+and applicable ClipboardWrite permission epochs captured at handler entry (before any native
+browser-chord probe) and pending caller state before input and
 publication; revocation followed by re-enabling still invalidates pending observation.
 Pin indexed/coordinate state before Desktop Ask; Ask discloses the subsequent read and
 does not occupy a wait admission slot. Recheck caller and pinned state after Ask;
-cancelled observed calls skip queued questions or close an open prompt and its mirror.
+cancelled observed calls return promptly, skip queued questions or close an open prompt and its mirror.
 Publish refs only after transport validation. A failed post-action read preserves completion
 evidence; do not retry completed input. Share wait admission limits and pseudonymous aggregate logs.
 Operational Desktop errors expose their original code, nullable completion evidence and a concrete

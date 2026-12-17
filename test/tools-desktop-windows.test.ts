@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { capabilityTools, DESKTOP_CAPABILITIES, type Capabilities } from '../src/shared/types.js';
 import { BROWSER_READ_TOOLS, BROWSER_WRITE_TOOLS } from '../src/shared/browser-control.js';
+import { toolSchemaJson } from '../src/main/mcp/tool-declarations.js';
 
 const native = vi.hoisted(() => ({
   log: vi.fn(), act: vi.fn(), getWindowState: vi.fn(), call: null as any, apis: [] as any[],
@@ -58,7 +59,8 @@ beforeEach(() => {
 
 describe('Windows Desktop public registrar', () => {
   it('requires Screen before asking or dispatching an observed input', async () => {
-    const api = surface({ screen: false });
+    const api = surface();
+    api.caps.screen = false;
     const response = await api.call('type_text', { window, text: 'hello', observe: {} });
     expect(response.structuredContent.error.code).toBe('TOOL_DISABLED');
     expect(response.content[0].text).toContain('No input was sent.');
@@ -66,10 +68,22 @@ describe('Windows Desktop public registrar', () => {
     expect(ask.asked).toHaveLength(0);
     expect(native.apis[0].type_text).not.toHaveBeenCalled();
   });
-  it('advertises observe only with exposed Screen, even when declaration caching switches surfaces', () => {
-    expect(surface().tools.get('click')!.config.description).toContain('Optional observe');
-    expect(surface({ screen: false }).tools.get('click')!.config.description).not.toContain('Optional observe');
-    expect(surface().tools.get('click')!.config.description).toContain('Optional observe');
+  it('publishes observe only with exposed Screen, even when declaration caching switches surfaces', async () => {
+    const full = surface(), controlOnly = surface({ screen: false }), restored = surface();
+    const methods = ['click', 'press_key', 'type_text', 'scroll', 'set_value', 'drag', 'perform_secondary_action', 'activate_window'];
+    for (const method of methods) {
+      for (const [api, expected] of [[full, true], [controlOnly, false], [restored, true]] as const) {
+        const config = api.tools.get(method)!.config;
+        expect(config.description.includes('Optional observe')).toBe(expected);
+        const schema = toolSchemaJson(config.inputSchema) as any;
+        expect(Object.hasOwn(schema.properties, 'observe')).toBe(expected);
+      }
+    }
+    const config = controlOnly.tools.get('type_text')!.config;
+    expect(config.inputSchema.safeParse({ window, text: 'hello', observe: {} }).success).toBe(false);
+    expect(ask.asked).toHaveLength(0);
+    await controlOnly.call('type_text', { window, text: 'hello' });
+    expect(native.apis[0].type_text).toHaveBeenCalledExactlyOnceWith({ window, text: 'hello' });
   });
   it('asks about reading, ends the input step before polling, and publishes observed text', async () => {
     const api = surface();
@@ -139,6 +153,59 @@ describe('Windows Desktop public registrar', () => {
     expect(response.content[0].text).not.toContain('No input was sent');
     expect(publish).not.toHaveBeenCalled();
     expect(native.apis[0].type_text).toHaveBeenCalledOnce();
+  });
+  it.each(['control', 'clipboardWrite'] as const)('rejects observed paste when %s is revoked and restored during Ask', async cap => {
+    const api = surface();
+    ask.onAsk = () => {
+      native.liveCaps[cap] = false;
+      native.epochs[cap]++;
+      native.liveCaps[cap] = true;
+    };
+    const result = await api.call('type_text', { window, text: 'one\ntwo', observe: {} });
+    expect(result.structuredContent.error.code).toBe('TOOL_DISABLED');
+    expect(result.content[0].text).toContain('No input was sent.');
+    expect(native.apis[0].type_text).not.toHaveBeenCalled();
+    expect(ask.ended).toBe(1);
+  });
+  it('captures the Control epoch before the browser chord probe', async () => {
+    const api = surface();
+    native.getWindowState.mockImplementationOnce(async () => {
+      native.liveCaps.control = false;
+      native.epochs.control++;
+      native.liveCaps.control = true;
+      return { window: { id: 71, title: 'Editor', process: 'notepad' } };
+    });
+    const result = await api.call('press_key', { window, key: 'Control_L+t', observe: {} });
+    expect(result.structuredContent.error.code).toBe('TOOL_DISABLED');
+    expect(result.content[0].text).toContain('No input was sent.');
+    expect(ask.asked).toHaveLength(0);
+    expect(native.apis[0].press_key).not.toHaveBeenCalled();
+  });
+  it.each(['TOOL_DISABLED', 'VERIFY_CANCELLED', 'STALE_REF', 'STALE_WINDOW_STATE'])('identifies wrapped first-action %s as pre-input', async code => {
+    const api = surface();
+    await api.call('list_windows');
+    native.apis[0].type_text.mockRejectedValueOnce(new ComputerError(
+      'PARTIAL_BATCH: completed_count=0 failed_index=0 routes=unavailable. ' + code + ': fixture guard',
+      { completedCount: 0, failedIndex: 0 }
+    ));
+    const result = await api.call('type_text', { window, text: 'once', observe: {} });
+    expect(result.structuredContent.error).toMatchObject({ code, completed_count: 0, failed_index: 0 });
+    expect(result.content[0].text).toContain('No input was sent.');
+    expect(result.content[0].text).not.toMatch(/Do not infer|Do not repeat completed input/);
+  });
+  it.each([
+    ['TOOL_DISABLED: revoked. Clipboard text was replaced; paste delivery is not confirmed.', 0, 0],
+    ['VERIFY_CANCELLED: cancelled', 1, 1],
+    ['INPUT_FAILED: uncertain native failure', 0, 0]
+  ] as const)('retains conservative recovery for %s with %s completed', async (message, completedCount, failedIndex) => {
+    const api = surface();
+    await api.call('list_windows');
+    native.apis[0].type_text.mockRejectedValueOnce(new ComputerError(
+      `PARTIAL_BATCH: completed_count=${completedCount} failed_index=${failedIndex}. ${message}`, { completedCount, failedIndex }
+    ));
+    const result = await api.call('type_text', { window, text: 'once', observe: {} });
+    expect(result.content[0].text).not.toContain('No input was sent.');
+    expect(result.content[0].text).toContain('Do not repeat completed input');
   });
   it('does not require ClipboardWrite to remain granted for single-line input', async () => {
     const api = surface();

@@ -177,10 +177,12 @@ function nativeFailure(error: unknown, waiting = false, observing = false): Tool
   const code = /^(?:PARTIAL_BATCH:[^\r\n]*?\. )?([A-Z][A-Z0-9_]*):/.exec(error.message)?.[1] ??
     (observing && error.completedCount !== null ? 'INPUT_FAILED' : undefined);
   if (!code) return null;
-  // Dispatch failures carry nullable/partial completion evidence even when zero
-  // actions completed. Only unwrapped admission/permission/cancellation errors
-  // are proof that observed input was never sent.
-  const beforeInput = observing && error.completedCount === null && ['VERIFY_BUSY', 'TOOL_DISABLED', 'VERIFY_CANCELLED'].includes(code);
+  // A wrapped first-action guard failure is also pre-input. Do not treat
+  // arbitrary zero-completion failures or an already published clipboard as safe.
+  const stale = ['STALE_FRAME', 'STALE_SCREENSHOT', 'STALE_WINDOW_STATE', 'STALE_REF', 'STALE_UI_REF', 'STALE_UI_SNAPSHOT', 'UNKNOWN_UI_REF'].includes(code);
+  const beforeInput = observing && (error.completedCount === null || (error.completedCount === 0 && error.failedIndex === 0)) &&
+    (stale || ['VERIFY_BUSY', 'TOOL_DISABLED', 'VERIFY_CANCELLED'].includes(code)) &&
+    !error.message.includes('Clipboard text was replaced; paste delivery is not confirmed.');
   let recovery: string;
   switch (code) {
     case 'CAPTURE_FAILED':
@@ -235,6 +237,7 @@ function nativeFailure(error: unknown, waiting = false, observing = false): Tool
       recovery = 'Inspect the current window before deciding which input is still needed. Unconfirmed input may have had effects.';
       break;
   }
+  if (beforeInput && stale) recovery = 'No input was sent. ' + recovery;
   const detail = { code, message: error.message, recovery, completed_count: error.completedCount ?? null,
     failed_index: error.failedIndex ?? null, completed_routes: error.completedRoutes ?? null };
   const completedAdvice = beforeInput ? '' : '\nDo not repeat completed input. Inspect the current result before deciding which action is still needed.';
@@ -248,11 +251,29 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
     const capability = read ? 'screen' : 'control';
     if (!reg.exposedCaps[capability]) continue;
     const advertiseObserve = reg.exposedCaps.screen && !read && method !== 'launch_app';
-    reg.register(method, toolDeclaration(method, () => ({
-      description: DESCRIPTIONS[method]! + (advertiseObserve ? ' Optional observe returns fresh text after input, with optional wait.' : ''),
-      inputSchema: WINDOWS_API_SCHEMAS[method],
-      annotations: { readOnlyHint: read, destructiveHint: !read, idempotentHint: read, openWorldHint: true }
-    }), advertiseObserve ? 'windows-observe' : 'windows'), input => reg.guarded(capability, method, async () => {
+    reg.register<z.ZodType<Record<string, unknown>>>(method, toolDeclaration(method, () => {
+      const schema = WINDOWS_API_SCHEMAS[method];
+      const shape = schema.shape;
+      // Strict here so a stale client cannot send observe and accidentally
+      // turn it into plain input when Screen was never exposed.
+      const inputSchema = !advertiseObserve && 'observe' in shape
+        ? z.strictObject(Object.fromEntries(Object.entries(shape).filter(([name]) => name !== 'observe')))
+        : schema;
+      return {
+        description: DESCRIPTIONS[method]! + (advertiseObserve ? ' Optional observe returns fresh text after input, with optional wait.' : ''),
+        inputSchema,
+        annotations: { readOnlyHint: read, destructiveHint: !read, idempotentHint: read, openWorldHint: true }
+      };
+    }, advertiseObserve ? 'windows-observe' : 'windows'), input => reg.guarded(capability, method, async () => {
+      const observing = !read && 'observe' in input && input.observe !== undefined;
+      const waiting = method === 'get_window_state' && 'wait' in input && input.wait !== undefined;
+      const needsClipboard = observing && method === 'type_text' && 'text' in input && /[\r\n]/.test(String(input.text));
+      const permissions: ('screen' | 'control' | 'clipboardWrite')[] = [];
+      if (waiting || observing) permissions.push('screen');
+      if (observing) permissions.push('control');
+      if (needsClipboard) permissions.push('clipboardWrite');
+      const epochs = permissions.map(cap => getDesktopPermissionEpoch(cap));
+      const call = currentCall();
       // The schema is checked by the same registrar for direct calls and code-mode children.
       if (method === 'type_text' && 'text' in input && /[\r\n]/.test(String(input.text)) && !reg.caps.clipboardWrite) {
         return fail('TOOL_DISABLED: multiline text needs the existing Replace clipboard text permission. No input ran.');
@@ -263,14 +284,13 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
           const refusal = await refuseBrowserChord(keys.key, keys.window);
           if (refusal) return fail(refusal);
         } catch (error) {
-          const failure = nativeFailure(error);
+          const failure = nativeFailure(error, waiting, observing);
           if (failure) return failure;
           throw error;
         }
       }
       // #1804: a step that takes the real mouse or keyboard may first ask the person at the computer.
       const step = read ? null : windowsStep(method, input as Record<string, unknown>);
-      const observing = !read && 'observe' in input && input.observe !== undefined;
       if (step && !observing) {
         const refusal = await askBeforeDesktopStep(step.words, step.app);
         if (refusal) return fail(refusal);
@@ -282,16 +302,9 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
       const endStep = () => {
         if (stepAdmitted && !stepEnded) { stepEnded = true; desktopStepEnded(); }
       };
-      const waiting = method === 'get_window_state' && 'wait' in input && input.wait !== undefined;
       try {
         if (waiting || observing) {
-          const call = currentCall();
           const callerId = createHmac('sha256', waitLogKey).update(principals[0]!).digest('hex').slice(0, 16);
-          const needsClipboard = observing && method === 'type_text' && 'text' in input && /[\r\n]/.test(String(input.text));
-          const permissions: ('screen' | 'control' | 'clipboardWrite')[] = ['screen'];
-          if (observing) permissions.push('control');
-          if (needsClipboard) permissions.push('clipboardWrite');
-          const epochs = permissions.map(cap => getDesktopPermissionEpoch(cap));
           const pending: ActiveWait = { principals, invalidated: false };
           const check = () => {
             if (call?.signal?.aborted) throw new ComputerError('VERIFY_CANCELLED: the observation request was cancelled.');

@@ -153,6 +153,9 @@ it('skips cancelled queued observed input and asks the next live caller', async 
   const live = ask.admit({ words: 'keys', app: null }, chat2);
   for (let i = 0; i < 10; i++) await Promise.resolve();
   abort.abort();
+  // The cancelled call settles even though the preceding prompt is still open.
+  await expect(cancelled).resolves.toMatch(/^VERIFY_CANCELLED:.*No input ran/);
+  expect(asked).toHaveLength(1);
   release('not-now');
   expect(await first).toBe(DECLINED_TEXT);
   expect(await cancelled).toMatch(/^VERIFY_CANCELLED:.*No input ran/);

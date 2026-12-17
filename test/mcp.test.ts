@@ -2147,6 +2147,25 @@ describe('desktop capabilities', () => {
     }
   });
 
+  it.skipIf(!IS_WINDOWS)('omits observe from a control-only surface and rejects cached observed input', async () => {
+    ctx.readOnly = false;
+    ctx.caps = withCaps({ control: true });
+    const tools = toolList(await desktop('tools/list'));
+    for (const name of ['click', 'press_key', 'type_text', 'scroll', 'set_value', 'drag', 'perform_secondary_action', 'activate_window']) {
+      const tool = tools.find(t => t.name === name)!;
+      expect(tool.inputSchema.properties).not.toHaveProperty('observe');
+      expect(tool.inputSchema.additionalProperties).toBe(false);
+    }
+    const args = { window: { app: 'fixture.exe', id: 1 }, text: 'not sent', observe: {} };
+    const direct = await desktop('tools/call', { name: 'type_text', arguments: args });
+    expect(failed(direct)).toBe(true);
+    expect(JSON.stringify(direct.body)).toMatch(/observe/);
+    const nested = await desktop('tools/call', { name: 'exec', arguments: { code: `const r = await tools.type_text(${JSON.stringify(args)}); text(r);` } });
+    expect(JSON.stringify(nested.body)).toContain('INVALID_ARGUMENTS');
+    expect(JSON.stringify(nested.body)).toMatch(/observe/);
+    expect(JSON.stringify(nested.body)).not.toContain('input accepted');
+  });
+
   it.skipIf(!IS_WINDOWS)('rejects invalid Window2 input over HTTP before native observation or input', async () => {
     ctx.readOnly = false;
     ctx.caps = withCaps({ screen: true, control: true });

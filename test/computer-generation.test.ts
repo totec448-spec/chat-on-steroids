@@ -430,6 +430,18 @@ describe.each(['stdio', 'addon'] as const)('Desktop reply provenance (%s)', (tra
     expect(fake.requests.filter(r => r.op === 'act')).toHaveLength(2);
   });
 
+  it.runIf(transport === 'stdio')('wraps a pre-dispatch guard failure with zero completion without sending native input', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    const done = vi.fn();
+    await expect(computer.actAndObserve({ type: 'type', text: 'once' },
+      { window: 77, app: 'fixture.exe' },
+      { window: 77, expectedApp: 'fixture.exe' },
+      () => { throw new computer.ComputerError('TOOL_DISABLED: revoked before dispatch'); }, done))
+      .rejects.toMatchObject({ message: expect.stringMatching(/^PARTIAL_BATCH:.*TOOL_DISABLED:/), completedCount: 0, failedIndex: 0 });
+    expect(fake.requests.filter(r => r.waitEvidence || r.op === 'act').map(r => r.op)).toEqual(['snapshot']);
+    expect(done).not.toHaveBeenCalled();
+  });
+
   it.runIf(transport === 'stdio')('releases the desktop lock between post-action probes without repeating input', async () => {
     Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
     await computer.listWindows();

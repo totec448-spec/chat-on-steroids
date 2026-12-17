@@ -106,10 +106,20 @@ export function createDesktopAsk(deps: DesktopAskDeps): {
 
   return {
     admit(step, caller, signal) {
+      if (signal?.aborted) return Promise.resolve(CANCELLED_TEXT);
       if (deps.mode() === 'off') return Promise.resolve(null);
       const turn = queue.then(() => decide(step, caller, signal));
       queue = turn.catch(() => undefined);
-      return turn;
+      if (!signal) return turn;
+      // Return promptly to a cancelled caller, but keep the serialized queue
+      // intact: decide skips the cancelled question when its turn arrives.
+      let abort!: () => void;
+      const cancelled = new Promise<string>(resolve => {
+        abort = () => resolve(CANCELLED_TEXT);
+        signal.addEventListener('abort', abort, { once: true });
+        if (signal.aborted) abort();
+      });
+      return Promise.race([turn, cancelled]).finally(() => signal.removeEventListener('abort', abort));
     },
     stepEnded() { lastAppStepEndedAt = deps.now(); }
   };
