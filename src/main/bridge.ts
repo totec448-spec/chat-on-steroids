@@ -45,7 +45,8 @@ import { pendingBrowserPreferenceRequest, acknowledgeBrowserPreferences } from '
 import { acceptWebChatTitle, authorizeWebChatRename, offerWebChatTitleCheck } from './web-chat-title.js';
 import { sessionFinishHeld, releaseSessionFinish, getSessionFinishDraft, sessionFinishWaiting } from './session/finish.js';
 import { observeUsage } from './session/usage.js';
-import { inBrowserDelivery, deliveryProof, automaticSendKind, heldBySendCheck, holdInputForSendCheck, pendingBrowserInputs, claimBrowserInput, acknowledgeBrowserInput, bindBrowserInputProject, failBrowserInput, lostBrowserOpening, completeBrowserDecision, listInputs, fileSilenceInput, fileRecoveryInput, advanceRecoveryInput, hasQueuedAfterTurnInput, inputBeforeGoal, pendingQueuedPickups, queuedInputOfferBlocker, continueAsOrdinaryMessage, recordQueuedPickupAttemptNow, syncQueuedPickupRecoveryNow, deferSilenceInput, revokeSilenceInputs, withdrawOwnContinuesAfterStop, endRecoveryInput, failBranchInput, retryUnclaimedInput, failInputsForDeletedConversation, ownUnsentTexts, ownSentResidue, retireMismatchedRecoveryInput, noteInputHeld } from './session/input.js';
+import { inBrowserDelivery, deliveryProof, automaticSendKind, heldBySendCheck, holdInputForSendCheck, pendingBrowserInputs, claimBrowserInput, acknowledgeBrowserInput, bindBrowserInputProject, failBrowserInput, lostBrowserOpening, completeBrowserDecision, listInputs, fileSilenceInput, fileRecoveryInput, advanceRecoveryInput, hasQueuedAfterTurnInput, inputBeforeGoal, pendingQueuedPickups, queuedInputOfferWait, continueAsOrdinaryMessage, recordQueuedPickupAttemptNow, syncQueuedPickupRecoveryNow, deferSilenceInput, revokeSilenceInputs, withdrawOwnContinuesAfterStop, endRecoveryInput, failBranchInput, retryUnclaimedInput, failInputsForDeletedConversation, ownUnsentTexts, ownSentResidue, retireMismatchedRecoveryInput, noteInputHeld } from './session/input.js';
+import { queueWaitLogText } from '../shared/queue-wait.js';
 /**
  * The local bridge between the Chrome extension and this app.
  *
@@ -4270,7 +4271,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           if (heldClaimsLogged.get(automatic.id) !== hold.attempt) {
             heldClaimsLogged.set(automatic.id, hold.attempt);
             if (heldClaimsLogged.size > 256) heldClaimsLogged.delete(heldClaimsLogged.keys().next().value!);
-            logInfo(`send check: ${kind} ${automatic.id} attempt ${hold.attempt} still held until ${new Date(hold.nextAt).toISOString()} (${hold.reason}); a page asked to send it`);
+            logInfo(`input ${automatic.id} waits: ${queueWaitLogText('send-check', `${kind} attempt ${hold.attempt} still held until ${new Date(hold.nextAt).toISOString()} (${hold.reason}); a page asked to send it`)}`);
           }
           return json(res, 200, { input: null }, origin);
         }
@@ -11613,7 +11614,7 @@ async function inspectOwedPickups(now: number, focus?: PickupFocus): Promise<boo
     // Not while its pages refuse it because the chat shows another last question: as an ordinary message it
     // would lose that check and answer the wrong question (CodeRabbit on #2030).
     if (reply.queued && reply.inputId && now - reply.acceptedAt >= RECOVERY_ORDINARY_AFTER_MS && !questionChangedRefusalActive(reply.inputId, now)) {
-      const stuck = watch.stoppedAt || watch.attempts >= 1 ? `not claimed after ${watch.attempts} reload(s)` : await queuedInputOfferBlocker(reply.inputId);
+      const stuck = watch.stoppedAt || watch.attempts >= 1 ? `not claimed after ${watch.attempts} reload(s)` : await queuedInputOfferWait(reply.inputId).then(wait => wait ? queueWaitLogText(wait.reason, wait.text) : null);
       if (stuck) {
         const outcome = await continueAsOrdinaryMessage(reply.inputId, stuck, RECOVERY_ORDINARY_AFTER_MS);
         if ('row' in outcome) {
@@ -11662,7 +11663,8 @@ async function inspectOwedPickups(now: number, focus?: PickupFocus): Promise<boo
     // only spends the budget (2026-10-31: three reloads for an automatic Continue the app withheld,
     // then a stop, and no word of why). Say which gate holds it, once per chat and reason.
     if (reply.queued && reply.inputId) {
-      const blocker = await queuedInputOfferBlocker(reply.inputId);
+      const wait = await queuedInputOfferWait(reply.inputId);
+      const blocker = wait ? queueWaitLogText(wait.reason, wait.text) : null;
       if (blocker) {
         const key = `${reply.conversationId}|${reply.inputId}|${blocker}`;
         if (!pickupWithheldLogged.has(key)) {

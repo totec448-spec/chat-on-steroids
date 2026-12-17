@@ -4274,5 +4274,13 @@
   "- {0} (pending)": "- {0} (en attente)",
   "- and {0} more": "- et {0} autres",
   "For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed (for example because the request changed).": "Pour chacune, terminez-la et marquez-la comme terminée dans update_plan, ou marquez-la comme terminée en disant en une ligne pourquoi elle est devenue inutile (par exemple, la demande a changé).",
-  "If only I can do a step, say which one. Then give the final answer.": "Si une étape ne peut être faite que par moi, dites laquelle. Donnez ensuite la réponse finale."
+  "If only I can do a step, say which one. Then give the final answer.": "Si une étape ne peut être faite que par moi, dites laquelle. Donnez ensuite la réponse finale.",
+  "Waiting for an earlier message of this chat to go first": "En attente qu'un message précédent de ce chat parte en premier",
+  "Waiting for ChatGPT's current turn to end": "En attente de la fin du tour en cours de ChatGPT",
+  "Waiting for the automatic Continue of this chat to be ready": "En attente que le Continuer automatique de ce chat soit prêt",
+  "Waiting for this chat to be linked to a ChatGPT conversation": "En attente que ce chat soit lié à une conversation ChatGPT",
+  "Waiting: this chat's browser tab was closed": "En attente : l'onglet du navigateur de ce chat a été fermé",
+  "Waiting: this chat is blocked": "En attente : ce chat est bloqué",
+  "Waiting for this chat to be restored from ChatGPT's archive": "En attente de la restauration de ce chat depuis l'archive de ChatGPT",
+  "ChatGPT's page was busy · trying this message again shortly": "La page de ChatGPT était occupée · nouvel essai de ce message sous peu"
 }

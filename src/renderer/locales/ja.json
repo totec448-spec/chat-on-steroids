@@ -4104,5 +4104,13 @@
   "- {0} (pending)": "- {0} (待機中)",
   "- and {0} more": "- ほか {0} 件",
   "For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed (for example because the request changed).": "それぞれについて、作業を終えて update_plan で完了にするか、完了にしたうえで不要になった理由（たとえば依頼が変わったため）を1行で書いてください。",
-  "If only I can do a step, say which one. Then give the final answer.": "私にしかできないステップがある場合は、どれかを書いてください。そのうえで最終回答をお願いします。"
+  "If only I can do a step, say which one. Then give the final answer.": "私にしかできないステップがある場合は、どれかを書いてください。そのうえで最終回答をお願いします。",
+  "Waiting for an earlier message of this chat to go first": "このチャットの先行メッセージが先に送信されるのを待っています",
+  "Waiting for ChatGPT's current turn to end": "ChatGPT の現在のターンが終了するのを待っています",
+  "Waiting for the automatic Continue of this chat to be ready": "このチャットの自動「続行」の準備を待っています",
+  "Waiting for this chat to be linked to a ChatGPT conversation": "このチャットが ChatGPT の会話に関連付けられるのを待っています",
+  "Waiting: this chat's browser tab was closed": "待機中: このチャットのブラウザタブが閉じられました",
+  "Waiting: this chat is blocked": "待機中: このチャットはブロックされています",
+  "Waiting for this chat to be restored from ChatGPT's archive": "このチャットが ChatGPT のアーカイブから復元されるのを待っています",
+  "ChatGPT's page was busy · trying this message again shortly": "ChatGPT のページがビジー状態でした · まもなくこのメッセージを再試行します"
 }

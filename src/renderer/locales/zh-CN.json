@@ -4104,5 +4104,13 @@
   "- {0} (pending)": "- {0}（待处理）",
   "- and {0} more": "- 还有 {0} 个",
   "For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed (for example because the request changed).": "请逐一处理：完成该步骤并在 update_plan 中标记为已完成，或标记为已完成并用一行说明为何不再需要（例如因为需求已变更）。",
-  "If only I can do a step, say which one. Then give the final answer.": "如果某一步只有我能做，请说明是哪一步。然后给出最终答复。"
+  "If only I can do a step, say which one. Then give the final answer.": "如果某一步只有我能做，请说明是哪一步。然后给出最终答复。",
+  "Waiting for an earlier message of this chat to go first": "正在等待此聊天中较早的消息先发送",
+  "Waiting for ChatGPT's current turn to end": "正在等待 ChatGPT 当前轮次结束",
+  "Waiting for the automatic Continue of this chat to be ready": "正在等待此聊天的自动继续准备就绪",
+  "Waiting for this chat to be linked to a ChatGPT conversation": "正在等待此聊天关联到 ChatGPT 对话",
+  "Waiting: this chat's browser tab was closed": "等待中：此聊天的浏览器标签页已关闭",
+  "Waiting: this chat is blocked": "等待中：此聊天已被屏蔽",
+  "Waiting for this chat to be restored from ChatGPT's archive": "正在等待此聊天从 ChatGPT 存档中恢复",
+  "ChatGPT's page was busy · trying this message again shortly": "ChatGPT 页面当时正忙 · 稍后会再次尝试发送此消息"
 }

@@ -4104,5 +4104,13 @@
   "- {0} (pending)": "- {0} (đang chờ)",
   "- and {0} more": "- và {0} bước khác",
   "For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed (for example because the request changed).": "Với từng bước, hãy hoàn thành rồi đánh dấu đã hoàn thành trong update_plan, hoặc đánh dấu đã hoàn thành và nói trong một dòng vì sao không còn cần nữa (ví dụ vì yêu cầu đã thay đổi).",
-  "If only I can do a step, say which one. Then give the final answer.": "Nếu có bước chỉ mình tôi làm được, hãy nói rõ là bước nào. Sau đó đưa ra câu trả lời cuối cùng."
+  "If only I can do a step, say which one. Then give the final answer.": "Nếu có bước chỉ mình tôi làm được, hãy nói rõ là bước nào. Sau đó đưa ra câu trả lời cuối cùng.",
+  "Waiting for an earlier message of this chat to go first": "Đang chờ tin nhắn trước đó của cuộc trò chuyện này được gửi trước",
+  "Waiting for ChatGPT's current turn to end": "Đang chờ lượt hiện tại của ChatGPT kết thúc",
+  "Waiting for the automatic Continue of this chat to be ready": "Đang chờ chức năng Tiếp tục tự động của cuộc trò chuyện này sẵn sàng",
+  "Waiting for this chat to be linked to a ChatGPT conversation": "Đang chờ cuộc trò chuyện này được liên kết với một cuộc hội thoại ChatGPT",
+  "Waiting: this chat's browser tab was closed": "Đang chờ: tab trình duyệt của cuộc trò chuyện này đã bị đóng",
+  "Waiting: this chat is blocked": "Đang chờ: cuộc trò chuyện này đã bị chặn",
+  "Waiting for this chat to be restored from ChatGPT's archive": "Đang chờ cuộc trò chuyện này được khôi phục từ kho lưu trữ của ChatGPT",
+  "ChatGPT's page was busy · trying this message again shortly": "Trang ChatGPT đang bận · sẽ thử gửi lại tin nhắn này sau ít phút"
 }
