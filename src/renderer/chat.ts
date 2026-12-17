@@ -61,7 +61,7 @@ import { drawMath, mathExtensions, separateDisplayMath, type MathSlots } from '.
 import { installFormulaMenu } from './formula-menu.js';
 import { DEFAULT_HELPER_CHAT_MODEL, isAstraModel } from '../shared/chat-models.js';
 import { supportsFinishAutomation } from '../shared/finish.js';
-import { answerAnchors, messageAnswerAnchors } from '../shared/markdown-export.js';
+import { answerActionAnchors } from '../shared/markdown-export.js';
 import type { InputImage, InputAttachment, InputAutomation } from '../shared/input.js';
 import { authoredTextOf, injectableAttachments, queuedFollowup, MAX_INPUT_IMAGES } from '../shared/input.js';
 import type { InputArgs, InputEntry } from '../main/session/input.js';
@@ -125,7 +125,7 @@ import { createSearchPopup } from './search-popup.js';
 import { holdToTalkShortcut, holdToTalkSupported, primaryShortcut } from './shortcuts.js';
 import { initSshProjectDialog } from './ssh-project-dialog.js';
 import { keyBelongsElsewhere, nextOwnMessage } from './message-jumps.js';
-import { firstTurnStart, renderTurnChanges, turnEditCount, turnFinished, turnFrom } from './turn-changes.js';
+import { loadedTurnChanges, renderTurnChanges } from './turn-changes.js';
 import { initSharePage } from './share-page.js';
 import { initFeedbackDialog } from './feedback-dialog.js';
 import { createChatgptProjectPicker } from './chatgpt-project-picker.js';
@@ -7392,10 +7392,10 @@ function paintDetail(followBottom = historyBefore === null): void {
       timelineRows.push(row);
     }
   };
-  const duplicateErrors = duplicateChatErrors(events);
+  const errors = shown.some(event => event.kind === 'chat_error') ? duplicateChatErrors(events, 'includeOrder') : undefined;
   // Completed turns and the answer message that carries their copy/export actions.
-  const anchors = answerAnchors(events);
-  const looseAnchors = messageAnswerAnchors(events);
+  const { turns: anchors, messages: looseAnchors } = answerActionAnchors(events);
+  const changes = anchors.size ? loadedTurnChanges(events) : null;
   const steeredAsks = steeredUserMessages(events);
   const workedSegments = exchangeSegments(events, steeredAsks);
   const workers = sessions.filter(entry => entry.origin?.kind === 'worker' && entry.origin.fromSessionId === selectedId && selectedId !== null);
@@ -7405,7 +7405,7 @@ function paintDetail(followBottom = historyBefore === null): void {
   heldAtPaint = writing?.seq ?? null;
   const laterMessages = laterMessageCounts(items);
   for (const item of items) {
-    if (item.kind === 'event' && duplicateErrors.has(item.event.seq)) continue;
+    if (item.kind === 'event' && errors?.duplicates.has(item.event.seq)) continue;
     appendRetiredInputs(item.kind === 'event' ? item.event.time : item.kind === 'earlier' ? item.fold.time : item.block.time);
     if (!deps.state()?.config.ui.developerMode && item.kind === 'event' && item.event.source === 'app' && item.event.kind === 'progress' && item.event.progressId?.startsWith('browser-repair:')) continue;
     if (!deps.state()?.config.ui.developerMode && item.kind === 'event' && ['session_start', 'session_end', 'turn_start', 'turn_end', 'note'].includes(item.event.kind) &&
@@ -7419,9 +7419,9 @@ function paintDetail(followBottom = historyBefore === null): void {
     // #1827: what a finished answer changed, once its turn is over, so the card never changes under the reader.
     // A long turn's early edits can be outside the loaded page: an answer whose turn start is not
     // loaded asks too, and its card stays hidden when the turn edited nothing. A new edit refreshes it.
-    const loadedEdits = answerTurn ? turnEditCount(events, answerTurn) : 0;
-    const changedFiles = !!answerTurn && item.kind === 'event' && turnFinished(events, answerTurn, item.event.seq) &&
-      (loadedEdits > 0 || !firstTurnStart(events, answerTurn));
+    const change = answerTurn ? changes?.get(answerTurn) : undefined;
+    const loadedEdits = change?.edits ?? 0;
+    const changedFiles = !!answerTurn && (loadedEdits > 0 || change?.from === undefined);
     const held = item.kind === 'event' && item.event.kind === 'assistant_message' && writing && item.event.seq === writing.seq
       ? { ...item.event, message: { ...item.event.message, text: writing.shown, chars: writing.shown.length } } : null;
     // A held message is drawn again only when a block finishes or its sources change: each chunk
@@ -7430,7 +7430,7 @@ function paintDetail(followBottom = historyBefore === null): void {
     // Its final text is not held. The shown text itself is compared: a revision can rewrite it to the same length.
     const sig = (held ? `${itemSignature({ kind: 'event', event: { ...held, seq: 0, time: 0, renderedHtml: undefined } })}\u0000held${JSON.stringify(held.references ?? [])}\u0000${held.message.text}`
       : itemSignature(item)) + (item.kind === 'event' && item.event.kind === 'chat_error'
-      ? JSON.stringify(chatErrorPresentation(item.event, events)) : '') + (answerTurn || looseAnswer ? '\u0000answer' : '') + (changedFiles ? `\u0000changes:${loadedEdits}:${project?.id ?? ''}` : '') +
+      ? JSON.stringify(chatErrorPresentation(item.event, events, errors)) : '') + (answerTurn || looseAnswer ? '\u0000answer' : '') + (changedFiles ? `\u0000changes:${loadedEdits}:${change?.from ?? 0}:${project?.id ?? ''}` : '') +
       (item.kind === 'event' && stoppedTurnEnd(item.event, events) ? '\u0000stopped' : '') +
       (item.kind === 'compaction' && item !== latestCompaction ? '\u0000superseded' : '') +
       (item.kind === 'event' && editableQuestion(item.event, events) ? `\u0000edit:${laterMessages.get(item.event.seq) ?? 0}` : '');
@@ -7456,7 +7456,7 @@ function paintDetail(followBottom = historyBefore === null): void {
       item.kind === 'event' && item.event.kind === 'assistant_message' ? { text: item.event.message.text, time: item.event.time } : undefined));
     if (changedFiles && answerTurn && selectedId) {
       const sessionId = selectedId;
-      const from = turnFrom(events, answerTurn);
+      const from = change?.from ?? 0;
       built.querySelector('.said')?.append(renderTurnChanges({ sessionId, turnId: answerTurn, from,
         current: () => selectedId === sessionId,
         openReview: project ? () => void reviewPanel?.show() : null,
