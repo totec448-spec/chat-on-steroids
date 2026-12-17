@@ -14,7 +14,7 @@ import { initChatCycle } from './chat-cycle.js';
 import { createWorkspaceTerminal } from './workspace-terminal.js';
 import { sendTerminalSelection } from './terminal-selection.js';
 import { createWorkspaceDocks } from './workspace-docks.js';
-import { currentLanguage, ui, t, tn } from './i18n.js';
+import { currentLanguage, neutralMarkup, ui, t, tn } from './i18n.js';
 import { isAppNoteKey } from '../shared/app-notes.js';
 import { APP_COMMANDS, initSkills } from './skills.js';
 import { imageStorageButton } from './image-storage.js';
@@ -5313,6 +5313,10 @@ export function renderedMessage(html: StoredText | null | undefined, fallback: s
       const value = pre.textContent ?? '';
       const language = languages.get(pre);
       const panel = el('div', 'markdown-code');
+      // A long line scrolls sideways; a focusable region lets the keyboard reach the rest, as for tables.
+      pre.tabIndex = 0;
+      pre.setAttribute('role', 'region');
+      ui(pre, 'aria-label', () => language ?? t('Code'));
       const header = el('div', 'tool-output-header');
       header.append(icon('i-terminal', 'ico'), el('strong', '', language ?? (() => t('Code'))));
       const copy = el('button', 'tool-copy', () => t('Copy')) as HTMLButtonElement;
@@ -7071,11 +7075,13 @@ function enter(node: HTMLElement): void {
 /**
  * Each answer block's markup as it was drawn. Blocks are compared by it, not by what is on screen
  * now: an opened source card, a Copied label or a fade would make a kept block differ forever.
+ * The markup leaves out the labels a language change rewrites in place, so a block drawn before
+ * the change still equals the same block drawn after it, and a focused one is not replaced.
  */
 const drawnBlocks = new WeakMap<Node, string>();
 function drawBlocks(row: Element): void {
   for (const node of row.querySelector('.said > .msg.rich')?.childNodes ?? []) {
-    drawnBlocks.set(node, node instanceof Element ? node.outerHTML : node.nodeValue ?? '');
+    drawnBlocks.set(node, neutralMarkup(node));
   }
 }
 

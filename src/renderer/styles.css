@@ -3381,6 +3381,8 @@ input[readonly] {
   border: 0;
   border-radius: 0;
 }
+/* The block clips its own outline, so the ring is drawn inside, in the accent: 3:1 on the block and its surround in both themes. */
+.msg.rich .markdown-code pre:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 
 /* Copy, Wrap and Save sit together at the header's end. */
 .msg.rich .markdown-code .tool-copy + .tool-copy { margin-left: 0; }
