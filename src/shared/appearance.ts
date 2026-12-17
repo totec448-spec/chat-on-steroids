@@ -79,11 +79,11 @@ export function contrastRatio(a: string, b: string): number {
 export function readableInk(background: string): string {
   return contrastRatio(background, '#ffffff') > contrastRatio(background, '#000000') ? '#ffffff' : '#000000';
 }
-function readableTint(color: string, background: string, ratio: number): string {
-  const ink = readableInk(background);
+function readableTint(color: string, background: string | readonly string[], ratio: number, ink = readableInk(Array.isArray(background) ? background[0]! : background as string)): string {
+  const surfaces = typeof background === 'string' ? [background] : background;
   for (let step = 0; step <= 20; step++) {
     const candidate = mixColor(color, ink, step / 20);
-    if (contrastRatio(candidate, background) >= ratio) return candidate;
+    if (surfaces.every(surface => contrastRatio(candidate, surface) >= ratio)) return candidate;
   }
   return ink;
 }
@@ -117,21 +117,35 @@ export function paletteTokens(background: string, accent: string, contrast: numb
   if (high) return highContrastTokens(background, accent);
   const card = mixColor(background, ink, .025 + .06 * c);
   const hover = mixColor(background, ink, .055 + .07 * c);
+  const popover = mixColor(background, ink, .06 + .06 * c);
+  const washes = [mixColor(background, accent, .12), mixColor(background, '#258552', .12), mixColor(background, '#d44545', .12)];
+  // Text is measured on the surface nearest the ink, as in high contrast below: the hovered row, a popover or
+  // a wash is darker than the card in a light theme (lighter in a dark one), so 4.5:1 on the card alone fell
+  // to 3.9:1 on a hovered row and 4.2:1 on a card in the default light theme.
+  const surfaces = [background, card, hover, popover, ...washes];
+  const reach = (color: string) => Math.min(...surfaces.map(surface => contrastRatio(color, surface)));
+  const tint = reach('#ffffff') > reach('#000000') ? '#ffffff' : '#000000';
+  // Every surface when some shade reaches 4.5:1 on all of them; on a mid-tone background none may, and then the
+  // surface the text was always measured on keeps its guarantee: the card, or the page for the accent.
+  const text = (color: string, on = card) => {
+    const all = readableTint(color, surfaces, 4.5, tint);
+    return reach(all) >= 4.5 ? all : readableTint(color, on, 4.5);
+  };
   return {
     '--page': background, '--ink': ink, '--card': card, '--sunk': mixColor(background, ink, .018 + .025 * c),
-    '--hover': hover, '--raise': hover, '--popover': mixColor(background, ink, .06 + .06 * c),
-    '--soft': readableTint(mixColor(background, ink, .53 + .2 * c), card, 4.5),
-    '--faint': readableTint(mixColor(background, ink, .43 + .2 * c), card, 4.5),
+    '--hover': hover, '--raise': hover, '--popover': popover,
+    '--soft': text(mixColor(background, ink, .53 + .2 * c)),
+    '--faint': text(mixColor(background, ink, .43 + .2 * c)),
     '--line': mixColor(background, ink, .09 + .13 * c), '--edge': mixColor(background, ink, .12 + .15 * c),
     '--track': mixColor(background, ink, .18 + .14 * c),
-    '--blue': readableTint(accent, background, 4.5), '--accent': readableTint(accent, background, 4.5),
+    '--blue': text(accent, background), '--accent': text(accent, background),
     '--accent-fill': accent, '--on-accent': readableInk(accent),
     '--wash': mixColor(background, accent, .12), '--blue-line': mixColor(background, accent, .3),
     '--accent-wash': mixColor(background, accent, .12), '--accent-edge': mixColor(background, accent, .35),
     '--knob-off': ink, '--knob-on': readableInk(accent),
-    '--green': readableTint('#258552', card, 4.5), '--green-wash': mixColor(background, '#258552', .12),
+    '--green': text('#258552'), '--green-wash': mixColor(background, '#258552', .12),
     '--green-line': mixColor(background, '#258552', .3),
-    '--red': readableTint('#d44545', card, 4.5), '--red-wash': mixColor(background, '#d44545', .12),
+    '--red': text('#d44545'), '--red-wash': mixColor(background, '#d44545', .12),
     '--red-line': mixColor(background, '#d44545', .3)
   };
 }
