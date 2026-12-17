@@ -1068,6 +1068,7 @@ let changedTranscripts: { all: boolean; ids: Set<string> } = { all: false, ids: 
 /** Summary values the selected transcript's latest live-tail read was requested against. */
 let detailStamp: { updatedAt: number; events: number } | null = null;
 let toolActivityTimer: number | undefined;
+let inboxAgeTimer: number | undefined;
 let sessionsLoadGeneration = 0;
 /** The newest whole-catalog read still running. Scheduled-list navigation waits for it before
  * deciding that a target is outside the newest page, so opening a chat never races showTab's load. */
@@ -2007,6 +2008,34 @@ function compactAge(at: number): string {
   // Under a minute rounds up to one; past weeks it goes on to months and years, never "104w", and
   // from the catalogs, where four months never reads like four minutes (2.1.47 round).
   return age.unit === 'second' ? compactAgeText(1, 'minute') : compactAgeText(age.value, age.unit);
+}
+
+/** Update the live age labels without replacing Inbox rows or interrupting focus. */
+const INBOX_AGE_REFRESH_MS = 30_000;
+
+function syncInboxAgeTimer(layout: 'projects' | 'inbox' = sidebarLayout()): void {
+  const shouldRun = visible && layout === 'inbox';
+  if (!shouldRun) {
+    if (inboxAgeTimer !== undefined) {
+      window.clearInterval(inboxAgeTimer);
+      inboxAgeTimer = undefined;
+    }
+    return;
+  }
+  if (inboxAgeTimer === undefined) inboxAgeTimer = window.setInterval(refreshInboxAgeLabels, INBOX_AGE_REFRESH_MS);
+}
+
+function refreshInboxAgeLabels(): void {
+  if (!visible || sidebarLayout() !== 'inbox') {
+    syncInboxAgeTimer();
+    return;
+  }
+  const byId = new Map(sessions.map(summary => [summary.id, summary]));
+  for (const age of $('chatList').querySelectorAll<HTMLElement>('.sess-age')) {
+    const id = age.closest<HTMLElement>('.sess[data-id]')?.dataset.id;
+    const summary = id ? byId.get(id) : undefined;
+    if (summary) age.textContent = compactAge(summary.updatedAt);
+  }
 }
 
 /** A chat quiet this long, not needing the person, running, unread or pinned, settles into the compact list below. */
@@ -9318,6 +9347,7 @@ function queuedWaitReason(entry: InputEntry): 'send-check' | 'extension' | 'tool
 export function chatApply(state: AppState, previous?: Config): void {
   const { config, bridge } = state;
   const sidebarPolicyChanged = !sidebarPolicyMatches(paintedSidebarPolicy, sidebarPolicySnapshot(config));
+  syncInboxAgeTimer(config.ui.appearance?.sidebarLayout === 'inbox' ? 'inbox' : 'projects');
   if (previous && JSON.stringify(previous.roots) !== JSON.stringify(config.roots)) reviewPanel?.invalidateChatEdits();
   applyRouteSettling(state.status.routeSettlingUntil ?? 0);
   if (bridgePresent !== bridge.present) { bridgePresent = bridge.present; paintPendingInputs(); }
@@ -9444,6 +9474,7 @@ export function chatApply(state: AppState, previous?: Config): void {
 export function chatVisible(next: boolean): void {
   if (visible === next) return;
   visible = next;
+  syncInboxAgeTimer();
   if (next) void refreshAll();
   else {
     window.clearTimeout(toolActivityTimer);
