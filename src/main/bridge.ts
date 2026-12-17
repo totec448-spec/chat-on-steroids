@@ -20,7 +20,7 @@ import { MAX_CHATGPT_MESSAGE_CHARS, userPromptText } from '../shared/user-prompt
 import { CONVERSATION_DELETED } from '../shared/chat-error.js';
 import { prepareSessionPrompt } from './session/prompt.js';
 import { NEW_CHAT, noteAutomaticReply } from './session/automatic-replies.js';
-import { pendingChatModelRequest, observeChatModels, requestChatModels, wantsSelectionCatalog, observeSelectionCatalog } from './chat-models.js';
+import { pendingChatModelRequest, observeChatModels, requestChatModels, claimSelectionCatalogOffer, observeSelectionCatalog, persistFailedChatModelRefresh } from './chat-models.js';
 import { resumeModelSelection, wakeModelSelection } from './resume-model.js';
 import { isDeliberateEffort, isProModel } from '../shared/chat-models.js';
 import { supportsFinishAutomation } from '../shared/finish.js';
@@ -3794,7 +3794,16 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     return json(res, 200, { ok: true, changed }, origin);
   }
   if (route === '/models' && req.method === 'POST') {
-    const accepted = observeChatModels(await readBody(req));
+    const report = await readBody(req);
+    const accepted = observeChatModels(report);
+    if (accepted && report && typeof report === 'object' && !Array.isArray(report) &&
+        'models' in report && report.models === null) {
+      try { await persistFailedChatModelRefresh(); }
+      catch {
+        logInfo('model discovery failed receipt not persisted reason=storage_unavailable');
+        return json(res, 503, { ok: false, error: 'catalog_failure_not_saved' }, origin);
+      }
+    }
     if (accepted) changed();
     return json(res, accepted ? 200 : 409, { ok: accepted }, origin);
   }
@@ -4232,7 +4241,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           row.conversationId === null && row.sendAuthorizedAt === undefined && row.requiresAuthorization === true &&
           !row.branch && !row.lifetime && row.purpose !== 'decision' && !row.recovery) : undefined;
       const ok = await authorizeBrowserInput(body.id, body.owner, target);
-      if (ok && candidate && body.selectionCatalog !== undefined) observeSelectionCatalog(body.selectionCatalog);
+      if (ok && candidate && body.selectionCatalog !== undefined) observeSelectionCatalog(body.selectionCatalog, candidate.id);
       else if (ok && candidate && catalogStatus) logInfo(`model discovery selection observation skipped reason=${catalogStatus}`);
       else if (body.selectionCatalog !== undefined) logInfo('model discovery selection observation skipped reason=input_not_owned_or_ineligible');
       return json(res, 200, { ok }, origin);
@@ -4294,8 +4303,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // The app's own unsent messages for this chat, so the page can replace one left in the composer (#1922).
       const ownUnsent = input && target ? await ownUnsentTexts(target, input.id) : [];
       const collectSelectionCatalog = input && !target && input.requiresAuthorization === true && !input.branch && !input.lifetime &&
-        input.purpose !== 'decision' && !input.recovery && (input.model || input.reasoningEffort) && wantsSelectionCatalog();
-      if (collectSelectionCatalog) logInfo('model discovery selection observation offered reason=stale catalog');
+        input.purpose !== 'decision' && !input.recovery && (input.model || input.reasoningEffort) && claimSelectionCatalogOffer(input.id);
       return json(res, 200, { input, ...(ownUnsent.length ? { ownUnsent } : {}), ...(collectSelectionCatalog ? { collectSelectionCatalog: true } : {}) }, origin);
     } finally {
       claimsInProgress--;
