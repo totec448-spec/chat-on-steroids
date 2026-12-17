@@ -16,6 +16,6 @@ describe('names of the permission switches and the chat title', () => {
   });
 
   it('shows the whole chat title as a tooltip while the header cuts it with an ellipsis', () => {
-    expect(chat).toMatch(/ui\(\$\('chatTitle'\), 'title', \(\) => summary \? shownSessionTitle\(summary\) : ''\);/);
+    expect(chat).toMatch(/const chatTitle = \(\) => summary \? shownSessionTitle\(summary\) : t\("New chat"\);\n\s*ui\(\$\('chatTitle'\), 'textContent', chatTitle\);\n\s*ui\(\$\('chatTitle'\), 'title', chatTitle\);/);
   });
 });

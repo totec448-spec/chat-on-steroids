@@ -62,7 +62,7 @@ async function mountWithChats(titles: string[]) {
   return { heading, open, startNew, doc, window: mounted.window };
 }
 
-it('clears the chat title tooltip when New chat replaces an opened chat', async () => {
+it('replaces the chat title tooltip when New chat replaces an opened chat', async () => {
   const page = await mountWithChats(['Quarterly report']);
   await page.open(0);
   expect(page.heading().textContent).toBe('Quarterly report');
@@ -70,8 +70,8 @@ it('clears the chat title tooltip when New chat replaces an opened chat', async 
 
   await page.startNew();
   expect(page.heading().textContent).toBe('New chat');
-  // A tooltip left over from the old chat would name a chat that is no longer open.
-  expect(page.heading().getAttribute('title')).toBe('');
+  // A tooltip left over from the old chat would name a chat that is no longer open: it says what the header says.
+  expect(page.heading().getAttribute('title')).toBe('New chat');
 });
 
 it.each([
