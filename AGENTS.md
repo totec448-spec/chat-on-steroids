@@ -7125,6 +7125,7 @@ not the polling delay. Recheck Screen permission, cancellation and pending calle
 before dispatch and publication; a committed Screen revocation invalidates the original
 permission epoch even if re-enabled. Conflicting request APIs after exact identity proof
 invalidate pending and retained observations instead of selecting ambiguous indexes.
+If two request-only turns resolve to one session, indexed input fails closed until a fresh observation.
 Incomplete UIA scans cannot prove disappearance.
 Only elements returned by the normal bounds/action filter count as matches. Intermediate
 probes retain no refs; host refs are registered only at successful result publication.

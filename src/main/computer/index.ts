@@ -1252,9 +1252,8 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
   };
   const uiWait = wait.until !== 'foreground';
   const output = uiWait && opts.query === undefined && opts.role === undefined ? { ...opts, query: wait.query, role: wait.role } : opts;
-  // Lowercase each character independently, as the native invariant matcher does.
-  const normalize = (value?: string) => Array.from(value?.trim() ?? '', c => c.toLowerCase()).join('');
-  const sameFilter = uiWait && normalize(output.query) === normalize(wait.query) && normalize(output.role) === normalize(wait.role);
+  // Only reuse confirmation for identical native inputs; JS and .NET casing and trimming differ.
+  const sameFilter = uiWait && (output.query ?? '') === (wait.query ?? '') && (output.role ?? '') === (wait.role ?? '');
   try {
     for (;;) {
       opts.check?.();

@@ -320,21 +320,22 @@ describe.each(['stdio', 'addon'] as const)('Desktop reply provenance (%s)', (tra
     await expect(computer.act([{ type: 'click_ref', ref: final.elements[0]!.ref }])).resolves.toBeTruthy();
   });
 
-  it('reconfirms equivalent trimmed, case-insensitive filters in the final snapshot', async () => {
+  it('reconfirms identical filters in the final snapshot', async () => {
     fake.overrides.samples.push({ matched: true, scanComplete: true }, { matched: false, scanComplete: true });
-    await expect(computer.getWindowState({ window: 77, expectedApp: 'fixture.exe', query: ' example ', role: ' bUTTON ',
+    await expect(computer.getWindowState({ window: 77, expectedApp: 'fixture.exe', query: 'Example', role: 'Button',
       wait: { until: 'ui_appears', query: 'Example', role: 'Button', timeout_ms: 0 } })).rejects.toThrow('VERIFY_TIMEOUT');
     expect(fake.requests.filter(r => r.waitEvidence).at(-1)?.confirmUntil).toBe('ui_appears');
   });
 
-  it.each(['ος', 'οσ'])('uses native-equivalent sigma filters for %s', async query => {
-    const sameFilter = query === 'οσ';
-    fake.overrides.samples.push({ matched: true, scanComplete: true },
-      { matched: sameFilter, scanComplete: true });
+  it.each([
+    ['ΟΣ', 'ος'], ['ΟΣ', 'οσ'], ['\u0130', 'i\u0307'],
+    ['Example', 'example'], ['Example', ' Example '], ['Example', '\uFEFFExample']
+  ])('does not reuse confirmation for distinct native filters %s / %s', async (outputQuery, query) => {
+    fake.overrides.samples.push({ matched: true, scanComplete: true }, { matched: false, scanComplete: true });
     const result = await computer.getWindowState({ window: 77, expectedApp: 'fixture.exe',
-      query: 'ΟΣ', wait: { until: 'ui_appears', query, timeout_ms: 0 } });
+      query: outputQuery, wait: { until: 'ui_appears', query, timeout_ms: 0 } });
     expect(result.verification?.satisfied).toBe(true);
-    expect(fake.requests.filter(r => r.waitEvidence).at(-1)?.confirmUntil).toBe(sameFilter ? 'ui_appears' : undefined);
+    expect(fake.requests.filter(r => r.waitEvidence).at(-1)?.confirmUntil).toBeUndefined();
   });
 
   it('refuses a wait sample from a different PID', async () => {
