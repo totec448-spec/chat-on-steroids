@@ -7,6 +7,36 @@ import { expect, it, vi } from 'vitest';
  * of ChatGPT's controls the extension still finds. Names, versions, counts and booleans only.
  */
 const source = readFileSync('extension/background.js', 'utf8');
+it.each([
+  { selected: 'chrome', brands: ['Chromium', 'Google Chrome'], ua: 'Chrome/154', brave: false },
+  { selected: 'edge', brands: ['Chromium', 'Microsoft Edge'], ua: 'Edg/154', brave: false },
+  { selected: 'edge', brands: [], ua: 'Edg/154', brave: false },
+  { selected: 'brave', brands: ['Chromium', 'Google Chrome'], ua: 'Chrome/154', brave: true },
+  { selected: null, brands: ['Chromium'], ua: 'Chrome/154', brave: false },
+])('derives advisory catalog provenance from native browser signals ($selected)', async ({ selected, brands, ua, brave }) => {
+  const first = source.indexOf('async function detectCatalogBrowserKind()');
+  const code = source.slice(first, source.indexOf('\nlet catalogBrowserKind =', first));
+  const navigator = {
+    userAgent: ua,
+    brave: { isBrave: async () => brave },
+    userAgentData: { brands: brands.map(brand => ({ brand, version: '154' })) }
+  };
+  const context = vm.createContext({ chrome: { runtime: {} }, globalThis: {}, navigator });
+  const detect = vm.runInContext(`${code}\ndetectCatalogBrowserKind`, context) as () => Promise<string | null>;
+  expect(await detect()).toBe(selected);
+});
+it('sends only its positive native browser-kind observation, never a guessed one', () => {
+  const first = source.indexOf('function versionHeaders()');
+  const code = source.slice(first, source.indexOf('\n/**', first));
+  const fixture = (kind: string | null) => vm.runInNewContext(`${code}\nversionHeaders()`, {
+    chrome: { runtime: { getManifest: () => ({ version: '2.1.60' }) } },
+    BRIDGE_PROTOCOL: 23, workerStampValue: '', browserId: 'a'.repeat(32),
+    globalThis: {}, catalogBrowserKind: kind
+  }) as Record<string, unknown>;
+  expect(fixture('brave')['x-extension-browser-kind']).toBe('brave');
+  expect(fixture('edge')['x-extension-browser-kind']).toBe('edge');
+  expect(fixture(null)).not.toHaveProperty('x-extension-browser-kind');
+});
 const start = source.indexOf('async function browserIdentity()');
 const code = source.slice(start, source.indexOf('\n/** Snapshot sent only to the current paired bridge', start));
 

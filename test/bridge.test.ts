@@ -308,7 +308,7 @@ interface Reply {
 function request(
   method: string,
   path: string,
-  options: { body?: unknown; origin?: string | null; auth?: string | null; raw?: string; extensionVersion?: string; protocol?: number; extensionBuild?: string; browser?: string; host?: string; instance?: string; engine?: string; userAgent?: string } = {}
+  options: { body?: unknown; origin?: string | null; auth?: string | null; raw?: string; extensionVersion?: string; protocol?: number; extensionBuild?: string; browser?: string; host?: string; instance?: string; engine?: string; browserKind?: string; userAgent?: string } = {}
 ): Promise<Reply> {
   const url = new URL(path, base);
   const payload = options.raw ?? (options.body === undefined ? null : JSON.stringify(options.body));
@@ -323,6 +323,7 @@ function request(
   if (options.host) headers['x-extension-host'] = options.host;
   if (options.instance) headers['x-extension-instance'] = options.instance;
   if (options.engine) headers['x-extension-engine'] = options.engine;
+  if (options.browserKind) headers['x-extension-browser-kind'] = options.browserKind;
   if (options.userAgent) headers['user-agent'] = options.userAgent;
   if (payload !== null) {
     headers['content-type'] = 'application/json';
@@ -12067,7 +12068,9 @@ describe('a worker chat that never opens', () => {
   });
 
   describe('catalog reporter provenance (#2251 follow-up)', () => {
-    const chrome = { host: 'browser', browser: 'c'.repeat(32) };
+    const chrome = { host: 'browser', browser: 'c'.repeat(32), browserKind: 'chrome' };
+    const edge = { host: 'browser', browser: 'e'.repeat(32), browserKind: 'edge' };
+    const brave = { host: 'browser', browser: 'b'.repeat(32), browserKind: 'brave' };
     const cos = { host: 'cos', browser: 'd'.repeat(32) };
     const firefox = { host: 'browser', browser: 'f'.repeat(32), engine: 'gecko' };
     const models = [{ id: 'gpt-example', label: 'Example', efforts: ['medium', 'high'] }];
@@ -12095,12 +12098,31 @@ describe('a worker chat that never opens', () => {
       expect((await post(nonce, cos)).status).toBe(200);
     });
 
-    it.each(['chrome', 'edge', 'brave'] as const)('accepts the selected %s Chromium kind and not Firefox', async selected => {
+    it.each(['chrome', 'edge', 'brave'] as const)('accepts only the selected %s Chromium kind and refuses every other Chromium kind', async selected => {
       await select(selected); const nonce = await begin();
+      const variants = { chrome, edge, brave };
       expect((await request('GET', '/status', firefox)).body.modelCatalogRequest).toBeNull();
       expect((await post(nonce, firefox)).status).toBe(409);
-      expect((await request('GET', '/status', chrome)).body.modelCatalogRequest).toMatchObject({ nonce });
-      expect((await post(nonce, chrome)).status).toBe(200);
+      for (const [kind, reporter] of Object.entries(variants)) {
+        if (kind === selected) continue;
+        expect((await request('GET', '/status', reporter)).body.modelCatalogRequest).toBeNull();
+        expect((await post(nonce, reporter)).status).toBe(409);
+      }
+      expect((await request('GET', '/status', variants[selected])).body.modelCatalogRequest).toMatchObject({ nonce });
+      expect((await post(nonce, variants[selected])).status).toBe(200);
+    });
+    it('refuses unknown, conflicting and forged Chromium provenance without losing the authorized nonce', async () => {
+      await select('brave'); const nonce = await begin();
+      for (const reporter of [
+        { ...chrome, browserKind: undefined },
+        { ...chrome, browserKind: 'brave' as const, engine: 'gecko' },
+        { ...chrome, browserKind: 'Brave Browser' },
+      ]) {
+        expect((await request('GET', '/status', reporter)).body.modelCatalogRequest).toBeNull();
+        expect((await post(nonce, reporter)).status).toBe(409);
+      }
+      expect((await catalog()).pendingChatModelRequest()?.nonce).toBe(nonce);
+      expect((await post(nonce, brave)).status).toBe(200);
     });
 
     it('refuses out-of-date model evidence when a shipped companion is live', async () => {

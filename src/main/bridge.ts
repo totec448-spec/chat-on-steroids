@@ -821,8 +821,9 @@ function browserOf(req: http.IncomingMessage): string | null {
   return typeof id === 'string' && /^[a-z0-9]{16,64}$/.test(id) ? id : null;
 }
 /** Selected browser owns the account catalog while present. Absent selected CoS
- * must not block a paired Chrome/Edge/Brave companion from startup discovery.
- * External Chromium variants cannot be distinguished by extension headers.
+ * must not block a paired external companion from startup discovery.
+ * Chromium's native worker supplies a best-effort browser-kind observation;
+ * unlike the shared pairing token it is NOT an independent identity credential.
  * This changes neither ownership of Send nor permission to open new work.
  */
 function catalogReporterAllowed(req: http.IncomingMessage): boolean {
@@ -830,8 +831,13 @@ function catalogReporterAllowed(req: http.IncomingMessage): boolean {
   const selected = getConfig().ui.chatBrowser;
   if (selected === 'cos') return req.headers['x-extension-host'] === 'cos' ||
     (req.headers['x-extension-host'] === 'browser' && !cosExtensionPresent());
-  return req.headers['x-extension-host'] === 'browser' &&
-    geckoExtension(req) === (selected === 'firefox');
+  if (req.headers['x-extension-host'] !== 'browser') return false;
+  const kind = req.headers['x-extension-browser-kind'];
+  if (selected === 'firefox') return geckoExtension(req) &&
+    (kind === undefined || kind === 'firefox');
+  // Unknown/legacy Chromium companion is not a positive Chrome/Edge/Brave
+  // selection proof. Send still has its own, unchanged authorization policy.
+  return !geckoExtension(req) && kind === selected;
 }
 function webTitleBrowser(req: http.IncomingMessage): string | null {
   const browser = browserOf(req);
@@ -1899,7 +1905,7 @@ function json(res: http.ServerResponse, status: number, body: unknown, origin: s
   };
   if (origin) {
     headers['access-control-allow-origin'] = origin;
-    headers['access-control-allow-headers'] = 'authorization, content-type, x-extension-version, x-extension-protocol, x-extension-build, x-extension-browser, x-extension-host, x-extension-instance, x-extension-engine';
+    headers['access-control-allow-headers'] = 'authorization, content-type, x-extension-version, x-extension-protocol, x-extension-build, x-extension-browser, x-extension-host, x-extension-instance, x-extension-engine, x-extension-browser-kind';
     headers['access-control-allow-methods'] = 'GET, POST, OPTIONS';
   }
   res.writeHead(status, headers);
@@ -3590,7 +3596,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (!origin) return json(res, 403, { error: 'forbidden_origin' }, null);
     res.writeHead(204, {
       'access-control-allow-origin': origin,
-      'access-control-allow-headers': 'authorization, content-type, x-extension-version, x-extension-protocol, x-extension-build, x-extension-browser, x-extension-host, x-extension-instance, x-extension-engine',
+      'access-control-allow-headers': 'authorization, content-type, x-extension-version, x-extension-protocol, x-extension-build, x-extension-browser, x-extension-host, x-extension-instance, x-extension-engine, x-extension-browser-kind',
       'access-control-allow-methods': 'GET, POST, OPTIONS',
       // Chrome asks for this before letting an extension reach a loopback address.
       'access-control-allow-private-network': 'true',

@@ -45,7 +45,8 @@ const { makeTempDir, removeTempDir } = await import('./helpers.js');
 let directory: string;
 let bearer: string;
 const pushed = vi.fn();
-const selectedBrowser = { 'x-extension-host': 'browser', 'x-extension-browser': 'b'.repeat(32) };
+const selectedBrowser = { 'x-extension-host': 'browser', 'x-extension-browser': 'b'.repeat(32),
+  'x-extension-browser-kind': 'chrome' };
 async function post(route: string, body: unknown, extensionHeaders: Record<string, string> = {}) {
   const response = await fetch(`http://127.0.0.1:${bridgePort()}${route}`, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-extension-version': APP_VERSION,
