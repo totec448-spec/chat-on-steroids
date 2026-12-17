@@ -21,6 +21,18 @@ export function isProModel(model: string | null | undefined, effort?: ReasoningE
   return effort === 'pro' || isAstraModel(model, effort) || /^(?:pro|(?:gpt-?)?\d+(?:[.-]\d+)?-pro)$/.test(normalized);
 }
 /**
+ * Whether this chat's own selected model is Pro. Automatic compaction skips such a chat
+ * (`automaticCompactionAllowed`), so a text that points at that setting must not be shown for it.
+ * The selection counts only while it belongs to the chat's current conversation.
+ */
+export function chatUsesProModel(summary?: {
+  conversationId?: string | null;
+  selectedModel?: { conversationId: string; model: string; reasoningEffort?: ReasoningEffort } | null;
+} | null): boolean {
+  const selected = summary?.selectedModel;
+  return !!selected && selected.conversationId === summary?.conversationId && isProModel(selected.model, selected.reasoningEffort);
+}
+/**
  * Whether this reasoning effort makes long silences normal.
  *
  * A model above `high` routinely goes minutes without touching the page between tool calls, and

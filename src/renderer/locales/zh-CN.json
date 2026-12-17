@@ -2275,6 +2275,7 @@
   "Conversation at its maximum length": "对话已达到最大长度",
   "ChatGPT’s own length limit for this conversation was reached, so it accepts no more messages. The context meter is only the app’s estimate and can read well below that limit.": "已达到 ChatGPT 自身对此对话的长度上限，因此不再接收消息。上下文计量只是应用的估算值，可能远低于该上限。",
   "Start a new chat to continue. This history stays in the app. Compact & Resume, run before this point, carries the work into a fresh chat; lower “Compact automatically” in Settings to start it earlier.": "请新建聊天以继续。此历史记录会保留在应用中。在此之前运行的 压缩并继续 会把工作带入新聊天；在设置中调低“自动压缩上下文”可让它更早开始。",
+  "Start a new chat to continue. This history stays in the app. Compact & Resume, run before this point, carries the work into a fresh chat. Automatic compaction does not run for Pro models, so start Compact & Resume yourself before the limit.": "请新建聊天以继续。此历史记录会保留在应用中。在此之前运行的 压缩并继续 会把工作带入新聊天。Pro 模型不会自动压缩，请在达到上限前自行运行 压缩并继续。",
   "ChatGPT Projects for your projects, workers in their own Git copy, and steadier long runs.": "为项目创建 ChatGPT 项目、子智能体使用各自的 Git 副本，长时间运行更稳定。",
   "Projects in ChatGPT": "ChatGPT 中的项目",
   "New projects get their own ChatGPT Project, and their new chats open inside it.": "新项目会获得自己的 ChatGPT 项目，其新对话会在其中打开。",
