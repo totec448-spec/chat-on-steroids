@@ -351,6 +351,34 @@ it.runIf(process.platform === 'win32').each([true, false])('routes sky through D
   }
 });
 
+it.runIf(process.platform === 'win32')('cancels a pending Windows wait when the code-mode worker exits', async () => {
+  const who = await identity();
+  let started!: () => void;
+  const admitted = new Promise<void>(resolve => { started = resolve; });
+  let cancelled = false;
+  const nativeWait = vi.spyOn(desktopBackend, 'getWindowState').mockImplementation(async opts => {
+    const signal = currentCall()?.signal;
+    expect(opts.wait).toMatchObject({ until: 'foreground' });
+    expect(signal).toBeDefined();
+    started();
+    if (!signal!.aborted) await new Promise<void>(resolve => signal!.addEventListener('abort', () => resolve(), { once: true }));
+    cancelled = true;
+    opts.check?.();
+    throw new Error('cancelled wait unexpectedly continued');
+  });
+  vi.spyOn(desktopBackend, 'listWindows').mockImplementation(async () => {
+    await admitted;
+    return { windows: [], screen: { x: 0, y: 0, width: 10, height: 10 } };
+  });
+  const result = await rpc('tools/call', { name: 'exec', arguments: {
+    code: 'sky.get_window_state({window:{id:77,app:"fixture.exe"},wait:{until:"foreground",timeout_ms:10000}}); await sky.list_windows(); exit();'
+  } }, who.requestId, 'desktop');
+  expect(result.result.isError).toBe(true);
+  expect(text(result)).toContain('CODE_MODE_UNAWAITED_CALLS');
+  await vi.waitFor(() => expect(cancelled).toBe(true), { timeout: 2000 });
+  expect(nativeWait).toHaveBeenCalledOnce();
+});
+
 it.runIf(process.platform === 'win32')('prints a complete Desktop state without serializing screenshot bytes as text or losing its images', async () => {
   const who = await identity();
   const window = { id: 78, app: 'fixture.exe', title: 'Observation fixture', process: 'fixture', state: 'open', x: 0, y: 0, width: 320, height: 200, dpi: 96 };

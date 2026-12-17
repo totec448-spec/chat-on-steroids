@@ -226,6 +226,43 @@ Linux does not advertise or execute these schemas. Windows publishes one tool pe
 `activate_window` act; `read_clipboard` and `write_clipboard` follow the clipboard permissions.
 macOS publishes `observe` and `computer`, described below.
 
+Windows `get_window_state` supports an optional text-only `wait`:
+
+```js
+const state = await sky.get_window_state({
+  window, wait: { until: 'ui_appears', query: 'Saved', role: 'Text', timeout_ms: 5000 }
+});
+text(state.accessibility.tree);
+```
+
+Wait for `foreground`, `ui_appears` or `ui_disappears` without activating the
+window. UI conditions require a nonempty name/automation-id query (max 256
+characters) and accept an optional role. Timeout is 0–10000 ms (default 2000).
+Zero performs one probe and, on success, a fresh confirmation. A positive
+deadline includes lock/queue time; it bounds admission of native calls, not an
+already dispatched provider request. The desktop lock covers each probe and
+its confirmation, but is released between polls so other callers can act.
+A changed window/app/PID/helper or superseded caller state fails the wait. Conflicting
+request identities invalidate ambiguous observations; read again before indexed input.
+A committed Screen revocation terminates pending waits even after re-enabling.
+Live Screen permission and cancellation are checked before dispatch and
+publication. Only controls that ordinary text observation would include (bounds or advertised
+actions) count as matches. Intermediate probes return no refs to the model;
+host refs are registered only when publishing a successful result. Incomplete
+scans never prove disappearance. At most one wait per caller and four overall
+are admitted; excess requests return VERIFY_BUSY. Exiting Windows exec cancels
+pending waits, not already dispatched input. Foreground confirmation can succeed even
+if UIA is unavailable, returning the normal accessibility error. UI predicates still require
+UIA evidence. Diagnostics aggregate poll counts, retry counts by reason and the last
+unsatisfied reason in one log per wait.
+A successful response includes the usual
+text state and `verification: {until, elapsed_ms, satisfied:true}`.
+By default the UI wait query supplies the result filter; explicit top-level
+filters may request a different view after a successful probe. When the
+filters match, the final snapshot also confirms the condition. No input,
+clipboard or screenshot is sent by this operation. Existing calls without
+`wait` and input tool descriptions are unchanged.
+
 ### `linux_observe` (read-only screenshots and semantic observation, Linux)
 
 The screenshot-only part 2 first published `linux_observe` after a person enabled

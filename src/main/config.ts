@@ -780,6 +780,17 @@ function adoptCurrentGoalPrompt(config: Config): Config {
 
 let configPath = '';
 let current: Config = defaultConfig();
+let screenPermissionEpoch = 0;
+
+/** Process-local revocation fence for pending observations. Never persisted. */
+export function getScreenPermissionEpoch(): number {
+  return screenPermissionEpoch;
+}
+
+function publishConfig(next: Config): void {
+  if (effectiveCapabilities(current).screen && !effectiveCapabilities(next).screen) screenPermissionEpoch++;
+  current = next;
+}
 // This run started from conservativeRecoveryConfig. Setup says so beside its access choice, because
 // read-only with no reason given reads as a broken app. Lasts until read-only is switched off.
 let recovered = false;
@@ -858,10 +869,10 @@ export async function loadConfig(): Promise<Config> {
     if (!parsed.success) {
       logError('Settings file was invalid and has been reset to defaults');
       await keepUnreadable(raw);
-      current = conservativeRecoveryConfig();
+      publishConfig(conservativeRecoveryConfig());
       recovered = true;
     } else {
-      current = adoptStopFallback(adoptCurrentGoalPrompt(adoptWiderWindow(adoptAutoCompaction(recalibrateTokens(parsed.data)))));
+      publishConfig(adoptStopFallback(adoptCurrentGoalPrompt(adoptWiderWindow(adoptAutoCompaction(recalibrateTokens(parsed.data))))));
       // Duplicate root names would make a virtual path ambiguous.
       const seen = new Set<string>();
       current.roots = current.roots.filter((r) => {
@@ -875,11 +886,11 @@ export async function loadConfig(): Promise<Config> {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
       logError(`Could not read settings: ${(err as Error).message}`);
       if (raw !== null) await keepUnreadable(raw);
-      current = conservativeRecoveryConfig();
+      publishConfig(conservativeRecoveryConfig());
       recovered = true;
     } else {
       // A fresh install has nothing new to show: it records its own version before anything can.
-      current = { ...defaultConfig(), ui: { ...defaultConfig().ui, lastSeenVersion: APP_VERSION } };
+      publishConfig({ ...defaultConfig(), ui: { ...defaultConfig().ui, lastSeenVersion: APP_VERSION } });
     }
   }
   return current;
@@ -990,7 +1001,7 @@ async function persistConfig(parsed: Config): Promise<Config> {
   await fs.rename(tmp, configPath);
   // Only publish the new in-memory state after the durable write succeeded. A disk
   // error must not leave the UI believing settings were saved when they were not.
-  current = parsed;
+  publishConfig(parsed);
   if (!parsed.readOnly) recovered = false;
   return current;
 }

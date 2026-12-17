@@ -7128,6 +7128,24 @@ accepts bounded `query` (name/automation id), `role` and `max_elements` search o
 text unless explicitly disabled and filter during traversal, rather than slicing the first 100
 controls. Filtered results issue fresh indexes. Zero-bounds controls with advertised UIA actions
 remain semantically targetable; they never receive image coordinates or supply document text.
+Windows `get_window_state.wait` is a bounded, text-only read of an exact window/app/PID
+and helper generation. The global Desktop lock covers each probe and its confirmation,
+not the polling delay. Recheck Screen permission, cancellation and pending caller state
+before dispatch and publication; a committed Screen revocation invalidates the original
+permission epoch even if re-enabled. Conflicting request APIs after exact identity proof
+invalidate pending and retained observations instead of selecting ambiguous indexes.
+If two request-only turns resolve to one session, indexed input fails closed until a fresh observation.
+Incomplete UIA scans cannot prove disappearance.
+Only elements returned by the normal bounds/action filter count as matches. Intermediate
+probes retain no refs; host refs are registered only at successful result publication.
+At most one wait per caller and four globally; a Windows exec worker exit cancels its
+pending waits, not dispatched input. Log one wait outcome with a process-keyed caller
+HMAC, snapshot and poll counts, retry counts by reason and the last unsatisfied reason,
+never query text or raw identity.
+Foreground confirmation can return an accessibility error; UI predicates require UIA evidence. The deadline bounds admission of
+native calls, not an already dispatched provider request. Calls without wait retain
+their original contract. The published wait schema is a plain object with runtime
+validation of conditional fields; keep provider discovery free of conditional/union schemas.
 Operational Desktop errors expose their original code, nullable completion evidence and a concrete
 recovery step. Recovery never dispatches another input or treats a target failure as global
 read-only mode. Preserve exact identity, generation, geometry, clipboard and browser policy checks.

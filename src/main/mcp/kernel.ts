@@ -462,8 +462,8 @@ function setCallerConversation(context: CallContext, conversationId: string | nu
   context.caller.providerSessionAnchor = exact?.conversationId === conversationId ? exact.providerSessionAnchor : undefined;
 }
 
-/** The only SDK handler context field this layer consumes; request identity comes from ingress ALS. */
-type McpCallContext = Pick<ServerContext, 'sessionId'>;
+/** SDK handler context fields used here; request identity comes from ingress ALS. */
+type McpCallContext = Pick<ServerContext, 'sessionId'> & { mcpReq?: Pick<ServerContext['mcpReq'], 'signal'> };
 
 /**
  * ChatGPT's id for this request, from `x-request-id`, without the per-attempt suffix.
@@ -685,7 +685,8 @@ export async function dispatch(
   surface: SurfaceId,
   run: () => Promise<ToolResult>,
   parent?: CallContext,
-  setupProfileId: string | null = null
+  setupProfileId: string | null = null,
+  signal?: AbortSignal
 ): Promise<ToolResult> {
   // The context is built here, one layer out from where the work happens, because the
   // compaction barrier asks about the whole request and not just the handler. A call is
@@ -694,6 +695,7 @@ export async function dispatch(
   // those gaps describes a machine that has not finished changing. The counter therefore
   // opens with the request and closes with it.
   const context: CallContext = {
+    signal: parent?.signal ?? signal,
     recordingContext: parent?.recordingContext ?? (inboundProviderRequest() && requestId ? captureRecordingContext(Date.now()) : null),
     publication: parent?.publication ?? inboundPublication() ?? { completedAt: null, failed: false },
     startedAt: Date.now(),
@@ -1680,7 +1682,8 @@ export function createRegistrar(server: McpServer | null, ctx: ToolContext, surf
           surface,
           () => handler(args),
           undefined,
-          ctx.setupProfileId ?? null
+          ctx.setupProfileId ?? null,
+          mcpCtx?.mcpReq?.signal
         )) as never);
     },
     guarded(cap, name, fn) {
