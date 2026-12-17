@@ -1736,6 +1736,26 @@ describe('an answer while ChatGPT writes it', () => {
     expect(fading(w)).toEqual(['Beta.']);
   });
 
+  it('keeps a focused code block when the language changed after it was drawn and the answer grows', async () => {
+    const body = '```\nnpm test\n```';
+    const { w, append } = await boot([answer(1, body)]);
+    const { setLanguage, t } = await import('../src/renderer/i18n.js');
+    try {
+      const [code] = blocks(w);
+      const pre = code!.querySelector<HTMLElement>('pre')!;
+      pre.focus();
+      expect(w.document.activeElement).toBe(pre);
+      setLanguage('ru');
+      // The block's labels follow the language in place; only a snapshot of its markup would still show English.
+      expect(pre.getAttribute('aria-label')).toBe(t('Code'));
+      expect(t('Code')).not.toBe('Code');
+      await append([answer(2, `${body}\n\nBeta.`)]);
+      expect(blocks(w)[0]).toBe(code);
+      expect(w.document.activeElement).toBe(pre);
+      expect(fading(w)).toEqual(['Beta.']);
+    } finally { setLanguage('en'); }
+  });
+
   it('opens a chat with a streaming answer without fading its blocks', async () => {
     const { w } = await boot([answer(1, 'Alpha.\n\nBeta.')]);
     expect(blocks(w)).toHaveLength(2);
