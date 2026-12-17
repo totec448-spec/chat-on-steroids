@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -177,9 +177,87 @@ describe('apply_patch move rollback', () => {
 
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain('destination.bin');
+    expect(result.stderr).toContain('changed neither its source nor its destination');
+    expect(result.stderr).not.toContain('Nothing was changed');
     await expect(readFile(source, 'utf8')).resolves.toBe('source-before\n');
     readFailure.path = '';
     expect((await readFile(destination)).equals(BINARY)).toBe(true);
+    expect(result.delta.changes).toEqual([]);
+  });
+
+  // Mirrors MOVE_DESTINATION_BACKUP_MAX_BYTES in src/main/codex/apply-patch/index.ts.
+  const BACKUP_LIMIT = 64 * 1024 * 1024;
+
+  it('refuses a UTF-8 text destination just over the backup limit, before writing anything', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'clf-patch-move-too-big-'));
+    roots.push(root);
+    const source = path.join(root, 'source.txt');
+    const destination = path.join(root, 'destination.bin');
+    await writeFile(source, 'source-before\n', 'utf8');
+    await writeFile(destination, Buffer.alloc(BACKUP_LIMIT + 1, 0x61));
+
+    const result = await executeApplyPatch({ cwd: root, patch: MOVE_PATCH });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('destination.bin');
+    expect(result.stderr).toContain('changed neither its source nor its destination');
+    await expect(readFile(source, 'utf8')).resolves.toBe('source-before\n');
+    expect((await stat(destination)).size).toBe(BACKUP_LIMIT + 1);
+    expect(result.delta.changes).toEqual([]);
+  });
+
+  it('accepts a UTF-8 text destination of exactly the backup limit and restores it when the move fails', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'clf-patch-move-at-limit-'));
+    roots.push(root);
+    const source = path.join(root, 'source.txt');
+    const destination = path.join(root, 'destination.bin');
+    const original = Buffer.alloc(BACKUP_LIMIT, 0x61);
+    await writeFile(source, 'source-before\n', 'utf8');
+    await writeFile(destination, original);
+    removeFailure.path = source;
+
+    const result = await executeApplyPatch({ cwd: root, patch: MOVE_PATCH });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('Failed to remove original');
+    await expect(readFile(source, 'utf8')).resolves.toBe('source-before\n');
+    expect((await readFile(destination)).equals(original)).toBe(true);
+  });
+
+  it('restores the exact bytes of a destination that starts with a byte-order mark', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'clf-patch-move-rollback-bom-'));
+    roots.push(root);
+    const source = path.join(root, 'source.txt');
+    const destination = path.join(root, 'destination.bin');
+    const original = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('bom-before\r\n', 'utf8')]);
+    await writeFile(source, 'source-before\n', 'utf8');
+    await writeFile(destination, original);
+    removeFailure.path = source;
+
+    const result = await executeApplyPatch({ cwd: root, patch: MOVE_PATCH });
+
+    expect(result.exitCode).toBe(1);
+    await expect(readFile(source, 'utf8')).resolves.toBe('source-before\n');
+    expect((await readFile(destination)).equals(original)).toBe(true);
+    expect(result.delta.changes).toEqual([]);
+  });
+
+  it('refuses a directory as destination, before its source or the directory changes', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'clf-patch-move-dir-destination-'));
+    roots.push(root);
+    const source = path.join(root, 'source.txt');
+    const destination = path.join(root, 'destination.bin');
+    await writeFile(source, 'source-before\n', 'utf8');
+    await mkdir(destination);
+
+    const result = await executeApplyPatch({ cwd: root, patch: MOVE_PATCH });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('destination.bin');
+    expect(result.stderr).toContain('changed neither its source nor its destination');
+    await expect(readFile(source, 'utf8')).resolves.toBe('source-before\n');
+    expect((await stat(destination)).isDirectory()).toBe(true);
+    await expect(readdir(destination)).resolves.toEqual([]);
     expect(result.delta.changes).toEqual([]);
   });
 });

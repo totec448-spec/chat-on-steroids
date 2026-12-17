@@ -451,17 +451,28 @@ async function captureMoveDestinationPreimage(
   destination: string,
   overwrittenText: string | null
 ): Promise<Buffer | null> {
-  if (overwrittenText !== null) return Buffer.from(overwrittenText, 'utf8');
+  if (overwrittenText !== null) {
+    // The text read allows far larger files than a backup should hold in memory.
+    const bytes = Buffer.byteLength(overwrittenText, 'utf8');
+    if (bytes > MOVE_DESTINATION_BACKUP_MAX_BYTES) {
+      throw refuseMoveWithoutBackup(destination, `it is larger than ${MOVE_DESTINATION_BACKUP_MAX_BYTES} bytes (${bytes})`);
+    }
+    return Buffer.from(overwrittenText, 'utf8');
+  }
   try {
     return await fs.readFile(destination, MOVE_DESTINATION_BACKUP_MAX_BYTES);
   } catch (error) {
     if (errorCode(error) === 'ENOENT') return null;
-    logWarn(`apply_patch: move refused because ${destination} exists and cannot be read for a rollback (${errorCode(error) ?? 'unknown error'})`);
-    throw new Error(
-      `Failed to move onto ${destination}: it exists but could not be read, so it could not be restored if the move failed. Nothing was changed.`,
-      { cause: error }
-    );
+    throw refuseMoveWithoutBackup(destination, `it could not be read (${errorCode(error) ?? 'unknown error'})`, error);
   }
+}
+
+function refuseMoveWithoutBackup(destination: string, reason: string, cause?: unknown): Error {
+  logWarn(`apply_patch: move refused because ${destination} exists and ${reason}, so it could not be restored on a rollback`);
+  return new Error(
+    `Failed to move onto ${destination}: it exists but ${reason}, so it could not be restored if the move failed. This move changed neither its source nor its destination.`,
+    { cause }
+  );
 }
 
 async function noteExistingPathDeltaSupport(fs: ProjectFs, path: string, delta: AppliedPatchDelta): Promise<void> {
