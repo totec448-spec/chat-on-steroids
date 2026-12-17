@@ -99,6 +99,7 @@ export function showDesktopAskPrompt(prompt: DesktopAskPrompt): Promise<'go' | '
     mirror(pending);
     const query = {
       title: pending.title, step: pending.step, chat: pending.chat,
+      observe: prompt.observe ? '1' : '',
       go: mainText('Go ahead'), notNow: mainText('Not now'),
       theme, background: palette.background, accent: palette.accent, ink: palette.ink, soft: palette.soft, edge: palette.edge,
       hover: palette.hover, lang: ui.language ?? 'en'
