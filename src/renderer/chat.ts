@@ -7349,7 +7349,9 @@ function paintDetail(followBottom = historyBefore === null): void {
   const project = selectedLocalProject();
   $('chatProjectContext').hidden = !project;
   $('chatProjectName').textContent = project?.name ?? '';
-  ui($('chatTitle'), 'textContent', () => summary ? shownSessionTitle(summary) : t("New chat"));
+  const chatTitle = () => summary ? shownSessionTitle(summary) : t("New chat");
+  ui($('chatTitle'), 'textContent', chatTitle);
+  ui($('chatTitle'), 'title', chatTitle);
 
   paintDeliveryControls();
   paintAgentFilter();
@@ -8730,7 +8732,9 @@ function paintSwarm(state: SwarmState): void {
           top.append(clear);
         }
         const sub = el('div', 'model-sub');
-        ui(sub, 'textContent', () => [tn("{0} pending", "{0} pending", agent.pending), tn("{0} delivered", "{0} delivered", agent.delivered)].join(' · '));
+        const pendingText = () => [tn("{0} pending", "{0} pending", agent.pending), tn("{0} delivered", "{0} delivered", agent.delivered)].join(' · ');
+        ui(sub, 'textContent', pendingText);
+        ui(sub, 'title', pendingText);
         row.append(top, sub);
         if (agent.task) row.append(el('p', 'hint', agent.task));
         // Why it failed, not just that it did. A worker only reaches this state when its
