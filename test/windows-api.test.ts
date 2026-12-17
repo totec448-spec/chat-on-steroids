@@ -25,14 +25,18 @@ function fixture() {
 describe('Windows Window2 interface', () => {
   it('publishes the wait vocabulary instead of an opaque object while retaining strict runtime validation', () => {
     const schema = toolSchemaJson(WINDOWS_API_SCHEMAS.get_window_state) as any;
-    expect(schema.if).toEqual({ required: ['wait'] });
-    expect(schema.then).toEqual({ properties: { include_screenshot: { const: false }, include_text: { const: true } } });
-    expect(schema.properties.wait.anyOf).toEqual([
-      expect.objectContaining({ properties: expect.objectContaining({ until: expect.objectContaining({ const: 'foreground' }) }), required: ['until'] }),
-      expect.objectContaining({ properties: expect.objectContaining({ until: expect.objectContaining({ enum: ['ui_appears', 'ui_disappears'] }) }), required: ['until', 'query'] })
-    ]);
+    expect(schema.properties.wait).toMatchObject({
+      type: 'object', required: ['until'], additionalProperties: false,
+      properties: { until: { enum: ['foreground', 'ui_appears', 'ui_disappears'] },
+        query: { type: 'string', minLength: 1, maxLength: 256 },
+        timeout_ms: { type: 'integer', minimum: 0, maximum: 10000 } }
+    });
+    expect(JSON.stringify(schema)).not.toMatch(/"(if|then|anyOf|oneOf)":/);
     expect(WINDOWS_API_SCHEMAS.get_window_state.safeParse({ window, wait: { until: 'ui_appears' } }).success).toBe(false);
     expect(WINDOWS_API_SCHEMAS.get_window_state.safeParse({ window, wait: { until: 'foreground', query: 'unexpected' } }).success).toBe(false);
+    expect(WINDOWS_API_SCHEMAS.get_window_state.safeParse({ window, wait: { until: 'foreground', role: 'Button' } }).success).toBe(false);
+    expect(WINDOWS_API_SCHEMAS.get_window_state.safeParse({ window, wait: { until: 'foreground', extra: true } }).success).toBe(false);
+    expect(WINDOWS_API_SCHEMAS.get_window_state.safeParse({ window, wait: { until: 'ui_disappears', query: ' Saved ' } })).toMatchObject({ success: true, data: { wait: { query: 'Saved' } } });
   });
   it('passes a bounded text-only wait to the backend and returns its fresh state', async () => {
     const { api, backend, result } = fixture();

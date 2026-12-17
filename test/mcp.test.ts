@@ -1489,8 +1489,8 @@ describe('surface boundaries', () => {
         (BROWSER_TOOLS as readonly string[]).includes(tool.name)
           ? (tool.name === 'browser_action' ? 4_300 : 2_300)
           : IS_WINDOWS && desktopTools.includes(tool)
-          // The wait union is advertised once, only on the read tool.
-          ? (tool.name === 'exec' ? 1_500 : tool.name === 'get_window_state' ? 1_530 : 950)
+          // The compact wait object is advertised once, only on the read tool.
+          ? (tool.name === 'exec' ? 1_500 : tool.name === 'get_window_state' ? 1_300 : 950)
           : tool.name === 'computer'
           // Retain the existing legacy schema allowance on macOS.
           ? 7_400

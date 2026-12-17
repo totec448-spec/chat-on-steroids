@@ -208,6 +208,10 @@ try {
   if ($browser.document_text -notmatch '^Page document body') { throw 'browser page document text missing' }
   $semantic = Handle-Request @{ op = 'snapshot'; id = $id; includeScreenshot = $false; includeUi = $true; query = 'semantic-only'; role = 'button'; maxResults = 5 }
   if ($semantic.elements.Count -ne 1 -or $semantic.elements[0].bounds.width -ne 0 -or 'invoke' -notin $semantic.elements[0].actions) { throw 'semantic control without pixel bounds was lost' }
+  $beforeInvoke = [int](Read-State)[3]
+  $row = $semantic.elements[0]
+  $invoked = Handle-Request @{ op = 'act'; targetWindow = $id; actions = @(@{ type = 'ui_action'; window = $id; snapshotId = $semantic.snapshotId; runtimeKey = $row.runtimeKey; action = 'invoke' }) }
+  if (-not $invoked.ok -or $invoked.routes[0] -ne 'uia' -or [int](Read-State)[3] -ne ($beforeInvoke + 1)) { throw 'zero-bounds semantic invocation failed' }
   $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'excluded-no-bounds')
   $rawExcluded = (Get-UiRoot $id).FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
   if ($null -eq $rawExcluded) { throw 'excluded fixture is not exposed by UIA' }
@@ -220,19 +224,6 @@ try {
   if (-not $includedProbe.matched -or $script:NextUiSnapshotId -ne $nextId) { throw 'semantic-only control was not matched by probe' }
   $rejected = Handle-Request @{ op = 'snapshot'; id = $id; includeUi = $true; expectedApp = $semantic.window.app; query = 'semantic-only'; confirmUntil = 'ui_disappears'; waitEvidence = $true }
   if (-not $rejected.matched -or $rejected.snapshotId -or $script:NextUiSnapshotId -ne $nextId) { throw 'failed confirmation retained a native snapshot' }
-  $beforeInvoke = [int](Read-State)[3]
-  $row = $semantic.elements[0]
-  $invoked = Handle-Request @{ op = 'act'; targetWindow = $id; actions = @(@{ type = 'ui_action'; window = $id; snapshotId = $semantic.snapshotId; runtimeKey = $row.runtimeKey; action = 'invoke' }) }
-  if (-not $invoked.ok -or $invoked.routes[0] -ne 'uia') { throw ('zero-bounds semantic invocation failed: ' + ($invoked | ConvertTo-Json -Compress)) }
-  # UIA Invoke can return before WPF processes its dispatcher callback. Wait for
-  # the independently observed count, never invoke again.
-  $deadline = [Diagnostics.Stopwatch]::StartNew()
-  do {
-    $observedInvokes = [int](Read-State)[3]
-    if ($observedInvokes -ge ($beforeInvoke + 1)) { break }
-    Start-Sleep -Milliseconds 25
-  } while ($deadline.ElapsedMilliseconds -lt 2000)
-  if ($observedInvokes -ne ($beforeInvoke + 1)) { throw "zero-bounds invocation count: expected $($beforeInvoke + 1), got $observedInvokes" }
   $deep = Handle-Request @{ op = 'snapshot'; id = $id; includeScreenshot = $false; includeUi = $true; query = 'deep-needle'; role = 'button'; maxResults = 5 }
   if ($deep.elements.Count -ne 1 -or $deep.elements[0].automationId -ne 'deep-needle' -or $deep.visited -le 100) { throw 'filtered traversal stopped at the first 100 controls' }
   Write-Output 'WINDOWS_ACCESSIBILITY_PROBE_OK'

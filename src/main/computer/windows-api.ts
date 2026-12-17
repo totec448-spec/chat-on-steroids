@@ -1,17 +1,21 @@
 /** Windows Window2 interface over the existing native capture/input owner. */
 import { z } from 'zod';
 import { WINDOWS_COMPUTER_METHODS } from '../../shared/windows-computer.js';
-import { act, ComputerError, getWindowState, listDesktopApps, listWindows, type Action, type Screenshot, type UiActionName, type WindowInfo } from './index.js';
+import { act, ComputerError, getWindowState, listDesktopApps, listWindows, type Action, type Screenshot, type UiActionName, type WindowInfo, type WindowsStateWait } from './index.js';
 
 const windowSchema = z.object({ app: z.string().min(1), id: z.number().int().positive(), title: z.string().optional() });
 const point = { x: z.number().finite(), y: z.number().finite() };
 const wheelDelta = z.number().finite().min(-1_200_000).max(1_200_000);
 const screenshotId = z.string().min(1).optional();
 const timeout_ms = z.number().int().min(0).max(10_000).optional();
-const waitSchema = z.union([
-  z.object({ until: z.literal('foreground'), timeout_ms }).strict(),
-  z.object({ until: z.enum(['ui_appears', 'ui_disappears']), query: z.string().trim().min(1).max(256), role: z.string().max(100).optional(), timeout_ms }).strict()
-]);
+const waitSchema = z.object({
+  until: z.enum(['foreground', 'ui_appears', 'ui_disappears']),
+  query: z.string().trim().min(1).max(256).optional(),
+  role: z.string().max(100).optional(),
+  timeout_ms
+}).strict().refine(wait => wait.until === 'foreground'
+  ? wait.query === undefined && wait.role === undefined
+  : wait.query !== undefined, 'UI waits require query; foreground accepts neither query nor role.');
 const textOptions = { query: z.string().max(256).optional(), role: z.string().max(100).optional(), max_elements: z.number().int().min(1).max(100).optional() };
 type WaitGuard = { check: () => void; reportWait?: (snapshots: number, unmatchedRetries: number, incompleteRetries: number) => void; validateResult: (value: WindowsWindowState, publish: () => void) => void };
 export const WINDOWS_API_SCHEMAS = {
@@ -19,8 +23,7 @@ export const WINDOWS_API_SCHEMAS = {
   get_window: z.object({ id: z.number().int().positive(), app: z.string().min(1).optional() }),
   list_apps: z.object({}),
   launch_app: z.object({ app: z.string().min(1).max(32768) }),
-  get_window_state: z.object({ window: windowSchema, include_screenshot: z.boolean().optional(), include_text: z.boolean().optional(), ...textOptions, wait: waitSchema.optional() }).refine(a => !a.wait || (a.include_screenshot !== true && a.include_text !== false), 'wait requires text-only observation')
-    .meta({ if: { required: ['wait'] }, then: { properties: { include_screenshot: { const: false }, include_text: { const: true } } } }),
+  get_window_state: z.object({ window: windowSchema, include_screenshot: z.boolean().optional(), include_text: z.boolean().optional(), ...textOptions, wait: waitSchema.optional() }).refine(a => !a.wait || (a.include_screenshot !== true && a.include_text !== false), 'wait requires text-only observation'),
   click: z.object({ window: windowSchema, click_count: z.number().int().min(1).max(3).optional(), element_index: z.number().int().nonnegative().optional(), mouse_button: z.enum(['left', 'right', 'middle', 'l', 'r', 'm']).optional(), screenshotId, x: point.x.optional(), y: point.y.optional() }),
   press_key: z.object({ window: windowSchema, key: z.string().min(1).max(200) }),
   type_text: z.object({ window: windowSchema, text: z.string().max(100000) }),
@@ -147,7 +150,7 @@ export function createWindowsComputerApi(backend: WindowsComputerBackend = { act
       };
       const result = await backend.getWindowState({ window: args.window.id, includeScreenshot, includeUi, includeRelated: includeScreenshot, maxElements: args.max_elements ?? 100,
         ...(args.query === undefined ? {} : { query: args.query }), ...(args.role === undefined ? {} : { role: args.role }),
-        ...(args.wait ? { wait: args.wait, expectedApp: args.window.app, check: checkWait, reportWait: guard?.reportWait, deferRefs: true } : {}) });
+        ...(args.wait ? { wait: args.wait as WindowsStateWait, expectedApp: args.window.app, check: checkWait, reportWait: guard?.reportWait, deferRefs: true } : {}) });
       if (args.wait) checkWait();
       if (states.get(args.window.id) !== pending) throw new ComputerError('STALE_WINDOW_STATE: observation was superseded.');
       const window = publicWindow(result.window);

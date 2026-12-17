@@ -297,9 +297,9 @@ describe.each(['stdio', 'addon'] as const)('Desktop reply provenance (%s)', (tra
     await expect(computer.act([{ type: 'click_ref', ref: final.elements[0]!.ref }])).resolves.toBeTruthy();
   });
 
-  it('reconfirms equivalent trimmed filters in the final snapshot', async () => {
+  it('reconfirms equivalent trimmed, case-insensitive filters in the final snapshot', async () => {
     fake.overrides.samples.push({ matched: true, scanComplete: true }, { matched: false, scanComplete: true });
-    await expect(computer.getWindowState({ window: 77, expectedApp: 'fixture.exe', query: ' Example ', role: ' Button ',
+    await expect(computer.getWindowState({ window: 77, expectedApp: 'fixture.exe', query: ' example ', role: ' bUTTON ',
       wait: { until: 'ui_appears', query: 'Example', role: 'Button', timeout_ms: 0 } })).rejects.toThrow('VERIFY_TIMEOUT');
     expect(fake.requests.filter(r => r.waitEvidence).at(-1)?.confirmUntil).toBe('ui_appears');
   });

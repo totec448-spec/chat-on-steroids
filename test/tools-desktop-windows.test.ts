@@ -111,6 +111,34 @@ describe('Windows Desktop public registrar', () => {
     expect(logs.some(line => line.includes('caller=' + first) && line.includes('outcome=satisfied') && line.includes('snapshots=7 retries_unmatched=3 retries_incomplete=2'))).toBe(true);
   });
 
+  it('admits distinct allowed unattributed requests but limits repeated requests even after cache eviction', async () => {
+    native.allowUnattributed = true;
+    const api = surface();
+    const wait = { window, wait: { until: 'foreground' } };
+    const pending: Array<Promise<any>> = [];
+    const release: Array<() => void> = [];
+    try {
+      for (const requestId of ['cap-anonymous-a', 'cap-anonymous-b']) {
+        native.call = { caller: { requestId } };
+        await api.call('list_windows');
+        native.apis.at(-1)!.get_window_state.mockImplementationOnce(async () =>
+          new Promise<void>(resolve => release.push(resolve)));
+        pending.push(api.call('get_window_state', wait));
+        expect(release).toHaveLength(pending.length);
+      }
+      for (let i = 0; i < 33; i++) {
+        native.call = { caller: { sessionId: 'cap-evict-' + i } };
+        await api.call('list_windows');
+      }
+      native.call = { caller: { requestId: 'cap-anonymous-a' } };
+      expect((await api.call('get_window_state', wait)).structuredContent.error.code).toBe('VERIFY_BUSY');
+      native.correlations.set('cap-anonymous-b', { sessionId: 'cap-resolved-after-eviction' });
+      native.call = { caller: { sessionId: 'cap-resolved-after-eviction', requestId: 'cap-new-turn' } };
+      expect((await api.call('get_window_state', wait)).structuredContent.error.code).toBe('VERIFY_BUSY');
+    } finally { release.forEach(resolve => resolve()); await Promise.all(pending); }
+    expect((await api.call('get_window_state', wait)).isError).not.toBe(true);
+  });
+
   it('keeps the per-caller limit after request identity resolves to a session', async () => {
     native.allowUnattributed = true;
     native.call = { caller: { requestId: 'wait-request' } };

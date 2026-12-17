@@ -106,7 +106,6 @@ describe.runIf(process.platform === 'win32' && process.env.COS_WINDOWS_WAIT_LIVE
   }
 
   it('compares split exec with the wait-only contract on the same real UIA fixture', async () => {
-    const results: Array<Record<string, unknown>> = [];
     const repeats = Number(process.env.COS_WINDOWS_WAIT_REPEATS ?? 1);
     for (let iteration = 0; iteration < repeats; iteration++) {
       for (const useWait of iteration % 2 ? [true, false] : [false, true]) {
@@ -133,22 +132,20 @@ describe.runIf(process.platform === 'win32' && process.env.COS_WINDOWS_WAIT_LIVE
         expect(last).toContain('Completed ' + n);
         await vi.waitFor(() => verifyEvents(n), { timeout: 8000, interval: 50 });
         expect(acts).toBe(4);
-        const row = { mode: useWait ? 'wait' : 'legacy_exec', ms: Math.round(performance.now() - started), outer, snapshots, acts, bytes };
-        results.push(row);
-        console.log('WAIT_BENCH ' + JSON.stringify(row));
+        const measurement = { mode: useWait ? 'wait' : 'legacy_exec', ms: Math.round(performance.now() - started), outer, snapshots, acts, bytes };
         if (useWait) {
-          expect(outer).toBe(1);
+          expect(outer, JSON.stringify(measurement)).toBe(1);
           expect(last).toContain('verification');
           expect(waitLogs.length - previousWaitLogs).toBe(1);
           const line = waitLogs.at(-1)!;
           expect(line).toMatch(/caller=[a-f0-9]{16}.*outcome=satisfied/);
           expect(line).not.toContain('Completed ' + n);
           expect(line).not.toContain(requestId);
-          console.log(line.replace(/caller=[a-f0-9]{16}/, 'caller=<fixture>'));
+        } else {
+          expect([3, 4], JSON.stringify(measurement)).toContain(outer);
         }
       }
     }
-    console.log('WAIT_BENCH_RESULTS ' + JSON.stringify(results));
   }, 180_000);
 
   it('returns a bounded error for an unsatisfied wait and no input', async () => {

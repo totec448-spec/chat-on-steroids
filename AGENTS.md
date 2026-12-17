@@ -7130,7 +7130,8 @@ pending waits, not dispatched input. Log one wait outcome with a process-keyed c
 HMAC, snapshot count and retry counts by reason, never query text or raw identity.
 Foreground confirmation can return an accessibility error; UI predicates require UIA evidence. The deadline bounds admission of
 native calls, not an already dispatched provider request. Calls without wait retain
-their original contract.
+their original contract. The published wait schema is a plain object with runtime
+validation of conditional fields; keep provider discovery free of conditional/union schemas.
 Operational Desktop errors expose their original code, nullable completion evidence and a concrete
 recovery step. Recovery never dispatches another input or treats a target failure as global
 read-only mode. Preserve exact identity, generation, geometry, clipboard and browser policy checks.

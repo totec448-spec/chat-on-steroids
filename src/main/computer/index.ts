@@ -1244,7 +1244,7 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
   };
   const uiWait = wait.until !== 'foreground';
   const output = uiWait && opts.query === undefined && opts.role === undefined ? { ...opts, query: wait.query, role: wait.role } : opts;
-  const normalize = (value?: string) => value?.trim() ?? '';
+  const normalize = (value?: string) => value?.trim().toLowerCase() ?? '';
   const sameFilter = uiWait && normalize(output.query) === normalize(wait.query) && normalize(output.role) === normalize(wait.role);
   try {
     for (;;) {

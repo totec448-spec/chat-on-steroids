@@ -26,10 +26,20 @@ const contexts = new Map<string, WindowsComputerApi>();
 const MAX_CONTEXTS = 32;
 // Bound pressure on the single native UIA owner; reject rather than queue extra pollers.
 const MAX_ACTIVE_WAITS = 4;
-const activeWaits = new Map<WindowsComputerApi, string>();
+const activeWaits = new Map<WindowsComputerApi, readonly string[]>();
+// Resolve request aliases at admission, even if the observation cache has evicted them.
+function waitPrincipals(principals: readonly string[]): Set<string> {
+  const keys = new Set(principals);
+  for (const principal of principals) {
+    if (!principal.startsWith('request:')) continue;
+    const sessionId = requestCorrelation(principal.slice('request:'.length))?.sessionId;
+    if (sessionId) keys.add(`session:${sessionId}`);
+  }
+  return keys;
+}
 const waitLogKey = randomBytes(32);
 
-function apiForCaller(method: string): WindowsComputerApi {
+function apiForCaller(method: string): { api: WindowsComputerApi; principals: string[] } {
   const call = currentCall();
   const caller = call?.caller;
   const allowUnattributed = call?.allowUnattributed ?? getConfig().multiAgent.allowUnattributedCalls;
@@ -45,7 +55,7 @@ function apiForCaller(method: string): WindowsComputerApi {
     }
     // Unattributed reads/simple exact-window operations remain useful, but never publish
     // an implicit latest-observation authority that another anonymous call could consume.
-    return createWindowsComputerApi();
+    return { api: createWindowsComputerApi(), principals: ['unattributed'] };
   }
   let api: WindowsComputerApi | undefined;
   for (const principal of principals) {
@@ -68,7 +78,7 @@ function apiForCaller(method: string): WindowsComputerApi {
     contexts.set(principal, api);
   }
   while (contexts.size > MAX_CONTEXTS) contexts.delete(contexts.keys().next().value!);
-  return api;
+  return { api, principals };
 }
 
 const DESCRIPTIONS: Record<string, string> = {
@@ -76,7 +86,7 @@ const DESCRIPTIONS: Record<string, string> = {
   get_window: 'Resolve a returned window by id and optional app identity.',
   list_apps: 'List installed and running Windows apps with their exact owned windows.',
   launch_app: 'Launch an observed app id or explicit .exe path/name, without command arguments. Observe its window afterward.',
-  get_window_state: 'Read without activation. Image default; include_text/search adds UI (name/automation id, role, max_elements). include_screenshot:false skips pixels. Use image coordinates. Wait is text-only.',
+  get_window_state: 'Read without activation. Image default; include_text/search adds UI (name/automation id, role, max_elements). include_screenshot:false skips pixels. Use image coordinates. Wait is text-only; UI conditions need query, foreground forbids query/role.',
   click: 'Click image-pixel x/y in the selected screenshot or current element_index; supports mouse_button and click_count. Omit screenshotId for the main image. Refresh state after input.',
   press_key: 'Press a keysym-style key or chord (Control_L+s) in the exact window. The plus key accepts plus, + or Control_L++. Automatically activates its target.',
   type_text: 'Type literal text in the exact window. Multiline text uses clipboard paste and the existing clipboard-write permission.',
@@ -204,16 +214,14 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
         const refusal = await askBeforeDesktopStep(step.words, step.app);
         if (refusal) return fail(refusal);
       }
-      const api = apiForCaller(method);
+      const { api, principals } = apiForCaller(method);
       const invoke = api[method] as (args: unknown) => Promise<unknown>;
       let value: unknown;
       const waiting = method === 'get_window_state' && 'wait' in input && input.wait !== undefined;
       try {
         if (waiting) {
           const call = currentCall();
-          const caller = call?.caller;
-          const principal = caller?.sessionId ?? caller?.conversationId ?? caller?.providerSessionKey ?? 'unattributed';
-          const callerId = createHmac('sha256', waitLogKey).update(principal).digest('hex').slice(0, 16);
+          const callerId = createHmac('sha256', waitLogKey).update(principals[0]!).digest('hex').slice(0, 16);
           const check = () => {
             if (call?.signal?.aborted) throw new ComputerError('VERIFY_CANCELLED: the observation request was cancelled.');
             if (!reg.caps.screen || !effectiveCapabilities(getConfig()).screen) {
@@ -224,10 +232,12 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
           let admitted = false, snapshots = 0, unmatchedRetries = 0, incompleteRetries = 0, outcome = 'failed';
           try {
             check();
-            if (activeWaits.has(api) || [...activeWaits.values()].includes(callerId) || activeWaits.size >= MAX_ACTIVE_WAITS) {
+            const keys = waitPrincipals(principals);
+            if (activeWaits.has(api) || activeWaits.size >= MAX_ACTIVE_WAITS ||
+                [...activeWaits.values()].some(active => [...waitPrincipals(active)].some(key => keys.has(key)))) {
               throw new ComputerError('VERIFY_BUSY: one wait per caller and four waits overall are allowed.');
             }
-            activeWaits.set(api, callerId);
+            activeWaits.set(api, principals);
             admitted = true;
             let prepared: ToolResult | undefined;
             let publish: (() => void) | undefined;
