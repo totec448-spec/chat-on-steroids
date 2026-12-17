@@ -22,6 +22,8 @@ const MIN_LOST_WAIT_MINUTES = 14;
 export const MIN_LOST_WAIT_MS = MIN_LOST_WAIT_MINUTES * 60_000;
 const MAX_JOB_PAGES = 10;
 const JOBS_PER_PAGE = 100;
+const MAX_RUN_PAGES = 10;
+const RUNS_PER_PAGE = 100;
 /** The check run annotation GitHub writes on a job that never got a runner. A cancel by a person or by a newer push says "The operation was canceled." or "Canceling since a higher priority waiting request ... exists". */
 const LOST_RUNNER_ANNOTATION = /was not acquired by Runner/i;
 
@@ -95,16 +97,41 @@ function listOf(body, key, path) {
   return list;
 }
 
-/** The jobs of this attempt (not of a later one), every page; a list that may be cut off is an error, not a decision. */
+/**
+ * The jobs of this attempt (not of a later one), every page. `total_count` says how many there are: a response that lists fewer
+ * (a short or cut-off page) or has no count is an error, not a decision, because an omitted real failure would be rerun with the rest.
+ */
 async function readJobs(request, repository, runId, attempt) {
   const jobs = [];
+  let total = null;
   for (let page = 1; page <= MAX_JOB_PAGES; page++) {
     const path = `/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=${JOBS_PER_PAGE}&page=${page}`;
-    const batch = listOf(await request(path), 'jobs', path);
+    const body = await request(path);
+    const batch = listOf(body, 'jobs', path);
+    if (!Number.isInteger(body.total_count) || (total !== null && body.total_count !== total)) throw new Error(`GitHub GET ${path} returned no consistent total_count`);
+    total = body.total_count;
+    if (total > MAX_JOB_PAGES * JOBS_PER_PAGE) throw new Error(`Run ${runId} has more than ${MAX_JOB_PAGES * JOBS_PER_PAGE} jobs; they are not all read, so nothing is decided`);
     jobs.push(...batch);
-    if (batch.length < JOBS_PER_PAGE) return jobs;
+    if (jobs.length === total) return jobs;
+    if (jobs.length > total || batch.length < JOBS_PER_PAGE) throw new Error(`GitHub GET ${path} listed ${jobs.length} jobs but total_count is ${total}`);
   }
   throw new Error(`Run ${runId} has more than ${MAX_JOB_PAGES * JOBS_PER_PAGE} jobs; they are not all read, so nothing is decided`);
+}
+
+/**
+ * Whether a newer run of the same head repository replaced this run. Runs come newest first, so the search follows the pages until
+ * it finds a replacement, reaches this run (everything after it is older) or reads the last page. 'unknown' when MAX_RUN_PAGES pages
+ * were not enough: the caller skips the rerun then.
+ */
+async function findSuperseded(request, repository, run) {
+  for (let page = 1; page <= MAX_RUN_PAGES; page++) {
+    const query = new URLSearchParams({ branch: run.head_branch ?? '', event: run.event ?? '', per_page: String(RUNS_PER_PAGE), page: String(page) });
+    const path = `/repos/${repository}/actions/workflows/${run.workflow_id}/runs?${query}`;
+    const batch = listOf(await request(path), 'workflow_runs', path);
+    if (isSuperseded(run, batch)) return 'yes';
+    if (batch.length < RUNS_PER_PAGE || batch.some(other => other.id <= run.id)) return 'no';
+  }
+  return 'unknown';
 }
 
 /** Reads the jobs and the newer runs, decides, posts at most one rerun. Returns the line that was logged. Any failed read or post rejects. */
@@ -119,10 +146,9 @@ export async function rerunLostRunners(request, { repository, run }) {
   const stop = reason => logLine({ runId: run.id, attempt, conclusion, jobs, decision: { rerun: false, jobIds: [], reason } });
   if (!decision.rerun) return logLine({ runId: run.id, attempt, conclusion, jobs, decision });
 
-  const query = new URLSearchParams({ branch: run.head_branch ?? '', event: run.event ?? '', per_page: '100' });
-  const newerPath = `/repos/${repository}/actions/workflows/${run.workflow_id}/runs?${query}`;
-  const newer = listOf(await request(newerPath), 'workflow_runs', newerPath);
-  if (isSuperseded(run, newer)) return stop('a newer run of this branch and head repository exists, so this one was replaced');
+  const superseded = await findSuperseded(request, repository, run);
+  if (superseded === 'yes') return stop('a newer run of this branch and head repository exists, so this one was replaced');
+  if (superseded === 'unknown') return stop(`the newer runs of this branch were not searched to the end (${MAX_RUN_PAGES * RUNS_PER_PAGE} runs read), so a replacement cannot be ruled out`);
 
   // The job object does not say who cancelled it; the platform's annotation does.
   for (const jobId of decision.jobIds) {
