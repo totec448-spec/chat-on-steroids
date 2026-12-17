@@ -27,3 +27,16 @@ it('translates the label tooltip with the label', () => {
   expect(label.textContent).toBe('Verbindung zu OpenAI');
   expect(label.title).toBe('Verbindung zu OpenAI');
 });
+
+// A tooltip set once would pass the test above and stay English after the person changes the language. `setLanguage`
+// rewrites the labels it finds under document.body, so the row must be attached before the switch.
+it('retranslates the label and its tooltip when the language changes after the row exists', () => {
+  const row = factRow('Route to OpenAI', () => 'x');
+  document.body.append(row);
+  const label = row.querySelector('span')!;
+  expect([label.textContent, label.title]).toEqual(['Route to OpenAI', 'Route to OpenAI']);
+  setLanguage('de');
+  expect([label.textContent, label.title]).toEqual(['Verbindung zu OpenAI', 'Verbindung zu OpenAI']);
+  setLanguage('en');
+  expect([label.textContent, label.title]).toEqual(['Route to OpenAI', 'Route to OpenAI']);
+});
