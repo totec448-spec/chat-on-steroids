@@ -6,7 +6,9 @@
  * ("The job was not acquired by Runner of type hosted even after multiple attempts"). The maintainer reran
  * those by hand with `gh run rerun <id> --failed`. This does the same, once per run, and only when EVERY job
  * that did not pass looks lost: a job with a started step, a real failure, a timeout or a short wait is a
- * result somebody has to read, so nothing is rerun then. `decideRerun` is the pure part. The workflow runs this
+ * result somebody has to read, so nothing is rerun then. A job that fits the shape must also carry the platform's
+ * own "not acquired by Runner" annotation, because a job cancelled by hand while it was queued looks the same.
+ * `decideRerun` is the pure part. The workflow runs this
  * in the base repository after CI finishes; it never checks out or runs code of the pull request.
  */
 import { readFileSync } from 'node:fs';
@@ -19,11 +21,18 @@ const PASSED = new Set(['success', 'skipped', 'neutral']);
 const MIN_LOST_WAIT_MINUTES = 14;
 export const MIN_LOST_WAIT_MS = MIN_LOST_WAIT_MINUTES * 60_000;
 const MAX_JOB_PAGES = 10;
+const JOBS_PER_PAGE = 100;
+/** The check run annotation GitHub writes on a job that never got a runner. A cancel by a person or by a newer push says "The operation was canceled." or "Canceling since a higher priority waiting request ... exists". */
+const LOST_RUNNER_ANNOTATION = /was not acquired by Runner/i;
 
 /** A step counts as started once it has a start time or is running; steps of a job that never had a runner do not exist. */
 const stepStarted = step => Boolean(step?.started_at) || step?.status === 'in_progress';
 
-/** Cancelled, no step ever started, no runner assigned, and queued for at least MIN_LOST_WAIT_MS before it was cancelled. */
+/**
+ * Cancelled, no step ever started, no runner assigned, and queued for at least MIN_LOST_WAIT_MS before it was cancelled.
+ * The job object does not say who or what cancelled it, so this shape is only a candidate: `rerunLostRunners` also requires
+ * `hasLostRunnerAnnotation` for every job it would rerun.
+ */
 export function isLostJob(job) {
   if (job?.conclusion !== 'cancelled') return false;
   if ((job.steps ?? []).some(stepStarted)) return false;
@@ -55,9 +64,18 @@ export function decideRerun({ attempt, conclusion, jobs }) {
   return { rerun: true, jobIds: unsuccessful.map(job => job.id), reason: `all ${unsuccessful.length} unsuccessful jobs never got a runner (cancelled, no step started, waited ${MIN_LOST_WAIT_MINUTES} minutes or more)` };
 }
 
-/** A newer run of the same workflow and branch replaced this one (the concurrency group cancels the older run); rerunning it would only queue stale work. */
-export function isSuperseded(runId, runs) {
-  return (runs ?? []).some(run => run.id > runId);
+/**
+ * A newer run of the same workflow, branch and head repository replaced this one (the concurrency group cancels the older run);
+ * rerunning it would only queue stale work. Branch and event are in the query; the head repository is compared here because
+ * two fork pull requests can both use a branch named `main` while CI cancels per pull request.
+ */
+export function isSuperseded(run, runs) {
+  return (runs ?? []).some(other => other.id > run.id && other.head_repository?.id === run.head_repository?.id);
+}
+
+/** The platform's own reason for a job that never got a runner. A job that never ran a step cannot write an annotation itself. */
+export function hasLostRunnerAnnotation(annotations) {
+  return Array.isArray(annotations) && annotations.some(annotation => LOST_RUNNER_ANNOTATION.test(String(annotation?.message ?? '')));
 }
 
 /** Names come from the workflow file of the run, which a fork's pull request can change: keep them to one printable line that cannot start a log command. */
@@ -70,36 +88,67 @@ export function logLine({ runId, attempt, conclusion, jobs, decision }) {
     + `${names.length ? `: ${names.join('; ')}${unsuccessful.length > names.length ? '; ...' : ''}` : ''}. Decision: ${decision.rerun ? 'rerun failed jobs' : 'no rerun'} because ${decision.reason}`;
 }
 
-/** Reads the jobs and the newer runs, decides, posts at most one rerun. Returns the line that was logged. */
+/** A list a decision depends on: a body without it (an empty or unreadable response) is an error, never an empty list. */
+function listOf(body, key, path) {
+  const list = key ? body?.[key] : body;
+  if (!Array.isArray(list)) throw new Error(`GitHub GET ${path} returned no ${key ?? 'array'}`);
+  return list;
+}
+
+/** The jobs of this attempt (not of a later one), every page; a list that may be cut off is an error, not a decision. */
+async function readJobs(request, repository, runId, attempt) {
+  const jobs = [];
+  for (let page = 1; page <= MAX_JOB_PAGES; page++) {
+    const path = `/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=${JOBS_PER_PAGE}&page=${page}`;
+    const batch = listOf(await request(path), 'jobs', path);
+    jobs.push(...batch);
+    if (batch.length < JOBS_PER_PAGE) return jobs;
+  }
+  throw new Error(`Run ${runId} has more than ${MAX_JOB_PAGES * JOBS_PER_PAGE} jobs; they are not all read, so nothing is decided`);
+}
+
+/** Reads the jobs and the newer runs, decides, posts at most one rerun. Returns the line that was logged. Any failed read or post rejects. */
 export async function rerunLostRunners(request, { repository, run }) {
   const attempt = run.run_attempt;
   const conclusion = run.conclusion;
   // Cheap checks first: a run that cannot qualify costs no further API calls.
   const skipped = skipReason(attempt, conclusion);
   if (skipped) return logLine({ runId: run.id, attempt, conclusion, jobs: [], decision: { rerun: false, jobIds: [], reason: skipped } });
-  const jobs = [];
-  for (let page = 1; page <= MAX_JOB_PAGES; page++) {
-    const batch = (await request(`/repos/${repository}/actions/runs/${run.id}/jobs?filter=latest&per_page=100&page=${page}`))?.jobs ?? [];
-    jobs.push(...batch);
-    if (batch.length < 100) break;
-  }
+  const jobs = await readJobs(request, repository, run.id, attempt);
   const decision = decideRerun({ attempt, conclusion, jobs });
-  if (decision.rerun) {
-    const query = new URLSearchParams({ branch: run.head_branch ?? '', event: run.event ?? '', per_page: '20' });
-    const newer = (await request(`/repos/${repository}/actions/workflows/${run.workflow_id}/runs?${query}`))?.workflow_runs ?? [];
-    if (isSuperseded(run.id, newer)) {
-      return logLine({ runId: run.id, attempt, conclusion, jobs, decision: { rerun: false, jobIds: [], reason: 'a newer run of this branch exists, so this one was replaced' } });
+  const stop = reason => logLine({ runId: run.id, attempt, conclusion, jobs, decision: { rerun: false, jobIds: [], reason } });
+  if (!decision.rerun) return logLine({ runId: run.id, attempt, conclusion, jobs, decision });
+
+  const query = new URLSearchParams({ branch: run.head_branch ?? '', event: run.event ?? '', per_page: '100' });
+  const newerPath = `/repos/${repository}/actions/workflows/${run.workflow_id}/runs?${query}`;
+  const newer = listOf(await request(newerPath), 'workflow_runs', newerPath);
+  if (isSuperseded(run, newer)) return stop('a newer run of this branch and head repository exists, so this one was replaced');
+
+  // The job object does not say who cancelled it; the platform's annotation does.
+  for (const jobId of decision.jobIds) {
+    const path = `/repos/${repository}/check-runs/${jobId}/annotations?per_page=100`;
+    if (!hasLostRunnerAnnotation(listOf(await request(path), null, path))) {
+      return stop(`job ${jobId} has no "not acquired by Runner" annotation, so it was cancelled for another reason than a lost runner`);
     }
-    await request(`/repos/${repository}/actions/runs/${run.id}/rerun-failed-jobs`, { method: 'POST' });
   }
+
+  // A maintainer may have rerun the run while this handler waited; a rerun request would then hit the newer attempt.
+  const currentPath = `/repos/${repository}/actions/runs/${run.id}`;
+  const current = (await request(currentPath))?.run_attempt;
+  if (!Number.isInteger(current)) throw new Error(`GitHub GET ${currentPath} returned no run_attempt`);
+  if (current !== attempt) return stop(`the run is already on attempt ${current}, so attempt ${attempt} is not rerun`);
+
+  await request(`/repos/${repository}/actions/runs/${run.id}/rerun-failed-jobs`, { method: 'POST' });
   return logLine({ runId: run.id, attempt, conclusion, jobs, decision });
 }
 
-async function github(path, token, init = {}) {
-  const response = await fetch(`${API}${path}`, { ...init, headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`,
+/** One GitHub API call. A body that cannot be read or parsed rejects; only a valid empty body (the rerun POST, a 204) is `null`. */
+export async function github(path, token, init = {}, fetchImpl = fetch) {
+  const response = await fetchImpl(`${API}${path}`, { ...init, headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`,
     'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'chat-on-steroids-rerun-lost-runners' } });
   if (!response.ok) throw new Error(`GitHub ${init.method ?? 'GET'} ${path} failed with HTTP ${response.status}`);
-  return response.status === 204 ? null : response.json().catch(() => null);
+  const text = await response.text();
+  return text.trim() === '' ? null : JSON.parse(text);
 }
 
 async function main() {
