@@ -9,7 +9,7 @@ import { disclosureChevron, icon } from '../src/renderer/dom.js';
  * category icon, then the text. The nodes come from the same helpers, so a change to either
  * one's tag or class shows up here.
  */
-function head(locked: boolean): { main: HTMLElement; chevron: Element; category: Element; title: HTMLElement; count: HTMLElement; sw: HTMLElement } {
+function head(locked: boolean): { root: HTMLElement; main: HTMLElement; chevron: Element; category: Element; title: HTMLElement; count: HTMLElement; sw: HTMLElement } {
   const root = document.createElement('div');
   root.className = locked ? 'perm is-locked' : 'perm';
   const main = document.createElement('button');
@@ -29,7 +29,7 @@ function head(locked: boolean): { main: HTMLElement; chevron: Element; category:
   bar.append(main, sw);
   root.append(bar);
   document.body.replaceChildren(root);
-  return { main, chevron, category, title, count, sw };
+  return { root, main, chevron, category, title, count, sw };
 }
 
 function useLockedRules(): void {
@@ -41,15 +41,29 @@ function useLockedRules(): void {
 }
 
 const opacity = (node: Element): string => getComputedStyle(node).opacity;
+/** An unset computed value is 1. */
+const opacityNumber = (node: Element): number => opacity(node) === '' ? 1 : Number(opacity(node));
+/**
+ * What the eye gets: opacity multiplies down the tree, so a dimmed ancestor dims the status line
+ * while the line's own computed opacity still reads 1.
+ */
+const shownOpacity = (node: Element, stop: Element): number => {
+  let shown = 1;
+  for (let at: Element | null = node; at; at = at === stop ? null : at.parentElement) shown *= opacityNumber(at);
+  return shown;
+};
 
 it('dims the category icon, the title, the chevron and the switch of a locked group, and leaves its count line alone', () => {
   useLockedRules();
-  const { chevron, category, title, count, sw } = head(true);
+  const { root, chevron, category, title, count, sw } = head(true);
   expect(opacity(category)).toBe('0.55');
   expect(opacity(title)).toBe('0.55');
   expect(opacity(chevron)).toBe('0.55');
   expect(opacity(sw)).toBe('0.55');
-  expect(opacity(count)).not.toBe('0.55');
+  // The status line and every ancestor up to the group stay fully opaque, so nothing dims it from above.
+  expect(opacityNumber(count)).toBe(1);
+  for (let at: Element | null = count.parentElement; at; at = at === root ? null : at.parentElement) expect(opacityNumber(at), at.className).toBe(1);
+  expect(shownOpacity(count, root)).toBe(1);
 });
 
 it('dims nothing in a group that is not locked', () => {
