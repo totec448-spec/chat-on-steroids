@@ -98,7 +98,7 @@ type RunInput = { id: number; run_attempt: number; conclusion: string; head_bran
 const RUN: RunInput = { id: 100, run_attempt: 1, conclusion: 'cancelled', head_branch: 'main', event: 'pull_request', workflow_id: 9, head_repository: REPO_A };
 const NOT_ACQUIRED = [{ annotation_level: 'failure', message: 'The job was not acquired by Runner of type hosted even after multiple attempts' }, { annotation_level: 'notice', message: 'Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.' }];
 
-type Api = { jobs?: Job[]; newer?: unknown; annotations?: Record<number, unknown>; currentAttempt?: number; fail?: (method: string, path: string) => boolean; totalCount?: number | null };
+type Api = { jobs?: Job[]; newer?: unknown; annotations?: Record<number, unknown>; currentAttempt?: number; fail?: (method: string, path: string) => boolean; totalCount?: number | null; runsTotal?: number | null };
 /** A fake of the GitHub API that records every call; `fail` makes one call reject. */
 function fakeApi(api: Api = {}) {
   const calls: string[] = [];
@@ -118,7 +118,8 @@ function fakeApi(api: Api = {}) {
       const list = (newer as { workflow_runs?: unknown })?.workflow_runs;
       if (!Array.isArray(list)) return newer;
       const page = Number(/[?&]page=(\d+)/.exec(path)?.[1] ?? 1);
-      return { total_count: list.length, workflow_runs: list.slice((page - 1) * 100, page * 100) };
+      const total_count = 'runsTotal' in api ? api.runsTotal : list.length;
+      return { ...(total_count === null ? {} : { total_count }), workflow_runs: list.slice((page - 1) * 100, page * 100) };
     }
     if (path.includes('/annotations')) {
       const id = Number(/check-runs\/(\d+)\//.exec(path)?.[1]);
@@ -246,6 +247,26 @@ it('finds a same-fork replacement on a later page of the newer runs', async () =
   expect(await rerunLostRunners(none.request, run())).toContain('rerun failed jobs');
   expect(none.calls.filter(call => call.includes('/workflows/'))).toHaveLength(2);
   expect(none.posts()).toHaveLength(1);
+});
+
+// CodeRabbit thread: total_count 2 with only the current run listed was taken as a complete short page, so a missing newer run escaped isSuperseded.
+it('rejects and posts nothing when the newer runs listed do not match total_count', async () => {
+  const own = { id: 100, head_repository: REPO_A };
+  const cases: Array<[string, Api]> = [
+    ['one row, count 2', { newer: { workflow_runs: [own] }, runsTotal: 2 }],
+    ['no count', { newer: { workflow_runs: [own] }, runsTotal: null }],
+    ['short first page of a long list', { newer: { workflow_runs: otherForkRuns(99, 900) }, runsTotal: 150 }],
+    ['empty later page', { newer: { workflow_runs: otherForkRuns(100, 900) }, runsTotal: 101 }]
+  ];
+  for (const [name, api] of cases) {
+    const fake = fakeApi(api);
+    await expect(rerunLostRunners(fake.request, run()), name).rejects.toThrow(/total_count/);
+    expect(fake.posts(), name).toEqual([]);
+  }
+  // A complete one-row list (the run itself, count 1) still allows the rerun.
+  const complete = fakeApi({ newer: { workflow_runs: [own] }, runsTotal: 1 });
+  expect(await rerunLostRunners(complete.request, run())).toContain('rerun failed jobs');
+  expect(complete.posts()).toHaveLength(1);
 });
 
 it('skips the rerun when the newer runs cannot be searched to the end', async () => {

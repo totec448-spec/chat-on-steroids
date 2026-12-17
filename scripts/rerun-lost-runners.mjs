@@ -98,40 +98,52 @@ function listOf(body, key, path) {
 }
 
 /**
- * The jobs of this attempt (not of a later one), every page. `total_count` says how many there are: a response that lists fewer
- * (a short or cut-off page) or has no count is an error, not a decision, because an omitted real failure would be rerun with the rest.
+ * Every page of a list endpoint, each checked against the response's own `total_count`: the first page and every later one must hold exactly
+ * what the count says is left (at most `perPage`, at most `maxPages * perPage` in all, the most GitHub lets a filtered search return). A short
+ * page, an empty later page, a missing or changing count is an error, never the end of the list: an omitted row would otherwise be decided
+ * without. `stopWhen(batch)` ends the search early once a page holds what was looked for.
+ * Returns `{ items, complete, stopped }`; `complete` is false when `maxPages` ended the search before the count was reached.
  */
-async function readJobs(request, repository, runId, attempt) {
-  const jobs = [];
+async function readPages(request, pathFor, key, { perPage, maxPages, stopWhen }) {
+  const items = [];
   let total = null;
-  for (let page = 1; page <= MAX_JOB_PAGES; page++) {
-    const path = `/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=${JOBS_PER_PAGE}&page=${page}`;
+  for (let page = 1; page <= maxPages; page++) {
+    const path = pathFor(page);
     const body = await request(path);
-    const batch = listOf(body, 'jobs', path);
+    const batch = listOf(body, key, path);
     if (!Number.isInteger(body.total_count) || (total !== null && body.total_count !== total)) throw new Error(`GitHub GET ${path} returned no consistent total_count`);
     total = body.total_count;
-    if (total > MAX_JOB_PAGES * JOBS_PER_PAGE) throw new Error(`Run ${runId} has more than ${MAX_JOB_PAGES * JOBS_PER_PAGE} jobs; they are not all read, so nothing is decided`);
-    jobs.push(...batch);
-    if (jobs.length === total) return jobs;
-    if (jobs.length > total || batch.length < JOBS_PER_PAGE) throw new Error(`GitHub GET ${path} listed ${jobs.length} jobs but total_count is ${total}`);
+    const expected = Math.min(perPage, Math.min(total, maxPages * perPage) - items.length);
+    if (batch.length !== expected) throw new Error(`GitHub GET ${path} listed ${batch.length} ${key} but total_count ${total} expects ${expected} on this page`);
+    items.push(...batch);
+    if (stopWhen?.(batch)) return { items, complete: false, stopped: true };
+    if (items.length >= total) return { items, complete: true, stopped: false };
   }
-  throw new Error(`Run ${runId} has more than ${MAX_JOB_PAGES * JOBS_PER_PAGE} jobs; they are not all read, so nothing is decided`);
+  return { items, complete: false, stopped: false };
+}
+
+/** The jobs of this attempt (not of a later one), every page; more jobs than the pages read is an error, not a decision. */
+async function readJobs(request, repository, runId, attempt) {
+  const { items, complete } = await readPages(request, page => `/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=${JOBS_PER_PAGE}&page=${page}`, 'jobs',
+    { perPage: JOBS_PER_PAGE, maxPages: MAX_JOB_PAGES });
+  if (!complete) throw new Error(`Run ${runId} has more than ${MAX_JOB_PAGES * JOBS_PER_PAGE} jobs; they are not all read, so nothing is decided`);
+  return items;
 }
 
 /**
- * Whether a newer run of the same head repository replaced this run. Runs come newest first, so the search follows the pages until
- * it finds a replacement, reaches this run (everything after it is older) or reads the last page. 'unknown' when MAX_RUN_PAGES pages
- * were not enough: the caller skips the rerun then.
+ * Whether a newer run of the same head repository replaced this run. Runs come newest first, so the search follows the pages until it finds
+ * a replacement, reaches this run (everything after it is older) or reads the last page. 'unknown' when MAX_RUN_PAGES pages were not enough:
+ * the caller skips the rerun then.
  */
 async function findSuperseded(request, repository, run) {
-  for (let page = 1; page <= MAX_RUN_PAGES; page++) {
+  const pathFor = page => {
     const query = new URLSearchParams({ branch: run.head_branch ?? '', event: run.event ?? '', per_page: String(RUNS_PER_PAGE), page: String(page) });
-    const path = `/repos/${repository}/actions/workflows/${run.workflow_id}/runs?${query}`;
-    const batch = listOf(await request(path), 'workflow_runs', path);
-    if (isSuperseded(run, batch)) return 'yes';
-    if (batch.length < RUNS_PER_PAGE || batch.some(other => other.id <= run.id)) return 'no';
-  }
-  return 'unknown';
+    return `/repos/${repository}/actions/workflows/${run.workflow_id}/runs?${query}`;
+  };
+  const { items, complete, stopped } = await readPages(request, pathFor, 'workflow_runs',
+    { perPage: RUNS_PER_PAGE, maxPages: MAX_RUN_PAGES, stopWhen: batch => isSuperseded(run, batch) || batch.some(other => other.id <= run.id) });
+  if (isSuperseded(run, items)) return 'yes';
+  return complete || stopped ? 'no' : 'unknown';
 }
 
 /** Reads the jobs and the newer runs, decides, posts at most one rerun. Returns the line that was logged. Any failed read or post rejects. */
@@ -150,7 +162,8 @@ export async function rerunLostRunners(request, { repository, run }) {
   if (superseded === 'yes') return stop('a newer run of this branch and head repository exists, so this one was replaced');
   if (superseded === 'unknown') return stop(`the newer runs of this branch were not searched to the end (${MAX_RUN_PAGES * RUNS_PER_PAGE} runs read), so a replacement cannot be ruled out`);
 
-  // The job object does not say who cancelled it; the platform's annotation does.
+  // The job object does not say who cancelled it; the platform's annotation does. The list has no total_count; a missing second page can only
+  // hide a match, which means no rerun, never an extra one.
   for (const jobId of decision.jobIds) {
     const path = `/repos/${repository}/check-runs/${jobId}/annotations?per_page=100`;
     if (!hasLostRunnerAnnotation(listOf(await request(path), null, path))) {
