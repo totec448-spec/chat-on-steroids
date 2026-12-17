@@ -1843,7 +1843,7 @@
   "{0} of {1} steps done|many": "{0} sur {1} d’étapes terminées",
   "Weekly limit": "Limite hebdomadaire",
   "{0}-hour limit": "Limite sur {0} heures",
-  "Codex usage, not your ChatGPT chats": "Utilisation de Codex, pas vos discussions ChatGPT",
+  "Usage limits shown by ChatGPT (shared with Codex on many accounts)": "Limites d'utilisation affichées par ChatGPT (partagées avec Codex sur de nombreux comptes)",
   "Limit": "Limite",
   "Weekly": "Hebdomadaire",
   "{0} h": "{0} h",

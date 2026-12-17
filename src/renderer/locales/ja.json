@@ -1787,7 +1787,7 @@
   "{0} of {1} steps done": "{1} ステップ中 {0} 完了",
   "Weekly limit": "週間の上限",
   "{0}-hour limit": "{0}時間の上限",
-  "Codex usage, not your ChatGPT chats": "Codex の利用量です（ChatGPT のチャットではありません）",
+  "Usage limits shown by ChatGPT (shared with Codex on many accounts)": "ChatGPT が表示する利用上限（多くのアカウントで Codex と共有）",
   "Limit": "利用枠",
   "Weekly": "週間",
   "{0} h": "{0} 時間",

@@ -1787,7 +1787,7 @@
   "{0} of {1} steps done": "Đã hoàn tất {0} trên {1} bước",
   "Weekly limit": "Giới hạn hằng tuần",
   "{0}-hour limit": "Giới hạn {0} giờ",
-  "Codex usage, not your ChatGPT chats": "Mức dùng Codex, không phải các cuộc trò chuyện ChatGPT của bạn",
+  "Usage limits shown by ChatGPT (shared with Codex on many accounts)": "Giới hạn sử dụng do ChatGPT hiển thị (dùng chung với Codex trên nhiều tài khoản)",
   "Limit": "Giới hạn",
   "Weekly": "Hằng tuần",
   "{0} h": "{0} giờ",

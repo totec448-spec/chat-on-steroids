@@ -1815,7 +1815,7 @@
   "{0} of {1} steps done|one": "{1} adımdan {0} tanesi tamamlandı",
   "Weekly limit": "Haftalık sınır",
   "{0}-hour limit": "{0} saatlik sınır",
-  "Codex usage, not your ChatGPT chats": "Codex kullanımı, ChatGPT sohbetleriniz değil",
+  "Usage limits shown by ChatGPT (shared with Codex on many accounts)": "ChatGPT'nin gösterdiği kullanım sınırları (birçok hesapta Codex ile ortak)",
   "Limit": "Sınır",
   "Weekly": "Haftalık",
   "{0} h": "{0} sa",

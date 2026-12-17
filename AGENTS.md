@@ -2829,10 +2829,12 @@ safe nesting identities. Usage cache version 9 retains the distinction on record
 already available state; it does not retain raw account payloads. App `session/usage.ts` accepts
 one fresh validated snapshot, replaces rather than merges accounts/tabs, and distinguishes
 model, feature and `codex` pools. Missing/expired values mean unreported, never zero/full.
-`codex` rows come from `/backend-api/wham/usage`, which is **Codex's** usage (the 5-hour and weekly
-windows Codex's /status and ChatGPT's sidebar panel show), never a limit on ChatGPT chat messages;
-the Usage tab and the `usage` tool label them as Codex. An extension before 2.1.40 sends them as
-`shared`, which the app reads as `codex`.
+`codex` rows come from `/backend-api/wham/usage` (the 5-hour and weekly windows ChatGPT's usage
+panel and Codex's /status show). They were Codex's alone; since 2026-12-14 OpenAI combines the Chat
+and Codex limits for many accounts, and no post-merge payload is recorded here, so `codex` is only
+the stored scope name. The Usage tab says "Usage limits shown by ChatGPT (shared with Codex on many
+accounts)" and the `usage` tool uses the same neutral wording; neither says the windows are or are
+not chat limits. An extension before 2.1.40 sends them as `shared`, which the app reads as `codex`.
 
 Daily work/cost charts use a **local estimate**: cap final frontend context, then / 2 per unique
 recorded tool call, with editable divisor, multiplier and per-model comparison rates. If the

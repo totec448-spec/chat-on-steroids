@@ -1872,7 +1872,7 @@
   "{0} of {1} steps done|many": "Выполнено шагов: {0} из {1}",
   "Weekly limit": "Недельный лимит",
   "{0}-hour limit": "Лимит за {0} ч",
-  "Codex usage, not your ChatGPT chats": "Использование Codex, а не ваши чаты ChatGPT",
+  "Usage limits shown by ChatGPT (shared with Codex on many accounts)": "Лимиты использования, показанные ChatGPT (во многих аккаунтах общие с Codex)",
   "Limit": "Лимит",
   "Weekly": "За неделю",
   "{0} h": "{0} ч",

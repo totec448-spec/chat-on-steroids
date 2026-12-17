@@ -1787,7 +1787,7 @@
   "{0} of {1} steps done": "已完成 {0}/{1} 步",
   "Weekly limit": "每週限額",
   "{0}-hour limit": "{0} 小時限額",
-  "Codex usage, not your ChatGPT chats": "Codex 用量，不是你的 ChatGPT 聊天",
+  "Usage limits shown by ChatGPT (shared with Codex on many accounts)": "ChatGPT 顯示的用量上限（許多帳號與 Codex 共用）",
   "Limit": "限額",
   "Weekly": "每週",
   "{0} h": "{0} 小時",

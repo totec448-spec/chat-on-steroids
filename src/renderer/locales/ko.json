@@ -1787,7 +1787,7 @@
   "{0} of {1} steps done": "{1}단계 중 {0}단계 완료",
   "Weekly limit": "주간 한도",
   "{0}-hour limit": "{0}시간 한도",
-  "Codex usage, not your ChatGPT chats": "Codex 사용량이며 ChatGPT 채팅이 아닙니다",
+  "Usage limits shown by ChatGPT (shared with Codex on many accounts)": "ChatGPT에 표시되는 사용 한도(많은 계정에서 Codex와 공유)",
   "Limit": "한도",
   "Weekly": "주간",
   "{0} h": "{0}시간",
