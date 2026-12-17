@@ -8,8 +8,8 @@ import { act, getWindowState, ComputerError, type WindowsWaitStats } from '../co
 import { createWindowsComputerApi, parseWindowsKeyChord, WINDOWS_API_METHODS, WINDOWS_API_SCHEMAS, type WindowsComputerApi } from '../computer/windows-api.js';
 import { browserTabChord, isBrowserProcess } from '../computer/browser-chords.js';
 import { currentCall, noteCount } from './call-context.js';
-import { getConfig, effectiveCapabilities } from '../config.js';
-import { requestCorrelation } from '../session/correlation.js';
+import { getConfig, effectiveCapabilities, getScreenPermissionEpoch } from '../config.js';
+import { onRequestCorrelation, requestCorrelation } from '../session/correlation.js';
 import { fail, type SurfaceRegistrar, type ToolContent, type ToolResult } from './kernel.js';
 import { WINDOWS_COMPUTER_READ_METHODS, WINDOWS_COMPUTER_STATE_INPUT_METHODS } from '../../shared/windows-computer.js';
 import { toolDeclaration } from './tool-declarations.js';
@@ -26,7 +26,9 @@ const contexts = new Map<string, WindowsComputerApi>();
 const MAX_CONTEXTS = 32;
 // Bound pressure on the single native UIA owner; reject rather than queue extra pollers.
 const MAX_ACTIVE_WAITS = 4;
-const activeWaits = new Map<WindowsComputerApi, readonly string[]>();
+type ActiveWait = { principals: readonly string[]; invalidated: boolean };
+const activeWaits = new Map<WindowsComputerApi, ActiveWait>();
+const waitContexts = new WeakSet<WindowsComputerApi>();
 // Resolve request aliases at admission, even if the observation cache has evicted them.
 function waitPrincipals(principals: readonly string[]): Set<string> {
   const keys = new Set(principals);
@@ -39,7 +41,38 @@ function waitPrincipals(principals: readonly string[]): Set<string> {
 }
 const waitLogKey = randomBytes(32);
 
+// Exact proof may join two previously independent request APIs. Never select one by
+// insertion order: their numeric indexes may refer to different controls. Include
+// pending APIs even after cache eviction, and invalidate state already held by input.
+function reconcileWaitContexts(): void {
+  if (![...contexts.values(), ...activeWaits.keys()].some(api => waitContexts.has(api))) return;
+  const owners = new Map<string, Set<WindowsComputerApi>>();
+  const add = (api: WindowsComputerApi, principals: readonly string[]) => {
+    for (const key of waitPrincipals(principals)) {
+      const apis = owners.get(key) ?? new Set<WindowsComputerApi>();
+      apis.add(api);
+      owners.set(key, apis);
+    }
+  };
+  for (const [principal, api] of contexts) add(api, [principal]);
+  for (const [api, pending] of activeWaits) if (!pending.invalidated) add(api, pending.principals);
+  const conflicts = new Set<WindowsComputerApi>();
+  for (const apis of owners.values()) {
+    if (apis.size > 1 && [...apis].some(api => waitContexts.has(api))) {
+      for (const api of apis) conflicts.add(api);
+    }
+  }
+  for (const api of conflicts) {
+    const pending = activeWaits.get(api);
+    if (pending) pending.invalidated = true;
+    api.invalidateObservations();
+  }
+  for (const [key, api] of contexts) if (conflicts.has(api)) contexts.delete(key);
+}
+onRequestCorrelation(reconcileWaitContexts);
+
 function apiForCaller(method: string): { api: WindowsComputerApi; principals: string[] } {
+  reconcileWaitContexts();
   const call = currentCall();
   const caller = call?.caller;
   const allowUnattributed = call?.allowUnattributed ?? getConfig().multiAgent.allowUnattributedCalls;
@@ -71,6 +104,12 @@ function apiForCaller(method: string): { api: WindowsComputerApi; principals: st
       api = candidate;
       break;
     }
+  }
+  if (!api) {
+    const keys = waitPrincipals(principals);
+    // Keep an evicted pending API associated with its caller until the wait settles.
+    api = [...activeWaits].find(([, pending]) => !pending.invalidated &&
+      [...waitPrincipals(pending.principals)].some(key => key !== 'unattributed' && keys.has(key)))?.[0];
   }
   if (!api) api = createWindowsComputerApi();
   for (const principal of principals) {
@@ -222,11 +261,15 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
         if (waiting) {
           const call = currentCall();
           const callerId = createHmac('sha256', waitLogKey).update(principals[0]!).digest('hex').slice(0, 16);
+          const screenEpoch = getScreenPermissionEpoch();
+          const pending: ActiveWait = { principals, invalidated: false };
           const check = () => {
             if (call?.signal?.aborted) throw new ComputerError('VERIFY_CANCELLED: the observation request was cancelled.');
-            if (!reg.caps.screen || !effectiveCapabilities(getConfig()).screen) {
-              throw new ComputerError('TOOL_DISABLED: wait requires live Screen permission.');
+            if (!reg.caps.screen || !effectiveCapabilities(getConfig()).screen || getScreenPermissionEpoch() !== screenEpoch) {
+              throw new ComputerError('TOOL_DISABLED: wait requires unchanged live Screen permission.');
             }
+            reconcileWaitContexts();
+            if (pending.invalidated) throw new ComputerError('STALE_WINDOW_STATE: caller identity resolved to conflicting observations; observe again.');
           };
           const started = performance.now();
           let admitted = false, outcome = 'failed';
@@ -235,10 +278,11 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
             check();
             const keys = waitPrincipals(principals);
             if (activeWaits.has(api) || activeWaits.size >= MAX_ACTIVE_WAITS ||
-                [...activeWaits.values()].some(active => [...waitPrincipals(active)].some(key => keys.has(key)))) {
+                [...activeWaits.values()].some(active => [...waitPrincipals(active.principals)].some(key => keys.has(key)))) {
               throw new ComputerError('VERIFY_BUSY: one wait per caller and four waits overall are allowed.');
             }
-            activeWaits.set(api, principals);
+            activeWaits.set(api, pending);
+            waitContexts.add(api);
             admitted = true;
             let prepared: ToolResult | undefined;
             let publish: (() => void) | undefined;

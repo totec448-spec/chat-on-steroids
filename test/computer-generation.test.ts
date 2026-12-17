@@ -327,6 +327,16 @@ describe.each(['stdio', 'addon'] as const)('Desktop reply provenance (%s)', (tra
     expect(fake.requests.filter(r => r.waitEvidence).at(-1)?.confirmUntil).toBe('ui_appears');
   });
 
+  it.each(['ος', 'οσ'])('uses native-equivalent sigma filters for %s', async query => {
+    const sameFilter = query === 'οσ';
+    fake.overrides.samples.push({ matched: true, scanComplete: true },
+      { matched: sameFilter, scanComplete: true });
+    const result = await computer.getWindowState({ window: 77, expectedApp: 'fixture.exe',
+      query: 'ΟΣ', wait: { until: 'ui_appears', query, timeout_ms: 0 } });
+    expect(result.verification?.satisfied).toBe(true);
+    expect(fake.requests.filter(r => r.waitEvidence).at(-1)?.confirmUntil).toBe(sameFilter ? 'ui_appears' : undefined);
+  });
+
   it('refuses a wait sample from a different PID', async () => {
     fake.overrides.samples.push({ matched: false, scanComplete: true, processId: 123 },
       { matched: true, scanComplete: true, processId: 456 });

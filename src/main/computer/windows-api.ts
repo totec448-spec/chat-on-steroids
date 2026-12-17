@@ -115,6 +115,7 @@ export function createWindowsComputerApi(backend: WindowsComputerBackend = { act
   }
   return {
     target: 'windows' as const,
+    invalidateObservations() { states.clear(); },
     async list_windows(input: unknown = {}): Promise<WindowsWindow[]> {
       parse('list_windows', input);
       return targetableWindows((await backend.listWindows()).windows);

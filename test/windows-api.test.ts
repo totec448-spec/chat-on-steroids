@@ -108,6 +108,20 @@ describe('Windows Window2 interface', () => {
     expect(backend.act).not.toHaveBeenCalled();
   });
 
+  it('invalidates pending and published observations before indexed input', async () => {
+    const { api, backend } = fixture();
+    await api.get_window_state({ window, include_text: true });
+    api.invalidateObservations();
+    await expect(api.click({ window, element_index: 0 })).rejects.toThrow('STALE_WINDOW_STATE');
+    let publish!: () => void;
+    await api.get_window_state({ window, wait: { until: 'foreground' } }, {
+      check: () => {}, validateResult: (_value, commit) => { publish = commit; }
+    });
+    api.invalidateObservations();
+    expect(publish).toThrow('STALE_WINDOW_STATE');
+    expect(backend.act).not.toHaveBeenCalled();
+  });
+
   it('exposes exactly the thirteen methods and defaults to image-only state', async () => {
     const { api, backend } = fixture();
     expect(WINDOWS_API_METHODS).toHaveLength(13);

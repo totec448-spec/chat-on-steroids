@@ -5,13 +5,14 @@ import { BROWSER_READ_TOOLS, BROWSER_WRITE_TOOLS } from '../src/shared/browser-c
 
 const native = vi.hoisted(() => ({
   log: vi.fn(), act: vi.fn(), getWindowState: vi.fn(), call: null as any, apis: [] as any[],
+  screenEpoch: 0, correlationListener: undefined as ((owner: any) => void) | undefined,
   allowUnattributed: false, browserToolsEnabled: true, liveCaps: { screen: true, control: true, clipboardRead: true, clipboardWrite: true }, correlations: new Map<string, { sessionId: string }>()
 }));
 vi.mock('../src/main/logger.js', () => ({ logInfo: native.log, logWarn: vi.fn() }));
-vi.mock('../src/main/config.js', () => ({ effectiveCapabilities: () => native.liveCaps, getConfig: () => ({ multiAgent: { allowUnattributedCalls: native.allowUnattributed }, mcp: { browserToolsEnabled: native.browserToolsEnabled } }) }));
+vi.mock('../src/main/config.js', () => ({ effectiveCapabilities: () => native.liveCaps, getScreenPermissionEpoch: () => native.screenEpoch, getConfig: () => ({ multiAgent: { allowUnattributedCalls: native.allowUnattributed }, mcp: { browserToolsEnabled: native.browserToolsEnabled } }) }));
 vi.mock('../src/main/session/correlation.js', () => ({
   requestCorrelation: (requestId: string) => native.correlations.get(requestId) ?? null,
-  onRequestCorrelation: () => () => undefined
+  onRequestCorrelation: (listener: (owner: any) => void) => { native.correlationListener = listener; return () => undefined; }
 }));
 vi.mock('../src/main/computer/index.js', () => ({
   ComputerError: class extends Error {}, act: native.act, getWindowState: native.getWindowState
@@ -26,6 +27,7 @@ vi.mock('../src/main/computer/windows-api.js', async importOriginal => {
   const original = await importOriginal<typeof import('../src/main/computer/windows-api.js')>();
   return { ...original, createWindowsComputerApi: () => {
     const api = Object.fromEntries(original.WINDOWS_API_METHODS.map(name => [name, vi.fn().mockResolvedValue(undefined)]));
+    api.invalidateObservations = vi.fn();
     native.apis.push(api);
     return api;
   } };
@@ -155,6 +157,73 @@ describe('Windows Desktop public registrar', () => {
       expect((await api.call('get_window_state', wait)).structuredContent.error.code).toBe('VERIFY_BUSY');
       expect(original.get_window_state).toHaveBeenCalledOnce();
     } finally { release(); await pending; }
+  });
+
+  it.each([false, true])('invalidates overlapping observations when request identities converge (first already returned: %s)', async firstReturned => {
+    native.allowUnattributed = true;
+    const api = surface();
+    const wait = { window, wait: { until: 'foreground' } };
+    const pending: Array<Promise<any>> = [];
+    const release: Array<() => void> = [];
+    const apis: any[] = [];
+    const publish = [vi.fn(), vi.fn()];
+    const requestIds = ['converge-save-' + firstReturned, 'converge-cancel-' + firstReturned];
+    try {
+      for (const [index, requestId] of requestIds.entries()) {
+        native.call = { caller: { requestId } };
+        await api.call('list_windows');
+        const backend = native.apis.at(-1)!;
+        apis.push(backend);
+        backend.get_window_state.mockImplementationOnce(async (_args: unknown, guard: any) => {
+          guard.validateResult({ window, screenshots: [] }, publish[index]);
+          await new Promise<void>(resolve => release.push(resolve));
+          guard.check();
+        });
+        pending.push(api.call('get_window_state', wait));
+      }
+      expect(release).toHaveLength(2);
+      const sessionId = 'converged-session-' + firstReturned;
+      for (const [index, requestId] of requestIds.entries()) {
+        const owner = { sessionId, requestId };
+        native.correlations.set(requestId, owner);
+        native.correlationListener?.(owner);
+        if (index === 0 && firstReturned) {
+          release[0]!();
+          expect((await pending[0]).isError).not.toBe(true);
+          expect(publish[0]).toHaveBeenCalledOnce();
+        }
+      }
+      expect(apis.every(backend => backend.invalidateObservations.mock.calls.length === 1)).toBe(true);
+      release.forEach(resolve => resolve());
+      const results = await Promise.all(pending);
+      for (const result of results.slice(firstReturned ? 1 : 0)) expect(result.structuredContent.error.code).toBe('STALE_WINDOW_STATE');
+      if (!firstReturned) expect(publish[0]).not.toHaveBeenCalled();
+      expect(publish[1]).not.toHaveBeenCalled();
+      native.call = { caller: { sessionId } };
+      await api.call('click', { window, element_index: 0 });
+      expect(apis.every(backend => backend.click.mock.calls.length === 0)).toBe(true);
+      expect(apis).not.toContain(native.apis.at(-1));
+    } finally { release.forEach(resolve => resolve()); await Promise.all(pending); }
+  });
+
+  it('does not publish an old wait after Screen is disabled and re-enabled', async () => {
+    const api = surface();
+    await api.call('list_windows');
+    let release!: () => void;
+    const publish = vi.fn();
+    native.apis.at(-1)!.get_window_state.mockImplementationOnce(async (_args: unknown, guard: any) => {
+      guard.validateResult({ window, screenshots: [] }, publish);
+      await new Promise<void>(resolve => { release = resolve; });
+    });
+    const wait = { window, wait: { until: 'foreground' } };
+    const pending = api.call('get_window_state', wait);
+    native.liveCaps.screen = false;
+    native.screenEpoch++;
+    native.liveCaps.screen = true;
+    release();
+    expect((await pending).structuredContent.error.code).toBe('TOOL_DISABLED');
+    expect(publish).not.toHaveBeenCalled();
+    expect((await api.call('get_window_state', wait)).isError).not.toBe(true);
   });
 
   it('rejects a cancelled wait before reading and leaves ordinary read calls unchanged', async () => {

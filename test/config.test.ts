@@ -6,6 +6,7 @@ import {
   DEFAULT_GOAL_MODEL,
   defaultConfig,
   initConfigPath,
+  getScreenPermissionEpoch,
   loadConfig,
   saveConfig,
   settingsRecovered,
@@ -23,6 +24,20 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await removeTempDir(dir);
+});
+
+describe('Screen permission epoch', () => {
+  it('advances on a committed revocation and stays advanced after re-enabling', async () => {
+    const config = defaultConfig();
+    await saveConfig({ ...config, capabilities: { ...config.capabilities, screen: true } });
+    const before = getScreenPermissionEpoch();
+    await updateConfig(latest => ({ ...latest, capabilities: { ...latest.capabilities, screen: false } }));
+    expect(getScreenPermissionEpoch()).toBe(before + 1);
+    await updateConfig(latest => ({ ...latest, capabilities: { ...latest.capabilities, screen: true } }));
+    expect(getScreenPermissionEpoch()).toBe(before + 1);
+    await updateConfig(latest => ({ ...latest, ui: { ...latest.ui, announceTurns: !latest.ui.announceTurns } }));
+    expect(getScreenPermissionEpoch()).toBe(before + 1);
+  });
 });
 
 describe('browser bridge port config', () => {

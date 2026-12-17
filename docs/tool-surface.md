@@ -242,7 +242,9 @@ Zero performs one probe and, on success, a fresh confirmation. A positive
 deadline includes lock/queue time; it bounds admission of native calls, not an
 already dispatched provider request. The desktop lock covers each probe and
 its confirmation, but is released between polls so other callers can act.
-A changed window/app/PID/helper or superseded caller state fails the wait.
+A changed window/app/PID/helper or superseded caller state fails the wait. Conflicting
+request identities invalidate ambiguous observations; read again before indexed input.
+A committed Screen revocation terminates pending waits even after re-enabling.
 Live Screen permission and cancellation are checked before dispatch and
 publication. Only controls that ordinary text observation would include (bounds or advertised
 actions) count as matches. Intermediate probes return no refs to the model;

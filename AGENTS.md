@@ -7122,7 +7122,10 @@ remain semantically targetable; they never receive image coordinates or supply d
 Windows `get_window_state.wait` is a bounded, text-only read of an exact window/app/PID
 and helper generation. The global Desktop lock covers each probe and its confirmation,
 not the polling delay. Recheck Screen permission, cancellation and pending caller state
-before dispatch and publication; incomplete UIA scans cannot prove disappearance.
+before dispatch and publication; a committed Screen revocation invalidates the original
+permission epoch even if re-enabled. Conflicting request APIs after exact identity proof
+invalidate pending and retained observations instead of selecting ambiguous indexes.
+Incomplete UIA scans cannot prove disappearance.
 Only elements returned by the normal bounds/action filter count as matches. Intermediate
 probes retain no refs; host refs are registered only at successful result publication.
 At most one wait per caller and four globally; a Windows exec worker exit cancels its
