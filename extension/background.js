@@ -2877,10 +2877,10 @@ function inspectRequestedPluginRefresh(publications, background, browserOnly = f
   })().catch(() => undefined).finally(() => { pluginRefreshFlight = null; });
   return pluginRefreshFlight;
 }
-async function catalogProbe(tabId, nonce) {
+async function catalogProbe(tabId, nonce, passive = false) {
   let timer;
   try {
-    return await Promise.race([chrome.tabs.sendMessage(tabId, { type: 'clf-model-catalog-state', nonce }), new Promise(resolve => { timer = setTimeout(() => resolve(null), 3000); })]);
+    return await Promise.race([chrome.tabs.sendMessage(tabId, { type: 'clf-model-catalog-state', nonce, passive }), new Promise(resolve => { timer = setTimeout(() => resolve(null), 3000); })]);
   } catch { return null; } finally { clearTimeout(timer); }
 }
 function catalogTabNonce(tab) {
@@ -2905,7 +2905,7 @@ function inspectRequestedModels(request) {
   const waiting = async reason => {
     if (!current()) return;
     // Bounded machine reasons, never page text. Progress cannot publish model choices.
-    const known = ['generating', 'input_busy', 'draft', 'attachments', 'composer_missing', 'composer_hidden',
+    const known = ['generating', 'input_busy', 'draft', 'attachments', 'composer_missing', 'composer_hidden', 'composer_focused',
       'inspection_busy', 'page_unreachable', 'page_changed', 'opening', 'inspecting', 'inspection_failed', 'result_unconfirmed', 'picker_unreadable'];
     try { await call('/models', { method: 'POST', body: JSON.stringify({ nonce: wanted.nonce, waiting: known.includes(reason) ? reason : 'inspection_failed' }) }); }
     catch { /* The original app deadline still owns a broken transport. */ }
@@ -2929,14 +2929,14 @@ function inspectRequestedModels(request) {
     // Reuse a loaded idle document without navigation. A dedicated helper marker
     // identifies cleanup ownership if its prior request ended before safe retirement.
     tabs.sort((a, b) => Number(!!catalogTabNonce(b)) - Number(!!catalogTabNonce(a)) || a.id - b.id);
-    const proofs = await Promise.all(tabs.map(candidate => catalogProbe(candidate.id, catalogTabNonce(candidate))));
+    const proofs = await Promise.all(tabs.map(candidate => catalogProbe(candidate.id, catalogTabNonce(candidate), wanted?.allowOpen === false)));
     let tab = tabs.find((candidate, index) => proofs[index]?.ready === true &&
       (!owner || owner.nonce !== wanted?.nonce || candidate.id === owner.tab));
     if (wanted && !current()) return;
     if (!wanted && !tab) return;
     if (!tab) {
       // A chat on a model the account no longer lists cannot be read; Refresh opens a fresh page instead.
-      const blocked = ['generating', 'input_busy', 'draft', 'attachments', 'composer_hidden', 'picker_unreadable'];
+      const blocked = ['generating', 'input_busy', 'draft', 'attachments', 'composer_hidden', 'composer_focused', 'picker_unreadable'];
       const proof = owner?.nonce === wanted.nonce ? proofs[tabs.findIndex(candidate => candidate.id === owner.tab)] : proofs[0];
       await waiting(proof?.reason || 'page_unreachable');
       // Only an explicit Refresh may bypass positively identified busy user pages.
@@ -2999,7 +2999,8 @@ function inspectRequestedModels(request) {
     await renderingLeases(() => activeTabs?.set(`catalog:${wanted.nonce}`, [tab]));
     await waiting('inspecting');
     if (!current()) return;
-    const inspected = await send({ type: 'clf-model-catalog', nonce: wanted.nonce, expiresAt: wanted.expiresAt });
+    const inspected = await send({ type: 'clf-model-catalog', nonce: wanted.nonce, expiresAt: wanted.expiresAt,
+      passive: wanted.allowOpen === false });
     // Work->Chat is an in-document transition owned by the content script.
     // Failure never grants navigation to New Chat or a replacement helper tab.
     if (inspected === true || inspected?.ok === true) await retireCatalogTabs();
@@ -5217,6 +5218,7 @@ const HANDLERS = {
       // Forward only the helper states this document may report; these are diagnostics.
       (['absent', 'empty', 'ok'].includes(message.fiber) ? `&fiber=${message.fiber}` : '') +
       (typeof message.generating === 'boolean' ? `&generating=${message.generating ? 1 : 0}` : '') +
+      (message.pageIdle === true ? '&pageIdle=1' : '') +
       (typeof message.approval === 'boolean' ? `&approval=${message.approval ? 1 : 0}` : '') +
       approvalQuery(message);
     const result = await call(`/activity${query}`);
@@ -5460,10 +5462,10 @@ const HANDLERS = {
    * and is still somewhere a goal can be written, so the sheet above that composer asks for
    * them directly. Read-only, and conversation-free by construction.
    */
-  async settings_get(_message, _sender, source) {
+  async settings_get(message, _sender, source) {
     await load();
     if (!ownsDocument(source)) return { ok: false, error: 'stale_document' };
-    const result = await call('/settings', { method: 'GET' });
+    const result = await call(message.pageIdle === true ? '/settings?pageIdle=1' : '/settings', { method: 'GET' });
     return ownsDocument(source) ? result : { ok: false, error: 'stale_document' };
   },
   /** The composer's settings menu, which owns exactly two switches. */

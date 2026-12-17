@@ -20,7 +20,7 @@ import { MAX_CHATGPT_MESSAGE_CHARS, userPromptText } from '../shared/user-prompt
 import { CONVERSATION_DELETED } from '../shared/chat-error.js';
 import { prepareSessionPrompt } from './session/prompt.js';
 import { NEW_CHAT, noteAutomaticReply } from './session/automatic-replies.js';
-import { pendingChatModelRequest, observeChatModels, requestChatModels, wantsSelectionCatalog, observeSelectionCatalog } from './chat-models.js';
+import { pendingChatModelRequest, observeChatModels, requestChatModels, wantsSelectionCatalog, observeSelectionCatalog, retryPassiveCatalogOnPageReturn } from './chat-models.js';
 import { resumeModelSelection, wakeModelSelection } from './resume-model.js';
 import { isDeliberateEffort, isProModel } from '../shared/chat-models.js';
 import { supportsFinishAutomation } from '../shared/finish.js';
@@ -791,6 +791,15 @@ function opensNewWork(req: http.IncomingMessage, route: string, conversationId: 
     logInfo(`bridge: ${route} withheld a tab to open from a page whose browser may not take new work (${reason})`);
   }
   return false;
+}
+/** Read-only catalog page eligibility; separate from Send and tab-opening grants. */
+function passiveCatalogPageAllowed(req: http.IncomingMessage): boolean {
+  if (staleCompanion(req) || notChosenBrowser(req)) return false;
+  const selected = getConfig().ui.chatBrowser;
+  return selected === 'cos'
+    ? req.headers['x-extension-host'] === 'cos' ||
+      (req.headers['x-extension-host'] === 'browser' && !cosExtensionPresent())
+    : req.headers['x-extension-host'] === 'browser' && geckoExtension(req) === (selected === 'firefox');
 }
 const WITHHELD_LOG_MS = 60_000;
 const withheldLoggedAt = new Map<string, number>();
@@ -4734,6 +4743,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     // Older extensions omit it; they keep the plain three-minute silence rule.
     const pageGenerating = url.searchParams.get('generating');
     if (pageGenerating === '1' || pageGenerating === '0') notePageGenerating(id, pageGenerating === '1');
+    // Do not infer idle from !generating: the browser must affirm a visible,
+    // empty composer with no attachments, tools or draft on the exact page.
+    if (url.searchParams.get('pageIdle') === '1' && passiveCatalogPageAllowed(req))
+      retryPassiveCatalogOnPageReturn(true);
     const retiredWorker = retiredWorkerForConversation(id);
     // A page in a browser that may not take new work is handed no tab to open (#1852).
     const opensWork = opensNewWork(req, '/activity', id);
@@ -5964,6 +5977,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
    * conversation-scoped, so nothing here can be: no objective, no block, no draft.
    */
   if (route === '/settings' && req.method === 'GET') {
+    // New Chat has no /activity identifier, but it can offer its own empty
+    // composer. A foreign or stale companion is never allowed to spend recovery.
+    if (url.searchParams.get('pageIdle') === '1' && passiveCatalogPageAllowed(req))
+      retryPassiveCatalogOnPageReturn(true);
     return json(
       res,
       200,

@@ -521,6 +521,16 @@ are display data, not a fresh denial:
 `resume-model.ts` carries the requested model/effort to native confirmation unchanged, even when
 the old list lacks that model or effort. Successful discovery retains the existing availability
 fallback, including no readable picker; no extra discovery or Send is started by this resolver.
+The first missing-page startup catalog inspection may recover once an existing
+selected-browser ChatGPT document reports a genuinely idle composer. A New Chat
+reports `pageIdle` on `settings_get`, and an existing chat on its `activity`
+report; the extension forwards only the affirmative boolean. The content script
+must check generating, native approval, pending local work, visible composer text
+and attachments before offering this hint. The bridge never infers idle from
+`generating=0`, grants no new tab or Send, and ignores other/stale companions.
+The one passive recovery is consumed only by an accepted native catalog result,
+not by an ineligible page poll or the background's provisional `inspecting`
+status; a changed or newly protected composer aborts without losing its draft.
 Unlike a new worker, a wake whose model the picker cannot confirm is still typed: the page reports
 step `model-unconfirmed` and the bridge logs which model it could not confirm. A Compact & Resume does the
 same (2026-11-01: an abandoned resume stopped its chat for good); its new chat then tries the model once more
