@@ -112,6 +112,7 @@ export function mainTexts(): Record<MainText, string> {
     'Open an app': t('Open an app'),
     'Use the mouse and keyboard': t('Use the mouse and keyboard'),
     '{0} in {1}': t('{0} in {1}'),
+    '{0}, then read the window': t('{0}, then read the window'),
     'Go ahead': t('Go ahead'),
     'Not now': t('Not now'),
     'Open {0}': t('Open {0}'),

@@ -1461,7 +1461,9 @@ describe('surface boundaries', () => {
     const coreBytes = Buffer.byteLength(JSON.stringify(coreTools), 'utf8');
     const desktopBytes = Buffer.byteLength(JSON.stringify(desktopTools), 'utf8');
     expect(coreBytes, `core tools/list is ${coreBytes} bytes`).toBeLessThan(20_500);
-    expect(desktopBytes, `desktop tools/list is ${desktopBytes} bytes`).toBeLessThan(IS_WINDOWS ? 24_000 : 24_500);
+    // Windows advertises the full bounded observe object on eight input tools.
+    // Measured discovery grew from 22,871 to 27,735 bytes to avoid an opaque schema.
+    expect(desktopBytes, `desktop tools/list is ${desktopBytes} bytes`).toBeLessThan(IS_WINDOWS ? 28_000 : 24_500);
 
     // Per tool as well as per surface, so one schema cannot quietly eat the whole budget
     // while the total stays under it. `computer` is the largest by design: sixteen
@@ -1489,8 +1491,9 @@ describe('surface boundaries', () => {
         (BROWSER_TOOLS as readonly string[]).includes(tool.name)
           ? (tool.name === 'browser_action' ? 4_300 : 2_300)
           : IS_WINDOWS && desktopTools.includes(tool)
-          // The compact wait object is advertised once, only on the read tool.
-          ? (tool.name === 'exec' ? 1_500 : tool.name === 'get_window_state' ? 1_300 : 950)
+          // Observed inputs measure 1,247–1,551 bytes; unaffected declarations keep their budgets.
+          ? (tool.name === 'exec' ? 1_500 : tool.name === 'get_window_state' ? 1_300 :
+            ['click', 'press_key', 'type_text', 'scroll', 'set_value', 'drag', 'perform_secondary_action', 'activate_window'].includes(tool.name) ? 1_600 : 950)
           : tool.name === 'computer'
           // Retain the existing legacy schema allowance on macOS.
           ? 7_400
@@ -2127,6 +2130,12 @@ describe('desktop capabilities', () => {
         timeout_ms: { type: 'integer', minimum: 0, maximum: 10000 } }
     });
     expect(JSON.stringify(wait)).not.toMatch(/"(if|then|anyOf|oneOf)":/);
+    for (const name of ['click', 'press_key', 'type_text', 'scroll', 'set_value', 'drag', 'perform_secondary_action', 'activate_window']) {
+      const schema = tools.find(t => t.name === name)!.inputSchema;
+      expect(schema.properties.observe).toMatchObject({ type: 'object', additionalProperties: false,
+        properties: { query: { type: 'string' }, role: { type: 'string' }, max_elements: { type: 'integer', maximum: 100 }, wait: wait.properties.wait } });
+      expect(JSON.stringify(schema)).not.toMatch(/"(if|then|anyOf|oneOf)":/);
+    }
     const scroll = tools.find(t => t.name === 'scroll')!.inputSchema;
     expect(scroll.properties.scrollY.minimum).toBe(-1_200_000);
     expect(scroll.properties.scrollY.maximum).toBe(1_200_000);
@@ -2135,6 +2144,33 @@ describe('desktop capabilities', () => {
     }
     for (const name of ['observe', 'computer']) {
       expect(failed(await desktop('tools/call', { name, arguments: {} })), name).toBe(true);
+    }
+  });
+
+  it.skipIf(!IS_WINDOWS)('omits observe from a control-only surface and rejects cached observed input', async () => {
+    ctx.readOnly = false;
+    ctx.caps = withCaps({ control: true });
+    const tools = toolList(await desktop('tools/list'));
+    for (const name of ['click', 'press_key', 'type_text', 'scroll', 'set_value', 'drag', 'perform_secondary_action', 'activate_window']) {
+      const tool = tools.find(t => t.name === name)!;
+      expect(tool.inputSchema.properties).not.toHaveProperty('observe');
+      expect(tool.inputSchema.additionalProperties).toBe(false);
+    }
+    const args = { window: { app: 'fixture.exe', id: 1 }, text: 'not sent', observe: {} };
+    const direct = await desktop('tools/call', { name: 'type_text', arguments: args });
+    expect(failed(direct)).toBe(true);
+    expect(JSON.stringify(direct.body)).toMatch(/observe/);
+    const config = getConfig();
+    const previousAllowance = config.multiAgent.allowUnattributedCalls;
+    try {
+      // The HTTP fixture has no chat identity; reach nested schema validation.
+      config.multiAgent.allowUnattributedCalls = true;
+      const nested = await desktop('tools/call', { name: 'exec', arguments: { code: `const r = await tools.type_text(${JSON.stringify(args)}); text(r);` } });
+      expect(JSON.stringify(nested.body)).toContain('INVALID_ARGUMENTS');
+      expect(JSON.stringify(nested.body)).toMatch(/observe/);
+      expect(JSON.stringify(nested.body)).not.toContain('input accepted');
+    } finally {
+      config.multiAgent.allowUnattributedCalls = previousAllowance;
     }
   });
 
@@ -2152,7 +2188,9 @@ describe('desktop capabilities', () => {
       ['get_window_state', { window, include_text: false, wait: { until: 'foreground' } }],
       ['get_window_state', { window, wait: { until: 'ui_appears' } }],
       ['get_window_state', { window, wait: { until: 'foreground', query: 'unexpected' } }],
-      ['get_window_state', { window, wait: { until: 'foreground', role: 'Button' } }]
+      ['get_window_state', { window, wait: { until: 'foreground', role: 'Button' } }],
+      ['type_text', { window, text: 'not sent', observe: { wait: { until: 'ui_appears' } } }],
+      ['press_key', { window, key: 'a', observe: { include_screenshot: true } }]
     ] as const) {
       const reply = await desktop('tools/call', { name, arguments: args });
       expect(failed(reply), `${name}: ${textOf(reply)}`).toBe(true);

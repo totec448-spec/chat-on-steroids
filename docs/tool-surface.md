@@ -261,7 +261,33 @@ By default the UI wait query supplies the result filter; explicit top-level
 filters may request a different view after a successful probe. When the
 filters match, the final snapshot also confirms the condition. No input,
 clipboard or screenshot is sent by this operation. Existing calls without
-`wait` and input tool descriptions are unchanged.
+`wait` are unchanged.
+
+Windows input tools except `launch_app` also support optional text-only `observe`:
+
+```js
+const result = await sky.click({
+  window, element_index: 0,
+  observe: { wait: { until: 'ui_appears', query: 'Saved', timeout_ms: 5000 } }
+});
+text(result.observation.accessibility.tree);
+```
+
+`observe: {}` returns the immediate post-action state; optional `query`, `role`,
+`max_elements` and `wait` use the same text options as `get_window_state`.
+The result includes `completed_count`, `completed_routes` and `observation`
+(fresh text state and indexes, no pixels). Input and the first probe share the
+desktop lock; later polls release it. The wait timeout starts after input.
+Observe is advertised only when Screen is exposed; a control-only surface rejects
+an unexpected observe argument rather than silently executing ordinary input.
+Observe requires unchanged live Screen, Control and any applicable clipboard permission;
+revocation invalidates the pending observation even if re-enabled between polls.
+Desktop Ask discloses the subsequent read before acquiring a wait slot; cancellation
+returns promptly, skips a queued question or closes an open question without input.
+If observation fails after input,
+completion evidence is retained: read again rather than repeat completed input.
+The same bounded wait admission and publication rules apply. Without observe,
+the original input acknowledgement is unchanged.
 
 ### `linux_observe` (read-only screenshots and semantic observation, Linux)
 

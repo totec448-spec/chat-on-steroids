@@ -15,6 +15,13 @@ function fixture() {
   };
   const backend: WindowsComputerBackend = {
     getWindowState: vi.fn(async () => result),
+    actAndObserve: vi.fn(async (_action, _input, opts, beforeInput, actionsDone) => {
+      opts.check?.();
+      beforeInput();
+      actionsDone?.();
+      return { result: { cursor: null, clipboard: [], completedCount: 1, routes: ['sendinput' as const] },
+        observation: { ...result, screenshot: null, related: [] } };
+    }),
     listWindows: vi.fn(async () => ({ windows: [nativeWindow], screen: shot.region })),
     listDesktopApps: vi.fn(async () => ({ apps: [{ id: window.app, displayName: 'Fixture', windows: [nativeWindow] }], truncated: false })),
     act: vi.fn(async () => ({ cursor: null, clipboard: [], completedCount: 1, routes: ['sendinput' as const] }))
@@ -23,6 +30,25 @@ function fixture() {
 }
 
 describe('Windows Window2 interface', () => {
+  it('returns fresh text and authorizes its indexes after an observed input', async () => {
+    const { api, backend } = fixture();
+    const response = await api.type_text({ window, text: 'hello', observe: {} });
+    expect(response).toMatchObject({ completed_count: 1, completed_routes: ['sendinput'], observation: { screenshots: [], accessibility: { tree: expect.stringContaining('Toggle') } } });
+    expect(backend.actAndObserve).toHaveBeenCalledOnce();
+    expect(backend.act).not.toHaveBeenCalled();
+    await expect(api.click({ window, element_index: 0 })).resolves.toBeUndefined();
+  });
+  it('rejects invalid observe before input and preserves completed evidence on rejected publication', async () => {
+    const { api, backend } = fixture();
+    await expect(api.type_text({ window, text: 'hello', observe: { wait: { until: 'ui_appears' } } })).rejects.toThrow();
+    expect(backend.actAndObserve).not.toHaveBeenCalled();
+    await expect(api.type_text({ window, text: 'hello', observe: {} }, {
+      check: () => undefined, actionsDone: () => undefined,
+      validateResult: () => { throw new Error('transport rejected'); }
+    })).rejects.toMatchObject({ completedCount: 1, completedRoutes: ['sendinput'], message: expect.stringContaining('CAPTURE_AFTER_FAILED') });
+    expect(backend.actAndObserve).toHaveBeenCalledOnce();
+    await expect(api.click({ window, element_index: 0 })).rejects.toThrow('STALE_WINDOW_STATE');
+  });
   it('publishes the wait vocabulary instead of an opaque object while retaining strict runtime validation', () => {
     const schema = toolSchemaJson(WINDOWS_API_SCHEMAS.get_window_state) as any;
     expect(schema.properties.wait).toMatchObject({

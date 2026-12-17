@@ -1197,7 +1197,7 @@ async function getWindowStateLocked(opts: WindowStateOptions, identity?: WindowS
         (opts.confirmUntil === 'foreground' && window.state !== 'foreground') ||
         (opts.confirmUntil === 'ui_disappears' && (reply['matched'] || !reply['scanComplete']));
       const found = includeUi && uiUnavailable === null && !opts.probeOnly && !rejected
-        ? await findUiLocked({ window: window.id, maxResults: opts.maxElements ?? 60 }, frame, reply, !!opts.wait)
+        ? await findUiLocked({ window: window.id, maxResults: opts.maxElements ?? 60 }, frame, reply, !!opts.wait || !!opts.deferRefs)
         : { window: window.id, snapshotId: null, elements: [] as UiElementInfo[], accessibility: undefined, publishRefs: undefined };
       const related: Array<{ window: WindowInfo; screenshot: Screenshot | null; error?: string }> = [];
       if (process.platform === 'win32' && opts.includeRelated && !screenshotUnavailable && Array.isArray(reply['relatedWindows'])) {
@@ -1235,13 +1235,13 @@ async function getWindowStateLocked(opts: WindowStateOptions, identity?: WindowS
 }
 
 /** A probe and its confirmation share the native lock; the polling delay does not. */
-async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateResult> {
+async function waitWindowState(opts: WindowStateOptions, beforeFirstProbe?: () => Promise<WindowStateIdentity>): Promise<WindowStateResult> {
   let identity: WindowStateIdentity | undefined;
   opts = { ...opts, includeScreenshot: false, includeUi: true, includeRelated: false };
   if (!opts.window || !opts.expectedApp) throw new ComputerError('INVALID_ARGUMENT: wait requires an exact window and app.');
   const wait = opts.wait!;
   const timeout = wait.timeout_ms ?? 2000;
-  const started = performance.now(), deadline = started + timeout;
+  let started = performance.now(), deadline = started + timeout;
   let first = true, incomplete = false, pollMs = 100;
   const stats: WindowsWaitStats = { snapshots: 0, polls: 0, unmatchedRetries: 0, incompleteRetries: 0, lastReason: 'none' };
   const recordUnsatisfied = () => { stats.lastReason = incomplete ? 'incomplete' : 'unmatched'; };
@@ -1257,7 +1257,8 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
   try {
     for (;;) {
       opts.check?.();
-      const immediate = first && timeout === 0;
+      const firstProbe = first;
+      const immediate = firstProbe && timeout === 0;
       const checkDeadline = () => {
         opts.check?.();
         if (!immediate && performance.now() >= deadline) throw timeoutError();
@@ -1265,6 +1266,12 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
       const beforeSend = () => { checkDeadline(); stats.snapshots++; };
       first = false;
       const confirmedState = await exclusive(async () => {
+        if (firstProbe && beforeFirstProbe) {
+          identity = await beforeFirstProbe();
+          // Observe's timeout measures the post-action condition, not the input.
+          started = performance.now();
+          deadline = started + timeout;
+        }
         checkDeadline();
         const sample = await getWindowStateLocked({
           ...opts, includeScreenshot: false, includeRelated: false, includeUi: uiWait,
@@ -1574,6 +1581,56 @@ export async function act(
   return exclusive(() => actLocked(actions, opts));
 }
 
+/** A completed input must never be retried because its subsequent read failed. */
+export function afterInputFailure(error: unknown, result: Pick<ActionResult, 'completedCount' | 'routes'>, waited: boolean): ComputerError {
+  const code = waited ? 'POSTCONDITION_FAILED' : 'CAPTURE_AFTER_FAILED';
+  return new ComputerError(
+    code + ': completed_count=' + result.completedCount + '. ' + (error instanceof Error ? error.message : String(error)) + '. Observe again; do not repeat completed input.',
+    { completedCount: result.completedCount, completedRoutes: result.routes }
+  );
+}
+
+/** Input and the first observation share the lock; subsequent wait polls release it. */
+export async function actAndObserve(
+  action: Action,
+  input: NonNullable<Parameters<typeof act>[1]>,
+  observation: WindowStateOptions,
+  beforeInput: () => void,
+  actionsDone?: () => void
+): Promise<{ result: ActionResult; observation: WindowStateResult }> {
+  const opts = { ...observation, includeScreenshot: false, includeUi: true, includeRelated: false, deferRefs: true };
+  if (!opts.window || !opts.expectedApp) throw new ComputerError('INVALID_ARGUMENT: observe requires an exact window and app.');
+  let result: ActionResult | undefined;
+  let snapshots = 0;
+  const beforeSnapshot = () => { opts.check?.(); snapshots++; };
+  const begin = async (): Promise<WindowStateIdentity> => {
+    opts.check?.();
+    const before = await getWindowStateLocked({ ...opts, wait: undefined, includeUi: false, query: undefined, role: undefined }, undefined, beforeSnapshot);
+    const identity = { window: before.window, generation: before.evidence!.generation };
+    result = await actLocked([action], input, { generation: identity.generation, check: () => {
+      opts.check?.();
+      assertHelperGeneration(identity.generation, { generation: identity.generation, code: 'STALE_REF' });
+      beforeInput();
+    } });
+    actionsDone?.();
+    return identity;
+  };
+  try {
+    const state = opts.wait
+      ? await waitWindowState({ ...opts, reportWait: stats => opts.reportWait?.({ ...stats, snapshots: stats.snapshots + snapshots }) }, begin)
+      : await exclusive(async () => getWindowStateLocked(opts, await begin(), beforeSnapshot));
+    opts.check?.();
+    assertHelperGeneration(state.evidence!.generation, { generation: state.evidence!.generation, code: 'STALE_REF' });
+    if (state.uiUnavailable && opts.wait?.until !== 'foreground') throw new ComputerError('VERIFY_INDETERMINATE: accessibility provider unavailable.');
+    return { result: result!, observation: state };
+  } catch (error) {
+    if (result) throw afterInputFailure(error, result, !!opts.wait);
+    throw error;
+  } finally {
+    if (!opts.wait) opts.reportWait?.({ snapshots, polls: 0, unmatchedRetries: 0, incompleteRetries: 0, lastReason: 'none' });
+  }
+}
+
 /**
  * Acts and then verifies, as one indivisible operation.
  *
@@ -1736,7 +1793,8 @@ async function verifyDesktopLocked(spec: VerificationSpec): Promise<Verification
 
 async function actLocked(
   actions: Action[],
-  opts: { frameId?: number; window?: number; ownerWindow?: number; app?: string; ownerApp?: string; inputDone?: () => void }
+  opts: { frameId?: number; window?: number; ownerWindow?: number; app?: string; ownerApp?: string; inputDone?: () => void },
+  observeInput?: { generation: number; check: () => void }
 ): Promise<ActionResult> {
   if (process.platform !== 'win32' && actions.some(action => action.type === 'paste' || action.type === 'launch_app' || action.type === 'ui_action')) {
     throw new ComputerError('ACTION_UNSUPPORTED: paste, launch_app and ui_action are currently Windows only.');
@@ -1927,7 +1985,7 @@ async function actLocked(
   // including a segment reached after a local wait or clipboard operation.
   const expected: ExpectedHelper | undefined = needsFrame || uiTargets.size > 0
     ? { generation: helperGeneration, code: uiTargets.size > 0 ? 'STALE_REF' : 'STALE_FRAME' }
-    : undefined;
+    : observeInput ? { generation: observeInput.generation, code: 'STALE_REF' } : undefined;
   let batch: ReturnType<typeof mapOne>[] = [];
   let batchIndices: number[] = [];
   let reply: Record<string, any> | null = null;
@@ -1961,7 +2019,7 @@ async function actLocked(
               }
             }
           : {})
-      }, expected);
+      }, expected, observeInput?.check);
       helperUsed = true;
       const helperRoutes = Array.isArray(reply['routes']) ? reply['routes'].map(String) : [];
       for (let index = 0; index < sending.length; index++) {
@@ -2010,11 +2068,12 @@ async function actLocked(
           targetWindow: opts.window,
           ...(opts.app === undefined ? {} : { targetApp: opts.app }),
           ...(opts.ownerWindow === undefined ? {} : { ownerWindow: opts.ownerWindow }),
-          ...(opts.ownerApp === undefined ? {} : { ownerApp: opts.ownerApp }) }, expected);
+          ...(opts.ownerApp === undefined ? {} : { ownerApp: opts.ownerApp }) }, expected, observeInput?.check);
         // Clipboard publication remains owned by Electron. The next native action targets
         // the explicitly selected window; it is one authored paste, not two counted steps.
         const nativeClipboard = await electronClipboard();
         assertHelperGeneration(helperGeneration, expected);
+        observeInput?.check();
         await nativeClipboard.writeText(action.text);
       } catch (err) {
         throw localActionFailure(err, completedCount, index);
@@ -2077,10 +2136,12 @@ async function actLocked(
   // sample after any trailing local wait/clipboard work so the pointer report remains current.
   if (batch.length > 0) {
     await flush();
-  } else if (helperUsed) {
+  } else if (helperUsed && !observeInput) {
     reply = await runHelper({ op: 'cursor' });
   }
 
+  // The new text-only observation has no cursor contract; preserve the old act path.
+  if (observeInput) return { cursor: null, clipboard, completedCount, routes };
   if (reply === null) return { cursor: null, clipboard, completedCount, routes };
 
   const raw = reply['cursor'] as { x?: unknown; y?: unknown } | undefined;

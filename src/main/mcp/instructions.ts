@@ -186,7 +186,7 @@ function coreInstructions(ctx: ToolContext, platform: NodeJS.Platform, skills: s
 }
 
 function desktopInstructions(ctx: ToolContext, platform: NodeJS.Platform): string {
-  if (platform === 'win32') return windowsDesktopInstructions();
+  if (platform === 'win32') return windowsDesktopInstructions((ctx.exposedCaps ?? ctx.caps).screen);
   const host = platform === 'darwin' ? 'Mac' : 'Windows PC';
   const paste = platform === 'darwin' ? 'command+v' : 'ctrl+v';
   const lines = [
@@ -236,7 +236,7 @@ function desktopInstructions(ctx: ToolContext, platform: NodeJS.Platform): strin
   return lines.join('\n');
 }
 
-function windowsDesktopInstructions(): string {
+function windowsDesktopInstructions(screenExposed: boolean): string {
   return [
     'Windows Computer Use uses the Window2 app/window interface. Use its named tools directly or call the same methods on sky inside this connector’s exec JavaScript. sky is supplied automatically; no package import or setup is needed. Mac uses a separate contract.',
     '',
@@ -249,6 +249,7 @@ function windowsDesktopInstructions(): string {
     'Chromium accessibility comes from its current browser UI, including the address bar and displayed document. accessibility.truncated marks an incomplete tree (null means unreported); missing controls in it do not prove absence. Offscreen/disabled controls are marked. accessibility_error preserves useful pixels when text fails; screenshot_error preserves requested controls when pixels fail, with no coordinate authority. Never use a tree that contradicts the visible page to choose an element.',
     '',
     'Use a two-step loop: observe and stop to inspect the result, then perform one state-derived action and refresh immediately. Input consumes the preceding observation; interleaving or failure requires a new observation. A failed refresh does not undo the input, so do not repeat an action just because its result image failed.',
+    ...(screenExposed ? ['For a text-based next step, input tools except launch_app accept observe: {} (or query, role, max_elements, and optional wait as on get_window_state). This returns {completed_count,completed_routes,observation} with fresh text-only state, including new indexes. Screen and Control are required. A wait checks the post-action condition; a failed observation preserves completed input evidence. Without observe, input retains its original acknowledgement.'] : []),
     'Native failures retain their code and any known completed_count/failed_index/routes, with a concrete recovery step. Unknown completion stays null. A minimized target needs text-only inspection or activate_window followed by a fresh observation when restoring it is needed. WINDOW_NOT_FOUND needs list_windows and a new target. A capture/focus/stale-state error concerns that operation; it does not mean all tools are disabled or read-only.',
     'click accepts element_index or x/y with optional screenshotId, mouse_button and click_count. set_value uses element_index and value; perform_secondary_action uses element_index and a case-insensitive advertised label such as Raise, Toggle, Expand or Scroll Down. Indexes belong only to the latest accessibility observation for this conversation and window.',
     'Coordinate x/y values are pixels within the selected returned screenshot, starting at its top-left. Use screenshotId from the inspected state, especially for popup images; omit it for the main image. Do not apply DPI, monitor-origin or window-size scaling: the native frame owner converts image pixels to the actual screen. scroll uses scrollX/scrollY wheel deltas (120 per detent, positive Y down); drag uses from_x/from_y/to_x/to_y. All physical input activates and checks the exact target, app identity, frame geometry and related owner before input.',

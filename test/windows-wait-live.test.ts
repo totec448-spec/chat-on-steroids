@@ -25,7 +25,7 @@ describe.runIf(process.platform === 'win32' && process.env.COS_WINDOWS_WAIT_LIVE
   const stopLog = onLog(entry => {
     if (entry.message.startsWith('desktop timing op=snapshot ')) snapshots++;
     if (entry.message.startsWith('desktop timing op=act ')) acts++;
-    if (entry.message.startsWith('desktop wait ')) {
+    if (entry.message.startsWith('desktop wait ') || entry.message.startsWith('desktop observe ')) {
       waitLogs.push(entry.message);
       snapshots += Number(/snapshots=(\d+)/.exec(entry.message)?.[1] ?? 0);
     }
@@ -144,6 +144,77 @@ describe.runIf(process.platform === 'win32' && process.env.COS_WINDOWS_WAIT_LIVE
         } else {
           expect([3, 4], JSON.stringify(measurement)).toContain(outer);
         }
+      }
+    }
+  }, 180_000);
+
+  it('compares separate reads with post-action Observe on the same real UIA fixture', async () => {
+    const repeats = Number(process.env.COS_WINDOWS_WAIT_REPEATS ?? 3);
+    for (let iteration = 0; iteration < repeats; iteration++) {
+      for (const observed of iteration % 2 ? [true, false] : [false, true]) {
+        const n = ++count;
+        outer = bytes = snapshots = acts = 0;
+        const started = performance.now();
+        let state = (await rpc('get_window_state', readArgs(field(1), 'Edit'))).structuredContent.value;
+        for (let i = 1; i <= 3; i++) {
+          expect(tree(state)).toContain(field(i));
+          const next = i < 3 ? { query: field(i + 1), role: 'Edit', max_elements: 1 } :
+            { query: 'Submit benchmark', role: 'Button', max_elements: 1 };
+          const response = await rpc('set_value', { window, element_index: 0, value: ['A', 'B', 'C'][i - 1]! + n,
+            ...(observed ? { observe: next } : {}) });
+          if (observed) {
+            expect(response.structuredContent.value.completed_count).toBe(1);
+            state = response.structuredContent.value.observation;
+          } else state = (await rpc('get_window_state', { window, include_screenshot: false, include_text: true, ...next })).structuredContent.value;
+        }
+        expect(tree(state)).toContain('Submit benchmark');
+        const condition = { max_elements: 1, wait: { until: 'ui_appears', query: 'Completed ' + n, role: 'Text', timeout_ms: 8000 } };
+        const submitted = await rpc('perform_secondary_action', { window, element_index: 0, action: 'Invoke',
+          ...(observed ? { observe: condition } : {}) });
+        if (observed) {
+          expect(submitted.structuredContent.value.completed_count).toBe(1);
+          state = submitted.structuredContent.value.observation;
+        } else state = (await rpc('get_window_state', { window, ...condition })).structuredContent.value;
+        expect(tree(state)).toContain('Completed ' + n);
+        expect(state.verification.satisfied).toBe(true);
+        await vi.waitFor(() => verifyEvents(n), { timeout: 8000, interval: 50 });
+        expect(acts).toBe(4);
+        expect(outer).toBe(observed ? 5 : 9);
+        console.log('OBSERVE_BENCHMARK ' + JSON.stringify({ mode: observed ? 'observe' : 'wait_only', ms: Math.round(performance.now() - started), outer, snapshots, acts, bytes }));
+      }
+    }
+  }, 180_000);
+
+  it('compares Wait-only and Observe inside one real code-mode call', async () => {
+    const repeats = Number(process.env.COS_WINDOWS_WAIT_REPEATS ?? 3);
+    for (let iteration = 0; iteration < repeats; iteration++) {
+      for (const observed of iteration % 2 ? [true, false] : [false, true]) {
+        const n = ++count;
+        outer = bytes = snapshots = acts = 0;
+        const started = performance.now();
+        const lines = ['let state=await sky.get_window_state(' + JSON.stringify(readArgs(field(1), 'Edit')) + ');'];
+        for (let i = 1; i <= 3; i++) {
+          lines.push('if(!state.accessibility.tree.includes(' + JSON.stringify(field(i)) + ')) throw Error("missing field");');
+          const next = i < 3 ? { query: field(i + 1), role: 'Edit', max_elements: 1 } :
+            { query: 'Submit benchmark', role: 'Button', max_elements: 1 };
+          const action = 'await sky.set_value(' + JSON.stringify({ window, element_index: 0, value: ['A', 'B', 'C'][i - 1]! + n,
+            ...(observed ? { observe: next } : {}) }) + ')';
+          lines.push(observed ? 'state=(' + action + ').observation;' : action + ';state=await sky.get_window_state(' +
+            JSON.stringify({ window, include_screenshot: false, include_text: true, ...next }) + ');');
+        }
+        lines.push('if(!state.accessibility.tree.includes("Submit benchmark")) throw Error("missing submit");');
+        const condition = { max_elements: 1, wait: { until: 'ui_appears', query: 'Completed ' + n, role: 'Text', timeout_ms: 8000 } };
+        const submit = 'await sky.perform_secondary_action(' + JSON.stringify({ window, element_index: 0, action: 'Invoke',
+          ...(observed ? { observe: condition } : {}) }) + ')';
+        lines.push(observed ? 'state=(' + submit + ').observation;' : submit + ';state=await sky.get_window_state(' + JSON.stringify({ window, ...condition }) + ');');
+        lines.push('text(state);');
+        const result = await rpc('exec', { code: lines.join('\n') });
+        expect(textOf(result)).toContain('Completed ' + n);
+        expect(textOf(result)).toContain('"satisfied":true');
+        await vi.waitFor(() => verifyEvents(n), { timeout: 8000, interval: 50 });
+        expect(outer).toBe(1);
+        expect(acts).toBe(4);
+        console.log('OBSERVE_CODE_MODE ' + JSON.stringify({ mode: observed ? 'observe' : 'wait_only', ms: Math.round(performance.now() - started), outer, snapshots, acts, bytes }));
       }
     }
   }, 180_000);

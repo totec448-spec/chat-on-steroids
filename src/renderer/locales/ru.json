@@ -3683,6 +3683,7 @@
   "Open an app": "Открытие приложения",
   "Use the mouse and keyboard": "Использование мыши и клавиатуры",
   "{0} in {1}": "{0} в {1}",
+  "{0}, then read the window": "{0}, затем прочитать содержимое окна",
   "Go ahead": "Разрешить",
   "Ask before using the mouse and keyboard": "Спрашивать перед использованием мыши и клавиатуры",
   "Allow desktop control from calls without a known chat": "Разрешить управление рабочим столом для вызовов без известного чата",
