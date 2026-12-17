@@ -1637,7 +1637,11 @@ export function openFeedback(): void {
 let usageChip: ReturnType<typeof initUsageChip> | null = null;
 function openSettingsTab(tab: string): void {
   $('workspaceSettings').click();
-  document.querySelector<HTMLElement>(`[data-tab="${tab}"]`)?.click();
+  const button = document.querySelector<HTMLElement>(`[data-tab="${tab}"]`);
+  button?.click();
+  // The control that opened this sat in the Chat panel, which is hidden now: without this the focus
+  // is lost to the page, and a keyboard user starts again from the top.
+  button?.focus();
 }
 /** Codex's slash commands: each opens what the app already has, or prepares a request to send. */
 function runSlashCommand(name: string): void {

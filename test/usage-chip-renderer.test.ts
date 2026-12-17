@@ -139,3 +139,29 @@ it('opens Settings > Usage when pressed', async () => {
   el.click();
   expect(open).toHaveBeenCalledTimes(1);
 });
+
+it('follows a language change in the chip text, its accessible name and its title, not only in the title', async () => {
+  const { chip, el, brief } = await setup([row()]);
+  chip.setEnabled(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(brief()).toBe('5 h: 75% left');
+  const { setLanguage } = await import('../src/renderer/i18n.js');
+  setLanguage('de');
+  expect(brief()).toBe('5 Std.: 75% übrig');
+  expect(el.getAttribute('aria-label')).toMatch(/^ChatGPT-Nutzungslimits\. 5 Std\.: 75% übrig, Zurücksetzung /);
+  expect(el.title).toMatch(/^ChatGPT-Nutzungslimits\. .*Nutzungseinstellungen öffnen$/);
+  setLanguage('en');
+  expect(brief()).toBe('5 h: 75% left');
+  expect(el.getAttribute('aria-label')).toMatch(/^ChatGPT usage limits\. 5 h: 75% left, resets /);
+});
+
+it('follows a language change while the chip only says when it was last seen', async () => {
+  const { chip, el, brief } = await setup([row({ observedAt: NOW - 14 * 60_000 })]);
+  chip.setEnabled(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(brief()).toBe('Last seen 14m ago');
+  const { setLanguage } = await import('../src/renderer/i18n.js');
+  setLanguage('de');
+  expect(brief()).not.toMatch(/Last seen/);
+  expect(el.getAttribute('aria-label')).toMatch(/^ChatGPT-Nutzungslimits\. /);
+});

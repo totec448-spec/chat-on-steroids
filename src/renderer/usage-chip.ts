@@ -59,9 +59,12 @@ export function initUsageChip(open: () => void): { setEnabled(on: boolean): void
     chip.hidden = !text;
     chip.toggleAttribute('data-stale', !!text?.stale);
     if (!text) return;
-    ui(label, 'textContent', () => text.text);
-    ui(chip, 'aria-label', () => text.label);
-    ui(chip, 'title', () => `${text.label}. ${t("Open Usage settings")}`);
+    // The readers run again on a language change: they rebuild the words from the held reading rather than
+    // return the ones captured now, so the text and the accessible name follow the language, not only the title.
+    const words = () => (enabled ? usageChipText(usageChipState(rows, Date.now()), Date.now()) : null) ?? text;
+    ui(label, 'textContent', () => words().text);
+    ui(chip, 'aria-label', () => words().label);
+    ui(chip, 'title', () => `${words().label}. ${t("Open Usage settings")}`);
   };
   const refresh = async (): Promise<void> => {
     if (!enabled) return;
