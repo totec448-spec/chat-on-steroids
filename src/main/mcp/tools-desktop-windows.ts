@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { logInfo } from '../logger.js';
 import { askBeforeDesktopStep, desktopStepEnded } from '../desktop-ask-window.js';
 import { windowsStep } from '../desktop-ask.js';
-import { act, getWindowState, ComputerError } from '../computer/index.js';
+import { act, getWindowState, ComputerError, type WindowsWaitStats } from '../computer/index.js';
 import { createWindowsComputerApi, parseWindowsKeyChord, WINDOWS_API_METHODS, WINDOWS_API_SCHEMAS, type WindowsComputerApi } from '../computer/windows-api.js';
 import { browserTabChord, isBrowserProcess } from '../computer/browser-chords.js';
 import { currentCall, noteCount } from './call-context.js';
@@ -229,7 +229,8 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
             }
           };
           const started = performance.now();
-          let admitted = false, snapshots = 0, unmatchedRetries = 0, incompleteRetries = 0, outcome = 'failed';
+          let admitted = false, outcome = 'failed';
+          let stats: WindowsWaitStats = { snapshots: 0, polls: 0, unmatchedRetries: 0, incompleteRetries: 0, lastReason: 'none' };
           try {
             check();
             const keys = waitPrincipals(principals);
@@ -241,9 +242,7 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
             admitted = true;
             let prepared: ToolResult | undefined;
             let publish: (() => void) | undefined;
-            const state = await api.get_window_state(input, { check, reportWait: (count, unmatched, incomplete) => {
-              snapshots = count; unmatchedRetries = unmatched; incompleteRetries = incomplete;
-            }, validateResult: (value, commit) => {
+            const state = await api.get_window_state(input, { check, reportWait: value => { stats = value; }, validateResult: (value, commit) => {
               prepared = desktopResult(method, value);
               publish = commit;
             } }).catch(error => { check(); throw error; });
@@ -258,7 +257,7 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
           } finally {
             if (admitted) activeWaits.delete(api);
             const until = (input as { wait: { until: string } }).wait.until;
-            logInfo(`desktop wait caller=${callerId} until=${until} outcome=${outcome} elapsed_ms=${Math.round(performance.now() - started)} snapshots=${snapshots} retries_unmatched=${unmatchedRetries} retries_incomplete=${incompleteRetries}`);
+            logInfo(`desktop wait caller=${callerId} until=${until} outcome=${outcome} elapsed_ms=${Math.round(performance.now() - started)} snapshots=${stats.snapshots} polls=${stats.polls} retries_unmatched=${stats.unmatchedRetries} retries_incomplete=${stats.incompleteRetries} last_reason=${stats.lastReason}`);
           }
         }
         value = await invoke(input);

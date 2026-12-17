@@ -251,7 +251,8 @@ scans never prove disappearance. At most one wait per caller and four overall
 are admitted; excess requests return VERIFY_BUSY. Exiting Windows exec cancels
 pending waits, not already dispatched input. Foreground confirmation can succeed even
 if UIA is unavailable, returning the normal accessibility error. UI predicates still require
-UIA evidence. Diagnostics aggregate retry counts by reason in one log per wait.
+UIA evidence. Diagnostics aggregate poll counts, retry counts by reason and the last
+unsatisfied reason in one log per wait.
 A successful response includes the usual
 text state and `verification: {until, elapsed_ms, satisfied:true}`.
 By default the UI wait query supplies the result filter; explicit top-level

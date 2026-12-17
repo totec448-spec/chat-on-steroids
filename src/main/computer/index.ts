@@ -1100,6 +1100,13 @@ async function findUiLocked(
 export type WindowsStateWait =
   | { until: 'foreground'; timeout_ms?: number }
   | { until: 'ui_appears' | 'ui_disappears'; query: string; role?: string; timeout_ms?: number };
+export type WindowsWaitStats = {
+  snapshots: number;
+  polls: number;
+  unmatchedRetries: number;
+  incompleteRetries: number;
+  lastReason: 'none' | 'unmatched' | 'incomplete';
+};
 type WindowStateOptions = {
   window?: number;
   query?: string;
@@ -1112,7 +1119,7 @@ type WindowStateOptions = {
   expectedApp?: string;
   wait?: WindowsStateWait;
   check?: () => void;
-  reportWait?: (snapshots: number, unmatchedRetries: number, incompleteRetries: number) => void;
+  reportWait?: (stats: WindowsWaitStats) => void;
   deferRefs?: boolean;
   probeOnly?: boolean;
   confirmUntil?: WindowsStateWait['until'];
@@ -1235,8 +1242,9 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
   const wait = opts.wait!;
   const timeout = wait.timeout_ms ?? 2000;
   const started = performance.now(), deadline = started + timeout;
-  let first = true, incomplete = false, pollMs = 100, snapshots = 0;
-  let unmatchedRetries = 0, incompleteRetries = 0;
+  let first = true, incomplete = false, pollMs = 100;
+  const stats: WindowsWaitStats = { snapshots: 0, polls: 0, unmatchedRetries: 0, incompleteRetries: 0, lastReason: 'none' };
+  const recordUnsatisfied = () => { stats.lastReason = incomplete ? 'incomplete' : 'unmatched'; };
   const timeoutError = () => {
     return new ComputerError(incomplete
       ? 'VERIFY_INDETERMINATE: UIA could not prove the condition before the deadline.'
@@ -1254,7 +1262,7 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
         opts.check?.();
         if (!immediate && performance.now() >= deadline) throw timeoutError();
       };
-      const beforeSend = () => { checkDeadline(); snapshots++; };
+      const beforeSend = () => { checkDeadline(); stats.snapshots++; };
       first = false;
       const confirmedState = await exclusive(async () => {
         checkDeadline();
@@ -1262,18 +1270,22 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
           ...opts, includeScreenshot: false, includeRelated: false, includeUi: uiWait,
           query: uiWait ? wait.query : undefined, role: uiWait ? wait.role : undefined,
           maxElements: 1, probeOnly: uiWait
-        }, identity, beforeSend);
+        }, identity, () => { beforeSend(); stats.polls++; });
         identity ??= { window: sample.window, generation: sample.evidence!.generation };
         incomplete = uiWait && (!!sample.uiUnavailable || (!sample.evidence?.matched && !sample.evidence?.complete));
-        checkDeadline();
         const satisfied = wait.until === 'foreground' ? sample.window.state === 'foreground' :
           !sample.uiUnavailable && (wait.until === 'ui_appears' ? sample.evidence?.matched :
             sample.evidence?.complete && !sample.evidence.matched);
+        if (!satisfied) recordUnsatisfied();
+        checkDeadline();
         if (satisfied) {
           const confirmUntil = !uiWait || sameFilter ? wait.until : undefined;
           const result = await getWindowStateLocked({ ...output, confirmUntil }, identity, beforeSend);
           opts.check?.();
-          if (uiWait && result.uiUnavailable) throw new ComputerError('VERIFY_INDETERMINATE: accessibility provider unavailable.');
+          if (uiWait && result.uiUnavailable) {
+            stats.lastReason = 'incomplete';
+            throw new ComputerError('VERIFY_INDETERMINATE: accessibility provider unavailable.');
+          }
           const confirmed = wait.until === 'foreground' ? result.window.state === 'foreground' :
             !sameFilter || (wait.until === 'ui_appears' ? result.evidence?.matched && result.elements.some(element => !element.ref.startsWith('unavailable-')) :
               result.evidence?.complete && !result.evidence.matched);
@@ -1282,6 +1294,7 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
             return { ...result, verification };
           }
           incomplete = uiWait && (result.evidence?.matched ? wait.until === 'ui_appears' : !result.evidence?.complete);
+          recordUnsatisfied();
         }
         return null;
       }, false);
@@ -1296,13 +1309,13 @@ async function waitWindowState(opts: WindowStateOptions): Promise<WindowStateRes
       }
       opts.check?.();
       if (performance.now() >= deadline) throw timeoutError();
-      if (incomplete) incompleteRetries++;
-      else unmatchedRetries++;
+      if (incomplete) stats.incompleteRetries++;
+      else stats.unmatchedRetries++;
       await new Promise(resolve => setTimeout(resolve, Math.min(pollMs, Math.max(0, deadline - performance.now()))));
       pollMs = Math.min(350, Math.round(pollMs * 1.5));
     }
   } finally {
-    opts.reportWait?.(snapshots, unmatchedRetries, incompleteRetries);
+    opts.reportWait?.(stats);
   }
 }
 

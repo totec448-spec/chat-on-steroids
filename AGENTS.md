@@ -7127,7 +7127,8 @@ Only elements returned by the normal bounds/action filter count as matches. Inte
 probes retain no refs; host refs are registered only at successful result publication.
 At most one wait per caller and four globally; a Windows exec worker exit cancels its
 pending waits, not dispatched input. Log one wait outcome with a process-keyed caller
-HMAC, snapshot count and retry counts by reason, never query text or raw identity.
+HMAC, snapshot and poll counts, retry counts by reason and the last unsatisfied reason,
+never query text or raw identity.
 Foreground confirmation can return an accessibility error; UI predicates require UIA evidence. The deadline bounds admission of
 native calls, not an already dispatched provider request. Calls without wait retain
 their original contract. The published wait schema is a plain object with runtime

@@ -2120,8 +2120,13 @@ describe('desktop capabilities', () => {
     expect(click.properties.screenshotId.type).toBe('string');
     expect(click.properties.mouse_button.enum).toEqual(['left', 'right', 'middle', 'l', 'r', 'm']);
     const wait = tools.find(t => t.name === 'get_window_state')!.inputSchema;
-    expect(wait.if).toEqual({ required: ['wait'] });
-    expect(wait.then).toEqual({ properties: { include_screenshot: { const: false }, include_text: { const: true } } });
+    expect(wait.properties.wait).toMatchObject({
+      type: 'object', required: ['until'], additionalProperties: false,
+      properties: { until: { enum: ['foreground', 'ui_appears', 'ui_disappears'] },
+        query: { type: 'string', minLength: 1, maxLength: 256 },
+        timeout_ms: { type: 'integer', minimum: 0, maximum: 10000 } }
+    });
+    expect(JSON.stringify(wait)).not.toMatch(/"(if|then|anyOf|oneOf)":/);
     const scroll = tools.find(t => t.name === 'scroll')!.inputSchema;
     expect(scroll.properties.scrollY.minimum).toBe(-1_200_000);
     expect(scroll.properties.scrollY.maximum).toBe(1_200_000);
@@ -2144,7 +2149,10 @@ describe('desktop capabilities', () => {
       ['scroll', { window, x: 1, y: 1, scrollX: 0, scrollY: 1_200_001 }],
       ['get_window_state', { window, include_screenshot: false, include_text: false }],
       ['get_window_state', { window, include_screenshot: true, wait: { until: 'foreground' } }],
-      ['get_window_state', { window, include_text: false, wait: { until: 'foreground' } }]
+      ['get_window_state', { window, include_text: false, wait: { until: 'foreground' } }],
+      ['get_window_state', { window, wait: { until: 'ui_appears' } }],
+      ['get_window_state', { window, wait: { until: 'foreground', query: 'unexpected' } }],
+      ['get_window_state', { window, wait: { until: 'foreground', role: 'Button' } }]
     ] as const) {
       const reply = await desktop('tools/call', { name, arguments: args });
       expect(failed(reply), `${name}: ${textOf(reply)}`).toBe(true);

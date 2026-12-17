@@ -1,7 +1,7 @@
 /** Windows Window2 interface over the existing native capture/input owner. */
 import { z } from 'zod';
 import { WINDOWS_COMPUTER_METHODS } from '../../shared/windows-computer.js';
-import { act, ComputerError, getWindowState, listDesktopApps, listWindows, type Action, type Screenshot, type UiActionName, type WindowInfo, type WindowsStateWait } from './index.js';
+import { act, ComputerError, getWindowState, listDesktopApps, listWindows, type Action, type Screenshot, type UiActionName, type WindowInfo, type WindowsStateWait, type WindowsWaitStats } from './index.js';
 
 const windowSchema = z.object({ app: z.string().min(1), id: z.number().int().positive(), title: z.string().optional() });
 const point = { x: z.number().finite(), y: z.number().finite() };
@@ -17,7 +17,7 @@ const waitSchema = z.object({
   ? wait.query === undefined && wait.role === undefined
   : wait.query !== undefined, 'UI waits require query; foreground accepts neither query nor role.');
 const textOptions = { query: z.string().max(256).optional(), role: z.string().max(100).optional(), max_elements: z.number().int().min(1).max(100).optional() };
-type WaitGuard = { check: () => void; reportWait?: (snapshots: number, unmatchedRetries: number, incompleteRetries: number) => void; validateResult: (value: WindowsWindowState, publish: () => void) => void };
+type WaitGuard = { check: () => void; reportWait?: (stats: WindowsWaitStats) => void; validateResult: (value: WindowsWindowState, publish: () => void) => void };
 export const WINDOWS_API_SCHEMAS = {
   list_windows: z.object({}),
   get_window: z.object({ id: z.number().int().positive(), app: z.string().min(1).optional() }),
