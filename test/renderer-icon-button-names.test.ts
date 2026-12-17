@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 
 // A button that shows only an icon has no name a screen reader can say unless the page gives it one.
 // These buttons start empty in the shell and get their words from the code that shows them, every
@@ -32,4 +32,23 @@ it('names the Checks panel close button like the other close buttons', () => {
   const close = doc.getElementById('closeChecks')!;
   expect(close.getAttribute('aria-label')).toBe('Close');
   expect(close.getAttribute('title')).toBe('Close');
+});
+
+afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
+
+it('keeps the Checks close button named, in the new words, after a language change and back', async () => {
+  // Its own page: the shared one above stays in English for the other tests.
+  const own = new JSDOM(readFileSync(new URL('../src/renderer/index.html', import.meta.url), 'utf8'), { url: 'https://local.test/' });
+  vi.stubGlobal('window', own.window); vi.stubGlobal('document', own.window.document); vi.stubGlobal('localStorage', own.window.localStorage);
+  const { initLanguage, setLanguage } = await import('../src/renderer/i18n.js');
+  initLanguage();
+  const close = own.window.document.getElementById('closeChecks')!;
+  const words = () => [close.getAttribute('aria-label'), close.getAttribute('title')];
+  expect(words()).toEqual(['Close', 'Close']);
+
+  setLanguage('de');
+  expect(words()).toEqual(['Schließen', 'Schließen']);
+  setLanguage('en');
+  expect(words()).toEqual(['Close', 'Close']);
+  own.window.close();
 });
