@@ -112,6 +112,7 @@ export const MAIN_TEXTS = [
   'Open an app',
   'Use the mouse and keyboard',
   '{0} in {1}',
+  '{0}, then read the window',
   'Go ahead',
   'Not now',
   'Open {0}',

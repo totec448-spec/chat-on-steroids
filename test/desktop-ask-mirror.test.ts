@@ -68,6 +68,21 @@ it('takes Not now from the app, and an answer in the corner panel clears the app
   expect(answerDesktopAsk('nope', 'go')).toBe(false);
 });
 
+it('cancellation closes an observed Ask and its mirror, rejecting late answers', async () => {
+  const abort = new AbortController();
+  const answer = showDesktopAskPrompt({ words: 'click', app: null, chat: null, observe: true }, abort.signal);
+  const { id } = currentDesktopAsk()!;
+  abort.abort();
+  expect(await answer).toBe('cancelled');
+  expect(electron.windows[0].dead).toBe(true);
+  expect(shown.at(-1)).toBeNull();
+  expect(currentDesktopAsk()).toBeNull();
+  expect(answerDesktopAsk(id, 'go')).toBe(false);
+  expect(electron.answerListeners).toHaveLength(0);
+  expect(await showDesktopAskPrompt({ words: 'click', app: null, chat: null, observe: true }, abort.signal)).toBe('cancelled');
+  expect(electron.windows).toHaveLength(1);
+});
+
 // #1914: with Same as system, the corner question uses the theme the system shows now.
 it('draws the corner question in the system\'s theme with Same as system', async () => {
   const { desktopAskColors } = await import('../src/shared/desktop-ask.js');

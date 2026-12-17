@@ -168,6 +168,10 @@ async function asPlatform(platform: string, appImage: string | undefined, run: (
 }
 
 beforeEach(() => {
+  // `undefined` passed to manualDownloadName()/stagedArtifact() means "no AppImage" only if the
+  // host has none: their default is process.env.APPIMAGE, set when the tests run from a shell
+  // that the Linux AppImage started.
+  vi.stubEnv('APPIMAGE', undefined);
   userData = mkdtempSync(path.join(tmpdir(), 'cos-update-'));
   packaged = true;
   spawned.length = 0;
@@ -183,6 +187,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   rmSync(userData, { recursive: true, force: true });
 });
 

@@ -783,16 +783,19 @@ let current: Config = defaultConfig();
 let chatBrowserGeneration = 0;
 /** Process-local A -> B -> A selection fence; never changes a stored setting. */
 export function chatBrowserSelectionEpoch(): number { return chatBrowserGeneration; }
-let screenPermissionEpoch = 0;
+const desktopPermissionEpochs = { screen: 0, control: 0, clipboardWrite: 0 };
 
 /** Process-local revocation fence for pending observations. Never persisted. */
-export function getScreenPermissionEpoch(): number {
-  return screenPermissionEpoch;
+export function getDesktopPermissionEpoch(capability: keyof typeof desktopPermissionEpochs): number {
+  return desktopPermissionEpochs[capability];
 }
 
 function publishConfig(next: Config): void {
-  if (effectiveCapabilities(current).screen && !effectiveCapabilities(next).screen) screenPermissionEpoch++;
   if (current.ui.chatBrowser !== next.ui.chatBrowser) chatBrowserGeneration++;
+  const before = effectiveCapabilities(current), after = effectiveCapabilities(next);
+  for (const capability of ['screen', 'control', 'clipboardWrite'] as const) {
+    if (before[capability] && !after[capability]) desktopPermissionEpochs[capability]++;
+  }
   current = next;
 }
 // This run started from conservativeRecoveryConfig. Setup says so beside its access choice, because

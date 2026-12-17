@@ -7157,6 +7157,18 @@ Foreground confirmation can return an accessibility error; UI predicates require
 native calls, not an already dispatched provider request. Calls without wait retain
 their original contract. The published wait schema is a plain object with runtime
 validation of conditional fields; keep provider discovery free of conditional/union schemas.
+Windows input tools except launch_app accept optional `observe` (query, role, max_elements,
+and the same bounded wait). Return `{completed_count,completed_routes,observation}` with the
+normal text-only state; without observe the input acknowledgement is unchanged. Input and
+the first probe share the exclusive lock; wait delays do not. Check live Control, Screen
+and applicable ClipboardWrite permission epochs captured at handler entry (before any native
+browser-chord probe) and pending caller state before input and
+publication; revocation followed by re-enabling still invalidates pending observation.
+Pin indexed/coordinate state before Desktop Ask; Ask discloses the subsequent read and
+does not occupy a wait admission slot. Recheck caller and pinned state after Ask;
+cancelled observed calls return promptly, skip queued questions or close an open prompt and its mirror.
+Publish refs only after transport validation. A failed post-action read preserves completion
+evidence; do not retry completed input. Share wait admission limits and pseudonymous aggregate logs.
 Operational Desktop errors expose their original code, nullable completion evidence and a concrete
 recovery step. Recovery never dispatches another input or treats a target failure as global
 read-only mode. Preserve exact identity, generation, geometry, clipboard and browser policy checks.

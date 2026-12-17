@@ -3482,6 +3482,7 @@
   "Open an app": "打开应用",
   "Use the mouse and keyboard": "使用鼠标和键盘",
   "{0} in {1}": "在 {1} 中{0}",
+  "{0}, then read the window": "{0}，然后读取窗口",
   "Go ahead": "继续",
   "Ask before using the mouse and keyboard": "使用鼠标和键盘前先询问",
   "Allow desktop control from calls without a known chat": "允许无法确定所属聊天的调用控制桌面",
