@@ -45,10 +45,11 @@ const { makeTempDir, removeTempDir } = await import('./helpers.js');
 let directory: string;
 let bearer: string;
 const pushed = vi.fn();
-async function post(route: string, body: unknown) {
+const selectedBrowser = { 'x-extension-host': 'browser', 'x-extension-browser': 'b'.repeat(32) };
+async function post(route: string, body: unknown, extensionHeaders: Record<string, string> = {}) {
   const response = await fetch(`http://127.0.0.1:${bridgePort()}${route}`, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-extension-version': APP_VERSION,
-      'x-extension-protocol': String(BRIDGE_PROTOCOL), ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) }, body: JSON.stringify(body)
+      'x-extension-protocol': String(BRIDGE_PROTOCOL), ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), ...extensionHeaders }, body: JSON.stringify(body)
   });
   return { status: response.status, body: await response.json() as any };
 }
@@ -817,20 +818,20 @@ it.each(['valid', 'invalid', 'explicit pending', 'fresh', 'existing', 'no eviden
     await writeDurableNow('chat-models', { observedAt, models });
     await catalog.restoreChatModels();
     // Even an available signed-in page must not start a separate discovery.
-    expect((await post('/status', { openConversations: [], chatGptSignedIn: true, modelCatalogPageAvailable: true })).body.modelCatalogRequest).toBeNull();
+    expect((await post('/status', { openConversations: [], chatGptSignedIn: true, modelCatalogPageAvailable: true }, selectedBrowser)).body.modelCatalogRequest).toBeNull();
     const conversationId = kind === 'existing' ? randomUUID() : null;
     const session = conversationId ? await createSession({ title: 'Existing chat', conversationId }) : null;
     const row = await input.enqueueInput({ ...message(session?.id ?? null, 'off'), mode: 'auto', model: 'gpt-example', reasoningEffort: 'high' });
     const claim = { id: row.id, owner: 'selection-page', conversationId, requiresAuthorization: true };
-    const claimed = (await post('/input/claim', claim)).body;
+    const claimed = (await post('/input/claim', claim, selectedBrowser)).body;
     expect(claimed.input).toBeTruthy();
     expect(claimed.collectSelectionCatalog).toBe(kind === 'fresh' || kind === 'existing' ? undefined : true);
     if (kind === 'explicit pending') catalog.requestChatModels(true);
     const evidence = kind === 'invalid' ? [...models, ...models] : updated;
     const authorize = { ...claim, authorize: true, ...(kind === 'skipped versions' ? { selectionCatalogStatus: 'incomplete' } : kind === 'no evidence' ? {} : { selectionCatalog: evidence }) };
-    expect((await post('/input/claim', { ...authorize, owner: 'wrong-page' })).body.ok).toBe(false);
+    expect((await post('/input/claim', { ...authorize, owner: 'wrong-page' }, selectedBrowser)).body.ok).toBe(false);
     expect(catalog.getChatModels().models).toEqual(models);
-    expect((await post('/input/claim', authorize)).body.ok).toBe(true);
+    expect((await post('/input/claim', authorize, selectedBrowser)).body.ok).toBe(true);
     expect(catalog.getChatModels().models).toEqual(kind === 'valid' ? updated : models);
     if (kind === 'skipped versions') {
       expect(catalog.getChatModels().observedAt).toBe(observedAt);
@@ -838,7 +839,7 @@ it.each(['valid', 'invalid', 'explicit pending', 'fresh', 'existing', 'no eviden
       await flushDurable(); catalog.resetChatModelsForTests(); await catalog.restoreChatModels();
       expect(catalog.getChatModels()).toMatchObject({ state: 'ready', models, observedAt });
     }
-    expect((await post('/input/claim', authorize)).body.ok).toBe(false);
+    expect((await post('/input/claim', authorize, selectedBrowser)).body.ok).toBe(false);
     if (kind === 'valid') {
       expect(catalog.pendingChatModelRequest()).toBeNull();
       expect(pushed).toHaveBeenCalledWith('chatModels:changed', expect.objectContaining({ state: 'ready', models: updated }));
@@ -2501,12 +2502,12 @@ describe('IPC input delivery and Goal control integration', () => {
     expect((await handlers.get('chatModels:request')!(null, {})).data.state).toBe('pending');
     const nonce = pendingChatModelRequest()!.nonce;
     const models = [{ id: 'gpt-observed', label: 'GPT Observed', efforts: ['none', 'medium', 'high', 'xhigh'] }];
-    expect((await post('/models', { nonce: randomUUID(), models })).status).toBe(409);
+    expect((await post('/models', { nonce: randomUUID(), models }, selectedBrowser)).status).toBe(409);
     pushed.mockClear();
-    expect((await post('/models', { nonce, models })).body.ok).toBe(true);
+    expect((await post('/models', { nonce, models }, selectedBrowser)).body.ok).toBe(true);
     expect((await handlers.get('chatModels:get')!(null, {})).data.models).toEqual(models);
     await vi.waitFor(() => expect(pushed).toHaveBeenCalledWith('state:changed', expect.anything()));
-    expect((await post('/models', { nonce, models })).status).toBe(409);
+    expect((await post('/models', { nonce, models }, selectedBrowser)).status).toBe(409);
   });
   it('releases only the expected actual turn through IPC', async () => {
     const conversationId = randomUUID();
