@@ -2160,10 +2160,18 @@ describe('desktop capabilities', () => {
     const direct = await desktop('tools/call', { name: 'type_text', arguments: args });
     expect(failed(direct)).toBe(true);
     expect(JSON.stringify(direct.body)).toMatch(/observe/);
-    const nested = await desktop('tools/call', { name: 'exec', arguments: { code: `const r = await tools.type_text(${JSON.stringify(args)}); text(r);` } });
-    expect(JSON.stringify(nested.body)).toContain('INVALID_ARGUMENTS');
-    expect(JSON.stringify(nested.body)).toMatch(/observe/);
-    expect(JSON.stringify(nested.body)).not.toContain('input accepted');
+    const config = getConfig();
+    const previousAllowance = config.multiAgent.allowUnattributedCalls;
+    try {
+      // The HTTP fixture has no chat identity; reach nested schema validation.
+      config.multiAgent.allowUnattributedCalls = true;
+      const nested = await desktop('tools/call', { name: 'exec', arguments: { code: `const r = await tools.type_text(${JSON.stringify(args)}); text(r);` } });
+      expect(JSON.stringify(nested.body)).toContain('INVALID_ARGUMENTS');
+      expect(JSON.stringify(nested.body)).toMatch(/observe/);
+      expect(JSON.stringify(nested.body)).not.toContain('input accepted');
+    } finally {
+      config.multiAgent.allowUnattributedCalls = previousAllowance;
+    }
   });
 
   it.skipIf(!IS_WINDOWS)('rejects invalid Window2 input over HTTP before native observation or input', async () => {
