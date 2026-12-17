@@ -203,6 +203,7 @@ it('words the step with its app: the app a step goes to, or the app it opens (li
   const { stepLine } = await import('../src/main/desktop-ask.js');
   const same = (text: string) => text;
   expect(stepLine({ words: 'click', app: 'Notepad' }, same)).toBe('Click in Notepad');
+  expect(stepLine({ words: 'click', app: 'Notepad', observe: true }, same)).toBe('Click in Notepad, then read the window');
   // Opening an app names that app as what opens, not as where the step happens.
   expect(stepLine({ words: 'launch', app: 'notepad.exe' }, same)).toBe('Open notepad.exe');
   expect(stepLine({ words: 'launch', app: null }, same)).toBe('Open an app');

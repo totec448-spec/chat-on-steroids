@@ -4,8 +4,8 @@ import { z } from 'zod';
 import { logInfo } from '../logger.js';
 import { askBeforeDesktopStep, desktopStepEnded } from '../desktop-ask-window.js';
 import { windowsStep } from '../desktop-ask.js';
-import { act, getWindowState, ComputerError, type WindowsWaitStats } from '../computer/index.js';
-import { createWindowsComputerApi, parseWindowsKeyChord, WINDOWS_API_METHODS, WINDOWS_API_SCHEMAS, type WindowsComputerApi } from '../computer/windows-api.js';
+import { act, getWindowState, afterInputFailure, ComputerError, type WindowsWaitStats } from '../computer/index.js';
+import { createWindowsComputerApi, parseWindowsKeyChord, WINDOWS_API_METHODS, WINDOWS_API_SCHEMAS, type WindowsComputerApi, type ObserveGuard, type WindowsObservedInput, type WindowsWindow } from '../computer/windows-api.js';
 import { browserTabChord, isBrowserProcess } from '../computer/browser-chords.js';
 import { currentCall, noteCount } from './call-context.js';
 import { getConfig, effectiveCapabilities, getScreenPermissionEpoch } from '../config.js';
@@ -170,11 +170,12 @@ async function refuseBrowserChord(key: string, window: { id: number }): Promise<
 }
 
 /** Describe a usable next observation without dispatching another action. */
-function nativeFailure(error: unknown, waiting = false): ToolResult | null {
+function nativeFailure(error: unknown, waiting = false, observing = false): ToolResult | null {
   if (!(error instanceof ComputerError)) return null;
   // Partial completion wraps the native code. Keep the original message and exact
   // completed-action evidence; zero completed actions does not prove zero effects.
-  const code = /^(?:PARTIAL_BATCH:[^\r\n]*?\. )?([A-Z][A-Z0-9_]*):/.exec(error.message)?.[1];
+  const code = /^(?:PARTIAL_BATCH:[^\r\n]*?\. )?([A-Z][A-Z0-9_]*):/.exec(error.message)?.[1] ??
+    (observing && error.completedCount !== null ? 'INPUT_FAILED' : undefined);
   if (!code) return null;
   let recovery: string;
   switch (code) {
@@ -207,14 +208,20 @@ function nativeFailure(error: unknown, waiting = false): ToolResult | null {
     case 'VERIFY_CANCELLED':
     case 'VERIFY_BUSY':
     case 'TOOL_DISABLED':
-      if (!waiting) return null;
-      recovery = 'Inspect the current window state or retry a bounded read if still needed. No input was sent.';
+      if (!waiting && !observing) return null;
+      recovery = 'Inspect the current window state or retry a bounded read if still needed.' + (observing ? ' Do not infer that input had no effect.' : ' No input was sent.');
       break;
     case 'UIA_FAILED':
       recovery = 'Use get_window_state({window,include_text:false}) to inspect the target pixels. An unavailable accessibility provider does not imply screenshots or other tools are disabled.';
       break;
+    case 'POSTCONDITION_FAILED':
+    case 'CAPTURE_AFTER_FAILED':
+      recovery = 'Read the current window with get_window_state; the completed input must not be repeated.';
+      break;
     default:
-      return null;
+      if (!observing || error.completedCount === null) return null;
+      recovery = 'Inspect the current window before deciding which input is still needed. Unconfirmed input may have had effects.';
+      break;
   }
   const detail = { code, message: error.message, recovery, completed_count: error.completedCount ?? null,
     failed_index: error.failedIndex ?? null, completed_routes: error.completedRoutes ?? null };
@@ -228,7 +235,7 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
     const capability = read ? 'screen' : 'control';
     if (!reg.exposedCaps[capability]) continue;
     reg.register(method, toolDeclaration(method, () => ({
-      description: DESCRIPTIONS[method]!,
+      description: DESCRIPTIONS[method]! + (!read && method !== 'launch_app' ? ' Optional observe returns fresh text after input, with optional wait.' : ''),
       inputSchema: WINDOWS_API_SCHEMAS[method],
       annotations: { readOnlyHint: read, destructiveHint: !read, idempotentHint: read, openWorldHint: true }
     }), 'windows'), input => reg.guarded(capability, method, async () => {
@@ -249,24 +256,36 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
       }
       // #1804: a step that takes the real mouse or keyboard may first ask the person at the computer.
       const step = read ? null : windowsStep(method, input as Record<string, unknown>);
-      if (step) {
+      const observing = !read && 'observe' in input && input.observe !== undefined;
+      if (step && !observing) {
         const refusal = await askBeforeDesktopStep(step.words, step.app);
         if (refusal) return fail(refusal);
       }
       const { api, principals } = apiForCaller(method);
-      const invoke = api[method] as (args: unknown) => Promise<unknown>;
+      const invoke = api[method] as (args: unknown, guard?: ObserveGuard) => Promise<unknown>;
       let value: unknown;
+      let stepAdmitted = !!step && !observing, stepEnded = false;
+      const endStep = () => {
+        if (stepAdmitted && !stepEnded) { stepEnded = true; desktopStepEnded(); }
+      };
       const waiting = method === 'get_window_state' && 'wait' in input && input.wait !== undefined;
       try {
-        if (waiting) {
+        if (waiting || observing) {
           const call = currentCall();
           const callerId = createHmac('sha256', waitLogKey).update(principals[0]!).digest('hex').slice(0, 16);
           const screenEpoch = getScreenPermissionEpoch();
           const pending: ActiveWait = { principals, invalidated: false };
           const check = () => {
             if (call?.signal?.aborted) throw new ComputerError('VERIFY_CANCELLED: the observation request was cancelled.');
-            if (!reg.caps.screen || !effectiveCapabilities(getConfig()).screen || getScreenPermissionEpoch() !== screenEpoch) {
-              throw new ComputerError('TOOL_DISABLED: wait requires unchanged live Screen permission.');
+            const live = effectiveCapabilities(getConfig());
+            if (!reg.caps.screen || !live.screen || getScreenPermissionEpoch() !== screenEpoch) {
+              throw new ComputerError(`TOOL_DISABLED: ${observing ? 'observe' : 'wait'} requires unchanged live Screen permission.`);
+            }
+            if (observing) {
+              if (!reg.caps.control || !live.control ||
+                  (method === 'type_text' && 'text' in input && /[\r\n]/.test(String(input.text)) && (!reg.caps.clipboardWrite || !live.clipboardWrite))) {
+                throw new ComputerError('TOOL_DISABLED: observe requires live input permissions.');
+              }
             }
             reconcileWaitContexts();
             if (pending.invalidated) throw new ComputerError('STALE_WINDOW_STATE: caller identity resolved to conflicting observations; observe again.');
@@ -286,6 +305,29 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
             admitted = true;
             let prepared: ToolResult | undefined;
             let publish: (() => void) | undefined;
+            if (observing) {
+              const pin = STATE_INPUT_METHODS.has(method) ? api.pinObservation((input as { window: WindowsWindow }).window) : undefined;
+              if (step) {
+                const refusal = await askBeforeDesktopStep(step.words, step.app, undefined, true);
+                if (refusal) { outcome = 'declined'; return fail(refusal); }
+                stepAdmitted = true;
+              }
+              check();
+              pin?.();
+              const observed = await invoke(input, { check, actionsDone: endStep, reportWait: value => { stats = value; }, validateResult: (value, commit) => {
+                prepared = desktopResult(method, value);
+                publish = commit;
+              } }) as WindowsObservedInput;
+              try {
+                check();
+                if (!prepared || !publish) throw new ComputerError('CAPTURE_AFTER_FAILED: observation not prepared.');
+                publish();
+              } catch (error) {
+                throw afterInputFailure(error, { completedCount: observed.completed_count, routes: observed.completed_routes }, !!(input as { observe: { wait?: unknown } }).observe.wait);
+              }
+              outcome = 'satisfied';
+              return prepared;
+            }
             const state = await api.get_window_state(input, { check, reportWait: value => { stats = value; }, validateResult: (value, commit) => {
               prepared = desktopResult(method, value);
               publish = commit;
@@ -300,18 +342,18 @@ export function registerWindowsDesktopTools(reg: SurfaceRegistrar): void {
             throw error;
           } finally {
             if (admitted) activeWaits.delete(api);
-            const until = (input as { wait: { until: string } }).wait.until;
-            logInfo(`desktop wait caller=${callerId} until=${until} outcome=${outcome} elapsed_ms=${Math.round(performance.now() - started)} snapshots=${stats.snapshots} polls=${stats.polls} retries_unmatched=${stats.unmatchedRetries} retries_incomplete=${stats.incompleteRetries} last_reason=${stats.lastReason}`);
+            const until = observing ? (input as { observe: { wait?: { until: string } } }).observe.wait?.until ?? 'immediate' : (input as { wait: { until: string } }).wait.until;
+            logInfo(`desktop ${observing ? 'observe' : 'wait'} caller=${callerId} until=${until} outcome=${outcome} elapsed_ms=${Math.round(performance.now() - started)} snapshots=${stats.snapshots} polls=${stats.polls} retries_unmatched=${stats.unmatchedRetries} retries_incomplete=${stats.incompleteRetries} last_reason=${stats.lastReason}`);
           }
         }
         value = await invoke(input);
       }
       catch (error) {
-        const failure = nativeFailure(error, waiting);
+        const failure = nativeFailure(error, waiting, observing);
         if (failure) return failure;
         throw error;
       } finally {
-        if (step) desktopStepEnded();
+        endStep();
       }
       if (Array.isArray(value)) noteCount(value.length);
       return desktopResult(method, value);

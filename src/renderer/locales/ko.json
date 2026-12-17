@@ -3482,6 +3482,7 @@
   "Open an app": "앱 열기",
   "Use the mouse and keyboard": "마우스와 키보드 사용",
   "{0} in {1}": "{1}에서 {0}",
+  "{0}, then read the window": "{0}, 이후 창 읽기",
   "Go ahead": "계속",
   "Ask before using the mouse and keyboard": "마우스와 키보드를 쓰기 전에 묻기",
   "Allow desktop control from calls without a known chat": "채팅을 알 수 없는 호출에도 데스크톱 제어 허용",

@@ -15,6 +15,7 @@ export type DesktopStepWords = 'click' | 'double-click' | 'type' | 'keys' | 'scr
 
 export interface DesktopAskPrompt {
   words: DesktopStepWords;
+  observe?: boolean;
   /** The app the step goes to, when the step names its window. */
   app: string | null;
   /** The asking chat's name, when it is known. */
@@ -51,7 +52,7 @@ export const UNANSWERED_TEXT = 'DECLINED_BY_USER: The person did not answer with
 
 export function createDesktopAsk(deps: DesktopAskDeps): {
   /** Null when the step may run now; else the refusal to return instead of running it. */
-  admit(step: { words: DesktopStepWords; app: string | null }, caller: DesktopAskCaller): Promise<string | null>;
+  admit(step: { words: DesktopStepWords; app: string | null; observe?: boolean }, caller: DesktopAskCaller): Promise<string | null>;
   /** Call when a desktop step has finished, whether it worked or not. */
   stepEnded(): void;
 } {
@@ -66,7 +67,7 @@ export function createDesktopAsk(deps: DesktopAskDeps): {
     : caller.sessionId ? `s:${caller.sessionId}`
       : caller.conversationId ? `c:${caller.conversationId}` : caller.transportKey ? `t:${caller.transportKey}` : null;
 
-  async function decide(step: { words: DesktopStepWords; app: string | null }, caller: DesktopAskCaller): Promise<string | null> {
+  async function decide(step: { words: DesktopStepWords; app: string | null; observe?: boolean }, caller: DesktopAskCaller): Promise<string | null> {
     const mode = deps.mode();
     const key = keyOf(caller);
     const { lastInputAt, locked } = deps.idle();
@@ -145,9 +146,10 @@ const STEP_TEXT: Record<DesktopStepWords, MainText> = {
  * The step in words, with its app when the step names one: "Click in Notepad". Opening an app
  * names the app it opens instead: "Open notepad.exe".
  */
-export function stepLine(prompt: { words: DesktopStepWords; app: string | null }, text: (key: MainText) => string): string {
-  if (!prompt.app) return text(STEP_TEXT[prompt.words]);
-  const app = prompt.app.slice(0, 80);
-  if (prompt.words === 'launch') return text('Open {0}').replace('{0}', app);
-  return text('{0} in {1}').replace('{0}', text(STEP_TEXT[prompt.words])).replace('{1}', app);
+export function stepLine(prompt: { words: DesktopStepWords; app: string | null; observe?: boolean }, text: (key: MainText) => string): string {
+  const app = prompt.app?.slice(0, 80);
+  const line = !app ? text(STEP_TEXT[prompt.words])
+    : prompt.words === 'launch' ? text('Open {0}').replace('{0}', app)
+      : text('{0} in {1}').replace('{0}', text(STEP_TEXT[prompt.words])).replace('{1}', app);
+  return prompt.observe ? text('{0}, then read the window').replace('{0}', line) : line;
 }

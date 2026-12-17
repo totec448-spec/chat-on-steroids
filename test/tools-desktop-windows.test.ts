@@ -14,13 +14,14 @@ vi.mock('../src/main/session/correlation.js', () => ({
   requestCorrelation: (requestId: string) => native.correlations.get(requestId) ?? null,
   onRequestCorrelation: (listener: (owner: any) => void) => { native.correlationListener = listener; return () => undefined; }
 }));
-vi.mock('../src/main/computer/index.js', () => ({
-  ComputerError: class extends Error {}, act: native.act, getWindowState: native.getWindowState
-}));
+vi.mock('../src/main/computer/index.js', async importOriginal => {
+  const original = await importOriginal<typeof import('../src/main/computer/index.js')>();
+  return { ComputerError: original.ComputerError, afterInputFailure: original.afterInputFailure, act: native.act, getWindowState: native.getWindowState };
+});
 vi.mock('../src/main/mcp/call-context.js', () => ({ currentCall: () => native.call, noteCount: vi.fn() }));
-const ask = vi.hoisted(() => ({ refusal: null as string | null, asked: [] as unknown[], ended: 0 }));
+const ask = vi.hoisted(() => ({ refusal: null as string | null, asked: [] as unknown[], ended: 0, onAsk: undefined as (() => void) | undefined }));
 vi.mock('../src/main/desktop-ask-window.js', () => ({
-  askBeforeDesktopStep: async (...step: unknown[]) => { ask.asked.push(step); return ask.refusal; },
+  askBeforeDesktopStep: async (...step: unknown[]) => { ask.asked.push(step); ask.onAsk?.(); return ask.refusal; },
   desktopStepEnded: () => { ask.ended++; }
 }));
 vi.mock('../src/main/computer/windows-api.js', async importOriginal => {
@@ -28,6 +29,7 @@ vi.mock('../src/main/computer/windows-api.js', async importOriginal => {
   return { ...original, createWindowsComputerApi: () => {
     const api = Object.fromEntries(original.WINDOWS_API_METHODS.map(name => [name, vi.fn().mockResolvedValue(undefined)]));
     api.invalidateObservations = vi.fn();
+    api.pinObservation = vi.fn(() => () => undefined);
     native.apis.push(api);
     return api;
   } };
@@ -48,12 +50,69 @@ const window = { app: 'fixture.exe', id: 71 };
 let principalSequence = 0;
 beforeEach(() => {
   vi.clearAllMocks(); native.apis.length = 0; native.correlations.clear(); native.allowUnattributed = false;
+  ask.asked.length = 0; ask.ended = 0; ask.refusal = null; ask.onAsk = undefined;
   native.browserToolsEnabled = true;
   native.liveCaps = { screen: true, control: true, clipboardRead: true, clipboardWrite: true };
   native.call = { caller: { sessionId: `test-${++principalSequence}` } };
 });
 
 describe('Windows Desktop public registrar', () => {
+  it('requires Screen before asking or dispatching an observed input', async () => {
+    const api = surface({ screen: false });
+    const response = await api.call('type_text', { window, text: 'hello', observe: {} });
+    expect(response.structuredContent.error.code).toBe('TOOL_DISABLED');
+    expect(ask.asked).toHaveLength(0);
+    expect(native.apis[0].type_text).not.toHaveBeenCalled();
+  });
+  it('asks about reading, ends the input step before polling, and publishes observed text', async () => {
+    const api = surface();
+    await api.call('list_windows');
+    const value = { completed_count: 1, completed_routes: ['sendinput'], observation: { screenshots: [], accessibility: { tree: 'fresh' } } };
+    const publish = vi.fn();
+    native.apis[0].type_text.mockImplementationOnce(async (_args: unknown, guard: any) => {
+      guard.check();
+      guard.actionsDone();
+      expect(ask.ended).toBe(1);
+      guard.validateResult(value, publish);
+      expect(publish).not.toHaveBeenCalled();
+      return value;
+    });
+    expect((await api.call('type_text', { window, text: 'hello', observe: {} })).structuredContent.value).toEqual(value);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(ask.asked).toEqual([['type', window.app, undefined, true]]);
+    expect(ask.ended).toBe(1);
+  });
+  it('does not use a superseded index after Desktop Ask', async () => {
+    const api = surface();
+    await api.call('list_windows');
+    let superseded = false;
+    native.apis[0].pinObservation.mockReturnValueOnce(() => {
+      if (superseded) throw new ComputerError('STALE_WINDOW_STATE: changed during Ask');
+    });
+    ask.onAsk = () => { superseded = true; };
+    const response = await api.call('click', { window, element_index: 0, observe: {} });
+    expect(response.structuredContent.error.code).toBe('STALE_WINDOW_STATE');
+    expect(native.apis[0].click).not.toHaveBeenCalled();
+    expect(ask.ended).toBe(1);
+  });
+  it('preserves completed evidence when live Screen is revoked before publication', async () => {
+    const api = surface();
+    await api.call('list_windows');
+    const publish = vi.fn();
+    const value = { completed_count: 1, completed_routes: ['sendinput'], observation: { screenshots: [] } };
+    native.apis[0].type_text.mockImplementationOnce(async (_args: unknown, guard: any) => {
+      guard.actionsDone();
+      guard.validateResult(value, publish);
+      native.screenEpoch++;
+      return value;
+    });
+    const response = await api.call('type_text', { window, text: 'once', observe: {} });
+    expect(response.structuredContent.error).toMatchObject({ code: 'CAPTURE_AFTER_FAILED', completed_count: 1, completed_routes: ['sendinput'] });
+    expect(response.content[0].text).not.toContain('No input was sent');
+    expect(publish).not.toHaveBeenCalled();
+    expect(native.apis[0].type_text).toHaveBeenCalledOnce();
+    expect(ask.ended).toBe(1);
+  });
 
   it('allows a read wait with Screen but no Control, and rechecks Screen while waiting', async () => {
     const api = surface({ control: false });

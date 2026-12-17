@@ -143,11 +143,11 @@ const desktopAsk = (): ReturnType<typeof createDesktopAsk> => gate ??= createDes
  * Before a desktop step that takes the real mouse or keyboard: null when it may run, else the
  * refusal to return instead. Call desktopStepEnded() once the step is over.
  */
-export function askBeforeDesktopStep(words: DesktopStepWords, app: string | null, provenCaller?: DesktopAskCaller): Promise<string | null> {
+export function askBeforeDesktopStep(words: DesktopStepWords, app: string | null, provenCaller?: DesktopAskCaller, observe?: boolean): Promise<string | null> {
   // Linux refs resolve request-id proof separately from the asynchronous call context.
   // Forward that exact proven owner rather than falling back to a shared transport key.
   const caller = provenCaller ?? currentCaller();
-  return desktopAsk().admit({ words, app }, {
+  return desktopAsk().admit({ words, app, ...(observe ? { observe } : {}) }, {
     sessionId: caller.sessionId ?? null, conversationId: caller.conversationId,
     transportKey: caller.transportKey, scopedPrincipal: provenCaller?.scopedPrincipal
   });

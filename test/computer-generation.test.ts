@@ -395,6 +395,65 @@ describe.each(['stdio', 'addon'] as const)('Desktop reply provenance (%s)', (tra
     expect(fake.requests.filter(r => r.probeOnly)).toHaveLength(1);
   });
 
+  it.runIf(transport === 'stdio')('executes observed input once and returns deferred text refs', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    const done = vi.fn(), before = vi.fn(), reportWait = vi.fn();
+    const response = await computer.actAndObserve({ type: 'type', text: 'hello' }, { window: 77, app: 'fixture.exe' },
+      { window: 77, expectedApp: 'fixture.exe', reportWait }, before, done);
+    expect(response.result).toMatchObject({ completedCount: 1, routes: ['uia'] });
+    expect(response.observation).toMatchObject({ screenshot: null, elements: [{ name: 'Example' }] });
+    expect(fake.requests.filter(r => r.waitEvidence || r.op === 'act').map(r => r.op)).toEqual(['snapshot', 'act', 'snapshot']);
+    expect(before).toHaveBeenCalledOnce();
+    expect(done).toHaveBeenCalledOnce();
+    expect(reportWait).toHaveBeenCalledWith(expect.objectContaining({ snapshots: 2, polls: 0 }));
+    const ref = response.observation.elements[0]!.ref;
+    await expect(computer.act([{ type: 'click_ref', ref }], { window: 77, app: 'fixture.exe' })).rejects.toThrow('UNKNOWN_UI_REF');
+    response.observation.publishRefs?.();
+    await expect(computer.act([{ type: 'click_ref', ref }], { window: 77, app: 'fixture.exe' })).resolves.toBeTruthy();
+  });
+
+  it.runIf(transport === 'stdio')('preserves completed input on post-action timeout or cancellation without repeating it', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    const target = { window: 77, app: 'fixture.exe' };
+    const opts = { window: 77, expectedApp: 'fixture.exe', wait: { until: 'ui_appears' as const, query: 'Completed', timeout_ms: 0 } };
+    fake.overrides.samples.push({ matched: false, scanComplete: true });
+    const done = vi.fn();
+    await expect(computer.actAndObserve({ type: 'type', text: 'once' }, target, opts, () => {}, done))
+      .rejects.toMatchObject({ message: expect.stringContaining('POSTCONDITION_FAILED'), completedCount: 1, completedRoutes: ['uia'] });
+    expect(done).toHaveBeenCalledOnce();
+    expect(fake.requests.filter(r => r.op === 'act')).toHaveLength(1);
+    let cancelled = false;
+    await expect(computer.actAndObserve({ type: 'type', text: 'once again' }, target, { ...opts,
+      check: () => { if (cancelled) throw new computer.ComputerError('VERIFY_CANCELLED: cancelled'); } },
+      () => {}, () => { cancelled = true; }))
+      .rejects.toMatchObject({ message: expect.stringContaining('VERIFY_CANCELLED'), completedCount: 1, completedRoutes: ['uia'] });
+    expect(fake.requests.filter(r => r.op === 'act')).toHaveLength(2);
+  });
+
+  it.runIf(transport === 'stdio')('releases the desktop lock between post-action probes without repeating input', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    await computer.listWindows();
+    vi.useFakeTimers();
+    fake.overrides.samples.push({ matched: false, scanComplete: true }, { matched: true, scanComplete: true }, { matched: true, scanComplete: true });
+    const done = vi.fn();
+    const observed = computer.actAndObserve({ type: 'type', text: 'once' }, { window: 77, app: 'fixture.exe' },
+      { window: 77, expectedApp: 'fixture.exe', wait: { until: 'ui_appears', query: 'Example', timeout_ms: 1000 } }, () => {}, done);
+    const checked = expect(observed).resolves.toMatchObject({ observation: { verification: { satisfied: true } } });
+    void checked.catch(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toHaveBeenCalledOnce();
+    expect(fake.requests.filter(r => r.probeOnly)).toHaveLength(1);
+    let completed = false;
+    const input = computer.act([{ type: 'keypress', keys: ['a'] }]).then(() => { completed = true; });
+    void input.catch(() => {});
+    await vi.advanceTimersByTimeAsync(50);
+    expect(completed).toBe(true);
+    await vi.advanceTimersByTimeAsync(50);
+    await input;
+    await checked;
+    expect(fake.requests.filter(r => r.waitEvidence || r.op === 'act').map(r => r.op)).toEqual(['snapshot', 'act', 'snapshot', 'act', 'snapshot', 'snapshot']);
+  });
+
   it('fails a queued probe if its deadline expires before the desktop lock is acquired', async () => {
     vi.useFakeTimers();
     const busy = computer.act([{ type: 'wait', ms: 200 }]);

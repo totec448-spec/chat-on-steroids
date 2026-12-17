@@ -351,6 +351,29 @@ it.runIf(process.platform === 'win32').each([true, false])('routes sky through D
   }
 });
 
+it.runIf(process.platform === 'win32')('returns observed input as native text state through sky and direct MCP', async () => {
+  const who = await identity();
+  const window = { id: 77, app: 'fixture.exe', title: 'Fixture', process: 'fixture', x: 0, y: 0, width: 2, height: 2 };
+  const observed = vi.spyOn(desktopBackend, 'actAndObserve').mockImplementation(async (_action, _input, opts, beforeInput, done) => {
+    opts.check?.();
+    beforeInput();
+    done?.();
+    return { result: { completedCount: 1, routes: ['uia'], cursor: null, clipboard: [] },
+      observation: { window, screenshot: null, snapshotId: 1, uiUnavailable: null,
+        elements: [{ ref: 'new-ref', name: 'Completed', role: 'Text', bounds: { x: 0, y: 0, width: 2, height: 2 } }] } as never };
+  });
+  const args = { window: { app: window.app, id: window.id }, text: 'hello', observe: {} };
+  const direct = await rpc('tools/call', { name: 'type_text', arguments: args }, who.requestId, 'desktop');
+  expect(direct.result.isError, text(direct)).not.toBe(true);
+  expect(direct.result.structuredContent.value).toMatchObject({ completed_count: 1, observation: { screenshots: [], accessibility: { tree: expect.stringContaining('Completed') } } });
+  const sky = await rpc('tools/call', { name: 'exec', arguments: { code: `const r = await sky.type_text(${JSON.stringify(args)}); text(r);` } }, who.requestId, 'desktop');
+  expect(sky.result.isError, text(sky)).not.toBe(true);
+  expect(text(sky)).toContain('Completed');
+  expect(text(sky)).toContain('completed_count');
+  expect(sky.result.content.filter((part: any) => part.type === 'image')).toHaveLength(0);
+  expect(observed).toHaveBeenCalledTimes(2);
+});
+
 it.runIf(process.platform === 'win32')('cancels a pending Windows wait when the code-mode worker exits', async () => {
   const who = await identity();
   let started!: () => void;
