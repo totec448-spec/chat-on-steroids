@@ -222,8 +222,9 @@ async function refreshChromeProfileChoices(): Promise<void> {
     const options = ['', ...values];
     if (options.length === select.options.length &&
         options.every((value, index) => select.options[index]?.value === value)) return;
-    select.replaceChildren(new Option(t('Chrome default'), ''),
-      ...values.map(value => new Option(value, value)));
+    // Keep the static default option and its live language binding.
+    while (select.options.length > 1) select.remove(1);
+    for (const value of values) select.add(new Option(value, value));
     select.value = current;
   } catch {
     // The default and any saved choice remain available if discovery is unavailable.
