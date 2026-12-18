@@ -4208,5 +4208,12 @@
   "Waiting: this chat's browser tab was closed": "Warte: Der Browser-Tab dieses Chats wurde geschlossen",
   "Waiting: this chat is blocked": "Warte: Dieser Chat ist blockiert",
   "Waiting for this chat to be restored from ChatGPT's archive": "Warte darauf, dass dieser Chat aus dem ChatGPT-Archiv wiederhergestellt wird",
-  "ChatGPT's page was busy · trying this message again shortly": "Die ChatGPT-Seite war beschäftigt · diese Nachricht wird gleich erneut versucht"
+  "ChatGPT's page was busy · trying this message again shortly": "Die ChatGPT-Seite war beschäftigt · diese Nachricht wird gleich erneut versucht",
+  "Compact & Resume works again in the new ChatGPT sidebar, queued messages say why they wait, and an optional chip shows your ChatGPT usage.": "Komprimieren & Fortsetzen funktioniert in der neuen ChatGPT-Seitenleiste wieder, wartende Nachrichten nennen ihren Grund, und ein optionaler Chip zeigt deine ChatGPT-Nutzung.",
+  "Compact & Resume enters Projects again": "Komprimieren & Fortsetzen findet Projekte wieder",
+  "The handoff finds its Project from ChatGPT's new sidebar.": "Die Übergabe findet ihr Projekt in der neuen ChatGPT-Seitenleiste.",
+  "Waiting messages say why": "Wartende Nachrichten nennen den Grund",
+  "A queued message now says what it is waiting for.": "Eine eingereihte Nachricht sagt jetzt, worauf sie wartet.",
+  "Usage limits in the composer": "Nutzungslimits beim Schreiben",
+  "An optional chip beside the message box shows your ChatGPT usage limits.": "Ein optionaler Chip neben dem Nachrichtenfeld zeigt deine ChatGPT-Nutzungslimits."
 }

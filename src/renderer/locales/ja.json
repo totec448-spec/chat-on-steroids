@@ -4123,5 +4123,12 @@
   "Waiting: this chat's browser tab was closed": "待機中: このチャットのブラウザタブが閉じられました",
   "Waiting: this chat is blocked": "待機中: このチャットはブロックされています",
   "Waiting for this chat to be restored from ChatGPT's archive": "このチャットが ChatGPT のアーカイブから復元されるのを待っています",
-  "ChatGPT's page was busy · trying this message again shortly": "ChatGPT のページがビジー状態でした · まもなくこのメッセージを再試行します"
+  "ChatGPT's page was busy · trying this message again shortly": "ChatGPT のページがビジー状態でした · まもなくこのメッセージを再試行します",
+  "Compact & Resume works again in the new ChatGPT sidebar, queued messages say why they wait, and an optional chip shows your ChatGPT usage.": "新しい ChatGPT のサイドバーでも「圧縮して再開」が再び動作し、キュー内のメッセージは待っている理由を表示し、任意のチップで ChatGPT の使用状況を確認できます。",
+  "Compact & Resume enters Projects again": "「圧縮して再開」がプロジェクトに入れるように",
+  "The handoff finds its Project from ChatGPT's new sidebar.": "引き継ぎは、ChatGPT の新しいサイドバーからプロジェクトを見つけられます。",
+  "Waiting messages say why": "待機中の理由を表示",
+  "A queued message now says what it is waiting for.": "キュー内のメッセージが、何を待っているかを表示します。",
+  "Usage limits in the composer": "入力欄の横に使用上限を表示",
+  "An optional chip beside the message box shows your ChatGPT usage limits.": "メッセージ欄の横に表示できる任意のチップで、ChatGPT の使用上限を確認できます。"
 }
