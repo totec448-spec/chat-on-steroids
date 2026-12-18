@@ -149,6 +149,10 @@ describe('with the built-in browser selected', () => {
     expect(app.browser.setGeneratingConversations).toHaveBeenCalledTimes(1);
     app.ipc.get('cos-browser:toolbar')!({ sender: 'toolbar' }, 'reload', 7);
     expect(app.browser.toolbarAction).toHaveBeenCalledWith('toolbar', 'reload', 7);
+    app.ipc.get('cos-browser:toolbar')!({ sender: 'toolbar' }, 'navigate', 7, 'example.test');
+    expect(app.browser.toolbarAction).toHaveBeenLastCalledWith('toolbar', 'navigate', 7, 'example.test');
+    app.ipc.get('cos-browser:toolbar')!({ sender: 'toolbar' }, 'new-tab');
+    expect(app.browser.toolbarAction).toHaveBeenLastCalledWith('toolbar', 'new-tab', undefined);
   });
 
   it('switching away stops it and returns its hooks to doing nothing', async () => {

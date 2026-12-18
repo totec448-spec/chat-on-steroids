@@ -2,7 +2,9 @@ import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
 
 const native = vi.hoisted(() => {
+  let nextId = 100;
   const fakeContents = () => Object.assign(new EventEmitter(), {
+    id: nextId++, debugger: Object.assign(new EventEmitter(), { isAttached: () => false }),
     setWindowOpenHandler: vi.fn(), loadURL: vi.fn(async () => {}), loadFile: vi.fn(async () => {}), send: vi.fn(),
     focus: vi.fn(), close: vi.fn(), isDestroyed: () => false
   });
@@ -312,4 +314,56 @@ it('loads only web pages and the empty page into a tab, whatever the extension a
   host.control.navigate(contents.id, 'https://chatgpt.com/c/abc');
   host.control.navigate(contents.id, 'about:blank');
   expect((contents.loadURL.mock.calls as unknown as string[][]).map(call => call[0])).toEqual(['https://chatgpt.com/c/abc', 'about:blank']);
+});
+
+it('opens a blank manual tab in its own window through the real tab owner', () => {
+  const { host, contents } = browserFixture('https://chatgpt.com/');
+  const windowId = host.model.tab(contents.id).windowId;
+  const toolbar = Object.assign(host.frames.get(windowId).toolbar.webContents, { send: vi.fn(), focus: vi.fn() });
+  host.toolbarAction(contents, 'new-tab', undefined);
+  expect(native.panels).toHaveLength(0);
+  host.toolbarAction(toolbar, 'new-tab', undefined);
+  expect(native.panels).toHaveLength(1);
+  const created = native.panels[0]!.webContents;
+  expect(host.model.activeTab(windowId)).toBe(created.id);
+  expect(host.model.tab(created.id)).toMatchObject({ pendingUrl: 'about:blank', active: true });
+  expect(created.loadURL).toHaveBeenCalledExactlyOnceWith('about:blank');
+  created.emit('did-navigate', {}, 'about:blank');
+  expect(host.model.tab(created.id)).toMatchObject({ url: 'about:blank', active: true });
+  expect(contents.loadURL).not.toHaveBeenCalled();
+  expect(toolbar.send).toHaveBeenCalledWith('cos-browser:focus-address');
+});
+
+it('routes manual address input only from the owning toolbar to its current active tab', () => {
+  const { host, contents } = browserFixture('https://chatgpt.com/');
+  const windowId = host.model.tab(contents.id).windowId;
+  const toolbar = host.frames.get(windowId).toolbar.webContents;
+  host.toolbarAction(contents, 'navigate', contents.id, 'https://example.test/');
+  host.toolbarAction(toolbar, 'navigate', 999, 'https://example.test/');
+  for (const input of ['javascript:alert(1)', 'file:///tmp/a', 'chrome://settings', 'data:text/html,x', 'about:config', 'https://', '', null, {}]) {
+    host.toolbarAction(toolbar, 'navigate', contents.id, input);
+  }
+  expect(contents.loadURL).not.toHaveBeenCalled();
+  host.toolbarAction(toolbar, 'navigate', contents.id, 'example.test/path');
+  host.toolbarAction(toolbar, 'navigate', contents.id, 'two words');
+  host.toolbarAction(toolbar, 'navigate', contents.id, 'about:blank');
+  expect((contents.loadURL.mock.calls as unknown as string[][]).map(call => call[0])).toEqual([
+    'https://example.test/path', 'https://www.google.com/search?q=two+words', 'about:blank'
+  ]);
+  host.model.addTab(42, windowId, { url: 'about:blank', active: true });
+  host.toolbarAction(toolbar, 'navigate', contents.id, 'https://stale.test/');
+  expect(contents.loadURL).toHaveBeenCalledTimes(3);
+});
+
+it('uses the existing sign-in handoff for a manually entered Google login and retires it when leaving', () => {
+  const { host, contents } = browserFixture('https://chatgpt.com/');
+  const toolbar = host.frames.get(host.model.tab(contents.id).windowId).toolbar.webContents;
+  host.toolbarAction(toolbar, 'navigate', contents.id, 'https://accounts.google.com/v3/signin/identifier');
+  expect(native.panels).toHaveLength(1);
+  expect(contents.loadURL).toHaveBeenCalledExactlyOnceWith('https://chatgpt.com/auth/login');
+  expect(host.signIn).not.toBeNull();
+  host.toolbarAction(toolbar, 'navigate', contents.id, 'https://example.test/');
+  expect(host.signIn).toBeNull();
+  expect(native.panels[0]!.webContents.close).toHaveBeenCalled();
+  expect(contents.loadURL).toHaveBeenLastCalledWith('https://example.test/');
 });

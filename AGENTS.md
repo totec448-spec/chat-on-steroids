@@ -3068,6 +3068,14 @@ as soon as it loads), stops it when another browser is chosen, and the app stops
   only web contents the host owns (`cosBrowser.browses(contents)`): a browser has to navigate, and
   signing in is redirects. The host sets their rules: ChatGPT, OpenAI and sign-in pages open as its
   own tabs (`opensInCosBrowser`); every other link opens in the system browser.
+  The toolbar also offers explicit New tab and address/search actions. New tab creates an active
+  `about:blank` through the same tab owner and focuses the address. Submitting the address (Enter
+  or Go) is accepted only from that window's toolbar for its still-active tab; HTTP(S), the blank
+  page and bare web hosts are supported, plain search terms use Google, and other schemes are
+  refused. Typing is local until submission; Escape restores the current address. Direct Google
+  login uses the existing sign-in card. The extension's automatic tab and popup contracts are unchanged.
+  The 40px caption strip keeps its native-control insets; the 36px address row sits below it, with
+  pages and the sign-in card starting below both rows. The tab strip scrolls to a newly active tab.
 - **Sign-in.** `AppState.cosBrowserSignedIn` is read from ChatGPT's session cookie in that
   partition (null while the browser is not running) and pushed on every change. The toolbar has a
   partition of its own (`cos-browser-ui`), so ChatGPT's zoom never reaches it. Setup's and the
