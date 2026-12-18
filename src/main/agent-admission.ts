@@ -98,9 +98,25 @@ export async function spawnAgentWorkers(
   let sourceDirty = false;
   let allocationAttempted = false;
   try {
-    // The Goal step reviewer (#1832) reads the step's uncommitted changes, so it never gets a checkout of its own.
-    if (staged.newlyStaged && input.workers.every(worker => worker.reviewer === true)) {
+    const isolatableWorkerIds = staged.newlyStaged
+      ? staged.created
+          .filter((worker) => staged.newlyStagedWorkerIds.includes(worker.id))
+          .filter(
+            (worker) =>
+              worker.reviewer !== true &&
+              worker.workerPreset !== 'explorer' &&
+              worker.workerPreset !== 'reviewer'
+          )
+          .map((worker) => worker.id)
+      : [];
+    // The Goal step reviewer (#1832) and read-only explorer/reviewer presets inspect existing files,
+    // so they work on the prime folder without allocating separate Git worktrees.
+    if (staged.newlyStaged && input.workers.every((worker) => worker.reviewer === true)) {
       isolationNotes.push('The reviewer works in the Goal chat\'s own folder, so it sees the step\'s uncommitted changes.');
+    } else if (staged.newlyStaged && isolatableWorkerIds.length === 0 && staged.newlyStagedWorkerIds.length > 0) {
+      isolationNotes.push(
+        'Read-only explorer/reviewer preset workers stay on the prime folder without isolated Git worktrees.'
+      );
     } else if (staged.newlyStaged && getConfig().multiAgent.autoWorktrees === true) {
       // A selected Local Project is durable even before this prime has made its first
       // file call. Fetch that binding explicitly instead of relying on the cwd cache.
@@ -119,7 +135,7 @@ export async function spawnAgentWorkers(
         if (!canIsolate()) {
           throw new Error('WORKTREE_PERMISSION_REQUIRED: worker isolation requires Command, Create and Edit, with Read-only disabled.');
         }
-        for (const agentId of staged.newlyStagedWorkerIds) {
+        for (const agentId of isolatableWorkerIds) {
           allocationAttempted = true;
           const lease = await allocWorkerWorkspace({
             runId: staged.runId,
@@ -138,7 +154,12 @@ export async function spawnAgentWorkers(
         if (getConfig().multiAgent.autoWorktrees !== true) {
           throw new Error('WORKTREE_POLICY_CHANGED: automatic worker isolation was disabled during the spawn.');
         }
-        isolationNotes.push(`${staged.newlyStagedWorkerIds.length} newly staged worker(s) received isolated Git worktrees.`);
+        isolationNotes.push(`${isolatableWorkerIds.length} newly staged worker(s) received isolated Git worktrees.`);
+        if (isolatableWorkerIds.length < staged.newlyStagedWorkerIds.length) {
+          isolationNotes.push(
+            `${staged.newlyStagedWorkerIds.length - isolatableWorkerIds.length} read-only explorer/reviewer worker(s) stay on the prime folder without worktrees.`
+          );
+        }
         if (sourceDirty) {
           isolationNotes.push('Warning: the source checkout has uncommitted changes. Workers start from the committed Git base revision, so those uncommitted changes were not copied into their worktrees.');
         }

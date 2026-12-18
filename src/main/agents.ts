@@ -14,12 +14,12 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import type { AgentInfo, AgentMessage, AgentState, ReasoningEffort, SwarmState } from '../shared/session.js';
-import { REASONING_EFFORTS, isReasoningEffort } from '../shared/session.js';
+import type { AgentInfo, AgentMessage, AgentState, ReasoningEffort, SwarmState, WorkerRolePreset } from '../shared/session.js';
+import { REASONING_EFFORTS, isReasoningEffort, isWorkerRolePreset } from '../shared/session.js';
 import { getConfig } from './config.js';
 import { setWorkerSlotSource, workerSlotsRefusal } from './chats-at-once.js';
 import { liveConnectorName } from './mcp/surfaces.js';
-import { workerBrief, workerOwnTask } from '../shared/worker-brief.js';
+import { WORKER_ROLE_BRIEF_PREFIX, workerBrief, workerOwnTask } from '../shared/worker-brief.js';
 import { getChatModels, refreshForUnoffered } from './chat-models.js';
 import { resolveChatModel, type ChatModelOption } from '../shared/chat-models.js';
 import { logInfo, logWarn } from './logger.js';
@@ -499,7 +499,7 @@ function cleanupOfferKey(identity: { runId: string; agentId: string }): string {
 /** A task-first row label, even when a worker was spawned without a custom label. */
 function cleanupDisplayLabel(info: AgentInfo): string {
   // A wake replaces `task` with the waking message; the checkout keeps the job's own name.
-  const title = info.label && info.label !== info.id ? info.label : info.jobTitle || workerOwnTask(info.task);
+  const title = info.label && info.label !== info.id ? info.label : info.jobTitle || workerOwnTask(info.task, info.workerPreset ?? 'general');
   return (title?.split(/[\r\n]/, 1)[0]?.trim() || info.label || info.id).slice(0, 160);
 }
 
@@ -732,6 +732,7 @@ export interface WorkerSpawn {
   primeConversationId: string | null;
   id: string;
   task: string;
+  workerPreset?: WorkerRolePreset;
   /** Requested ChatGPT model slug, or null for the account default. */
   model: string | null;
   /** Requested reasoning level, or null to inherit the default. */
@@ -745,7 +746,15 @@ export function pendingWorkerSpawns(): WorkerSpawn[] {
       (agent) =>
         agent.info.role === 'worker' && agent.info.state === 'invited' && !unpublishedAgents.has(agent)
     )
-    .map((agent) => ({ runId: run.runId, primeConversationId: run.primeConversationId, id: agent.info.id, task: agent.info.task, model: agent.info.model, reasoningEffort: agent.info.reasoningEffort })));
+    .map((agent) => ({
+      runId: run.runId,
+      primeConversationId: run.primeConversationId,
+      id: agent.info.id,
+      task: agent.info.task,
+      ...(agent.info.workerPreset ? { workerPreset: agent.info.workerPreset } : {}),
+      model: agent.info.model,
+      reasoningEffort: agent.info.reasoningEffort
+    })));
 }
 
 /**
@@ -1056,8 +1065,13 @@ export function reconcileAgentRequestOwners(): Promise<void> {
             // Each origin write follows an await; a key that became ambiguous meanwhile writes nothing more.
             if (!ownerProofHolds(owner, proof)) break;
             if (agent.info.role !== 'worker' || !agent.info.conversationId) continue;
-            await noteChatOrigin(agent.info.conversationId, { kind: 'worker',
-              fromSessionId: parentSession.id, agentId: agent.info.id, task: agent.info.task });
+            await noteChatOrigin(agent.info.conversationId, {
+              kind: 'worker',
+              fromSessionId: parentSession.id,
+              agentId: agent.info.id,
+              task: agent.info.task,
+              ...(agent.info.workerPreset ? { workerPreset: agent.info.workerPreset } : {})
+            });
           }
         }
         // Reread after the parent walk: a concurrent A -> B commit cannot leave this fleet
@@ -1557,15 +1571,29 @@ export function identify(caller: Caller): AgentInfo {
  * instruction for everyone in the run, the task is this worker's job — and a worker that
  * cannot tell them apart is one that reports back on the house rules.
  */
+const WORKER_ROLE_DEFAULT_LABEL: Record<Exclude<WorkerRolePreset, 'general'>, string> = {
+  explorer: 'Explorer',
+  reviewer: 'Reviewer',
+  'test-runner': 'Tests'
+};
+
 const briefFor = workerBrief;
-function makeWorker(id: string, label: string, task: string, model: string | null, reasoningEffort: ReasoningEffort | null): Agent {
+function makeWorker(
+  id: string,
+  label: string,
+  task: string,
+  model: string | null,
+  reasoningEffort: ReasoningEffort | null,
+  workerPreset?: WorkerRolePreset
+): Agent {
   return {
     info: {
       id,
       role: 'worker',
+      ...(workerPreset && workerPreset !== 'general' ? { workerPreset } : {}),
       label,
       task,
-      jobTitle: (workerOwnTask(task).split(/[\r\n]/, 1)[0]?.trim() ?? '').slice(0, 160) || undefined,
+      jobTitle: (workerOwnTask(task, workerPreset ?? 'general').split(/[\r\n]/, 1)[0]?.trim() ?? '').slice(0, 160) || undefined,
       model,
       reasoningEffort,
       state: 'invited',
@@ -1714,6 +1742,28 @@ export function isReviewerConversation(conversationId: string | null | undefined
   if (!conversationId) return false;
   return allFamilies().some(owner => [...owner.agents.values()].some(member =>
     member.info.reviewer === true && member.info.conversationId === conversationId));
+}
+
+/** Whether any live or parked family currently holds a non-general restricted worker preset. */
+export function hasRestrictedPresetWorkers(): boolean {
+  return allFamilies().some(owner =>
+    [...owner.agents.values()].some(
+      member => member.info.role === 'worker' && member.info.workerPreset && member.info.workerPreset !== 'general'
+    )
+  );
+}
+
+/** Optional preset role for this conversation's worker chat (excluding Goal step reviewers). */
+export function workerPresetForConversation(conversationId: string | null | undefined): WorkerRolePreset | null {
+  if (!conversationId) return null;
+  for (const owner of allFamilies()) {
+    for (const member of owner.agents.values()) {
+      if (member.info.conversationId === conversationId && member.info.workerPreset && member.info.workerPreset !== 'general') {
+        return member.info.workerPreset;
+      }
+    }
+  }
+  return null;
 }
 
 /** This Goal chat's step reviewer, live or parked; the newest when there were several (#1832). */
@@ -1875,7 +1925,7 @@ export function hasRetiredWorkerLeases(): boolean {
 
 export interface SpawnInput {
   /** `reviewer` only from the app's Goal step reviewer (#1832); the agents tool cannot set it. */
-  workers: ReadonlyArray<{ label?: string; task: string; model?: string | null; reasoning_effort?: string | null; reviewer?: boolean }>;
+  workers: ReadonlyArray<{ label?: string; task: string; model?: string | null; reasoning_effort?: string | null; role?: WorkerRolePreset; reviewer?: boolean }>;
   /**
    * What every worker in this spawn needs to know, written once.
    *
@@ -2236,7 +2286,15 @@ export function requestWorkerBootstraps(ids: readonly string[], runId?: string):
         !unpublishedAgents.has(agent) &&
         wanted.has(agent.info.id)
     )
-    .map((agent) => ({ runId: run.runId, primeConversationId: run.primeConversationId, id: agent.info.id, task: agent.info.task, model: agent.info.model, reasoningEffort: agent.info.reasoningEffort }));
+    .map((agent) => ({
+      runId: run.runId,
+      primeConversationId: run.primeConversationId,
+      id: agent.info.id,
+      task: agent.info.task,
+      ...(agent.info.workerPreset ? { workerPreset: agent.info.workerPreset } : {}),
+      model: agent.info.model,
+      reasoningEffort: agent.info.reasoningEffort
+    }));
   if (owed.length === 0) return 0;
   if (spawnRequest) spawnRequest(owed);
   else logWarn('multi-agent: no browser extension is paired, so worker chats cannot be opened automatically');
@@ -2281,7 +2339,10 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
     const task = worker.task.trim();
     if (!task) throw new AgentError(`Worker ${index + 1} has no task. Every worker needs one.`);
     if (task.length > (worker.reviewer ? REVIEW_TEXT_CHARS : MAX_TASK_CHARS)) throw new AgentError(`Worker ${index + 1}'s task is too long`);
-    const label = worker.label?.trim() || (worker.reviewer ? 'Reviewer' : '');
+    const workerPreset: WorkerRolePreset | undefined =
+      worker.role && worker.role !== 'general' ? worker.role : undefined;
+    const rawLabel = worker.label?.trim() || (worker.reviewer ? 'Reviewer' : workerPreset ? WORKER_ROLE_DEFAULT_LABEL[workerPreset] : '');
+    const label = rawLabel;
     if (label.length > MAX_LABEL_CHARS) {
       throw new AgentError(`Worker ${index + 1}'s label is too long (limit ${MAX_LABEL_CHARS} characters)`);
     }
@@ -2291,11 +2352,12 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
       worker.model === undefined, worker.reasoning_effort === undefined, observedModels, defaultNotes);
     const model = requested.model, reasoningEffort = requested.effort;
     validateWorkerModel(index, model, reasoningEffort, observedModels);
+    const roleTask = workerPreset ? `${WORKER_ROLE_BRIEF_PREFIX[workerPreset]}\n\n${task}` : task;
     // Composed once, here, and stored as *the* task. Everything downstream — the bootstrap
     // the browser types, the repeated-spawn match, the status table, the snapshot — then
     // sees the same single string a worker actually receives, with no second field to keep
     // in step and no way for the two halves to be delivered apart.
-    return { label, task: briefFor(context, task), model, reasoningEffort, reviewer: worker.reviewer === true };
+    return { label, task: briefFor(context, roleTask), model, reasoningEffort, workerPreset, reviewer: worker.reviewer === true };
   });
 
   const conversationId = input.caller.conversationId ?? null;
@@ -2432,7 +2494,7 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
   const createdAgents: Agent[] = [];
   for (const [index, worker] of planned.entries()) {
     const id = ids[index] as string;
-    const agent = makeWorker(id, worker.label || id, worker.task, worker.model, worker.reasoningEffort);
+    const agent = makeWorker(id, worker.label || id, worker.task, worker.model, worker.reasoningEffort, worker.workerPreset);
     agent.info.workerAllocationRunId = activeRun.runId;
     if (worker.reviewer) { agent.info.reviewer = true; agent.info.reviewAskedAt = Date.now(); }
     activeRun.agents.set(id, agent);
@@ -2479,7 +2541,7 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
  * worker still gets one; only an exact repetition of work already under way is folded back.
  */
 function matchExistingRequest(
-  requested: ReadonlyArray<{ label: string; task: string; model: string | null; reasoningEffort: ReasoningEffort | null }>,
+  requested: ReadonlyArray<{ label: string; task: string; model: string | null; reasoningEffort: ReasoningEffort | null; workerPreset?: WorkerRolePreset }>,
   live: readonly Agent[]
 ): Agent[] | null {
   if (requested.length === 0 || live.length === 0) return null;
@@ -2490,8 +2552,14 @@ function matchExistingRequest(
   // file plain text: the NUL that used to do this job was a literal byte, which made every
   // text tool treat the source as binary. Model and reasoning ride along because a retry that
   // asks for a different model or level is new intent, not the same request arriving twice.
-  const shape = (label: string, task: string, model: string | null, reasoningEffort: ReasoningEffort | null): string =>
-    JSON.stringify([label.trim(), task.trim(), model, reasoningEffort]);
+  const shape = (
+    label: string,
+    task: string,
+    model: string | null,
+    reasoningEffort: ReasoningEffort | null,
+    workerPreset: WorkerRolePreset | undefined
+  ): string =>
+    JSON.stringify([label.trim(), task.trim(), model, reasoningEffort, workerPreset ?? 'general']);
   const taken = new Set<Agent>();
   const matched: Agent[] = [];
   for (const worker of requested) {
@@ -2500,10 +2568,10 @@ function matchExistingRequest(
     const found = live.find(
       (agent) =>
         !taken.has(agent) &&
-        (shape(agent.info.label, agent.info.task, agent.info.model, agent.info.reasoningEffort) ===
-          shape(worker.label || agent.info.id, worker.task, worker.model, worker.reasoningEffort) ||
-          shape(agent.info.label, agent.info.task, agent.info.model, agent.info.reasoningEffort) ===
-            shape(worker.label, worker.task, worker.model, worker.reasoningEffort))
+        (shape(agent.info.label, agent.info.task, agent.info.model, agent.info.reasoningEffort, agent.info.workerPreset) ===
+          shape(worker.label || agent.info.id, worker.task, worker.model, worker.reasoningEffort, worker.workerPreset) ||
+          shape(agent.info.label, agent.info.task, agent.info.model, agent.info.reasoningEffort, agent.info.workerPreset) ===
+            shape(worker.label, worker.task, worker.model, worker.reasoningEffort, worker.workerPreset))
     );
     if (!found) return null;
     taken.add(found);
@@ -5518,11 +5586,17 @@ export async function archiveWorkerAssignments(snapshot: SwarmSnapshot | null): 
     const info = agent?.info;
     if (info?.role !== 'worker' || typeof info.conversationId !== 'string' || typeof info.id !== 'string' ||
         typeof info.label !== 'string' || typeof info.task !== 'string') continue;
-    const key = JSON.stringify([info.id, info.label, info.task]);
+    const key = JSON.stringify([info.id, info.label, info.task, info.workerPreset ?? 'general']);
     if (archivedAssignments.get(info.conversationId) === key) continue;
     try {
-      await recordWorkerAssignment({ conversationId: info.conversationId, agentId: info.id,
-        label: info.label, task: info.task, recordedAt: snapshot.savedAt });
+      await recordWorkerAssignment({
+        conversationId: info.conversationId,
+        agentId: info.id,
+        label: info.label,
+        task: info.task,
+        ...(info.workerPreset ? { workerPreset: info.workerPreset } : {}),
+        recordedAt: snapshot.savedAt
+      });
       archivedAssignments.set(info.conversationId, key);
     } catch (err) {
       logWarn(`could not archive worker presentation: ${err instanceof Error ? err.message : String(err)}`);
@@ -5904,6 +5978,16 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number)
       managedAllocationRunPattern.test(rawAllocation)
       ? rawAllocation.toLowerCase() : undefined;
     if (rawAllocation !== undefined && !allocation) repaired = true;
+    // Missing presets predate role support. A present but unreadable worker
+    // preset must not turn a restricted worker into a general one on restart.
+    let workerPreset = entry.info.workerPreset;
+    if (workerPreset === 'general' || entry.info.role !== 'worker') {
+      workerPreset = undefined;
+    } else if (workerPreset !== undefined && !isWorkerRolePreset(workerPreset)) {
+      repaired = true;
+      workerPreset = 'explorer';
+      logWarn(`multi-agent: invalid workerPreset for ${entry.info.id}; restored as read-only explorer`);
+    }
     const agent: Agent = {
       info: {
         ...entry.info,
@@ -5911,6 +5995,7 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number)
         managedWorktree: entry.info.managedWorktree === true,
         managedWorktreeCleaned: entry.info.managedWorktree === true && cleanupAcknowledged(entry.info),
         jobTitle: typeof entry.info.jobTitle === 'string' && entry.info.jobTitle ? entry.info.jobTitle.slice(0, 160) : undefined,
+        workerPreset,
         model: isModelSlug(entry.info.model) ? entry.info.model : null,
         reasoningEffort: isReasoningEffort(entry.info.reasoningEffort) ? entry.info.reasoningEffort : null,
         sleptAt: typeof entry.info.sleptAt === 'number' ? entry.info.sleptAt : null,

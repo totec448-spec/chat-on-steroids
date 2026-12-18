@@ -43,7 +43,7 @@ import type {
 } from '../../shared/session.js';
 import type { WorkerAssignmentSummary } from '../../shared/session.js';
 import { APPROVAL_PROGRESS_PREFIX, APPROVAL_WAITING_TEXT } from '../../shared/approval-wait.js';
-import { continuationMarkerOf, DEFAULT_RECORDING_STORAGE_GIB, eventTokens, MAX_TOOL_RESULT_TOKENS, normalizedToolOutcome, RECORDING_STORAGE_LIMITS_GIB, storedTextTokens, workSequence, humanQuestionAuthoredAfter, UNATTRIBUTED_SESSION_TITLE } from '../../shared/session.js';
+import { continuationMarkerOf, DEFAULT_RECORDING_STORAGE_GIB, eventTokens, isWorkerRolePreset, MAX_TOOL_RESULT_TOKENS, normalizedToolOutcome, RECORDING_STORAGE_LIMITS_GIB, storedTextTokens, workSequence, humanQuestionAuthoredAfter, UNATTRIBUTED_SESSION_TITLE } from '../../shared/session.js';
 import { applyTurnIdentity, authoredTimeOf, chronological, continuedRequestTurn, effectiveFinalTurnId, injectedUserMessage, positionOf, projectTimeline, residenceOf, settledPositionOf,
   recordedRequestTurn, responseTurnId, type Chronological, type TimelineTurns } from '../../shared/chronology.js';
 import { automaticTitle, firstTitleMessage, legacyContextTitle, legacyLabelPending, projectPageTitle, providerTitleIgnored, refreshUserTitle, userTitle } from './title.js';
@@ -3266,6 +3266,13 @@ function normalizeSummary(id: string, raw: string): MetaCheckpoint | null {
         typeof assignment.agentId !== 'string' || typeof assignment.label !== 'string' || assignment.label.length > 60 ||
         typeof assignment.task !== 'string' || assignment.task.length > 8200 || !Number.isFinite(assignment.recordedAt))) {
       delete publicSummary.workerAssignment;
+    } else if (assignment && assignment.workerPreset !== undefined && (!isWorkerRolePreset(assignment.workerPreset) || assignment.workerPreset === 'general')) {
+      delete assignment.workerPreset;
+      logWarn(`session-store: stripped invalid or disallowed workerAssignment.workerPreset on load for session ${publicSummary.id ?? 'unknown'}`);
+    }
+    if (publicSummary.origin?.workerPreset !== undefined && (!isWorkerRolePreset(publicSummary.origin.workerPreset) || publicSummary.origin.workerPreset === 'general')) {
+      delete publicSummary.origin.workerPreset;
+      logWarn(`session-store: stripped invalid or disallowed origin.workerPreset on load for session ${publicSummary.id ?? 'unknown'}`);
     }
     const finish = publicSummary.finishTurn;
     if (finish !== undefined && finish !== null && (!finish || typeof finish !== 'object' ||
@@ -4459,7 +4466,7 @@ export async function recordWorkerAssignment(assignment: WorkerAssignmentSummary
     const previous = current.workerAssignment;
     if (previous && (previous.recordedAt > assignment.recordedAt ||
         (previous.conversationId === assignment.conversationId && previous.label === assignment.label &&
-         previous.task === assignment.task))) return;
+         previous.task === assignment.task && (previous.workerPreset ?? 'general') === (assignment.workerPreset ?? 'general')))) return;
     const staged = { ...current, workerAssignment: { ...assignment } };
     await writeSummary(staged, entry.historySeq);
     entry.summary = staged;

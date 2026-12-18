@@ -4786,11 +4786,16 @@ status table ("needs the user to answer a tool approval in its chat"), named in 
 it, and carries `needs_user_approval: true` in the structured agents list, so a prime tells the
 person instead of reading the wait as a stuck runtime.
 
-Spawn validates both per-family and optional global capacity, objective/context, account-observed model/effort, workspace and role,
+Spawn validates both per-family and optional global capacity, objective/context, account-observed model/effort, optional `workers[].role` preset (`general`, `explorer`, `reviewer`, `test-runner`), workspace and role,
 then durably reserves the worker before handing out browser work. Model checks precede every
 batch mutation; unknown ids fail with observed choices. With no retained catalog, native
 selection still must confirm the exact request. Shared context carries common project/instructions;
-each worker gets its bounded assignment. Invitations, active workers,
+each worker gets its bounded assignment (with non-`general` presets carrying a compact role
+instruction prefix and kernel enforcement in `reviewerRefusal`: `explorer` and `reviewer` are
+read-only and refuse commands. `test-runner` allows commands but refuses direct edit tools (including shell-intercepted patches) and sub-worker spawning. Commands can write artifacts; a worktree is not a process sandbox. The built-in Goal step reviewer is separate).
+On restore, missing presets retain legacy general access. An unknown worker preset in the broker
+snapshot is logged and downgraded to read-only explorer; display metadata never grants authority.
+Invitations, active workers,
 detached workers and waking workers retain their reservation; sleeping workers do not occupy
 an active slot. User/prime cancellation retires the exact incarnation, not a reused slot name.
 The worker bootstrap delegates assignment updates to the prime, including an audit becoming

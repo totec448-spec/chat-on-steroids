@@ -669,6 +669,8 @@ export interface SessionOrigin {
   agentId: string | null;
   /** The worker's task, verbatim from `agents action=spawn`. Empty for a resume. */
   task: string;
+  /** Optional worker role preset when created with a preset (`general`, `explorer`, ...). */
+  workerPreset?: WorkerRolePreset;
   /**
    * Branch in new chat (#482): the ChatGPT chat and exact native reply this chat was branched
    * from, with `fromSessionId` naming the source session. Presentation only; nothing carries over.
@@ -682,6 +684,7 @@ export interface WorkerAssignmentSummary {
   agentId: string;
   label: string;
   task: string;
+  workerPreset?: WorkerRolePreset;
   recordedAt: number;
 }
 
@@ -708,7 +711,7 @@ export function originTitle(origin: SessionOrigin, source: string | null): strin
   if (origin.kind === 'worker') {
     const who = origin.agentId ?? 'worker';
     // Its own task: the run's shared context opens every worker's brief alike.
-    const task = clip(workerOwnTask(origin.task), 60);
+    const task = clip(workerOwnTask(origin.task, origin.workerPreset ?? 'general'), 60);
     return task ? `${who} · ${task}` : who;
   }
   // A resumed chat is itself resumable, and often is. Stacking the prefix each time
@@ -998,6 +1001,12 @@ export function isReasoningEffort(value: unknown): value is ReasoningEffort {
   return typeof value === 'string' && (REASONING_EFFORTS as readonly string[]).includes(value);
 }
 
+export const WORKER_ROLE_PRESETS = ['general', 'explorer', 'reviewer', 'test-runner'] as const;
+export type WorkerRolePreset = (typeof WORKER_ROLE_PRESETS)[number];
+export function isWorkerRolePreset(value: unknown): value is WorkerRolePreset {
+  return typeof value === 'string' && (WORKER_ROLE_PRESETS as readonly string[]).includes(value);
+}
+
 export interface AgentInfo {
   /** Broker owner projection. IDs such as worker-1 are local to this incarnation. */
   runId?: string;
@@ -1010,6 +1019,8 @@ export interface AgentInfo {
   primeConversationId?: string;
   id: string;
   role: AgentRole;
+  /** Optional spawn capability/prompt preset for sub-workers ('general' omitted/default). */
+  workerPreset?: WorkerRolePreset;
   /** Current job name; preserved on reuse unless the prime explicitly renames it. */
   label: string;
   /** Spawn brief, or a bounded inbox preview for the current reused assignment. */

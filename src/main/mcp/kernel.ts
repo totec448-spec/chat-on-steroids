@@ -86,7 +86,10 @@ import {
   retiredWorkerForConversation,
   stageQueuedWorkerRevivals,
   swarmRunning,
-  isReviewerConversation
+  hasRestrictedPresetWorkers,
+  isReviewerConversation,
+  validProviderSessionKey,
+  workerPresetForConversation
 } from '../agents.js';
 import type { SurfaceId } from './surfaces.js';
 import { noteServedRequest } from '../connector-identity.js';
@@ -116,7 +119,7 @@ import {
   recordProgress,
   recordToolCall
 } from '../session/recorder.js';
-import { requestCorrelation } from '../session/correlation.js';
+import { providerSessionConflicting, requestCorrelation } from '../session/correlation.js';
 import { summarizeRunningCall } from '../session/summarize.js';
 import { anyChatBlocked, BLOCKED_CHAT_REFUSAL, isChatBlocked } from '../session/blocked-chats.js';
 import { ROTATION_FENCE_REFUSAL, rotationFenced } from '../rotation-fence.js';
@@ -1722,13 +1725,46 @@ const REVIEWER_AGENT_ACTIONS = new Set(['status', 'finish']);
  * say so rather than promising it. A call whose chat is not known is not a reviewer's.
  */
 export function reviewerRefusal(name: string, readOnly: boolean, args?: unknown): ToolResult | null {
-  if (readOnly || REVIEWER_TOOLS.has(name) || !isReviewerConversation(currentCall()?.caller.conversationId)) return null;
+  if (readOnly) return null;
+  const conversationId = currentCall()?.caller.conversationId;
   const action = name === 'agents' && args && typeof args === 'object' ? (args as { action?: unknown }).action : undefined;
-  if (name === 'agents' && typeof action === 'string' && REVIEWER_AGENT_ACTIONS.has(action)) return null;
   const what = name === 'agents' ? `agents${typeof action === 'string' ? ` action=${action}` : ''}` : name;
-  logInfo(`goal review: ${what} refused in the reviewer's chat, which reviews and does not change files or start workers`);
-  return fail(`TOOL_DISABLED: ${what} is not available to the Goal step reviewer: it reviews the step and may run commands such as tests, ` +
-    'but it does not change files or start or message workers. Report what should change instead; the Goal chat makes the changes.');
+
+  if (isReviewerConversation(conversationId)) {
+    if (REVIEWER_TOOLS.has(name)) return null;
+    if (name === 'agents' && typeof action === 'string' && REVIEWER_AGENT_ACTIONS.has(action)) return null;
+    logInfo(`goal review: ${what} refused in the reviewer's chat, which reviews and does not change files or start workers`);
+    return fail(`TOOL_DISABLED: ${what} is not available to the Goal step reviewer: it reviews the step and may run commands such as tests, ` +
+      'but it does not change files or start or message workers. Report what should change instead; the Goal chat makes the changes.');
+  }
+
+  if (!conversationId && hasRestrictedPresetWorkers()) {
+    const caller = currentCall()?.caller;
+    const providerKey = caller?.providerSessionKey ?? null;
+    const trustedProviderPrime =
+      name === 'agents' &&
+      validProviderSessionKey(providerKey) &&
+      !providerSessionConflicting(providerKey) &&
+      agentFamiliesForCaller({ conversationId: null, sessionId: null, providerSessionKey: providerKey }).length > 0;
+    if (!trustedProviderPrime) {
+      logInfo(`agent preset guard: ${what} refused for unattributed call while restricted worker presets exist`);
+      return failIdentity(
+        `CALLER_IDENTITY_REQUIRED: ${what} cannot run without a proven conversation identity while restricted worker role presets are active. Retry after the extension reconnects.`
+      );
+    }
+  }
+
+  const preset = workerPresetForConversation(conversationId);
+  if (!preset || preset === 'general') return null;
+  if (name === 'agents' && typeof action === 'string' && REVIEWER_AGENT_ACTIONS.has(action)) return null;
+  if (preset === 'test-runner' && REVIEWER_TOOLS.has(name)) return null;
+  logInfo(`agent preset ${preset}: ${what} refused because this role preset is restricted`);
+  const article = preset === 'explorer' ? 'an' : 'a';
+  return fail(
+    preset === 'test-runner'
+      ? `TOOL_DISABLED: ${what} is not available to a test-runner worker: run tests with command tools; do not use file-edit tools or start workers.`
+      : `TOOL_DISABLED: ${what} is not available to ${article} ${preset} worker (read-only role preset).`
+  );
 }
 
 // ------------------------------------------------------------------ formatters
