@@ -89,6 +89,9 @@ export class AgentOutputStream {
 
   push(chunk: Buffer): void { this.pending += this.decoder.write(chunk); }
 
+  /** Decoder-only bytes wait for another chunk or exit, never for a timer. */
+  get needsFlush(): boolean { return this.pending.length > 0; }
+
   /** Called on a timer and at the end; `final` shows everything left. */
   flush(now = Date.now(), final = false, partialDue = false): void {
     if (final) this.pending += this.decoder.end();
