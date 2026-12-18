@@ -1,14 +1,51 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-const browser = vi.hoisted(() => ({ connected: false, present: false, lastSeenAt: null as number | null }));
+const browser = vi.hoisted(() => ({ connected: false, cosConnected: false, present: false, lastSeenAt: null as number | null }));
 const config = vi.hoisted(() => ({ ui: { chatBrowser: 'chrome' } }));
 vi.mock('../src/main/config.js', () => ({ getConfig: () => config }));
 const open = vi.hoisted(() => vi.fn(async (_url: string): Promise<string | null> => 'chrome'));
 const running = vi.hoisted(() => vi.fn(async (): Promise<boolean | null> => null));
-vi.mock('../src/main/bridge.js', () => ({ bridgeStatus: async () => ({ ...browser }), browserWakeConnected: () => browser.connected, startBridge: async () => true }));
+vi.mock('../src/main/bridge.js', () => ({ bridgeStatus: async () => ({ ...browser }), browserWakeConnected: (host?: string) => host === 'cos' ? browser.cosConnected : host === 'browser' ? browser.connected : browser.connected || browser.cosConnected, startBridge: async () => true }));
 vi.mock('../src/main/browser.js', () => ({ openInPreferredBrowser: open, isPreferredBrowserRunning: running }));
 vi.mock('../src/main/connection.js', () => ({ connect: vi.fn(), getStatus: vi.fn(), onStatusChange: vi.fn() }));
 import { resetBrowserStartupForTests, wakeBrowserUrl } from '../src/main/browser-startup.js';
-beforeEach(() => { resetBrowserStartupForTests(); config.ui.chatBrowser = 'chrome'; browser.connected = false; browser.present = false; browser.lastSeenAt = null; open.mockReset().mockResolvedValue('chrome'); running.mockReset().mockResolvedValue(false); });
+beforeEach(() => { resetBrowserStartupForTests(); config.ui.chatBrowser = 'chrome'; browser.connected = false; browser.cosConnected = false; browser.present = false; browser.lastSeenAt = null; open.mockReset().mockResolvedValue('chrome'); running.mockReset().mockResolvedValue(false); });
+
+it('does not let an external wake socket suppress startup of the absent selected built-in browser', async () => {
+  config.ui.chatBrowser = 'cos'; browser.connected = true;
+  await wakeBrowserUrl('https://chatgpt.com/');
+  expect(open).toHaveBeenCalledTimes(1);
+  browser.cosConnected = true;
+  await wakeBrowserUrl('https://chatgpt.com/', true);
+  expect(open).toHaveBeenCalledTimes(1);
+});
+
+it('does not let an external wake socket arriving during the absence probe suppress the built-in startup', async () => {
+  config.ui.chatBrowser = 'cos';
+  running.mockImplementationOnce(async () => { browser.connected = true; return false; });
+  await wakeBrowserUrl('https://chatgpt.com/');
+  expect(open).toHaveBeenCalledTimes(1);
+});
+
+it('reuses a pending built-in startup when unrelated external browser activity changes lastSeenAt', async () => {
+  config.ui.chatBrowser = 'cos';
+  browser.connected = true; // The external browser is active; the selected CoS companion is not.
+  browser.lastSeenAt = 100;
+  let finishOpen!: (value: string | null) => void;
+  open.mockImplementationOnce(() => new Promise(resolve => { finishOpen = resolve; }));
+
+  const first = wakeBrowserUrl('https://chatgpt.com/?cos-input=first');
+  await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+
+  // An unrelated request from the external browser advances the aggregate activity timestamp.
+  browser.lastSeenAt = 200;
+  const second = wakeBrowserUrl('https://chatgpt.com/?cos-input=second');
+  await vi.waitFor(() => expect(running).toHaveBeenCalledTimes(2));
+  expect(open).toHaveBeenCalledTimes(1);
+
+  finishOpen('cos');
+  await Promise.all([first, second]);
+  expect(open).toHaveBeenCalledTimes(1);
+});
 
 it('starts the newly selected family without reusing the old attempt or overriding a connected companion', async () => {
   await wakeBrowserUrl('https://chatgpt.com/?cos-model-catalog=old');
