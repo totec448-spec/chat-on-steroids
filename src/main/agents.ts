@@ -4884,12 +4884,8 @@ export function hasActiveWorkers(): boolean {
 /** Any dormant worker conversation remains an identity fence, reusable or terminal. */
 export function hasDormantWorkerLeases(): boolean {
   for (const dormant of dormantRuns.values()) {
-    if (
-      [...dormant.agents.values()].some(
-        (agent) => agent.info.role === 'worker' && Boolean(agent.info.conversationId)
-      )
-    ) {
-      return true;
+    for (const agent of dormant.agents.values()) {
+      if (agent.info.role === 'worker' && agent.info.conversationId) return true;
     }
   }
   return false;

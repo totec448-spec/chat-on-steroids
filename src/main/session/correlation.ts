@@ -607,7 +607,7 @@ function publishProviderRequests(providerKey: string): void {
  * Waits only for this exact id. Late Fiber evidence is allowed; no other request or page
  * state can wake this into a successful ownership decision.
  */
-export async function awaitRequestCorrelation(requestId: string | null | undefined, timeoutMs: number): Promise<RequestCorrelation | null> {
+export async function awaitRequestCorrelation(requestId: string | null | undefined, timeoutMs: number, onTimeout?: () => void): Promise<RequestCorrelation | null> {
   if (!requestId) return null;
   const immediate = requestCorrelation(requestId);
   if (immediate || timeoutMs <= 0) return immediate;
@@ -622,7 +622,10 @@ export async function awaitRequestCorrelation(requestId: string | null | undefin
     }
   }
   const remainingMs = timeoutMs - (now - startedAt);
-  if (remainingMs <= 0) return null;
+  if (remainingMs <= 0) {
+    onTimeout?.();
+    return null;
+  }
 
   let timer: NodeJS.Timeout | null = null;
   await new Promise<void>((resolve) => {
@@ -630,6 +633,7 @@ export async function awaitRequestCorrelation(requestId: string | null | undefin
     set.add(resolve);
     waiters.set(key, set);
     timer = setTimeout(() => {
+      onTimeout?.();
       set.delete(resolve);
       if (set.size === 0) waiters.delete(key);
       resolve();
