@@ -655,6 +655,10 @@ export function truncatedOutput(output: ExecCommandToolOutput, maxTokens: number
 
 /** `ExecCommandToolOutput::response_text` — exactly what the model is handed. */
 export function execCommandResponseText(output: ExecCommandToolOutput): string {
+  return responseText(output, truncatedOutput(output, modelOutputMaxTokens(output)));
+}
+
+function responseText(output: ExecCommandToolOutput, visible: string): string {
   const sections: string[] = [];
   if (output.chunkId !== '') sections.push(`Chunk ID: ${output.chunkId}`);
   sections.push(`Wall time: ${(output.wallTimeMs / 1000).toFixed(4)} seconds`);
@@ -665,12 +669,18 @@ export function execCommandResponseText(output: ExecCommandToolOutput): string {
   if (output.benignExit) sections.push('This non-zero exit is an expected command result, not a failure.');
   if (output.originalTokenCount !== null) sections.push(`Original token count: ${output.originalTokenCount}`);
   sections.push('Output:');
-  sections.push(truncatedOutput(output, modelOutputMaxTokens(output)));
+  sections.push(visible);
   return sections.join('\n');
 }
 
+/** Both MCP representations use the same decoded, bounded process output. */
+export function execCommandResult(output: ExecCommandToolOutput) {
+  const structuredContent = execCommandStructuredOutput(output);
+  return { text: responseText(output, structuredContent.output), structuredContent };
+}
+
 /** `ExecCommandToolOutput::code_mode_result`, which is also the tool's declared output schema. */
-export function execCommandStructuredOutput(output: ExecCommandToolOutput): Record<string, unknown> {
+export function execCommandStructuredOutput(output: ExecCommandToolOutput) {
   return {
     ...(output.chunkId === '' ? {} : { chunk_id: output.chunkId }),
     wall_time_seconds: output.wallTimeMs / 1000,

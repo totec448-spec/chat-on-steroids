@@ -76,8 +76,7 @@ import {
 import {
   UnifiedExecError,
   applyUnifiedExecEnv,
-  execCommandResponseText,
-  execCommandStructuredOutput,
+  execCommandResult,
   type ExecCommandToolOutput
 } from '../codex/unified-exec.js';
 import {
@@ -954,10 +953,8 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
                 };
                 noteExec({ running: false, exitCode: null, timedOut: false, durationMs: 0 });
                 noteDetail(commandDetail.replace(/\s+/g, ' ').slice(0, 120));
-                return {
-                  content: [{ type: 'text' as const, text: execCommandResponseText(output) }],
-                  structuredContent: execCommandStructuredOutput(output)
-                };
+                const { text, structuredContent } = execCommandResult(output);
+                return { content: [{ type: 'text' as const, text }], structuredContent };
               }
             }
 
@@ -1021,7 +1018,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
             // Which exact session or temporary request principal may later write to this
             // process id. Request custody upgrades lazily when exact correlation arrives.
             noteExecOwner(output.processId ?? output.completedSessionId ?? null, owner);
-            const responseText = execCommandResponseText(output);
+            const { text: responseText, structuredContent } = execCommandResult(output);
             // A search that found nothing exits 1 and has not failed. Recording it as an
             // error made a session's error count meaningless; see exec-hints.ts for why this
             // cannot launder a real failure. `benign` only ever *withholds* the error mark —
@@ -1102,7 +1099,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
             return {
               content: [{ type: 'text' as const, text: withExecNotes(responseText, notes) }],
               structuredContent: {
-                ...execCommandStructuredOutput(output),
+                ...structuredContent,
                 ...(notes.length > 0 ? { supplemental_context: execNotesText(notes) } : {})
               }
             };
@@ -1185,10 +1182,8 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               durationMs: output.wallTimeMs
             });
             logInfo(`tool write_stdin ${input.session_id} (${(input.chars ?? '').length} chars)`);
-            return {
-              content: [{ type: 'text' as const, text: execCommandResponseText(output) }],
-              structuredContent: execCommandStructuredOutput(output)
-            };
+            const { text, structuredContent } = execCommandResult(output);
+            return { content: [{ type: 'text' as const, text }], structuredContent };
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             const retry =
