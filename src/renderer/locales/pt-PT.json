@@ -1,4 +1,8 @@
 {
+  "Microphone permission": "Permissão do microfone",
+  "Allow {0} to use your microphone?": "Permitir que {0} utilize o seu microfone?",
+  "New requests need consent again after navigation, switching tabs or hiding the window. Use the page to stop an ongoing microphone stream. Camera and screen sharing remain blocked.": "Após navegar, mudar de separador ou ocultar a janela, novos pedidos exigem consentimento. Pare o fluxo ativo do microfone na página. A câmara e a partilha de ecrã continuam bloqueadas.",
+  "Allow microphone": "Permitir microfone",
   "Native desktop apps.": "Aplicações nativas do computador.",
   "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "Ative as ferramentas MCP do navegador ou o acesso nativo compatível ao computador para utilizar este plugin.",
   "Enable browser MCP tools": "Ativar ferramentas MCP do navegador",

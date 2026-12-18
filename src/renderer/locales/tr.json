@@ -1,4 +1,8 @@
 {
+  "Microphone permission": "Mikrofon izni",
+  "Allow {0} to use your microphone?": "{0} mikrofonunuzu kullanabilsin mi?",
+  "New requests need consent again after navigation, switching tabs or hiding the window. Use the page to stop an ongoing microphone stream. Camera and screen sharing remain blocked.": "Yeni istekler için sayfa değiştiğinde, sekme değiştirildiğinde veya pencere gizlendiğinde yeniden izin gerekir. Etkin mikrofon akışını sayfadan durdurun. Kamera ve ekran paylaşımı engelli kalır.",
+  "Allow microphone": "Mikrofona izin ver",
   "Native desktop apps.": "Yerel masaüstü uygulamaları.",
   "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "Bu eklentiyi kullanmak için tarayıcı MCP araçlarını veya desteklenen yerel masaüstü erişimini açın.",
   "Enable browser MCP tools": "Tarayıcı MCP araçlarını etkinleştir",

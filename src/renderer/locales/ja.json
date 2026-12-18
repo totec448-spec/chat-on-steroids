@@ -1,4 +1,8 @@
 {
+  "Microphone permission": "マイクの使用許可",
+  "Allow {0} to use your microphone?": "{0} にマイクの使用を許可しますか？",
+  "New requests need consent again after navigation, switching tabs or hiding the window. Use the page to stop an ongoing microphone stream. Camera and screen sharing remain blocked.": "ページ移動、タブ切替、ウィンドウ非表示後の新しい要求には再度許可が必要です。使用中のマイクはページ上で停止してください。カメラと画面共有は引き続きブロックされます。",
+  "Allow microphone": "マイクを許可",
   "Native desktop apps.": "ネイティブデスクトップアプリ。",
   "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "このプラグインを使用するにはブラウザー MCP ツールか対応するネイティブデスクトップアクセスを有効にします。",
   "Enable browser MCP tools": "ブラウザー MCP ツールを有効にする",
