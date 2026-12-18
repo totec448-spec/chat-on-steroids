@@ -4,14 +4,15 @@ import { acknowledgeLocalReports, offerMessagesForCaller, persistCriticalSwarmNo
 import { acceptAgentMutation, measureSleepingWorkers, spawnAgentWorkers } from './agent-admission.js';
 import { effectiveCapabilities, getConfig } from './config.js';
 import { RequestError } from './control-reads.js';
-import { projectWorkspace } from './projects.js';
+import { listProjects, projectWorkspace, projectWorkspaceDigest, serverRootOf } from './projects.js';
+import { logWarn } from './logger.js';
 import { redactSecretText } from './redaction.js';
 import { findSessionByConversation } from './session/store.js';
 
 const uuid = z.string().uuid().refine(value => value === value.toLowerCase());
 const routePattern = /^\/v1\/workers\/([0-9a-f-]{36})(?:\/(spawn|message|reports|ack))?$/;
 const run = { runId: uuid.optional() };
-const spawnBody = z.object({ ...run, projectId: uuid.optional(), context: z.string().max(4000).optional(),
+const spawnBody = z.object({ ...run, projectId: uuid.optional(), expectedWorkspace: z.string().min(1).max(4096).optional(), context: z.string().max(4000).optional(),
   workers: z.array(z.object({ label: z.string().trim().min(1).max(60).optional(), task: z.string().trim().min(1).max(4000) }).strict()).min(1).max(8) }).strict();
 const messageBody = z.object({ ...run, messages: z.array(z.object({ to: z.string().regex(/^worker-[1-9][0-9]{0,5}$/),
   text: z.string().trim().min(1).max(4000), label: z.string().trim().min(1).max(60).optional() }).strict()).min(1).max(16) }).strict();
@@ -33,6 +34,21 @@ function enabled(): void {
   const config = getConfig();
   if (!config.controlApi.enabled || !config.controlApi.allowActions) throw new RequestError(403, 'actions_disabled');
   if (!config.multiAgent.enabled) throw new RequestError(403, 'workers_disabled');
+}
+
+function refuseProjectBinding(status: number, code: string): never {
+  // Never publish the supplied native path or the project catalog in diagnostics.
+  logWarn(`control API: worker project binding refused (${code})`);
+  throw new RequestError(status, code);
+}
+
+async function resolveExpectedProject(expected: string, projectId?: string) {
+  const matches = (await listProjects()).filter(project => !project.remote && !project.ungrouped && project.path === expected);
+  const match = matches[0];
+  if (matches.length !== 1 || !match || (projectId !== undefined && match.id !== projectId)) {
+    refuseProjectBinding(409, 'project_workspace_mismatch');
+  }
+  return match.id;
 }
 
 async function status(caller: Caller) {
@@ -84,9 +100,29 @@ export async function serveWorkerAction(method: string, route: string, raw: unkn
     const body = parse(spawnBody, raw);
     const caller = { ...selected.caller, runId: body.runId };
     const roots = JSON.stringify(getConfig().roots);
-    const workspace = body.projectId ? await projectWorkspace(body.projectId) : null;
+    const strictBinding = body.expectedWorkspace !== undefined;
+    const projectId = body.expectedWorkspace !== undefined
+      ? await resolveExpectedProject(body.expectedWorkspace, body.projectId) : body.projectId;
+    const workspace = projectId ? await projectWorkspace(projectId) : null;
+    if (strictBinding) {
+      // The caller supplies the exact canonical local path it has authorized.
+      // Do not reinterpret a remote path as a local one.
+      if (!workspace || serverRootOf(workspace.virtual) || workspace.real !== body.expectedWorkspace) {
+        refuseProjectBinding(409, 'project_workspace_mismatch');
+      }
+      authorizeCurrent();
+      const existing = statusForCaller(caller);
+      if (body.runId ? existing.runId !== body.runId :
+          existing.runId || existing.state.retainedHistory || existing.state.agents.some(agent => agent.role === 'worker')) {
+        refuseProjectBinding(409, 'project_binding_requires_new_owner');
+      }
+    }
+    const projectBinding = strictBinding && projectId && workspace ? {
+      projectId, workspaceSha256: projectWorkspaceDigest(workspace.real)
+    } : undefined;
     const result = await spawnAgentWorkers(
-      { caller, context: body.context, workers: body.workers }, async () => workspace,
+      { caller, context: body.context, workers: body.workers,
+        ...(projectBinding ? { externalProject: projectBinding } : {}) }, async () => workspace,
       () => {
         const caps = effectiveCapabilities(getConfig());
         return caps.command && caps.create && caps.edit;
@@ -96,11 +132,20 @@ export async function serveWorkerAction(method: string, route: string, raw: unkn
           authorizeCurrent();
           if (workspace && JSON.stringify(getConfig().roots) !== roots) throw new RequestError(409, 'project_roots_changed');
         },
-        validate: async () => { if (body.projectId) await projectWorkspace(body.projectId); }
+        validate: async () => {
+          if (!projectId) return;
+          if (body.expectedWorkspace !== undefined) await resolveExpectedProject(body.expectedWorkspace, projectId);
+          const current = await projectWorkspace(projectId);
+          if (strictBinding && (!workspace || serverRootOf(current.virtual) ||
+              current.real !== workspace.real || current.virtual !== workspace.virtual)) {
+            refuseProjectBinding(409, 'project_workspace_mismatch');
+          }
+        }
       });
     requestWorkerBootstraps(result.created.map(worker => worker.id), result.runId);
     return { status: 202, body: { runId: result.runId, workers: result.created.map(worker => ({ id: worker.id, label: worker.label, state: worker.state })),
-      notes: [...result.defaultNotes ?? [], ...result.isolationNotes] } };
+      notes: [...result.defaultNotes ?? [], ...result.isolationNotes],
+      ...(projectBinding ? { projectBinding } : {}) } };
   }
   if (selected.action === 'message') {
     const body = parse(messageBody, raw);
