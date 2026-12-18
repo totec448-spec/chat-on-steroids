@@ -23,7 +23,7 @@
 
 import { modelFacingText } from '../../shared/content-reference.js';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
-import { isProModel } from '../../shared/chat-models.js';
+import { chatUsesProModel } from '../../shared/chat-models.js';
 import { constants as fsConstants, promises as fs, type BigIntStats } from 'node:fs';
 import path from 'node:path';
 import type {
@@ -1428,10 +1428,8 @@ function applyToSummary(summary: SessionSummary, event: SessionEvent, identity: 
  */
 export function automaticCompactionAllowed(summary?: SessionSummary | null): boolean {
   const config = getConfig();
-  const selected = summary?.selectedModel;
   // The selected model owns this exemption; Infinite Astra with Sol still compacts.
-  return config.compaction.auto &&
-    !(selected?.conversationId === summary?.conversationId && isProModel(selected?.model, selected?.reasoningEffort));
+  return config.compaction.auto && !chatUsesProModel(summary);
 }
 
 export function autoCompactionReady(

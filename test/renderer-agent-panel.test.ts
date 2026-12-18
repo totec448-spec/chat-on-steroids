@@ -567,3 +567,22 @@ it("gives each worker one line of what it is doing: a wait on ChatGPT's approval
   panel.update('p', [worker('c', { lastAssistantFinalAt: now - 1_000, lastAnswerLine: 'Done. All 12 tests pass now' })]);
   expect(line('c')).toBeNull();
 });
+
+it('re-renders an open worker when only its model changes to Pro, since its notices read that and updatedAt does not move', async () => {
+  dom = new JSDOM('<main></main>');
+  Object.assign(globalThis, { document: dom.window.document });
+  const load = vi.fn().mockResolvedValue({ events: [] });
+  const panel = createAgentPanel({ host: document.querySelector('main')!, load, render: () => [], working: () => false, openMain: vi.fn() });
+  const worker = { id: 'worker', title: 'Worker', updatedAt: 1, conversationId: 'c1',
+    selectedModel: { conversationId: 'c1', model: 'gpt-6-thinking', observedAt: 1 } } as SessionSummary;
+  panel.update('prime', [worker]); panel.show(); await panel.open(worker.id);
+  load.mockClear();
+  // Another thinking model: not a change the notices depend on.
+  panel.update('prime', [{ ...worker, selectedModel: { ...worker.selectedModel!, model: 'gpt-6', observedAt: 2 } }]);
+  await Promise.resolve(); await Promise.resolve();
+  expect(load).not.toHaveBeenCalled();
+  // The model-only observation: same updatedAt, now Pro.
+  panel.update('prime', [{ ...worker, selectedModel: { ...worker.selectedModel!, model: 'gpt-6-pro', observedAt: 3 } }]);
+  await Promise.resolve(); await Promise.resolve();
+  expect(load).toHaveBeenCalledTimes(1);
+});

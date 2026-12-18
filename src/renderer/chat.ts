@@ -60,7 +60,7 @@ import { installComposerDockMotion, installComposerHeightMotion } from './compos
 import { sanitizeHtmlTree } from './sanitize-html.js';
 import { drawMath, mathExtensions, separateDisplayMath, type MathSlots } from './math.js';
 import { installFormulaMenu } from './formula-menu.js';
-import { DEFAULT_HELPER_CHAT_MODEL, isAstraModel } from '../shared/chat-models.js';
+import { chatUsesProModel, DEFAULT_HELPER_CHAT_MODEL, isAstraModel } from '../shared/chat-models.js';
 import { supportsFinishAutomation } from '../shared/finish.js';
 import { answerAnchors, messageAnswerAnchors } from '../shared/markdown-export.js';
 import type { InputImage, InputAttachment, InputAutomation } from '../shared/input.js';
@@ -6304,7 +6304,7 @@ function eventBody(event: SessionEvent, context?: { id: string; current: () => b
     case 'chat_error': {
       const notice = el('div', 'chat-error-notice');
       notice.setAttribute('role', 'status');
-      const presentation = () => chatErrorPresentation(event, context?.history ?? events);
+      const presentation = () => chatErrorPresentation(event, context?.history ?? events, { proModel: chatIsPro(context?.id ?? selectedId) });
       // The timeline signature includes this projection, so later completion/work repaints it.
       notice.classList.toggle('is-resolved', presentation().resolved);
       notice.classList.toggle('is-reloaded', presentation().reloaded);
@@ -7305,6 +7305,11 @@ function groupImageRows(rows: HTMLElement[]): HTMLElement[] {
   return result;
 }
 
+/** Whether this chat's selected model is Pro: automatic compaction never starts for it (store.ts). */
+function chatIsPro(sessionId: string | null): boolean {
+  return chatUsesProModel(sessions.find(entry => entry.id === sessionId));
+}
+
 function composerSessionSelection(summary: SessionSummary | null | undefined) {
   if (summary?.conversationId) return summary.selectedModel;
   const opening = pendingComposerInputs.find(row => row.opening && row.sessionId === summary?.id && ['queued', 'browser'].includes(row.state));
@@ -7444,7 +7449,7 @@ function paintDetail(followBottom = historyBefore === null): void {
     // Its final text is not held. The shown text itself is compared: a revision can rewrite it to the same length.
     const sig = (held ? `${itemSignature({ kind: 'event', event: { ...held, seq: 0, time: 0, renderedHtml: undefined } })}\u0000held${JSON.stringify(held.references ?? [])}\u0000${held.message.text}`
       : itemSignature(item)) + (item.kind === 'event' && item.event.kind === 'chat_error'
-      ? JSON.stringify(chatErrorPresentation(item.event, events)) : '') + (answerTurn || looseAnswer ? '\u0000answer' : '') + (changedFiles ? `\u0000changes:${loadedEdits}:${project?.id ?? ''}` : '') +
+      ? JSON.stringify(chatErrorPresentation(item.event, events, { proModel: chatIsPro(selectedId) })) : '') + (answerTurn || looseAnswer ? '\u0000answer' : '') + (changedFiles ? `\u0000changes:${loadedEdits}:${project?.id ?? ''}` : '') +
       (item.kind === 'event' && stoppedTurnEnd(item.event, events) ? '\u0000stopped' : '') +
       (item.kind === 'compaction' && item !== latestCompaction ? '\u0000superseded' : '') +
       (item.kind === 'event' && editableQuestion(item.event, events) ? `\u0000edit:${laterMessages.get(item.event.seq) ?? 0}` : '');
