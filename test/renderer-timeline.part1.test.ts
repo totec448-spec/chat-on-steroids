@@ -640,8 +640,10 @@ it.each(['immediate', 'deferred'] as const)('keeps the prior transcript inert un
     expect(timeline.hasAttribute('inert')).toBe(false);
     expect(timeline.hasAttribute('aria-busy')).toBe(false);
     expect(w.document.getElementById('timelineEmpty')!.hidden).toBe(true);
-  });
-});
+    // The final repaint is the slowest step of this test; the Intel macOS release runner took longer than
+    // the 10 s default here (v2.1.61 publish), so it gets its own room and the test a matching limit.
+  }, { timeout: 25_000 });
+}, 60_000);
 
 it.each(['failed', 'empty', 'new-chat'] as const)('retires retained rows after a %s destination without a welcome flash', async outcome => {
   const rows: SessionEvent[] = [{ seq: 1, time: T0, source: 'extension', kind: 'user_message', messageId: 'a', message: text('Previous chat') }];
