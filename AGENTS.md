@@ -521,6 +521,15 @@ are display data, not a fresh denial:
 `resume-model.ts` carries the requested model/effort to native confirmation unchanged, even when
 the old list lacks that model or effort. Successful discovery retains the existing availability
 fallback, including no readable picker; no extra discovery or Send is started by this resolver.
+A settled failed Refresh with retained choices stores a separate `chat-model-refresh`
+receipt bound to the exact legacy `chat-models.observedAt`; it does not add a field
+to the older two-field catalog record. An unfinished refresh after a crash does not
+become a failed receipt. An accepted negative `/models` report awaits the atomic
+sidecar write before HTTP acknowledgment; a newer successful catalog generation
+does not inherit the old marker. The first eligible fresh Send may gather native
+selection evidence after a stale or failed catalog; a single claimed input owns
+that offer until the next settled refresh or successful catalog, so repeated Sends
+do not repeatedly inspect the picker or create extra provider Sends.
 Unlike a new worker, a wake whose model the picker cannot confirm is still typed: the page reports
 step `model-unconfirmed` and the bridge logs which model it could not confirm. A Compact & Resume does the
 same (2026-11-01: an abandoned resume stopped its chat for good); its new chat then tries the model once more
