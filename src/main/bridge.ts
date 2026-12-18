@@ -78,7 +78,7 @@ import { CHAT_ACTIVE_MS, CHAT_SILENCE_MS, continuationMarkerOf, isReasoningEffor
 import { blockedChatIds, isChatBlocked, chatBlockedAt } from './session/blocked-chats.js';
 export { CHAT_ACTIVE_MS, CHAT_SILENCE_MS } from '../shared/session.js';
 import { extensionAppearance } from './extension-appearance.js';
-import { effectiveCapabilities, getConfig, updateConfig } from './config.js';
+import { chatBrowserSelectionEpoch, effectiveCapabilities, getConfig, updateConfig } from './config.js';
 import { BROWSER_BRIDGE_AUTO_PORTS } from '../shared/browser-bridge.js';
 import { bridgePortSelection } from './bridge-ports.js';
 import { isNewer, type Config } from '../shared/types.js';
@@ -820,6 +820,25 @@ function workerProof(value: string | string[] | undefined): string | null {
 function browserOf(req: http.IncomingMessage): string | null {
   const id = req.headers['x-extension-browser'];
   return typeof id === 'string' && /^[a-z0-9]{16,64}$/.test(id) ? id : null;
+}
+/** Selected browser owns the account catalog while present. Absent selected CoS
+ * must not block a paired external companion from startup discovery.
+ * Chromium's native worker supplies a best-effort browser-kind observation;
+ * unlike the shared pairing token it is NOT an independent identity credential.
+ * This changes neither ownership of Send nor permission to open new work.
+ */
+function catalogReporterAllowed(req: http.IncomingMessage): boolean {
+  if (staleCompanion(req)) return false;
+  const selected = getConfig().ui.chatBrowser;
+  if (selected === 'cos') return req.headers['x-extension-host'] === 'cos' ||
+    (req.headers['x-extension-host'] === 'browser' && !cosExtensionPresent());
+  if (req.headers['x-extension-host'] !== 'browser') return false;
+  const kind = req.headers['x-extension-browser-kind'];
+  if (selected === 'firefox') return geckoExtension(req) &&
+    (kind === undefined || kind === 'firefox');
+  // Unknown/legacy Chromium companion is not a positive Chrome/Edge/Brave
+  // selection proof. Send still has its own, unchanged authorization policy.
+  return !geckoExtension(req) && kind === selected;
 }
 function webTitleBrowser(req: http.IncomingMessage): string | null {
   const browser = browserOf(req);
@@ -1887,7 +1906,7 @@ function json(res: http.ServerResponse, status: number, body: unknown, origin: s
   };
   if (origin) {
     headers['access-control-allow-origin'] = origin;
-    headers['access-control-allow-headers'] = 'authorization, content-type, x-extension-version, x-extension-protocol, x-extension-build, x-extension-browser, x-extension-host, x-extension-instance, x-extension-engine';
+    headers['access-control-allow-headers'] = 'authorization, content-type, x-extension-version, x-extension-protocol, x-extension-build, x-extension-browser, x-extension-host, x-extension-instance, x-extension-engine, x-extension-browser-kind';
     headers['access-control-allow-methods'] = 'GET, POST, OPTIONS';
   }
   res.writeHead(status, headers);
@@ -3578,7 +3597,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (!origin) return json(res, 403, { error: 'forbidden_origin' }, null);
     res.writeHead(204, {
       'access-control-allow-origin': origin,
-      'access-control-allow-headers': 'authorization, content-type, x-extension-version, x-extension-protocol, x-extension-build, x-extension-browser, x-extension-host, x-extension-instance, x-extension-engine',
+      'access-control-allow-headers': 'authorization, content-type, x-extension-version, x-extension-protocol, x-extension-build, x-extension-browser, x-extension-host, x-extension-instance, x-extension-engine, x-extension-browser-kind',
       'access-control-allow-methods': 'GET, POST, OPTIONS',
       // Chrome asks for this before letting an extension reach a loopback address.
       'access-control-allow-private-network': 'true',
@@ -3795,7 +3814,15 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     return json(res, 200, { ok: true, changed }, origin);
   }
   if (route === '/models' && req.method === 'POST') {
-    const accepted = observeChatModels(await readBody(req));
+    // Read the bounded body first: oversized posts still return 413, even from
+    // a rejected reporter. A nonce by itself does not prove browser provenance.
+    const allowedAtStart = catalogReporterAllowed(req), epoch = chatBrowserSelectionEpoch();
+    const observation = await readBody(req);
+    if (!allowedAtStart || !catalogReporterAllowed(req) || epoch !== chatBrowserSelectionEpoch()) {
+      logInfo(`model discovery catalog report skipped reason=${epoch !== chatBrowserSelectionEpoch() ? 'browser_selection_changed' : staleCompanion(req) ? 'stale_companion' : 'catalog_browser_not_selected'}`);
+      return json(res, 409, { ok: false, error: 'catalog_browser_not_selected' }, origin);
+    }
+    const accepted = observeChatModels(observation);
     if (accepted) changed();
     return json(res, accepted ? 200 : 409, { ok: accepted }, origin);
   }
@@ -3911,6 +3938,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   }
 
   if (route === '/status') {
+    const catalogReporterAtStart = catalogReporterAllowed(req), catalogEpoch = chatBrowserSelectionEpoch();
     const live = liveConversations();
     let openConversations: string[] = [];
     let stalledConversations: string[] = [];
@@ -4000,7 +4028,6 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         ok: true,
         conversations: live,
         stopTurns: await pendingStopCommands(),
-        modelCatalogRequest: otherBrowser ? null : pendingChatModelRequest(),
         // This install's connector names, so the extension recognizes exactly its own traffic.
         connectorNames: connectorNames(getConfig().connectorSuffix),
         // Apps proven to be this install's connectors, so a renamed connector is still recognized.
@@ -4061,7 +4088,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         language: getConfig().ui.language ?? null,
         // And its popup in the app's colors and theme (extension-appearance.ts).
         appearance: extensionAppearance(),
-        browserPreferences: getConfig().ui.browserPreferences ?? null
+        browserPreferences: getConfig().ui.browserPreferences ?? null,
+        // Last field: prior awaits in this response may allow the person to
+        // change browser selection. A stale response must reveal no nonce.
+        modelCatalogRequest: catalogReporterAtStart && catalogReporterAllowed(req) && catalogEpoch === chatBrowserSelectionEpoch()
+          ? pendingChatModelRequest() : null
       },
       origin
     );
@@ -4146,6 +4177,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     return json(res, 200, { ok: outcome !== 'kept', ...(outcome === 'reopen' ? { reopen: true } : {}) }, origin);
   }
   if (['/input/claim', '/input/bind', '/input/ack', '/input/fail', '/input/answer', '/input/progress', '/input/attachment'].includes(route) && req.method === 'POST') {
+    const catalogReporterAtStart = route === '/input/claim' && catalogReporterAllowed(req);
+    const catalogEpoch = chatBrowserSelectionEpoch();
     const body = await readBody(req) as Record<string, unknown>;
     if (!body || typeof body.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(body.id) || typeof body.owner !== 'string' || body.owner.length > 160) {
       return json(res, 400, { error: 'invalid_input_claim' }, origin);
@@ -4228,12 +4261,16 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     }
     if (body.authorize === true) {
       const catalogStatus = ['passive', 'picker_without_enumeration', 'incomplete'].find(status => status === body.selectionCatalogStatus);
-      const candidate = (body.selectionCatalog !== undefined || catalogStatus) && !target && !staleCompanion(req) && !notChosenBrowser(req)
+      const candidate = (body.selectionCatalog !== undefined || catalogStatus) && !target &&
+        catalogReporterAtStart && catalogReporterAllowed(req) && catalogEpoch === chatBrowserSelectionEpoch()
         ? (await listInputs()).find(row => row.id === body.id && row.owner === body.owner && row.state === 'browser' &&
           row.conversationId === null && row.sendAuthorizedAt === undefined && row.requiresAuthorization === true &&
           !row.branch && !row.lifetime && row.purpose !== 'decision' && !row.recovery) : undefined;
       const ok = await authorizeBrowserInput(body.id, body.owner, target);
-      if (ok && candidate && body.selectionCatalog !== undefined) observeSelectionCatalog(body.selectionCatalog);
+      if (ok && candidate && catalogReporterAllowed(req) && catalogEpoch === chatBrowserSelectionEpoch() && body.selectionCatalog !== undefined) observeSelectionCatalog(body.selectionCatalog);
+      else if (ok && (body.selectionCatalog !== undefined || catalogStatus) &&
+        (!catalogReporterAtStart || !catalogReporterAllowed(req) || catalogEpoch !== chatBrowserSelectionEpoch()))
+        logInfo(`model discovery selection observation skipped reason=${catalogEpoch !== chatBrowserSelectionEpoch() ? 'browser_selection_changed' : 'catalog_browser_not_selected'}`);
       else if (ok && candidate && catalogStatus) logInfo(`model discovery selection observation skipped reason=${catalogStatus}`);
       else if (body.selectionCatalog !== undefined) logInfo('model discovery selection observation skipped reason=input_not_owned_or_ineligible');
       return json(res, 200, { ok }, origin);
@@ -4294,7 +4331,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       if (input && target) noteRouteExistingChatSend(target);
       // The app's own unsent messages for this chat, so the page can replace one left in the composer (#1922).
       const ownUnsent = input && target ? await ownUnsentTexts(target, input.id) : [];
-      const collectSelectionCatalog = input && !target && input.requiresAuthorization === true && !input.branch && !input.lifetime &&
+      const collectSelectionCatalog = input && !target && catalogReporterAtStart && catalogReporterAllowed(req) &&
+        catalogEpoch === chatBrowserSelectionEpoch() && input.requiresAuthorization === true && !input.branch && !input.lifetime &&
         input.purpose !== 'decision' && !input.recovery && (input.model || input.reasoningEffort) && wantsSelectionCatalog();
       if (collectSelectionCatalog) logInfo('model discovery selection observation offered reason=stale catalog');
       return json(res, 200, { input, ...(ownUnsent.length ? { ownUnsent } : {}), ...(collectSelectionCatalog ? { collectSelectionCatalog: true } : {}) }, origin);

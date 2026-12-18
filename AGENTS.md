@@ -521,6 +521,16 @@ are display data, not a fresh denial:
 `resume-model.ts` carries the requested model/effort to native confirmation unchanged, even when
 the old list lacks that model or effort. Successful discovery retains the existing availability
 fallback, including no readable picker; no extra discovery or Send is started by this resolver.
+Catalog requests and observations (`/status`, `/models` and fresh-chat selection evidence)
+use the selected browser kind and existing stale-companion policy, independently of Send
+authorization. The external companion remains eligible when the selected built-in companion
+is absent. The companion provides `x-extension-browser-kind` from native browser signals;
+Chrome/Edge/Brave each require an exact positive kind, while older Firefox's `gecko`
+signal remains valid. Generic Chromium, unknown and contradictory signals grant no
+catalog authority. The shared pairing token is not a cryptographic proof of brand;
+this is a conservative routing assertion, never additional Send authorization.
+Recheck eligibility and the process-local browser selection epoch after asynchronous
+work, including A -> B -> A changes; the optional header changes no saved schema.
 Unlike a new worker, a wake whose model the picker cannot confirm is still typed: the page reports
 step `model-unconfirmed` and the bridge logs which model it could not confirm. A Compact & Resume does the
 same (2026-11-01: an abandoned resume stopped its chat for good); its new chat then tries the model once more

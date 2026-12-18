@@ -1103,7 +1103,7 @@ async function hello(candidate) {
   try {
     // The first greeting should already name the build, but it is a diagnostic: never let it
     // hold up discovery for longer than a packaged file read takes.
-    await Promise.race([workerStampReady, new Promise(resolve => setTimeout(resolve, 500))]);
+    await Promise.race([Promise.all([workerStampReady, catalogBrowserKindReady]), new Promise(resolve => setTimeout(resolve, 500))]);
     const response = await fetchBounded(`http://127.0.0.1:${candidate}/hello`, {
       cache: 'no-store',
       headers: versionHeaders()
@@ -1126,6 +1126,31 @@ async function hello(candidate) {
  */
 let workerStampValue = '';
 let browserId = '';
+/** Native brand signals are advisory, not credentials. Generic Chromium is
+ * deliberately unknown: it does not distinguish Chrome from masked Brave.
+ */
+async function detectCatalogBrowserKind() {
+  if (typeof chrome.runtime.getBrowserInfo === 'function') return 'firefox';
+  if (globalThis.__cosBrowserWorker) return 'cos';
+  try {
+    if (await navigator.brave?.isBrave?.() === true) return 'brave';
+  } catch { /* Native Brave detection unavailable. */ }
+  try {
+    const data = navigator.userAgentData;
+    const values = typeof data?.getHighEntropyValues === 'function'
+      ? await data.getHighEntropyValues(['fullVersionList']) : null;
+    const brands = Array.isArray(values?.fullVersionList) ? values.fullVersionList :
+      Array.isArray(data?.brands) ? data.brands : [];
+    if (brands.some(entry => /^(?:Brave|Brave Browser)$/.test(String(entry?.brand)))) return 'brave';
+    if (brands.some(entry => entry?.brand === 'Microsoft Edge')) return 'edge';
+    if (brands.some(entry => entry?.brand === 'Google Chrome')) return 'chrome';
+  } catch { /* Browser did not expose client hints. */ }
+  if (/\bEdg(?:A|iOS)?\//.test(String(navigator.userAgent || ''))) return 'edge';
+  return null;
+}
+let catalogBrowserKind = null;
+const catalogBrowserKindReady = detectCatalogBrowserKind()
+  .then(kind => { catalogBrowserKind = kind; }).catch(() => {});
 const workerStampReady = (async () => {
   try {
     const stamped = await (await fetch(chrome.runtime.getURL('build-stamp.txt'))).text();
@@ -1172,7 +1197,8 @@ function versionHeaders() {
     // The app tells the person's own browser apart from the CoS browser's copy of this extension.
     'x-extension-host': globalThis.__cosBrowserWorker ? 'cos' : 'browser',
     // Firefox updates its add-on itself; the app neither offers its folder nor asks for a reload.
-    ...(typeof chrome.runtime.getBrowserInfo === 'function' ? { 'x-extension-engine': 'gecko' } : {})
+    ...(typeof chrome.runtime.getBrowserInfo === 'function' ? { 'x-extension-engine': 'gecko' } : {}),
+    ...(catalogBrowserKind ? { 'x-extension-browser-kind': catalogBrowserKind } : {})
   };
 }
 
@@ -1254,6 +1280,7 @@ async function latchAppDisconnect() {
 /** One authenticated request. Returns { ok, status, data } and never throws. */
 async function call(path, init = {}, retried = false) {
   await load();
+  await Promise.race([catalogBrowserKindReady, new Promise(resolve => setTimeout(resolve, 500))]);
   const found = await discover();
   if (!found) return { ok: false, status: 0, error: 'app_not_found' };
   if (found.compatible === false) return { ok: false, status: 426, error: 'incompatible_extension' };

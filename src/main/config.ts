@@ -782,6 +782,9 @@ function adoptCurrentGoalPrompt(config: Config): Config {
 
 let configPath = '';
 let current: Config = defaultConfig();
+let chatBrowserGeneration = 0;
+/** Process-local A -> B -> A selection fence; never changes a stored setting. */
+export function chatBrowserSelectionEpoch(): number { return chatBrowserGeneration; }
 const desktopPermissionEpochs = { screen: 0, control: 0, clipboardWrite: 0 };
 
 /** Process-local revocation fence for pending observations. Never persisted. */
@@ -790,6 +793,7 @@ export function getDesktopPermissionEpoch(capability: keyof typeof desktopPermis
 }
 
 function publishConfig(next: Config): void {
+  if (current.ui.chatBrowser !== next.ui.chatBrowser) chatBrowserGeneration++;
   const before = effectiveCapabilities(current), after = effectiveCapabilities(next);
   for (const capability of ['screen', 'control', 'clipboardWrite'] as const) {
     if (before[capability] && !after[capability]) desktopPermissionEpochs[capability]++;
