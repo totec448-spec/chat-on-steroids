@@ -171,7 +171,12 @@ const sessionKey = (remote: RemoteFolder) => `${remote.host}\u0000${remote.port 
 export function sftpFor(remote: RemoteFolder, options: SshOptions = {}): Promise<SftpClient> {
   const key = sessionKey(remote);
   const known = sessions.get(key);
-  if (known) return known.then(client => client.closed ? (sessions.delete(key), sftpFor(remote, options)) : client);
+  if (known) return known.then(client => {
+    if (!client.closed) return client;
+    // Another reader may already have opened the replacement.
+    if (sessions.get(key) === known) sessions.delete(key);
+    return sftpFor(remote, options);
+  });
   const opening = opener(remote, options);
   sessions.set(key, opening);
   opening.catch(() => { if (sessions.get(key) === opening) sessions.delete(key); });

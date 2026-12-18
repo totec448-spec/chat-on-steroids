@@ -78,6 +78,8 @@ export interface FileMetadata {
 /** `ReadDirectoryEntry`. */
 export interface ReadDirectoryEntry {
   fileName: string;
+  /** Present only when the listing itself supplied the regular file's size. */
+  size?: number;
   isDirectory: boolean;
   isFile: boolean;
 }
