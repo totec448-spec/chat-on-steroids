@@ -792,6 +792,7 @@
   let questionsAtGenerationOpen = new Set();
   let since = 0;
   let streamEntries = [];
+  let streamIndex = null;
   /** Exact request id -> one durable local turn, null when the retained stream conflicts. */
   const streamRequestTurnOwners = new Map();
   let pulling = false;
@@ -2062,6 +2063,7 @@
     liveFiberClosingProof = null;
     questionsAtGenerationOpen.clear();
     streamEntries = [];
+    streamIndex = null;
     streamRequestTurnOwners.clear();
     since = 0;
     job = null;
@@ -5885,7 +5887,8 @@
     if (bySequence.length > 4000) {
       for (const entry of bySequence.slice(0, bySequence.length - 4000)) streamBySeq.delete(entry.seq);
     }
-    streamEntries = chronological(bySequence.slice(-4000));
+    streamEntries = chronological(bySequence.length > 4000 ? bySequence.slice(-4000) : bySequence);
+    streamIndex = null;
     // Fiber refresh runs every second while generating. Its settled-turn join used to scan
     // all 4,000 retained stream rows once per visible Fiber turn just to answer one request-id
     // ownership lookup. Build that exact fail-closed relation once when the stream changes.
@@ -5898,6 +5901,18 @@
         streamRequestTurnOwners.set(entry.requestId, null);
       }
     }
+  }
+
+  /** First boundary strictly after the given value in a sorted numeric list. */
+  function upperBound(boundaries, value) {
+    let low = 0;
+    let high = boundaries.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (boundaries[mid] <= value) low = mid + 1;
+      else high = mid;
+    }
+    return low;
   }
 
   /**
@@ -5917,12 +5932,17 @@
     const groups = [];
     const byTurn = new Map();
     const timedRequestTools = [];
+    // A start can arrive after its first row. Keep the first recorded start even
+    // when several revisions refer to the same turn.
+    const starts = new Map();
+    for (const entry of entries) {
+      if (entry.kind === 'turn_start' && entry.turnId && !starts.has(entry.turnId)) starts.set(entry.turnId, entry.time);
+    }
     // Every page carries the recorded start of its exact turns. Retaining a tool or final
     // must not depend on the start row still fitting inside the bounded feed.
     for (const entry of entries) {
       if (!entry.turnId || !Number.isFinite(entry.turnOrigin) || byTurn.has(entry.turnId)) continue;
-      const start = entries.find(row => row.kind === 'turn_start' && row.turnId === entry.turnId);
-      const group = { id: entry.turnId, entries: [], origin: entry.turnOrigin, startedAt: start?.time ?? Infinity };
+      const group = { id: entry.turnId, entries: [], origin: entry.turnOrigin, startedAt: starts.get(entry.turnId) ?? Infinity };
       groups.push(group); byTurn.set(entry.turnId, group);
     }
     for (const entry of entries) {
@@ -5955,15 +5975,20 @@
     // chronology when a local turn id was lost to reload/lifecycle churn. This is ordering,
     // not identity: calls with no exact request id stay ungrouped, and there is no seq/DOM/
     // "nearest turn" fallback. A call before the first known turn likewise stays ungrouped.
-    for (const entry of timedRequestTools) {
-      const at = Number(entry.time);
-      if (!Number.isFinite(at)) continue;
-      let owner = null;
-      for (const group of groups) {
-        if (group.startedAt > at) break;
-        owner = group;
+    if (timedRequestTools.length) {
+      // The first future start ends the search. Prefix maxima preserve that boundary
+      // even with out-of-order clocks or a missing start (Infinity). Never reorder turns.
+      let latest = -Infinity;
+      const boundaries = groups.map(group => {
+        if (group.startedAt > latest) latest = Number(group.startedAt);
+        return latest;
+      });
+      for (const entry of timedRequestTools) {
+        const at = Number(entry.time);
+        if (!Number.isFinite(at)) continue;
+        const owner = groups[upperBound(boundaries, at) - 1];
+        if (owner) owner.entries.push(entry);
       }
-      if (owner) owner.entries.push(entry);
     }
 
     // Keep the same order as the store and desktop, including late authored prose.
@@ -7149,8 +7174,12 @@
     // user message id is a stronger durable boundary anyway, so an id-less response with an
     // exact user anchor must still be reconstructable instead of randomly falling back native.
     const assistantTurns = sourceTurns.filter((turn) => turn.role === 'assistant');
-    const groups = streamTurnGroups(streamEntries);
-    const renderIndex = streamRenderIndex(streamEntries, groups);
+    // Only the recorded feed is stable across paints. Re-read all native DOM anchors.
+    if (!streamIndex) {
+      const groups = streamTurnGroups(streamEntries);
+      streamIndex = { groups, renderIndex: streamRenderIndex(streamEntries, groups) };
+    }
+    const { groups, renderIndex } = streamIndex;
     const nativePlacement = nativeActivityAnchors(assistantTurns, renderIndex);
     const newest = assistantTurns[assistantTurns.length - 1] || null;
     // Which reconstructions have already been painted in this pass. See the dedupe below.
@@ -7643,7 +7672,7 @@
           resumedStoppedTurn = true;
         }
       }
-      if (streamAdded > 0) trimStream();
+      if (streamAdded > 0 || data.resetActivity === true) trimStream();
       if (exactTurnActivity) noteTurnProgress(turnId, `app-${activityKind}`);
 
       const fresh = Array.isArray(data.entries) ? data.entries : [];

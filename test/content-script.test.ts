@@ -9629,6 +9629,21 @@ describe('where the page stream puts an event that was recorded late', () => {
     );
   });
 
+  it('indexes starts once and keeps the first future boundary when clocks go backwards', async () => {
+    live = await harness();
+    const rows = [
+      { ...row(1, 100, 'turn_start', 'a'), turnOrigin: 1 },
+      { ...row(2, 300, 'turn_start', 'b'), turnOrigin: 2 },
+      { ...row(3, 150, 'turn_start', 'c'), turnOrigin: 3 },
+      { ...row(4, 200, 'tool_call', null), requestId: 'owned' },
+      { ...row(5, 300, 'tool_call', null), requestId: 'later' }
+    ];
+    const scans = vi.spyOn(rows, 'find');
+    const groups = live.hook.streamTurnGroups(rows);
+    expect(groups.map(g => g.entries.map(e => e.seq))).toEqual([[1, 4], [2], [3, 5]]);
+    expect(scans).not.toHaveBeenCalled();
+  });
+
   it('gives a delayed call back to the turn that made it after the next turn has opened', async () => {
     live = await harness();
     const groups = live.hook.streamTurnGroups(
