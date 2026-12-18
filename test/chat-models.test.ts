@@ -1,6 +1,6 @@
 import { REASONING_EFFORTS } from '../src/shared/session.js';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { getChatModels, requestChatModels, pendingChatModelRequest, observeChatModels, resetChatModelsForTests, configureChatModelDiscovery, startChatModelDiscovery, restoreChatModels, refreshForUnoffered, wantsSelectionCatalog, observeSelectionCatalog } from '../src/main/chat-models.js';
+import { getChatModels, requestChatModels, pendingChatModelRequest, observeChatModels, resetChatModelsForTests, configureChatModelDiscovery, startChatModelDiscovery, restoreChatModels, refreshForUnoffered, wantsSelectionCatalog, observeSelectionCatalog, retryPassiveCatalogOnPageReturn } from '../src/main/chat-models.js';
 import { resumeModelSelection, wakeModelSelection } from '../src/main/resume-model.js';
 const saved = vi.hoisted(() => ({ value: null as unknown }));
 vi.mock('../src/main/durable.js', () => ({ readDurable: async () => saved.value, writeDurableSoon: (_name: string, value: unknown) => { saved.value = structuredClone(value); } }));
@@ -36,6 +36,35 @@ describe('durable observed ChatGPT model catalog', () => {
     expect(pendingChatModelRequest()).toEqual(promoted);
     vi.advanceTimersByTime(40000);
     expect(pendingChatModelRequest()).toBeNull(); expect(getChatModels().state).toBe('unavailable');
+  });
+  it('does not spend a page-return recovery on an ineligible composer, and never opens or sends', () => {
+    requestChatModels(false);
+    const initial = pendingChatModelRequest()!;
+    observeChatModels({ nonce: initial.nonce, waiting: 'page_unreachable' });
+    vi.advanceTimersByTime(120_000);
+    expect(getChatModels().state).toBe('unavailable');
+    expect(retryPassiveCatalogOnPageReturn(false)).toBe(false);
+    expect(pendingChatModelRequest()).toBeNull();
+    expect(retryPassiveCatalogOnPageReturn(true)).toBe(true);
+    const first = pendingChatModelRequest()!;
+    expect(first.allowOpen).toBe(false);
+    observeChatModels({ nonce: first.nonce, waiting: 'draft' });
+    expect(pendingChatModelRequest()).toBeNull();
+    expect(retryPassiveCatalogOnPageReturn(true)).toBe(true);
+    const second = pendingChatModelRequest()!;
+    expect(second.nonce).not.toBe(first.nonce);
+    expect(second.allowOpen).toBe(false);
+    observeChatModels({ nonce: second.nonce, waiting: 'inspecting' });
+    // The page can become ineligible after the background elected it but
+    // before the content script opens the native picker. 'inspecting' is not ACK.
+    observeChatModels({ nonce: second.nonce, waiting: 'attachments' });
+    expect(pendingChatModelRequest()).toBeNull();
+    expect(retryPassiveCatalogOnPageReturn(true)).toBe(true);
+    const third = pendingChatModelRequest()!;
+    observeChatModels({ nonce: third.nonce, waiting: 'inspecting' });
+    observeChatModels({ nonce: third.nonce, models: null, error: 'picker_unavailable' });
+    expect(retryPassiveCatalogOnPageReturn(true)).toBe(false);
+    expect(pendingChatModelRequest()).toBeNull();
   });
   it('keeps nonce-bound waiting separate from model evidence and retains the last problem at expiry', () => {
     requestChatModels(); observeChatModels({ nonce: pendingChatModelRequest()!.nonce, models });

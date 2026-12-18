@@ -31,6 +31,49 @@ it('defers desktop delivery while catalog inspection owns the provider picker', 
 });
 const section = source.slice(source.indexOf('  function catalogPageReady('), source.indexOf('  /** Popup commands target this tab'));
 const nonce = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+it.each(['idle', 'draft', 'attachments', 'generating', 'pending tools', 'approval', 'busy input', 'hidden composer', 'focused composer'])(
+  'only announces an actually idle composer for passive catalog recovery (%s)', reason => {
+    const composer = { textContent: reason === 'draft' ? 'do not touch this draft' : '' };
+    const ctx = vm.createContext({ URL, Date, alive: true, epoch: 1, conversationId: null,
+      location: { pathname: '/', href: 'https://chatgpt.com/' }, generating: reason === 'generating',
+      document: { activeElement: reason === 'focused composer' ? composer : null },
+      desktopInputBusy: reason === 'busy input', pendingTools: reason === 'pending tools' ? 1 : 0,
+      modelCatalogBusy: false, pluginRefreshBusy: false, goalBusy: false, desktopDecision: null,
+      commandAttempt: null, commandJournalGate: false, flushWork: null, queue: [],
+      CLF_DOM: {
+        approvalWaiting: () => reason === 'approval',
+        composer: () => composer, composerVisible: () => reason !== 'hidden composer',
+        composerText: () => composer.textContent, hasComposerAttachments: () => reason === 'attachments',
+        generating: () => reason === 'generating'
+      }
+    });
+    vm.runInContext(`${section}\nglobalThis.idle = passiveCatalogPageIdle;`, ctx);
+    expect((ctx.idle as Function)()).toBe(reason === 'idle');
+    expect(composer.textContent).toBe(reason === 'draft' ? 'do not touch this draft' : '');
+  });
+it.each(['idle', 'draft', 'attachments', 'focused composer'])(
+  'New Chat settings poll does not offer passive recovery for a %s composer', async kind => {
+    const composer = { textContent: kind === 'draft' ? 'unsent protected input' : '' };
+    const ask = vi.fn(async () => ({ ok: false }));
+    const context = vm.createContext({ URL, Date, alive: true, settingsPulling: false, epoch: 1,
+      document: { activeElement: kind === 'focused composer' ? composer : null },
+      generating: false, desktopInputBusy: false, pendingTools: 0, modelCatalogBusy: false,
+      pluginRefreshBusy: false, goalBusy: false, desktopDecision: null, commandAttempt: null,
+      commandJournalGate: false, flushWork: null, queue: [], ask,
+      CLF_DOM: {
+        conversationId: () => null, approvalWaiting: () => false,
+        composer: () => composer, composerVisible: () => true,
+        composerText: () => composer.textContent,
+        hasComposerAttachments: () => kind === 'attachments', generating: () => false
+      }
+    });
+    const begin = source.indexOf('  async function pullSettings()');
+    const pull = source.slice(begin, source.indexOf('\n  /**', begin));
+    vm.runInContext(`${section}\n${pull}\nglobalThis.poll = pullSettings;`, context);
+    await (context.poll as Function)();
+    expect(ask).toHaveBeenCalledWith({ type: 'settings_get', pageIdle: kind === 'idle' });
+    expect(composer.textContent).toBe(kind === 'draft' ? 'unsent protected input' : '');
+  });
 it.each([false, true])('holds cold discovery until composer hydration without a maintenance poll (navigation=%s)', async navigated => {
   const dom = new JSDOM('<html><body></body></html>');
   const ask = vi.fn(async () => ({ ok: true }));
@@ -130,6 +173,26 @@ it('binds discovery to the Chat composer after Work replaces its composer', asyn
   vm.runInContext(`${section}\nglobalThis.run = inspectAppModelCatalog;`, context);
   expect(await (context.run as Function)({ nonce, expiresAt: Date.now() + 10000 })).toBe(true);
   expect(prepare).toHaveBeenCalledTimes(1); expect(ask).toHaveBeenCalledTimes(1);
+});
+it('aborts passive discovery when the user focuses the editor during asynchronous surface preparation', async () => {
+  const composer = { textContent: '' }, document = { activeElement: null as object | null };
+  const ask = vi.fn(async () => ({ ok: true })), inspect = vi.fn();
+  const prepare = vi.fn(async () => { document.activeElement = composer; return true; });
+  const context = vm.createContext({ URL, Date, document, alive: true, epoch: 1, conversationId: null,
+    generating: false, desktopInputBusy: false, modelCatalogBusy: false, pendingTools: 0,
+    location: { pathname: '/', href: 'https://chatgpt.com/' }, ask,
+    CLF_DOM: {
+      composer: () => composer, composerVisible: () => true,
+      composerText: () => composer.textContent, hasComposerAttachments: () => false,
+      generating: () => false, prepareChatModelSurface: prepare, inspectModelSettings: inspect
+    }
+  });
+  vm.runInContext(`${section}\nglobalThis.run = inspectAppModelCatalog;`, context);
+  expect(await (context.run as Function)({ nonce, expiresAt: Date.now() + 10000, passive: true })).toBe(false);
+  expect(prepare).toHaveBeenCalledTimes(1);
+  expect(inspect).not.toHaveBeenCalled();
+  expect(ask).not.toHaveBeenCalled();
+  expect(composer.textContent).toBe('');
 });
 it('does not clear existing conversations or publish over text edited during discovery', async () => {
   const existing = fixture('keep', false, 'existing-chat');
