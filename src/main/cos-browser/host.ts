@@ -7,7 +7,7 @@
  * into the model. Windows belong to the app, so a window the extension keeps in the background is
  * simply never shown: nothing appears in a taskbar or dock on any platform.
  */
-import { BaseWindow, BrowserWindow, Menu, WebContentsView, app, clipboard, nativeImage, session, shell, type NativeImage, type Session, type WebContents } from 'electron';
+import { BaseWindow, BrowserWindow, Menu, WebContentsView, app, clipboard, dialog, nativeImage, session, shell, type NativeImage, type Session, type WebContents } from 'electron';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { defaultAppearance, paletteTokens } from '../../shared/appearance.js';
@@ -23,6 +23,8 @@ import { opensInCosBrowser } from '../../shared/cos-browser-sites.js';
 import { TabModel, WINDOW_ID_NONE, type ModelEvent, type WindowState } from './tab-model.js';
 import { shownTheme } from '../theme.js';
 import { pageContextMenuTemplate } from './page-context-menu.js';
+import { manualNavigationUrl } from '../../shared/cos-browser-navigation.js';
+import { mainText } from '../main-texts.js';
 
 const PARTITION = 'persist:cos-browser';
 /**
@@ -31,7 +33,8 @@ const PARTITION = 'persist:cos-browser';
  * zoom then scaled the bar and pushed the companion button under the caption controls.
  */
 const UI_PARTITION = 'cos-browser-ui';
-const TOOLBAR_HEIGHT = 40;
+const TITLEBAR_HEIGHT = 40;
+const TOOLBAR_HEIGHT = TITLEBAR_HEIGHT + 36;
 const HOME_URL = 'https://chatgpt.com/';
 const LOGIN_URL = 'https://chatgpt.com/auth/login';
 
@@ -49,6 +52,51 @@ const SIGN_IN_EXIT_MS = 260;
 /** How long the card shows that the sign-in arrived before it leaves. */
 const SIGN_IN_DONE_MS = 1100;
 const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen']);
+const FAVICON_LIMIT = 64 * 1024;
+const FAVICON_CONCURRENT = 4;
+const FAVICON_QUEUED = 16;
+const FAVICON_TIMEOUT_MS = 5_000;
+
+interface FaviconJob {
+  source: string;
+  session: Session;
+  controller: AbortController;
+  consumers: Set<WebContents>;
+  started: boolean;
+}
+
+/** Retain only the bounded icon bytes; stop reading as soon as the budget is exceeded. */
+async function boundedFavicon(response: Response, signal: AbortSignal): Promise<Buffer | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  let complete = false;
+  let cancellation: Promise<void> | undefined;
+  const cancel = () => {
+    if (cancellation || complete) return;
+    cancellation = reader.cancel().catch(() => undefined);
+  };
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    if (signal.aborted) return null;
+    const length = response.headers.get('content-length');
+    if (length !== null && Number(length) > FAVICON_LIMIT) return null;
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (signal.aborted) return null;
+      if (done) { complete = true; return Buffer.concat(chunks, size); }
+      if (value.byteLength > FAVICON_LIMIT - size) return null;
+      chunks.push(value);
+      size += value.byteLength;
+    }
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    cancel();
+    reader.releaseLock();
+    await cancellation;
+  }
+}
 /** COS_BROWSER_TRACE=1 logs every extension call and event: names, ids and errors, never page content. */
 const TRACE = process.env.COS_BROWSER_TRACE === '1';
 
@@ -66,6 +114,27 @@ interface Frame {
   shown: boolean;
   /** The bar color the title bar overlay was last painted with. */
   overlay: string;
+}
+
+interface MicrophoneTarget {
+  frame: Frame;
+  url: string;
+  origin: string;
+}
+
+interface MicrophoneConsent extends MicrophoneTarget {
+  // Non-null until the native dialog settles. The entry itself fences late answers.
+  pending: AbortController | null;
+}
+
+/** Accept only a canonical HTTPS security origin (Electron may include a trailing slash). */
+function secureOrigin(value: string | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' && (value === parsed.origin || value === parsed.origin + '/')
+      ? parsed.origin : null;
+  } catch { return null; }
 }
 
 /** What one window's toolbar draws. Built here, painted by src/renderer/cos-browser.ts. */
@@ -160,6 +229,7 @@ export class CosBrowser {
   private readonly model = new TabModel(event => this.onModelEvent(event));
   private readonly frames = new Map<number, Frame>();
   private readonly views = new Map<number, WebContentsView>();
+  private readonly microphoneConsent = new Map<WebContents, MicrophoneConsent>();
   private link: ExtensionWorkerLink | null = null;
   /** The session outlives a stop: its preload and listeners are installed once per process. */
   private configured: Session | null = null;
@@ -168,6 +238,11 @@ export class CosBrowser {
   private readonly favicons = new Map<number, string>();
   /** Favicons as data URLs by source URL: the toolbar has no network access of its own. */
   private readonly faviconCache = new Map<string, string | null>();
+  /** One shared fetch per source, with exact contents as consumers and a bounded pending queue. */
+  private readonly faviconJobs = new Map<string, FaviconJob>();
+  private readonly faviconRequests = new Map<WebContents, FaviconJob>();
+  private readonly faviconNavigating = new Set<WebContents>();
+  private activeFaviconJobs = 0;
   private appConnected: boolean | null = null;
   /** ChatGPT conversations with a turn open right now, from the app's recorder. */
   private generating: ReadonlySet<string> = new Set();
@@ -278,8 +353,25 @@ export class CosBrowser {
     this.configured = ses;
     app.once('before-quit', () => { this.quitting = true; });
     ses.setUserAgent(chromiumUserAgent(app.userAgentFallback));
-    ses.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
-    ses.setPermissionCheckHandler((_contents, permission) => ALLOWED_PERMISSIONS.has(permission));
+    ses.setPermissionRequestHandler((contents, permission, callback, details) => {
+      if (permission !== 'media') { callback(ALLOWED_PERMISSIONS.has(permission)); return; }
+      const media = details as Electron.MediaAccessPermissionRequest;
+      if (media.mediaTypes?.length !== 1 || media.mediaTypes[0] !== 'audio') { callback(false); return; }
+      void this.requestMicrophone(ses, contents, media).then(consent => {
+        // The native callback is a separate microtask from the dialog continuation.
+        callback(!!consent && this.hasMicrophoneConsent(ses, contents, media, consent));
+      }, () => callback(false));
+    });
+    ses.setPermissionCheckHandler((contents, permission, origin, details) => {
+      if (permission !== 'media') return ALLOWED_PERMISSIONS.has(permission);
+      // Electron's permission-status query can omit securityOrigin and include the same
+      // embeddingOrigin for a main frame; getUserMedia's check includes securityOrigin.
+      const requested = secureOrigin(origin);
+      if (details.mediaType !== 'audio' || !requested ||
+          (details.securityOrigin !== undefined && secureOrigin(details.securityOrigin) !== requested) ||
+          (details.embeddingOrigin !== undefined && secureOrigin(details.embeddingOrigin) !== requested)) return false;
+      return this.hasMicrophoneConsent(ses, contents, { ...details, securityOrigin: requested });
+    });
     ses.registerPreloadScript({ type: 'service-worker', filePath: path.join(this.assets.preloadDir, 'cos-browser-worker.js') });
     // Signing in or out of ChatGPT, read again from the jar rather than from the one event: the
     // session cookie comes in numbered chunks, and replacing one removes it before setting it.
@@ -294,6 +386,77 @@ export class CosBrowser {
       ses.serviceWorkers.on('console-message', (_event, details) => {
         logInfo(`cos browser trace: worker console ${details.level ?? ''}: ${String(details.message).slice(0, 400)}`);
       });
+    }
+  }
+
+  /** Only the selected, exposed page of a running browser can request or reuse microphone access. */
+  private microphoneTarget(ses: Session, contents: WebContents | null,
+    details: { isMainFrame: boolean; requestingUrl?: string; securityOrigin?: string }): MicrophoneTarget | null {
+    if (!this.running() || this.ses !== ses || !contents || contents.isDestroyed() || contents.session !== ses ||
+        details.isMainFrame !== true || this.signIn?.contents === contents) return null;
+    const view = this.views.get(contents.id);
+    const tab = this.model.tab(contents.id);
+    if (view?.webContents !== contents || !tab?.active || tab.pendingUrl !== undefined) return null;
+    const frame = this.frames.get(tab.windowId);
+    if (!frame?.shown || frame.base.isDestroyed() || !frame.base.isVisible() || frame.base.isMinimized() || !view.getVisible()) return null;
+    const origin = secureOrigin(details.securityOrigin);
+    const url = contents.getURL();
+    if (!origin || url !== tab.url || details.requestingUrl !== url) return null;
+    try {
+      const parsed = new URL(url);
+      return parsed.protocol === 'https:' && !parsed.username && !parsed.password && parsed.origin === origin
+        ? { frame, url, origin } : null;
+    } catch { return null; }
+  }
+
+  private hasMicrophoneConsent(ses: Session, contents: WebContents | null,
+    details: { isMainFrame: boolean; requestingUrl?: string; securityOrigin?: string }, expected?: MicrophoneConsent): boolean {
+    const target = this.microphoneTarget(ses, contents, details);
+    const consent = contents && this.microphoneConsent.get(contents);
+    return !!target && !!consent && (!expected || consent === expected) && consent.pending === null &&
+      consent.frame === target.frame && consent.url === target.url && consent.origin === target.origin;
+  }
+
+  private async requestMicrophone(ses: Session, contents: WebContents, details: Electron.MediaAccessPermissionRequest): Promise<MicrophoneConsent | null> {
+    const target = this.microphoneTarget(ses, contents, details);
+    if (!target) return null;
+    const previous = this.microphoneConsent.get(contents);
+    if (previous?.frame === target.frame && previous.url === target.url && previous.origin === target.origin) {
+      return previous.pending === null ? previous : null;
+    }
+    this.revokeMicrophone(contents);
+    // Do not allow competing pages to stack native permission prompts.
+    if ([...this.microphoneConsent.values()].some(consent => consent.pending !== null)) return null;
+    const pending = new AbortController();
+    const consent: MicrophoneConsent = { ...target, pending };
+    this.microphoneConsent.set(contents, consent);
+    try {
+      const { response } = await dialog.showMessageBox(target.frame.base, {
+        type: 'question', title: mainText('Microphone permission'),
+        message: mainText('Allow {0} to use your microphone?').replace('{0}', () => target.origin),
+        detail: mainText('New requests need consent again after navigation, switching tabs or hiding the window. Use the page to stop an ongoing microphone stream. Camera and screen sharing remain blocked.'),
+        buttons: [mainText('Deny'), mainText('Allow microphone')], defaultId: 0, cancelId: 0, signal: pending.signal
+      });
+      const current = this.microphoneTarget(ses, contents, details);
+      if (response !== 1 || pending.signal.aborted || this.microphoneConsent.get(contents) !== consent ||
+          current?.frame !== target.frame || current.url !== target.url || current.origin !== target.origin) return null;
+      consent.pending = null;
+      return consent;
+    } finally {
+      // A failed or stale prompt must never delete a replacement decision.
+      if (consent.pending && this.microphoneConsent.get(contents) === consent) this.microphoneConsent.delete(contents);
+    }
+  }
+
+  private revokeMicrophone(contents: WebContents): void {
+    const consent = this.microphoneConsent.get(contents);
+    this.microphoneConsent.delete(contents);
+    consent?.pending?.abort();
+  }
+
+  private revokeWindowMicrophones(id: number): void {
+    for (const [contents, consent] of this.microphoneConsent) {
+      if (consent.frame.id === id) this.revokeMicrophone(contents);
     }
   }
 
@@ -315,6 +478,11 @@ export class CosBrowser {
     if (!this.ses) return;
     this.stopping = true;
     this.browserEpoch++;
+    for (const job of this.faviconJobs.values()) this.cancelFaviconJob(job);
+    this.faviconNavigating.clear();
+    this.faviconCache.clear();
+    this.favicons.clear();
+    for (const contents of this.microphoneConsent.keys()) this.revokeMicrophone(contents);
     this.closeSignIn();
     cosSignInTransfer.cancel();
     for (const id of [...this.frames.keys()]) this.control.closeWindow(id);
@@ -427,7 +595,7 @@ export class CosBrowser {
       titleBarStyle: 'hidden',
       ...(process.platform === 'darwin'
         ? { trafficLightPosition: { x: 14, y: 13 } }
-        : { titleBarOverlay: { color: tokens['--page']!, symbolColor: tokens['--ink']!, height: TOOLBAR_HEIGHT } })
+        : { titleBarOverlay: { color: tokens['--page']!, symbolColor: tokens['--ink']!, height: TITLEBAR_HEIGHT } })
     });
     if (process.platform !== 'darwin') base.removeMenu();
     const toolbar = new WebContentsView({
@@ -444,6 +612,7 @@ export class CosBrowser {
     base.contentView.addChildView(toolbar);
     const frame: Frame = { id, base, toolbar, shown: false, overlay: tokens['--page']! };
     this.frames.set(id, frame);
+    toolbar.webContents.on('before-input-event', (event, input) => this.navigationShortcut(id, toolbar.webContents, event, input));
     this.loadPage(toolbar.webContents, 'cos-browser.html');
     base.on('resize', () => this.layout(id));
     base.on('focus', () => this.model.focusWindow(id));
@@ -475,6 +644,7 @@ export class CosBrowser {
   private destroyFrame(id: number): void {
     const frame = this.frames.get(id);
     if (!frame) return;
+    this.revokeWindowMicrophones(id);
     this.frames.delete(id);
     frame.toolbar.webContents.close();
     if (!frame.base.isDestroyed()) frame.base.destroy();
@@ -501,6 +671,7 @@ export class CosBrowser {
   /** The user minimized the window: the extension sees it minimized; it stays shown in the taskbar unless the tray is chosen. */
   private userMinimize(id: number): void {
     if (!this.frames.has(id)) return;
+    this.revokeWindowMicrophones(id);
     if (this.assets.minimizeTo?.() === 'tray') return this.userHide(id);
     this.model.setWindowState(id, 'minimized');
     this.notify();
@@ -524,6 +695,7 @@ export class CosBrowser {
   private hideWindow(id: number): void {
     const frame = this.frames.get(id);
     if (!frame || (!frame.shown && !frame.base.isVisible())) return;
+    this.revokeWindowMicrophones(id);
     frame.base.hide();
     frame.shown = false;
     this.model.setWindowState(id, 'minimized');
@@ -540,6 +712,7 @@ export class CosBrowser {
     for (const tabId of this.model.tabsOf(id)) {
       const view = this.views.get(tabId);
       if (!view) continue;
+      if (tabId !== active || this.signIn?.contents === view.webContents) this.revokeMicrophone(view.webContents);
       view.setBounds({ x: 0, y: TOOLBAR_HEIGHT, width, height: Math.max(0, height - TOOLBAR_HEIGHT) });
       view.setVisible(tabId === active);
     }
@@ -557,8 +730,9 @@ export class CosBrowser {
     const activeId = this.model.activeTab(id);
     const tabs = this.model.tabsOf(id).map(tabId => {
       const tab = this.model.tab(tabId)!;
+      const url = tab.pendingUrl || tab.url || '';
       return {
-        id: tab.id, title: tab.title || tab.pendingUrl || tab.url || 'New tab', url: tab.url || tab.pendingUrl || '',
+        id: tab.id, title: tab.title || (url === 'about:blank' ? '' : url) || 'New tab', url,
         favicon: this.favicons.get(tabId) ?? null, active: tab.active, loading: tab.status === 'loading',
         // Answering, or being sent to: the companion holds a tab's debugger while it sends.
         working: this.generating.has(conversationOf(tab.url) ?? '') || this.views.get(tabId)?.webContents.debugger.isAttached() === true
@@ -580,20 +754,68 @@ export class CosBrowser {
     frame.base.setTitle(active ? `${active.title} — Chat On Steroids browser` : 'Chat On Steroids browser');
     if (process.platform !== 'darwin' && frame.overlay !== tokens['--page']) {
       frame.overlay = tokens['--page']!;
-      frame.base.setTitleBarOverlay({ color: tokens['--page']!, symbolColor: tokens['--ink']!, height: TOOLBAR_HEIGHT });
+      frame.base.setTitleBarOverlay({ color: tokens['--page']!, symbolColor: tokens['--ink']!, height: TITLEBAR_HEIGHT });
     }
   }
 
+  private focusAddress(frame: Frame): void {
+    frame.toolbar.webContents.focus();
+    frame.toolbar.webContents.send('cos-browser:focus-address');
+  }
+
+  /** Native window-local shortcuts only; page scripts cannot invoke a toolbar action. */
+  private navigationShortcut(windowId: number | undefined, contents: WebContents, event: Electron.Event, input: Electron.Input): void {
+    if (input.type !== 'keyDown' || input.isAutoRepeat || input.isComposing || input.alt || input.shift ||
+        (process.platform === 'darwin' ? !input.meta || input.control : !input.control || input.meta)) return;
+    const key = input.key.toLowerCase();
+    if (key !== 'l' && key !== 't') return;
+    const frame = windowId === undefined ? undefined : this.frames.get(windowId);
+    if (!this.running() || this.quitting || !frame?.shown || frame.base.isDestroyed() || !frame.base.isVisible() ||
+        frame.base.isMinimized() || !frame.base.isFocused() || contents.isDestroyed() || !contents.isFocused()) return;
+    const toolbar = frame.toolbar.webContents;
+    if (toolbar.isDestroyed() || !frame.toolbar.getVisible()) return;
+    const activeId = this.model.activeTab(frame.id);
+    if (contents !== toolbar) {
+      const view = this.views.get(contents.id);
+      // A hidden, moved, covered or debugger-driven page must never redirect input to the toolbar.
+      if (activeId !== contents.id || view?.webContents !== contents || !view.getVisible() ||
+          this.signIn?.contents === contents || contents.debugger.isAttached()) return;
+    }
+    if (key === 'l' && activeId === null) return;
+    event.preventDefault();
+    if (key === 't') this.toolbarAction(toolbar, 'new-tab', undefined);
+    else this.focusAddress(frame);
+  }
+
   /** Toolbar actions, accepted only from this window's own toolbar and for its own tabs. */
-  toolbarAction(sender: WebContents, action: string, tabId: unknown): void {
+  toolbarAction(sender: WebContents, action: string, tabId: unknown, input?: unknown): void {
     const frame = [...this.frames.values()].find(candidate => candidate.toolbar.webContents === sender);
     if (!frame) return;
     if (action === 'extension') { this.openExtensionPopup(frame); return; }
+    if (action === 'new-tab') {
+      this.control.createTab(frame.id, 'about:blank', { active: true });
+      this.focusAddress(frame);
+      return;
+    }
     if (typeof tabId !== 'number' || this.model.tab(tabId)?.windowId !== frame.id) return;
+    if (action === 'navigate') {
+      // A state update may have switched tabs since the user began entering the address.
+      if (this.model.activeTab(frame.id) !== tabId) return;
+      const url = manualNavigationUrl(input);
+      const contents = this.views.get(tabId)?.webContents;
+      if (!url || !contents || contents.isDestroyed()) return;
+      if (isGoogleSignIn(url)) { this.googleSignIn(contents); return; }
+      if (this.signIn?.contents === contents) this.closeSignIn();
+      this.control.navigate(tabId, url);
+      return;
+    }
     if (action === 'activate') this.model.activate(tabId);
     else if (action === 'close') this.control.closeTab(tabId);
     else if (action === 'reload') this.control.reload(tabId, false);
-    else if (action === 'stop') this.views.get(tabId)?.webContents.stop();
+    else if (action === 'stop') {
+      const contents = this.views.get(tabId)?.webContents;
+      if (contents) { this.retireFavicon(contents, false); contents.stop(); }
+    }
     else if (action === 'back') this.views.get(tabId)?.webContents.navigationHistory.goBack();
     else if (action === 'forward') this.views.get(tabId)?.webContents.navigationHistory.goForward();
   }
@@ -604,7 +826,7 @@ export class CosBrowser {
     this.popup?.destroy();
     const bounds = frame.base.getContentBounds();
     const popup = new BrowserWindow({
-      parent: frame.base, x: bounds.x + bounds.width - 396, y: bounds.y + TOOLBAR_HEIGHT, width: 380, height: 540,
+      parent: frame.base, x: bounds.x + bounds.width - 396, y: bounds.y + TITLEBAR_HEIGHT, width: 380, height: 540,
       frame: false, resizable: false, minimizable: false, maximizable: false, skipTaskbar: true, show: false,
       webPreferences: { session: this.ses, contextIsolation: true, nodeIntegration: false, sandbox: true }
     });
@@ -623,6 +845,8 @@ export class CosBrowser {
 
   private wire(contents: WebContents): void {
     const id = contents.id;
+    contents.on('before-input-event', (event, input) => this.navigationShortcut(this.model.tab(id)?.windowId, contents, event, input));
+    let menuGeneration = 0;
     const externalSignIn = (event: Electron.Event & { isMainFrame?: boolean }, url: string) => {
       if (event.isMainFrame === false || !isGoogleSignIn(url)) return;
       event.preventDefault();
@@ -631,34 +855,72 @@ export class CosBrowser {
     contents.on('will-navigate', externalSignIn);
     contents.on('will-redirect', externalSignIn);
     contents.on('did-start-navigation', details => {
-      if (details.isMainFrame && !details.isSameDocument) this.model.navigationStarted(id, details.url);
+      if (details.isMainFrame) { menuGeneration++; this.revokeMicrophone(contents); }
+      if (details.isMainFrame && !details.isSameDocument) {
+        this.beginFaviconNavigation(contents);
+        this.model.navigationStarted(id, details.url);
+      }
     });
-    contents.on('did-navigate', (_event, url) => this.model.navigationCommitted(id, url));
-    contents.on('did-navigate-in-page', (_event, url, isMainFrame) => { if (isMainFrame) this.model.sameDocumentNavigated(id, url); });
-    contents.on('did-stop-loading', () => this.model.loadingStopped(id));
+    contents.on('did-navigate', (_event, url) => {
+      menuGeneration++;
+      this.revokeMicrophone(contents);
+      this.retireFavicon(contents);
+      this.faviconNavigating.delete(contents);
+      this.model.navigationCommitted(id, url);
+    });
+    contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      if (isMainFrame) {
+        menuGeneration++;
+        this.revokeMicrophone(contents);
+        this.retireFavicon(contents, false);
+        this.faviconNavigating.delete(contents);
+        this.model.sameDocumentNavigated(id, url);
+      }
+    });
+    contents.on('render-process-gone', () => {
+      menuGeneration++;
+      this.revokeMicrophone(contents);
+      this.retireFavicon(contents);
+      this.faviconNavigating.delete(contents);
+    });
+    contents.on('did-stop-loading', () => {
+      this.faviconNavigating.delete(contents);
+      this.model.loadingStopped(id);
+    });
     contents.on('page-title-updated', (_event, title) => this.model.titleChanged(id, title));
     // Electron draws no context menu for a page view, so right-click did nothing (#2423).
     contents.on('context-menu', (_event, params) => {
       const windowId = this.model.tab(id)?.windowId;
-      const base = windowId === undefined ? undefined : this.frames.get(windowId)?.base;
+      if (windowId === undefined) return;
+      const base = this.frames.get(windowId)?.base;
       if (!base || base.isDestroyed() || contents.isDestroyed()) return;
+      const generation = ++menuGeneration;
+      const ses = this.ses;
+      const link = params.linkURL;
+      const ordinaryWebLink = /^https?:/i.test(link) && loadable(link) && !opensInCosBrowser(link) && !isGoogleSignIn(link);
+      let consumed = false;
       const template = pageContextMenuTemplate(params, {
         copyLink: url => clipboard.writeText(url),
-        copyImage: () => { if (!contents.isDestroyed()) contents.copyImageAt(params.x, params.y); }
+        copyImage: () => { if (!contents.isDestroyed()) contents.copyImageAt(params.x, params.y); },
+        ...(ordinaryWebLink && ses ? { openLinkInTab: (url: string) => {
+          if (consumed || generation !== menuGeneration || url !== link || this.stopping || this.ses !== ses ||
+              this.views.get(id)?.webContents !== contents || contents.isDestroyed() ||
+              this.model.tab(id)?.windowId !== windowId || this.model.activeTab(windowId) !== id ||
+              this.frames.get(windowId)?.base !== base || base.isDestroyed() || !base.isVisible()) return;
+          consumed = true;
+          this.control.createTab(windowId, url, { active: true, openerTabId: id });
+        } } : {})
       });
       if (template.length) Menu.buildFromTemplate(template).popup({ window: base, ...(params.frame ? { frame: params.frame } : {}) });
     });
     contents.on('page-favicon-updated', (_event, favicons) => {
-      const source = favicons.find(url => /^(https:|data:image\/)/.test(url));
-      if (!source) return;
-      void this.faviconData(source).then(icon => {
-        if (!icon || this.favicons.get(id) === icon || !this.views.has(id)) return;
-        this.favicons.set(id, icon);
-        this.repaintTab(id);
-      });
+      this.requestFavicon(contents, favicons);
     });
     // A page that closes itself (window.close) is a closed tab.
     contents.once('destroyed', () => {
+      this.revokeMicrophone(contents);
+      this.retireFavicon(contents);
+      this.faviconNavigating.delete(contents);
       if (this.signIn?.contents === contents) this.closeSignIn();
       this.views.delete(id);
       this.favicons.delete(id);
@@ -718,6 +980,7 @@ export class CosBrowser {
       phase: 'choose', browser: null, offerId: null, launching: false, notice: null, expiry: null
     };
     this.signIn = panel;
+    this.revokeMicrophone(contents);
     frame.base.contentView.addChildView(view);
     // A login that was leaving for Google has already torn its page down. ChatGPT's own login
     // goes back under the card, so it covers that page and cancelling lands on it.
@@ -917,21 +1180,111 @@ export class CosBrowser {
     if (current()) void contents.loadURL(HOME_URL).catch(() => undefined);
   }
 
+  private beginFaviconNavigation(contents: WebContents, clearIcon = true): void {
+    this.faviconNavigating.add(contents);
+    this.retireFavicon(contents, clearIcon);
+  }
+
+  private retireFavicon(contents: WebContents, clearIcon = true): void {
+    const job = this.faviconRequests.get(contents);
+    this.faviconRequests.delete(contents);
+    if (job) {
+      job.consumers.delete(contents);
+      if (!job.consumers.size) this.cancelFaviconJob(job);
+    }
+    if (clearIcon) this.publishFavicon(contents, null);
+  }
+
+  private releaseFaviconJob(job: FaviconJob): void {
+    if (this.faviconJobs.get(job.source) === job) this.faviconJobs.delete(job.source);
+    for (const contents of job.consumers) {
+      if (this.faviconRequests.get(contents) === job) this.faviconRequests.delete(contents);
+    }
+    job.consumers.clear();
+  }
+
+  private cancelFaviconJob(job: FaviconJob): void {
+    this.releaseFaviconJob(job);
+    job.controller.abort();
+    // An active job still occupies a slot until its actual fetch/reader settles.
+  }
+
+  private publishFavicon(contents: WebContents, icon: string | null): void {
+    if (this.stopping || this.views.get(contents.id)?.webContents !== contents || contents.isDestroyed()) return;
+    if (icon) {
+      if (this.favicons.get(contents.id) === icon) return;
+      this.favicons.set(contents.id, icon);
+    } else if (!this.favicons.delete(contents.id)) return;
+    this.repaintTab(contents.id);
+  }
+
+  private requestFavicon(contents: WebContents, sources: string[]): void {
+    const ses = this.ses;
+    if (!ses || this.stopping || this.faviconNavigating.has(contents) ||
+        this.views.get(contents.id)?.webContents !== contents || contents.isDestroyed()) return;
+    const source = sources.find(url => (url.startsWith('https:') && url.length <= 8192) ||
+      (url.startsWith('data:image/') && url.length <= 96 * 1024));
+    const previous = this.faviconRequests.get(contents);
+    if (previous && previous.source === source) return;
+    this.retireFavicon(contents, false);
+    if (!source) { this.publishFavicon(contents, null); return; }
+    if (source.startsWith('data:image/')) { this.publishFavicon(contents, source); return; }
+    if (this.faviconCache.has(source)) { this.publishFavicon(contents, this.faviconCache.get(source)!); return; }
+    let job = this.faviconJobs.get(source);
+    if (!job) {
+      // Discard excess low-priority requests rather than retaining an unbounded queue.
+      const queued = [...this.faviconJobs.values()].filter(candidate => !candidate.started).length;
+      if (queued >= FAVICON_QUEUED) { this.publishFavicon(contents, null); return; }
+      job = { source, session: ses, controller: new AbortController(), consumers: new Set(), started: false };
+      this.faviconJobs.set(source, job);
+    }
+    job.consumers.add(contents);
+    this.faviconRequests.set(contents, job);
+    this.pumpFavicons();
+  }
+
+  private pumpFavicons(): void {
+    if (this.stopping || !this.ses) return;
+    for (const job of this.faviconJobs.values()) {
+      if (this.activeFaviconJobs >= FAVICON_CONCURRENT) return;
+      if (job.started) continue;
+      job.started = true;
+      this.activeFaviconJobs++;
+      void this.runFavicon(job);
+    }
+  }
+
+  private async runFavicon(job: FaviconJob): Promise<void> {
+    const signal = job.controller.signal;
+    const timer = setTimeout(() => this.cancelFaviconJob(job), FAVICON_TIMEOUT_MS);
+    timer.unref?.();
+    try {
+      const icon = await this.faviconData(job.source, job.session, signal);
+      if (signal.aborted || this.stopping || this.ses !== job.session || this.faviconJobs.get(job.source) !== job) return;
+      if (this.faviconCache.size >= 64) this.faviconCache.delete(this.faviconCache.keys().next().value!);
+      this.faviconCache.set(job.source, icon);
+      for (const contents of job.consumers) {
+        if (this.faviconRequests.get(contents) === job && !this.faviconNavigating.has(contents)) this.publishFavicon(contents, icon);
+      }
+    } finally {
+      clearTimeout(timer);
+      this.releaseFaviconJob(job);
+      this.activeFaviconJobs--;
+      this.pumpFavicons();
+    }
+  }
+
   /** A page's favicon, fetched with the page's own session and handed to the toolbar inline. */
-  private async faviconData(source: string): Promise<string | null> {
-    if (source.startsWith('data:image/')) return source.length <= 96 * 1024 ? source : null;
-    if (this.faviconCache.has(source)) return this.faviconCache.get(source)!;
+  private async faviconData(source: string, ses: Session, signal: AbortSignal): Promise<string | null> {
     let icon: string | null = null;
     try {
-      const response = await this.ses?.fetch(source);
+      const response = await ses.fetch(source, { signal });
       const type = response?.headers.get('content-type')?.split(';')[0]?.trim() ?? '';
-      if (response?.ok && /^image\/(png|x-icon|vnd\.microsoft\.icon|svg\+xml|webp|gif|jpeg)$/.test(type)) {
-        const bytes = Buffer.from(await response.arrayBuffer());
-        if (bytes.length <= 64 * 1024) icon = `data:${type};base64,${bytes.toString('base64')}`;
-      }
+      if (!signal.aborted && response?.ok && /^image\/(png|x-icon|vnd\.microsoft\.icon|svg\+xml|webp|gif|jpeg)$/.test(type)) {
+        const bytes = await boundedFavicon(response, signal);
+        if (bytes) icon = `data:${type};base64,${bytes.toString('base64')}`;
+      } else if (response?.body) await response.body.cancel().catch(() => undefined);
     } catch { /* No icon: the tab shows its generic glyph. */ }
-    if (this.faviconCache.size >= 64) this.faviconCache.clear();
-    this.faviconCache.set(source, icon);
     return icon;
   }
 
@@ -983,11 +1336,16 @@ export class CosBrowser {
 
     navigate: (tabId, url) => {
       if (!loadable(url)) return logWarn(`cos browser: refused to navigate a tab to a ${url.split(':')[0]!.slice(0, 20)}: URL`);
-      void this.contentsOf(tabId).loadURL(url).catch(() => undefined);
+      const contents = this.contentsOf(tabId);
+      this.revokeMicrophone(contents);
+      this.beginFaviconNavigation(contents, false);
+      void contents.loadURL(url).catch(() => undefined);
     },
 
     reload: (tabId, bypassCache) => {
       const contents = this.contentsOf(tabId);
+      this.revokeMicrophone(contents);
+      this.beginFaviconNavigation(contents, false);
       if (bypassCache) contents.reloadIgnoringCache(); else contents.reload();
     },
 
@@ -995,6 +1353,11 @@ export class CosBrowser {
 
     closeTab: tabId => {
       const view = this.views.get(tabId);
+      if (view) {
+        this.revokeMicrophone(view.webContents);
+        this.retireFavicon(view.webContents);
+        this.faviconNavigating.delete(view.webContents);
+      }
       const windowId = this.model.tab(tabId)?.windowId;
       if (view && windowId !== undefined) this.frames.get(windowId)?.base.contentView.removeChildView(view);
       this.views.delete(tabId);
@@ -1009,6 +1372,7 @@ export class CosBrowser {
       const target = this.frames.get(windowId);
       if (!view || from === undefined || !target) throw new Error(`No tab with id: ${tabId}.`);
       if (from !== windowId) {
+        this.revokeMicrophone(view.webContents);
         this.frames.get(from)?.base.contentView.removeChildView(view);
         target.base.contentView.addChildView(view);
         const panel = this.signIn;
@@ -1028,6 +1392,11 @@ export class CosBrowser {
       this.model.removeWindow(windowId);
       for (const tabId of tabs) {
         const view = this.views.get(tabId);
+        if (view) {
+          this.revokeMicrophone(view.webContents);
+          this.retireFavicon(view.webContents);
+          this.faviconNavigating.delete(view.webContents);
+        }
         this.views.delete(tabId);
         if (view && !view.webContents.isDestroyed()) view.webContents.close();
       }

@@ -1,4 +1,8 @@
 {
+  "Microphone permission": "麦克风权限",
+  "Allow {0} to use your microphone?": "允许 {0} 使用您的麦克风吗？",
+  "New requests need consent again after navigation, switching tabs or hiding the window. Use the page to stop an ongoing microphone stream. Camera and screen sharing remain blocked.": "页面导航、切换标签页或隐藏窗口后，新请求需要再次获得同意。请在网页上停止正在进行的麦克风音频流。摄像头和屏幕共享仍被阻止。",
+  "Allow microphone": "允许使用麦克风",
   "Native desktop apps.": "本机桌面应用。",
   "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "启用浏览器 MCP 工具或受支持的本机桌面访问以使用此插件。",
   "Enable browser MCP tools": "启用浏览器 MCP 工具",
@@ -1988,6 +1992,7 @@
   "Show browser": "显示浏览器",
   "Hide browser": "隐藏浏览器",
   "Copy link address": "复制链接地址",
+  "Open link in new tab": "在新标签页中打开链接",
   "Copy image": "复制图片",
   "Choose your browser": "选择浏览器",
   "Chrome, Edge or Brave": "Chrome、Edge 或 Brave",

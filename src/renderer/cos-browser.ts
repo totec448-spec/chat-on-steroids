@@ -1,4 +1,5 @@
 /** Tab strip of a CoS browser window. It only paints state from main and reports clicks. */
+import { manualNavigationUrl, type ToolbarAction } from '../shared/cos-browser-navigation.js';
 interface ToolbarTab { id: number; title: string; url: string; favicon: string | null; active: boolean; loading: boolean; working: boolean }
 interface ToolbarState {
   tabs: ToolbarTab[];
@@ -8,22 +9,40 @@ interface ToolbarState {
   tokens: Record<string, string>;
   insets: { left: number; right: number };
 }
-type ToolbarAction = 'activate' | 'close' | 'reload' | 'stop' | 'back' | 'forward' | 'extension';
-
 const api = (window as unknown as {
-  cosBrowser: { act(action: ToolbarAction, tabId?: number): void; onState(listener: (state: ToolbarState) => void): void };
+  cosBrowser: {
+    act(action: ToolbarAction, tabId?: number, input?: string): void;
+    onState(listener: (state: ToolbarState) => void): void;
+    onFocusAddress(listener: () => void): void;
+  };
 }).cosBrowser;
 
 const strip = document.getElementById('tabs')!;
 const button = (id: string) => document.getElementById(id) as HTMLButtonElement;
+const address = document.getElementById('address') as HTMLInputElement;
 const tabs = new Map<number, { root: HTMLElement; glyph: HTMLElement; title: HTMLElement; close: HTMLButtonElement; key: string }>();
 let activeId: number | null = null;
 let loading = false;
+let activeUrl = '';
+let editing = false;
+
+function restoreAddress(): void {
+  address.value = activeUrl === 'about:blank' ? '' : activeUrl;
+  address.setCustomValidity('');
+  editing = false;
+}
 
 function createTab(id: number) {
   const root = document.createElement('div');
   root.className = 'tab';
   root.setAttribute('role', 'tab');
+  root.tabIndex = 0;
+  root.addEventListener('keydown', event => {
+    if (event.target === root && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      api.act('activate', id);
+    }
+  });
   root.addEventListener('mousedown', event => { if (event.button === 0) api.act('activate', id); });
   // Middle click closes a tab, as in every browser.
   root.addEventListener('auxclick', event => { if (event.button === 1) { event.preventDefault(); api.act('close', id); } });
@@ -73,9 +92,29 @@ function paint(state: ToolbarState): void {
     const key = `${tab.loading}|${tab.favicon}`;
     if (key !== item.key) { item.key = key; paintGlyph(item.glyph, tab); }
   });
-  for (const [id, item] of tabs) if (!seen.has(id)) { item.root.remove(); tabs.delete(id); }
+  let removedFocus = false;
+  for (const [id, item] of tabs) if (!seen.has(id)) {
+    if (item.root.contains(document.activeElement)) removedFocus = true;
+    item.root.remove();
+    tabs.delete(id);
+  }
 
-  activeId = state.tabs.find(tab => tab.active)?.id ?? null;
+  const active = state.tabs.find(tab => tab.active);
+  const previousId = activeId;
+  activeId = active?.id ?? null;
+  activeUrl = active?.url ?? '';
+  if (activeId !== previousId && activeId !== null) {
+    tabs.get(activeId)?.root.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }
+  if (activeId !== previousId || !editing) restoreAddress();
+  address.disabled = activeId === null;
+  button('go').disabled = activeId === null;
+  button('newTab').disabled = false;
+  // Restore keyboard continuity only when the focused tab (or its close
+  // button) disappeared. Never take focus from an unrelated control.
+  if (removedFocus && document.activeElement === document.body) {
+    (activeId === null ? button('newTab') : tabs.get(activeId)?.root ?? button('newTab')).focus();
+  }
   loading = state.navigation.loading;
   button('back').disabled = activeId === null || !state.navigation.back;
   button('forward').disabled = activeId === null || !state.navigation.forward;
@@ -95,6 +134,23 @@ function paint(state: ToolbarState): void {
 }
 
 api.onState(paint);
+api.onFocusAddress(() => { address.focus(); address.select(); });
+button('newTab').addEventListener('click', () => api.act('new-tab'));
+address.addEventListener('input', () => { editing = true; address.setCustomValidity(''); });
+address.addEventListener('keydown', event => {
+  if (event.key === 'Escape') { event.preventDefault(); restoreAddress(); address.select(); }
+});
+document.getElementById('addressForm')!.addEventListener('submit', event => {
+  event.preventDefault();
+  if (activeId === null) return;
+  if (!manualNavigationUrl(address.value)) {
+    address.setCustomValidity('Enter a valid web address or search.');
+    address.reportValidity();
+    return;
+  }
+  editing = false;
+  api.act('navigate', activeId, address.value);
+});
 button('back').addEventListener('click', () => { if (activeId !== null) api.act('back', activeId); });
 button('forward').addEventListener('click', () => { if (activeId !== null) api.act('forward', activeId); });
 button('reload').addEventListener('click', () => { if (activeId !== null) api.act(loading ? 'stop' : 'reload', activeId); });

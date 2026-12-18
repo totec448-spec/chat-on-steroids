@@ -1,4 +1,8 @@
 {
+  "Microphone permission": "Quyền sử dụng micrô",
+  "Allow {0} to use your microphone?": "Cho phép {0} sử dụng micrô của bạn?",
+  "New requests need consent again after navigation, switching tabs or hiding the window. Use the page to stop an ongoing microphone stream. Camera and screen sharing remain blocked.": "Sau khi chuyển trang, đổi thẻ hoặc ẩn cửa sổ, yêu cầu mới cần được đồng ý lại. Dừng luồng micrô đang hoạt động trên trang. Camera và chia sẻ màn hình vẫn bị chặn.",
+  "Allow microphone": "Cho phép micrô",
   "Native desktop apps.": "Ứng dụng máy tính gốc.",
   "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "Bật công cụ MCP trình duyệt hoặc quyền truy cập máy tính gốc được hỗ trợ để sử dụng plugin này.",
   "Enable browser MCP tools": "Bật công cụ MCP của trình duyệt",
@@ -1988,6 +1992,7 @@
   "Show browser": "Hiện trình duyệt",
   "Hide browser": "Ẩn trình duyệt",
   "Copy link address": "Sao chép địa chỉ liên kết",
+  "Open link in new tab": "Mở liên kết trong thẻ mới",
   "Copy image": "Sao chép hình ảnh",
   "Choose your browser": "Chọn trình duyệt",
   "Chrome, Edge or Brave": "Chrome, Edge hoặc Brave",
