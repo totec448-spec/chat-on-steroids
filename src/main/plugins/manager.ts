@@ -30,6 +30,9 @@ export const STDIO_START_TIMEOUT_MS = 60_000;
 
 const REMOTE_RETRY_FIRST_MS = 10_000;
 const REMOTE_RETRY_MAX_MS = 300_000;
+/** A local server that wedged after the absolute call deadline is retried sooner, still bounded. */
+const LOCAL_RETRY_FIRST_MS = 1_000;
+const LOCAL_RETRY_MAX_MS = 30_000;
 const REMOTE_NETWORK_CODES = new Set([
   'ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ENETUNREACH', 'EHOSTUNREACH',
   'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET',
@@ -129,7 +132,7 @@ export class PluginManager {
   private listeners = new Set<() => void>();
   private queues = new Map<string, Promise<unknown>>();
   private starting = new Map<string, { promise: Promise<void>; controller: AbortController }>();
-  private reconnects = new Map<string, { failures: number; timer?: ReturnType<typeof setTimeout> }>();
+  private reconnects = new Map<string, { failures: number; timer?: ReturnType<typeof setTimeout>; local?: boolean }>();
   /** Old connections with outstanding calls must survive replacement until their last release. */
   private retired = new Map<string, Set<Live>>();
   private secretValues = new Set<string>();
@@ -163,16 +166,19 @@ export class PluginManager {
     const pending = this.reconnects.get(id);
     if (pending?.timer) clearTimeout(pending.timer);
     this.reconnects.delete(id);
-    if (pending && reason) logInfo(`Remote MCP plugin ${id}: reconnect canceled (${reason}).`);
+    if (pending && reason)
+      logInfo(`${pending.local ? 'MCP plugin' : 'Remote MCP plugin'} ${id}: reconnect canceled (${reason}).`);
   }
   private scheduleReconnect(row: RecordEntry, reason: string): void {
-    if (this.closing || !row.enabled || row.source.kind !== 'remote' ||
+    if (this.closing || !row.enabled ||
       row.status !== 'error' || !this.records.includes(row)) return;
     const previous = this.reconnects.get(row.id);
     if (previous?.timer) return;
     const failures = (previous?.failures ?? 0) + 1;
-    const delay = Math.min(REMOTE_RETRY_MAX_MS, REMOTE_RETRY_FIRST_MS * 2 ** Math.min(failures - 1, 5));
-    const pending: { failures: number; timer?: ReturnType<typeof setTimeout> } = { failures };
+    const first = row.source.kind === 'remote' ? REMOTE_RETRY_FIRST_MS : LOCAL_RETRY_FIRST_MS;
+    const max = row.source.kind === 'remote' ? REMOTE_RETRY_MAX_MS : LOCAL_RETRY_MAX_MS;
+    const delay = Math.min(max, first * 2 ** Math.min(failures - 1, 5));
+    const pending: { failures: number; timer?: ReturnType<typeof setTimeout>; local?: boolean } = { failures, local: row.source.kind !== 'remote' };
     pending.timer = setTimeout(() => {
       if (this.reconnects.get(row.id) !== pending) return;
       pending.timer = undefined;
@@ -184,7 +190,7 @@ export class PluginManager {
     }, delay);
     pending.timer.unref?.();
     this.reconnects.set(row.id, pending);
-    logWarn(`Remote MCP plugin ${row.id}: connection failed (${reason}); retry in ${delay / 1000}s.`);
+    logWarn(`${pending.local ? 'MCP plugin' : 'Remote MCP plugin'} ${row.id}: connection failed (${reason}); retry in ${delay / 1000}s.`);
   }
   async initialize(userDataDir: string): Promise<void> {
     this.root = path.join(userDataDir, 'plugins');
@@ -945,7 +951,7 @@ export class PluginManager {
         if (signal.aborted || this.closing || !row.enabled || this.live.get(row.id) !== live) return;
         const attempts = this.reconnects.get(row.id)?.failures ?? 0;
         this.cancelReconnect(row.id);
-        logInfo(`Remote MCP plugin ${row.id}: reconnected after ${attempts} failed attempt(s).`);
+        logInfo(`${row.source.kind === 'remote' ? 'Remote MCP plugin' : 'MCP plugin'} ${row.id}: reconnected after ${attempts} failed attempt(s).`);
       }
     } catch (e) {
       oauth?.dispose();
@@ -961,7 +967,11 @@ export class PluginManager {
         row.status = needsAuth ? 'needs-auth' : 'error';
         row.error = row.source.auth === 'oauth' ? needsAuth ? 'Sign in to connect this plugin.' : 'The OAuth server could not connect. Check its setup and try again.' : String(this.redact((e as Error).message)).slice(0, 600);
         const reason = row.status === 'error' && row.source.kind === 'remote' ? remoteConnectionFailure(e) : undefined;
+        // A local reconnect after a wedged deadline keeps its bounded backoff even while
+        // the replacement cannot start yet; an ordinary local start still does not loop.
+        const localRetry = row.status === 'error' && row.source.kind !== 'remote' && reconnect && this.reconnects.has(row.id);
         if (reason) this.scheduleReconnect(row, reason);
+        else if (localRetry) this.scheduleReconnect(row, 'reconnect failed');
         else {
           this.cancelReconnect(row.id);
           if (row.source.kind === 'remote')
@@ -1041,15 +1051,16 @@ export class PluginManager {
       return refused(reason);
     }
     const { row, live, tool } = acquired;
+    const callTimeout = row.longestCallSeconds * 1000;
+    // SDK 2.1.0 resets its sole timer on progress; maxTotalTimeout is checked
+    // only on progress. An independent signal enforces the absolute deadline.
+    const deadline = AbortSignal.timeout(callTimeout);
     try {
       // Supply our bounded discovery result: SDK validates output against it without
       // rediscovery or the modern header-mismatch retry path for ambiguous mutations.
-      const callTimeout = row.longestCallSeconds * 1000;
       const result = await live.client.callTool({ name: tool.name, arguments: args }, {
         timeout: callTimeout, maxTotalTimeout: callTimeout, resetTimeoutOnProgress: true,
-        // SDK 2.1.0 resets its sole timer on progress; maxTotalTimeout is checked
-        // only on progress. An independent signal enforces the absolute deadline.
-        signal: AbortSignal.timeout(callTimeout), onprogress: () => {}, toolDefinition: tool,
+        signal: deadline, onprogress: () => {}, toolDefinition: tool,
       });
       if (Buffer.byteLength(JSON.stringify(result)) > 16 * 1024 * 1024)
         return errorResult('PLUGIN_RESULT_TOO_LARGE: Result exceeds 16 MiB. Request a smaller result.');
@@ -1076,10 +1087,23 @@ export class PluginManager {
       // a successful response that violated the contract CoS discovered for the tool.
       if (error instanceof ProtocolError && !isLocalToolOutputValidationError(error))
         return errorResult(`PLUGIN_TOOL_ERROR: ${error.message}`);
-      // An SDK request deadline/abort cancels only this call. The transport
-      // remains usable; actual disconnects are handled by client.onclose.
-      if (error instanceof SdkError && error.code === SdkErrorCode.RequestTimeout)
+      // An SDK-local deadline or an external cancel leaves a healthy transport alone
+      // (#1478). Only our own absolute deadline means the server may be wedged: a blocked
+      // tool handler can keep the transport answering, so the next request would wait
+      // another whole Longest call interval on the same connection (#2517). Retire it,
+      // let admitted calls drain, and reconnect; the timed-out operation is never replayed.
+      if (error instanceof SdkError && error.code === SdkErrorCode.RequestTimeout) {
+        if (deadline.aborted && row.enabled && !this.closing &&
+          this.live.get(row.id) === live && this.records.includes(row)) {
+          this.live.delete(row.id);
+          this.retireLive(row.id, live);
+          row.status = 'error';
+          row.error = 'The server did not answer before the Longest call deadline. CoS is reconnecting it; inspect any earlier operation before retrying.';
+          this.scheduleReconnect(row, 'absolute call deadline');
+          this.changed();
+        }
         return errorResult('PLUGIN_CALL_TIMEOUT: The call timed out or was cancelled. The operation may have completed; inspect its state before retrying. CoS did not retry.');
+      }
       // A failed/ambiguous call must not leave a broken process running idle.
       if (this.live.get(row.id) === live && this.records.includes(row)) {
         const needsAuth = error instanceof PluginNeedsAuth || error instanceof UnauthorizedError;
