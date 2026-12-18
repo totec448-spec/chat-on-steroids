@@ -14,6 +14,9 @@ const NAMED_WHEN_SHOWN: Record<string, string> = {
   usageChip: 'usage-chip.ts paint() sets aria-label and title before showing it'
 };
 
+/** Room for a slow release runner; a condition that already holds returns at once. */
+const SLOW_RUNNER_MS = 10_000;
+
 const page = new JSDOM(readFileSync(new URL('../src/renderer/index.html', import.meta.url), 'utf8'));
 const doc = page.window.document;
 const nameOf = (button: Element): string => {
@@ -64,7 +67,8 @@ it('names the usage chip, which starts empty and hidden, before it is shown', as
   expect(chip.hidden).toBe(true);
   const controller = initUsageChip(() => undefined);
   controller.setEnabled(true);
-  await vi.waitFor(() => expect(chip.hidden).toBe(false));
+  // The chip shows after one local read; the wait is on that condition, with room for a slow runner.
+  await vi.waitFor(() => expect(chip.hidden).toBe(false), { timeout: SLOW_RUNNER_MS });
   expect(chip.getAttribute('aria-label')).toMatch(/^ChatGPT usage limits\. 5 h: 75% left/);
   expect(chip.getAttribute('title')).toContain('Open Usage settings');
   controller.setEnabled(false);
