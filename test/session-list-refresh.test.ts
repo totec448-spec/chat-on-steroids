@@ -306,6 +306,8 @@ describe('visible Chat refresh', () => {
     const { chatVisible, initChat } = await import('../src/renderer/chat.js');
     initChat({
       save: async () => true,
+      // Older/partial AppState snapshots may not carry multiAgent yet. Painting the sidebar
+      // must use the same safe policy defaults rather than failing before the detail read.
       state: () => ({ config: { sessions: { record: true, limitTokens: 533000 }, compaction: { auto: true, autoTokens: 400000 }, ui: { developerMode: true } } }) as any
     });
     chatVisible(true);
