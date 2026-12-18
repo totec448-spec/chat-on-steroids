@@ -1528,6 +1528,8 @@ export function goalBackendFor(mode: GoalMode): GoalBackend {
   const settings = getConfig().goal;
   return mode === 'loop' ? settings.loopBackend ?? 'chatgpt' : settings.backend ?? 'chatgpt';
 }
+/** The offline templates call no model, so nothing else may be named as the one that wrote a step (#2591). */
+const OFFLINE_TEMPLATES_LABEL = 'Offline templates';
 /** Progress names the active draft, or the configured driver before a draft exists. */
 export function goalProgressFor(mode: GoalMode, draft?: GoalDraftView | null): {
   backend: GoalBackend; model: string; provider: GoalEndpoint['kind'];
@@ -1537,7 +1539,7 @@ export function goalProgressFor(mode: GoalMode, draft?: GoalDraftView | null): {
   return {
     backend,
     model: draft?.model ?? (backend === 'chatgpt' ? helperModelLabel()
-      : backend === 'templates' ? 'Offline templates' : settings.model),
+      : backend === 'templates' ? OFFLINE_TEMPLATES_LABEL : settings.model),
     provider: settings.provider.kind
   };
 }
@@ -1957,7 +1959,7 @@ export function startGoalDraft(input: StartGoalDraftInput): GoalDraftView {
     clientId,
     turnId: input.turnId,
     stage: 'sending',
-    model: helper ? helperModelLabel(helper) : settings.model,
+    model: helper ? helperModelLabel(helper) : backend === 'templates' ? OFFLINE_TEMPLATES_LABEL : settings.model,
     text: '',
     reply: '',
     error: null,
@@ -2414,7 +2416,11 @@ async function run(draft: GoalDraft): Promise<void> {
   const { goalPlanContext, goalUserRequestsContext } = await import('./goal-user-requests.js');
   // The chat's own plan counts for Goal only: Loop repeats its message whatever the plan says (#2346).
   const planContext = draft.mode === 'goal' ? await goalPlanContext(draft.sessionId) : [];
-  if (planContext.length) logInfo(`goal: the chat's plan in ${draft.conversationId} has unfinished steps; ${draft.model} is told the request is not complete`);
+  if (planContext.length) {
+    logInfo(draft.backend === 'templates'
+      ? `goal: the chat's plan in ${draft.conversationId} has unfinished steps; the offline templates do not read it, so only a stop is checked against it`
+      : `goal: the chat's plan in ${draft.conversationId} has unfinished steps; ${draft.model} is told the request is not complete`);
+  }
   const stepsContext = [...await goalUserRequestsContext(draft.sessionId), ...planContext];
   if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
 
@@ -2637,7 +2643,7 @@ export async function draftFastFollowup(sessionId: string, signal: AbortSignal =
     // Open update_plan steps are put to the chat first, within the same bound as a drafted Goal step.
     // The caller (`onCloseout`) counts the ask once it has queued the question, ends the count once it accepts the stop,
     // and gives back what preparing held when it drops the result.
-    const ask = await planCloseoutAsk(sessionId, session.conversationId, settings.model);
+    const ask = await planCloseoutAsk(sessionId, session.conversationId, backend === 'templates' ? OFFLINE_TEMPLATES_LABEL : settings.model);
     onCloseout?.(ask);
     return ask.text === null ? null : ask.text + (backend === 'templates' ? GOAL_MARKER_INSTRUCTION : '');
   }

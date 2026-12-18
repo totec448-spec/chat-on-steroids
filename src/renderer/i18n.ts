@@ -122,6 +122,28 @@ export function ui<T extends Node>(node: T, property: Property, value: () => str
   return node;
 }
 
+/**
+ * A node's markup without the copy that `ui` binds to the language: the text and attributes that
+ * follow a language change in place are left out, so two drawings of one block compare equal
+ * across a change of language.
+ */
+export function neutralMarkup(node: Node): string {
+  const copy = node.cloneNode(true);
+  const live = [node, ...allNodes(node)], twin = [copy, ...allNodes(copy)];
+  live.forEach((source, index) => {
+    for (const property of bindings.get(source)?.keys() ?? []) {
+      if (property === 'textContent') twin[index]!.textContent = '';
+      else (twin[index] as Element).removeAttribute(property);
+    }
+  });
+  return copy instanceof Element ? copy.outerHTML : copy.nodeValue ?? '';
+}
+function allNodes(root: Node): Node[] {
+  const found: Node[] = [], walker = document.createTreeWalker(root, 1 | 4);
+  while (walker.nextNode()) found.push(walker.currentNode);
+  return found;
+}
+
 export function uiText(value: () => string): Text {
   return ui(document.createTextNode(''), 'textContent', value);
 }

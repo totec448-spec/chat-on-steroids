@@ -6,7 +6,9 @@ import { APP_NOTES } from '../src/shared/app-notes.js';
 const browser = vi.hoisted(() => ({ request: vi.fn(), authorize: vi.fn(), inputs: [] as Array<{ id: string; sessionId: string; finishOwner?: { turnId: string; periodic: boolean } }> }));
 vi.mock('../src/main/session/input.js', () => ({ requestBrowserDecision: browser.request, authorizeBrowserHelperRetry: browser.authorize, listInputs: async () => browser.inputs }));
 const warnings = vi.hoisted(() => [] as string[]);
-vi.mock('../src/main/logger.js', async original => ({ ...await original<typeof import('../src/main/logger.js')>(), logWarn: (line: string) => { warnings.push(line); } }));
+const infos = vi.hoisted(() => [] as string[]);
+vi.mock('../src/main/logger.js', async original => ({ ...await original<typeof import('../src/main/logger.js')>(), logWarn: (line: string) => { warnings.push(line); },
+  logInfo: (line: string) => { infos.push(line); } }));
 vi.mock('electron', () => ({
   app: { getPath: () => '', getVersion: () => '0.0.0' },
   safeStorage: {
@@ -623,6 +625,33 @@ describe('Goal decision backends', () => {
     }
     expect(stages).toEqual(['ready', 'ready', 'no-reply']);
     expect(fetch).not.toHaveBeenCalled();
+  });
+  it('names the offline templates, not the unused API model, in a template draft and its log (#2591)', async () => {
+    const apiModel = 'z-ai/glm-5.3-flash';
+    await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: true, backend: 'templates', loopBackend: 'api', model: apiModel } });
+    infos.length = 0;
+    const id = 'goal-template-model-label';
+    const sessionId = await recording(id, 'More remains\n[[COS_GOAL:CONTINUE]]');
+    const { updateSessionPlan } = await import('../src/main/session/store.js');
+    expect(await updateSessionPlan(sessionId, id, { plan: [{ step: 'Write the migration', status: 'pending' }] }, 1_500)).toBe(true);
+    goal.startGoalDraft({ conversationId: id, sessionId, turnId: 'turn-1' });
+    const view = await settled(id);
+    expect(view.stage).toBe('ready');
+    expect(view.model).toBe('Offline templates');
+    expect(goal.goalProgressFor('goal', view).model).toBe('Offline templates');
+    expect(infos.filter(line => line.includes(apiModel))).toEqual([]);
+    expect(infos.some(line => /drafted \d+ characters for goal-template-model-label with Offline templates/.test(line))).toBe(true);
+    // The templates never read the plan; the line must not claim a model was told about it.
+    expect(infos.filter(line => line.includes('is told the request is not complete'))).toEqual([]);
+  });
+  it('does not name the API model when an Offline Goal finish check accepts completion (#2591)', async () => {
+    const apiModel = 'z-ai/glm-5.3-flash';
+    await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: true, backend: 'templates', loopBackend: 'api', model: apiModel } });
+    infos.length = 0;
+    const sessionId = await recording('goal-template-finish-label', 'Finished\n[[COS_GOAL:COMPLETE]]');
+    expect(await goal.draftFastFollowup(sessionId, undefined, undefined, undefined, 'goal')).toBeNull();
+    expect(infos.filter(line => line.includes('says the goal is met'))).not.toEqual([]);
+    expect(infos.filter(line => line.includes(apiModel))).toEqual([]);
   });
   it('keeps all 200 template variants unique with identical marker contracts', () => {
     expect(GOAL_CONTINUATIONS).toHaveLength(200);

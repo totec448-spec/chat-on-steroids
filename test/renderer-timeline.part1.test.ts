@@ -539,6 +539,22 @@ it('clears control projections on an existing-session switch and fences A to B t
   expect(w.document.getElementById('recoveryStatus')!.hidden).toBe(true);
 });
 
+// A chat that has no session yet is headed "New chat". Its header is cut with an ellipsis like any title, so the
+// translated fallback is its own tooltip, and both follow a later language change.
+it('heads a new chat with the translated fallback as text and tooltip, and follows a language change', async () => {
+  const { setLanguage, t } = await import('../src/renderer/i18n.js');
+  const { w } = await boot([]);
+  const title = w.document.getElementById('chatTitle')!;
+  try {
+    setLanguage('de');
+    w.document.getElementById('newChat')!.click(); await settle();
+    expect(t('New chat')).toBe('Neuer Chat');
+    expect([title.textContent, title.title]).toEqual(['Neuer Chat', 'Neuer Chat']);
+    setLanguage('en');
+    expect([title.textContent, title.title]).toEqual(['New chat', 'New chat']);
+  } finally { setLanguage('en'); }
+});
+
 it.each(['immediate', 'deferred'] as const)('keeps the prior transcript inert until the selected detail arrives and fences A to B to A (%s traces)', async traceResponse => {
   const attachment = { id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', name: 'a-only.png', mimeType: 'image/png', size: 42, preview: 'data:image/webp;base64,YQ==' };
   const aEvents: SessionEvent[] = [
@@ -555,6 +571,8 @@ it.each(['immediate', 'deferred'] as const)('keeps the prior transcript inert un
   await app.append([]);
   const timeline = w.document.getElementById('timeline')!;
   expect(w.document.getElementById('chatTitle')!.textContent).toBe('Session A');
+  // The header cuts a long title with an ellipsis, so the whole title is its tooltip.
+  expect(w.document.getElementById('chatTitle')!.title).toBe('Session A');
   expect(timeline.textContent).toContain('A QUESTION');
   expect(timeline.querySelector('img[alt="a-only.png"]')).not.toBeNull();
   expect(w.document.getElementById('handoffBox')!.textContent).toContain('A HANDOFF');

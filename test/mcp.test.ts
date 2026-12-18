@@ -1368,7 +1368,7 @@ describe('surface boundaries', () => {
     // usage reads nothing that belongs to a chat. It answers before the page's evidence for its
     // request arrives, so it always looked unattributed, and the notice reached the model each time.
     const usage = JSON.stringify((await core('tools/call', { name: 'usage', arguments: {} })).body.result?.content);
-    expect(usage).toContain('ChatGPT limits');
+    expect(usage).toContain('ChatGPT model and feature limits');
     expect(usage).not.toContain('Identity notice');
     // The same harness still marks chat-bound tools, so the call above really was unattributed.
     const read = JSON.stringify((await core('tools/call', { name: 'read', arguments: { paths: ['/workspace'] } })).body.result?.content);

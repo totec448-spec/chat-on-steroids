@@ -50,10 +50,12 @@ it('chooses the week start from a weekday menu, keeps exact counts, and restores
   const quotas = element('usageLimits').textContent;
   expect(quotas).toContain('123 remaining');
   expect(quotas).toContain('250 remaining');
-  // wham/usage's windows are Codex's, labeled as such and listed after the chat limits (2026-10-16).
+  // wham/usage's windows are listed after the chat limits under a neutral label: since 2026-12-14
+  // OpenAI shares the Chat and Codex limits on many accounts, so "not your ChatGPT chats" may be false.
   const rows = [...element('usageLimits').querySelectorAll('.usage-limit')].map(row => row.textContent);
   expect(rows.at(-1)).toContain('Codex · 5-hour limit');
-  expect(rows.at(-1)).toContain('Codex usage, not your ChatGPT chats');
+  expect(rows.at(-1)).toContain('Usage limits shown by ChatGPT (shared with Codex on many accounts)');
+  expect(quotas).not.toContain('not your ChatGPT chats');
   expect(quotas).not.toContain('Shared across all models');
   expect(element('usageMessageCounts').textContent).toContain('sent');
   expect(element('usageMessageCounts').textContent).not.toContain('remaining');
