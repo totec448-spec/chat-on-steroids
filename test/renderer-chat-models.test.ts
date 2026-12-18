@@ -45,6 +45,47 @@ it('opens the model list as presentation only and returns focus through both Esc
   expect(composerSendModel()).toEqual(pair); expect(input.value).toBe('Preserve this draft');
   expect(requestChatModels).not.toHaveBeenCalled();
 });
+it('keeps keyboard focus in an open model list across a catalog update without changing the selection', async () => {
+  dom = new JSDOM(await readFile('src/renderer/index.html', 'utf8'));
+  vi.stubGlobal('window', dom.window); vi.stubGlobal('document', dom.window.document);
+  let receive!: (catalog: any) => void;
+  const models = [
+    { id: 'fixture-a', label: 'First model', efforts: ['high'] },
+    { id: 'fixture-b', label: 'Second model', efforts: ['medium'] }
+  ];
+  Object.assign(dom.window, { api: {
+    getChatModels: async () => ({ ok: true, data: { state: 'ready', observedAt: 2, models } }),
+    onChatModelsChanged: (listener: typeof receive) => { receive = listener; }
+  } });
+  const { initChatModels, applyChatModels, composerSendModel } = await import('../src/renderer/chat-models.js');
+  initChatModels(); applyChatModels({ multiAgent: {}, goal: {} } as Config); await Promise.resolve();
+  const doc = dom.window.document;
+  const menu = doc.getElementById('modelMenu') as HTMLDetailsElement;
+  const toggle = doc.getElementById('composerModelToggle') as HTMLButtonElement;
+  const list = doc.getElementById('composerModelChoices')!;
+  const input = doc.getElementById('chatInput') as HTMLTextAreaElement;
+  input.value = 'Keep the draft';
+  menu.open = true; toggle.click();
+  const pair = composerSendModel();
+  list.querySelector<HTMLButtonElement>('[data-model="fixture-b"]')!.focus();
+  receive({ state: 'ready', observedAt: 3, models: [models[0], { ...models[1], label: 'Updated second model' }] });
+  expect(doc.activeElement?.getAttribute('data-model')).toBe('fixture-b');
+  expect(doc.activeElement?.textContent).toContain('Updated second model');
+  expect(composerSendModel()).toEqual(pair);
+  receive({ state: 'ready', observedAt: 4, models: [models[0]] });
+  expect(doc.activeElement).toBe(toggle);
+  expect(list.hidden).toBe(false);
+  expect(composerSendModel()).toEqual(pair);
+  input.focus();
+  receive({ state: 'ready', observedAt: 5, models });
+  expect(doc.activeElement).toBe(input);
+  expect(input.value).toBe('Keep the draft');
+  list.querySelector<HTMLButtonElement>('[data-model="fixture-b"]')!.focus();
+  receive({ state: 'unavailable', observedAt: null, models: [] });
+  expect(list.hidden).toBe(true);
+  expect(doc.activeElement).toBe(doc.getElementById('refreshComposerModels'));
+});
+
 it.each([false, true])('switches the current model between minimum and maximum effort with interruptible feedback (reduced motion=%s)', async reduced => {
   dom = new JSDOM(await readFile('src/renderer/index.html', 'utf8'));
   vi.stubGlobal('window', dom.window); vi.stubGlobal('document', dom.window.document);

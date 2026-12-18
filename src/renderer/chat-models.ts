@@ -242,6 +242,10 @@ function paintComposerChoices(): void {
   models.dataset.signature = signature;
   const supported = choices.find(choice => choice.id === selected.value)?.efforts ?? [];
   paintEffortShortcut(supported);
+  // A catalog push may replace the focused option without a user interaction.
+  const focused = document.activeElement;
+  const focusedModel = !models.hidden && focused && modelOptions.contains(focused)
+    ? focused.getAttribute('data-model') : null;
   modelOptions.replaceChildren();
   powers.replaceChildren();
   const title = document.getElementById('composerPowerTitle');
@@ -252,6 +256,9 @@ function paintComposerChoices(): void {
     if (toggle) toggle.setAttribute('aria-expanded', 'false');
     models.hidden = true;
     models.inert = true;
+    if (focusedModel !== null && document.activeElement === document.body) {
+      document.getElementById('refreshComposerModels')?.focus({ preventScroll: true });
+    }
     if (automaticApplies()) {
       if (title) ui(title, 'textContent', () => t("Automatic"));
       if (subtitle) ui(subtitle, 'textContent', () => t("Sent without choosing a model"));
@@ -299,6 +306,11 @@ function paintComposerChoices(): void {
       if (focused) models.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
     });
     modelOptions.append(button);
+  }
+  if (focusedModel !== null && document.activeElement === document.body && !models.hidden) {
+    const replacement = [...modelOptions.querySelectorAll<HTMLButtonElement>('[data-model]')]
+      .find(button => button.dataset.model === focusedModel);
+    (replacement ?? toggle)?.focus({ preventScroll: true });
   }
   const current = supported.findIndex(power => power === effort.value);
   if (composerContext?.automatic) {

@@ -94,6 +94,26 @@ app.whenReady().then(async () => {
     await click('[data-model="gpt-6-sol"]');
     s = await state(); assert.equal(s.stops, 6); assert.equal(s.endpoints, true);
     await capture('long-ladder');
+    // A real renderer catalog push must not strand keyboard focus in a detached option.
+    const focus = await js(`(async () => {
+      const list = document.getElementById('composerModelChoices');
+      const toggle = document.getElementById('composerModelToggle');
+      const original = (await window.api.getChatModels()).data;
+      if (list.hidden) toggle.click();
+      const id = 'gpt-5-6-thinking';
+      list.querySelector('[data-model="' + id + '"]').focus();
+      const model = document.getElementById('composerModel').value;
+      const effort = document.getElementById('composerReasoning').value;
+      composerFixture.emit('onChatModelsChanged', {
+        ...original, models: original.models.map(item => item.id === id ? {...item, label: 'Updated thinking fixture'} : item)
+      });
+      const retained = document.activeElement?.dataset.model === id &&
+        document.activeElement?.textContent.includes('Updated thinking fixture');
+      composerFixture.emit('onChatModelsChanged', {...original, models: original.models.filter(item => item.id !== id)});
+      return {retained, fallback: document.activeElement === toggle, unchanged:
+        document.getElementById('composerModel').value === model && document.getElementById('composerReasoning').value === effort};
+    })()`);
+    assert.deepEqual(focus, {retained: true, fallback: true, unchanged: true});
     assert.deepEqual(errors, [], 'no renderer errors');
     console.log('PASS: Instant has no slider; reasoning thumb glides (' + distinct + ' positions over one drag), settles on the nearest effort, keys step and clamp; six-step ladder intact. ' + output);
   } finally { win.destroy(); await server?.close(); app.quit(); }
