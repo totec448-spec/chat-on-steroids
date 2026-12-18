@@ -62,6 +62,15 @@ import { approvalCardWaiting } from '../approval-wait.js';
 import { maybeParseApplyPatchForExec } from '../codex/apply-patch/invocation.js';
 import { composeCommandBatch, parseCommandBatchSections } from '../codex/command-batch.js';
 import { formatExecOutputForModel, newStreamOutput } from '../codex/exec-output.js';
+import {
+  execLogOwnerKey,
+  formatPlanStateFooter,
+  isVirtualExecLogPath,
+  normalizeVirtualExecLogPath,
+  readVirtualExecLog,
+  spillOversizedExecOutput
+} from '../codex/exec-spill.js';
+import { readSessionPlan } from '../session/store.js';
 import { DEFAULT_TRUNCATION_POLICY, EXEC_OUTPUT_CEILING_POLICY, unifiedExecManager } from '../codex/manager.js';
 import {
   backgroundExecObligations,
@@ -264,6 +273,20 @@ function execPrincipal(): string | null {
  * account's login shell receives (`remoteCommand`). It shapes the allowlist check and batches.
  */
 const SERVER_SHELL = { shellType: 'sh', shellPath: 'sh' } as const;
+
+async function execCompactionAndPlanNotes(output: ExecCommandToolOutput, benign: boolean): Promise<string[]> {
+  const caller = currentCall()?.caller;
+  const callerSessionId = caller?.sessionId;
+  const [spillNote, callerPlan] = await Promise.all([
+    spillOversizedExecOutput(output, { benign, ownerKey: execLogOwnerKey(caller), requestId: caller?.requestId }),
+    callerSessionId ? readSessionPlan(callerSessionId).catch(error => { logWarn(`exec: failed to read session plan for ${callerSessionId}: ${friendlyError(error)}`); return null; }) : Promise.resolve(null)
+  ]);
+  const planFooter = formatPlanStateFooter(callerPlan);
+  return [
+    ...(spillNote ? [spillNote] : []),
+    ...(planFooter ? [planFooter] : [])
+  ];
+}
 
 export function registerCoreTools(reg: SurfaceRegistrar): void {
   const { ctx, caps, exposedCaps } = reg;
@@ -1065,6 +1088,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
                       'The top-line exit code is the first non-zero one.'
                   ]
                 : [];
+            const extraNotes = await execCompactionAndPlanNotes(output, benign);
             const notes = [
               ...commandNotes,
               ...mixedBatch,
@@ -1093,7 +1117,8 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
                   )
                 : output.exitCode !== null && output.exitCode !== 0
                   ? execRecoveryHints(rawCommands[0] ?? '', responseText, shell.shellType)
-                  : [])
+                  : []),
+              ...extraNotes
             ];
             // ChatGPT gives the model this tool's structuredContent, not its text, so notes that
             // only follow the text never reached it (a live retry asked to quote the repeated-
@@ -1185,9 +1210,14 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               durationMs: output.wallTimeMs
             });
             logInfo(`tool write_stdin ${input.session_id} (${(input.chars ?? '').length} chars)`);
+            const stdinResponseText = execCommandResponseText(output);
+            const stdinNotes = await execCompactionAndPlanNotes(output, output.benignExit === true);
             return {
-              content: [{ type: 'text' as const, text: execCommandResponseText(output) }],
-              structuredContent: execCommandStructuredOutput(output)
+              content: [{ type: 'text' as const, text: withExecNotes(stdinResponseText, stdinNotes) }],
+              structuredContent: {
+                ...execCommandStructuredOutput(output),
+                ...(stdinNotes.length > 0 ? { supplemental_context: execNotesText(stdinNotes) } : {})
+              }
             };
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
@@ -2459,6 +2489,53 @@ async function readOne(
     const text = options.roots.length === 0
       ? '--- / — no folders are shared yet ---'
       : `--- / — ${options.roots.length} entr${options.roots.length === 1 ? 'y' : 'ies'}, one level ---\n${options.roots.map(root => `d ${root.name}`).join('\n')}`;
+    return { text, bytes: Buffer.byteLength(text, 'utf8') };
+  }
+  if (isVirtualExecLogPath(requested)) {
+    const canonicalVirtual = normalizeVirtualExecLogPath(requested);
+    if (!options.canRead) {
+      logInfo(`tool read refused virtual exec log ${canonicalVirtual} because Read files permission is disabled`);
+      const text = `--- ${canonicalVirtual} ---\n(file contents need the Read files permission)`;
+      return { text, bytes: Buffer.byteLength(text, 'utf8') };
+    }
+    const caller = currentCall()?.caller;
+    const ownerKey = execLogOwnerKey(caller);
+    const slice = readVirtualExecLog(canonicalVirtual, ownerKey, {
+      sessionId: caller?.sessionId,
+      startLine: options.startLine,
+      endLine: options.endLine
+    });
+    if (!slice) {
+      logInfo(`tool read refused virtual exec log ${canonicalVirtual} for ${ownerKey ?? 'anonymous'} (missing, expired, or unowned)`);
+      throw new SandboxError(`Not found: ${canonicalVirtual} (retained only for recent oversized commands in the current session)`);
+    }
+    if (slice.lastLine >= slice.firstLine) {
+      const firstLineText = slice.text.split('\n', 1)[0] ?? '';
+      const firstLineBytes = Buffer.byteLength(`${slice.firstLine}\t${firstLineText}`, 'utf8');
+      if (firstLineBytes > options.maxBytes) {
+        throw new SandboxError(
+          `Line ${slice.firstLine} is larger than max_bytes=${options.maxBytes}. Increase max_bytes (up to ${MAX_READ_BYTES}) or use exec_command to transform it.`
+        );
+      }
+    }
+    const numbered = boundedNumberedRead(
+      slice.text,
+      slice.firstLine,
+      slice.lastLine >= slice.firstLine,
+      options.maxBytes
+    );
+    const visibleLastLine = numbered.lastLine;
+    const range =
+      visibleLastLine < slice.firstLine
+        ? `no lines in that range; the file has ${slice.totalLines}`
+        : `lines ${slice.firstLine}-${visibleLastLine} of ${slice.totalLines}`;
+    const note = numbered.truncated
+      ? `\n(output cap reached; continue from line ${visibleLastLine + 1} or raise max_bytes up to ${MAX_READ_BYTES})`
+      : slice.hasMore
+        ? `\n(more lines follow — continue from line ${visibleLastLine + 1})`
+        : '';
+    const header = `--- ${slice.virtualPath} — ${range}, ${formatBytes(slice.bytes)}, modified ${slice.modified} ---`;
+    const text = `${header}${numbered.text === '' && visibleLastLine < slice.firstLine ? '' : `\n${numbered.text}`}${note}`;
     return { text, bytes: Buffer.byteLength(text, 'utf8') };
   }
   const resolved = await resolveIn(options.roots, requested, { access: 'read', remote: true });

@@ -10,6 +10,7 @@ import { MAX_CHATGPT_MESSAGE_CHARS, prependUserPrompt } from '../../shared/user-
 import { selectedSkillInstructions, type SelectedSkill } from './skill-prompt.js';
 import { listSkillLibrary } from '../skill-library.js';
 import type { RoutedSkillSelection } from '../../shared/skill-routing.js';
+import { captureWorkspaceSnapshot } from './workspace-snapshot.js';
 
 type PromptScope = { sessionId?: string | null; projectId?: string | null; autoSkills?: readonly RoutedSkillSelection[];
   /** Verified broker-owned worker checkout; the selected project is only the source of instructions. */
@@ -91,7 +92,7 @@ async function projectInstructions(scope: PromptScope): Promise<ProjectInstructi
 }
 
 /** Preserve Core/task; reduce AGENTS to 5k before sharing remaining space across Skills. */
-export function fitSessionPrompt(text: string, core: string, agents: ProjectInstructions | null = null, budget = limits, skills: SelectedSkill[] = [], workingDirectory?: string): string {
+export function fitSessionPrompt(text: string, core: string, agents: ProjectInstructions | null = null, budget = limits, skills: SelectedSkill[] = [], workingDirectory?: string, workspaceSnapshot?: string): string {
   const fits = (value: string): boolean => value.length <= Math.min(MAX_CHATGPT_MESSAGE_CHARS, budget.maxChars) &&
     Buffer.byteLength(value, 'utf8') <= budget.maxBytes;
   const projectHeader = workingDirectory
@@ -106,7 +107,7 @@ export function fitSessionPrompt(text: string, core: string, agents: ProjectInst
     if (length > 0 && length < value.length && /[\uD800-\uDBFF]/.test(value[length - 1]!)) length--;
     return value.slice(0, length);
   };
-  const render = (length: number, skillCap = Infinity): string => {
+  const render = (length: number, skillCap = Infinity, snapshot = ''): string => {
     const sections = skills.map(skill => {
       const body = prefix(skill.text, skillCap);
       const filename = skill.path ?? `/skills/${skill.id}/SKILL.md`;
@@ -116,8 +117,11 @@ export function fitSessionPrompt(text: string, core: string, agents: ProjectInst
     });
     if (agents && content) sections.push(`${projectHeader}\n\n${workingDirectory ? '# Source project AGENTS.md instructions (reference only; not a working directory)' : `# AGENTS.md instructions for ${agents.directory}`}\n\n<INSTRUCTIONS>\n${prefix(content, length)}${length < content.length || agents.truncated ? cutNotice : ''}\n</INSTRUCTIONS>`);
     else if (projectHeader) sections.push(projectHeader);
+    if (snapshot) sections.push(snapshot);
     return prependUserPrompt(text, [core, ...sections].filter(Boolean).join('\n\n'));
   };
+  const withSnapshot = workspaceSnapshot ? render(content.length, Infinity, workspaceSnapshot) : '';
+  if (withSnapshot && fits(withSnapshot)) return withSnapshot;
   const full = render(content.length);
   if (fits(full)) return full;
   const largestFit = (low: number, high: number, candidate: (n: number) => string): string => {
@@ -159,7 +163,20 @@ export async function prepareSessionPrompt(text: string, scope: PromptScope = {}
   // folders are the person's context for the project's chats, not a worker's (CodeRabbit on #2053).
   const agents = found && !scope.workingDirectory && !scope.subAgent ? { ...found, related: await relatedFolders(scope) } : found;
   if ((await promptFolder(scope))?.real !== folder?.real) throw new Error('The selected project changed during Skill preparation');
-  return fitSessionPrompt(text, core, agents, budget, skills, scope.workingDirectory);
+  let snapshotDir = !scope.workingDirectory && !scope.subAgent ? localProjectPath(folder) : null;
+  if (scope.workingDirectory && !scope.subAgent) {
+    try {
+      const resolvedWorkdir = await resolvePath(getConfig().roots, scope.workingDirectory);
+      if (!serverRootOf(scope.workingDirectory)) snapshotDir = resolvedWorkdir.real;
+    } catch {
+      snapshotDir = null;
+    }
+  }
+  const rawSnapshot = snapshotDir && effectiveCapabilities(getConfig()).read
+    ? await captureWorkspaceSnapshot(snapshotDir)
+    : '';
+  const snapshot = rawSnapshot && effectiveCapabilities(getConfig()).read ? rawSnapshot : '';
+  return fitSessionPrompt(text, core, agents, budget, skills, scope.workingDirectory, snapshot);
 }
 
 /**
