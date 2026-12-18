@@ -3,7 +3,7 @@ import { estimateTokens } from '../../shared/session.js';
 import { authoredTextOf, browserInputModel } from '../../shared/input.js';
 import { getSession, observeSessionModel, readAsset, readEvents, upsertMessageEvent, writeAsset } from './store.js';
 import { validateInputImages } from './input-images.js';
-import sharp from 'sharp';
+import sharp from '../sharp.js';
 import { positionOf } from '../../shared/chronology.js';
 import { notifyChanged } from './recorder.js';
 
