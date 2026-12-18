@@ -4208,5 +4208,12 @@
   "Waiting: this chat's browser tab was closed": "Bekleniyor: bu sohbetin tarayıcı sekmesi kapatıldı",
   "Waiting: this chat is blocked": "Bekleniyor: bu sohbet engellendi",
   "Waiting for this chat to be restored from ChatGPT's archive": "Bu sohbetin ChatGPT arşivinden geri yüklenmesi bekleniyor",
-  "ChatGPT's page was busy · trying this message again shortly": "ChatGPT sayfası meşguldü · bu mesaj kısa süre sonra yeniden denenecek"
+  "ChatGPT's page was busy · trying this message again shortly": "ChatGPT sayfası meşguldü · bu mesaj kısa süre sonra yeniden denenecek",
+  "Compact & Resume works again in the new ChatGPT sidebar, queued messages say why they wait, and an optional chip shows your ChatGPT usage.": "Sıkıştır ve sürdür, ChatGPT'nin yeni kenar çubuğunda yine çalışıyor, sıradaki iletiler neden beklediğini söylüyor ve isteğe bağlı bir çip ChatGPT kullanımını gösteriyor.",
+  "Compact & Resume enters Projects again": "Sıkıştır ve sürdür yine projelere giriyor",
+  "The handoff finds its Project from ChatGPT's new sidebar.": "Devir, projesini ChatGPT'nin yeni kenar çubuğunda buluyor.",
+  "Waiting messages say why": "Bekleyen iletiler nedenini söylüyor",
+  "A queued message now says what it is waiting for.": "Sıradaki bir ileti artık neyi beklediğini gösteriyor.",
+  "Usage limits in the composer": "Kullanım sınırları ileti kutusunun yanında",
+  "An optional chip beside the message box shows your ChatGPT usage limits.": "İsteğe bağlı bir çip, ileti kutusunun yanında ChatGPT kullanım sınırlarını gösteriyor."
 }

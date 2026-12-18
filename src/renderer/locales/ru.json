@@ -4378,5 +4378,12 @@
   "Waiting: this chat's browser tab was closed": "Ожидание: вкладка браузера этого чата была закрыта",
   "Waiting: this chat is blocked": "Ожидание: этот чат заблокирован",
   "Waiting for this chat to be restored from ChatGPT's archive": "Ожидание восстановления этого чата из архива ChatGPT",
-  "ChatGPT's page was busy · trying this message again shortly": "Страница ChatGPT была занята · это сообщение скоро будет отправлено повторно"
+  "ChatGPT's page was busy · trying this message again shortly": "Страница ChatGPT была занята · это сообщение скоро будет отправлено повторно",
+  "Compact & Resume works again in the new ChatGPT sidebar, queued messages say why they wait, and an optional chip shows your ChatGPT usage.": "«Сжать и продолжить» снова работает в новой боковой панели ChatGPT, сообщения в очереди сообщают, чего ждут, а необязательный чип показывает использование ChatGPT.",
+  "Compact & Resume enters Projects again": "«Сжать и продолжить» снова входит в проекты",
+  "The handoff finds its Project from ChatGPT's new sidebar.": "Передача находит свой проект в новой боковой панели ChatGPT.",
+  "Waiting messages say why": "Ожидающие сообщения называют причину",
+  "A queued message now says what it is waiting for.": "Сообщение в очереди теперь показывает, чего оно ждёт.",
+  "Usage limits in the composer": "Лимиты использования у поля ввода",
+  "An optional chip beside the message box shows your ChatGPT usage limits.": "Необязательный чип рядом с полем сообщения показывает лимиты использования ChatGPT."
 }
