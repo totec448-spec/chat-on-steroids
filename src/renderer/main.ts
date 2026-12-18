@@ -714,6 +714,7 @@ function buildGroups(): void {
     box.type = 'checkbox';
     box.className = 'group-box';
     ui(box, 'title', () => t("Turn everything in \"{0}\" on or off", [t(group.title)]));
+    ui(box, 'aria-label', () => t("Turn everything in \"{0}\" on or off", [t(group.title)]));
     box.addEventListener('change', () => {
       for (const cap of group.caps) {
         const input = capInput(cap);
@@ -748,6 +749,7 @@ function buildGroups(): void {
   enabled.type = 'checkbox';
   enabled.id = 'homeMaEnabled';
   ui(enabled, 'title', () => t("Expose or hide the sub-agent tools in ChatGPT"));
+  ui(enabled, 'aria-label', () => t("Expose or hide the sub-agent tools in ChatGPT"));
   // The only multi-agent exposure control there is. Chat settings used to carry a second
   // checkbox for the same flag, which this one had to mirror by hand.
   enabled.addEventListener('change', () => void save());
