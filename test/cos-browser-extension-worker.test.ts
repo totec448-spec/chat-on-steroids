@@ -134,6 +134,28 @@ it("does not report a start that raced Electron's own, and reports one that keep
   expect(failing.warn).toHaveBeenCalledWith(expect.stringContaining('could not start the extension worker'));
 });
 
+it('shares one start and one retry across a burst while the worker is absent', async () => {
+  vi.useFakeTimers();
+  const start = vi.fn(async () => { throw new Error('not ready'); });
+  const pending = link({
+    getWorkerFromVersionID: () => undefined, getAllRunning: () => ({}), startWorkerForScope: start
+  });
+  const send = () => pending.link.send('runtime.onStartup', []);
+  send();
+  send();
+  await vi.advanceTimersByTimeAsync(0);
+  send();
+  expect(start).toHaveBeenCalledTimes(1);
+  await vi.runAllTimersAsync();
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(pending.warn).toHaveBeenCalledTimes(1);
+  send();
+  expect(start).toHaveBeenCalledTimes(3);
+  pending.link.close();
+  await vi.runAllTimersAsync();
+  expect(start).toHaveBeenCalledTimes(3);
+});
+
 describe('the worker instance proof (#2356)', () => {
   afterEach(() => resetWorkerInstances());
   const ask = (w: ReturnType<typeof worker>) => w.handlers.get(API_CHANNEL)!({}, WORKER_INSTANCE_CALL, []) as Promise<{ ok: true; value: string }>;

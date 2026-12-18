@@ -51,6 +51,7 @@ export class ExtensionWorkerLink {
   private readonly pending: Array<[string, unknown[]]> = [];
   private dropped = 0;
   private closed = false;
+  private waking?: symbol;
 
   constructor(
     private readonly registry: WorkerRegistry,
@@ -90,6 +91,7 @@ export class ExtensionWorkerLink {
   /** Releases every worker the link holds alive. The browser is stopping. */
   close(): void {
     this.closed = true;
+    delete this.waking;
     for (const task of this.keepAlive.values()) {
       try { task.end(); } catch { /* the worker is already gone */ }
     }
@@ -104,6 +106,7 @@ export class ExtensionWorkerLink {
     const worker = this.registry.getWorkerFromVersionID(versionId);
     if (!worker || worker.isDestroyed() || worker.scope !== this.scope) return;
     if (this.workers.get(versionId) !== worker) {
+      delete this.waking;
       this.workers.set(versionId, worker);
       // A worker that outlived an earlier link still holds that link's handler.
       worker.ipc.removeHandler(API_CHANNEL);
@@ -146,11 +149,23 @@ export class ExtensionWorkerLink {
    * refused although a worker is on its way, so a refusal only counts once a second attempt,
    * made while still no worker has appeared, fails too.
    */
-  private wake(retried = false): void {
-    void this.registry.startWorkerForScope(this.scope).catch(error => {
-      if (this.closed || this.workers.size > 0) return;
-      if (!retried) { setTimeout(() => { if (!this.closed && this.workers.size === 0) this.wake(true); }, WAKE_RETRY_MS); return; }
-      this.warn(`cos browser: could not start the extension worker: ${error instanceof Error ? error.message : String(error)}`);
-    });
+  private wake(): void {
+    if (this.waking || this.closed || this.workers.size) return;
+    const owner = this.waking = Symbol();
+    const start = async (retry: boolean): Promise<void> => {
+      if (this.waking !== owner) return;
+      try {
+        await this.registry.startWorkerForScope(this.scope);
+      } catch (error) {
+        if (this.waking !== owner) return;
+        if (!retry) {
+          setTimeout(() => void start(true), WAKE_RETRY_MS);
+          return;
+        }
+        this.warn(`cos browser: could not start the extension worker: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (this.waking === owner) delete this.waking;
+    };
+    void start(false);
   }
 }
