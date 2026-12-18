@@ -237,6 +237,8 @@ export interface UiPrefs {
   rotateStopFallbackAdopted?: boolean;
   /** Usage › Other apps: read Codex's and Claude Code's local logs (numbers only). Missing means on. */
   localAppUsage?: boolean;
+  /** Composer: a read-only chip with the ChatGPT usage windows the page already reported. Missing means off. */
+  composerUsageChip?: boolean;
   /** Codex's "Follow-up behavior": a message typed during a turn joins it (`steer`, the default) or waits for its end (`queue`). */
   followUp?: 'steer' | 'queue';
   /** Codex's "Enter key behavior": Enter sends (missing or true), or only Cmd/Ctrl+Enter sends (false). */

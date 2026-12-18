@@ -14,7 +14,7 @@ import { initChatCycle } from './chat-cycle.js';
 import { createWorkspaceTerminal } from './workspace-terminal.js';
 import { sendTerminalSelection } from './terminal-selection.js';
 import { createWorkspaceDocks } from './workspace-docks.js';
-import { currentLanguage, ui, t, tn } from './i18n.js';
+import { currentLanguage, neutralMarkup, ui, t, tn } from './i18n.js';
 import { isAppNoteKey } from '../shared/app-notes.js';
 import { APP_COMMANDS, initSkills } from './skills.js';
 import { imageStorageButton } from './image-storage.js';
@@ -55,6 +55,7 @@ import { communicationTitle, foldAgentCommunication, participatingWorkers, worke
 import { structureTimeline, type RoundPart } from './timeline-rounds.js';
 import type { TurnTrace } from '../shared/turn-trace.js';
 import { initContextMeter, paintContextMeter } from './context-meter.js';
+import { initUsageChip } from './usage-chip.js';
 import { installComposerDockMotion, installComposerHeightMotion } from './composer-motion.js';
 import { sanitizeHtmlTree } from './sanitize-html.js';
 import { drawMath, mathExtensions, separateDisplayMath, type MathSlots } from './math.js';
@@ -1633,9 +1634,14 @@ let feedbackDialog: ReturnType<typeof initFeedbackDialog> | null = null;
 export function openFeedback(): void {
   (feedbackDialog ??= initFeedbackDialog(api, { update: () => deps.state()?.update ?? null, openActivity: () => openSettingsTab('activity') })).open();
 }
+let usageChip: ReturnType<typeof initUsageChip> | null = null;
 function openSettingsTab(tab: string): void {
   $('workspaceSettings').click();
-  document.querySelector<HTMLElement>(`[data-tab="${tab}"]`)?.click();
+  const button = document.querySelector<HTMLElement>(`[data-tab="${tab}"]`);
+  button?.click();
+  // The control that opened this sat in the Chat panel, which is hidden now: without this the focus
+  // is lost to the page, and a keyboard user starts again from the top.
+  button?.focus();
 }
 /** Codex's slash commands: each opens what the app already has, or prepares a request to send. */
 function runSlashCommand(name: string): void {
@@ -5313,6 +5319,10 @@ export function renderedMessage(html: StoredText | null | undefined, fallback: s
       const value = pre.textContent ?? '';
       const language = languages.get(pre);
       const panel = el('div', 'markdown-code');
+      // A long line scrolls sideways; a focusable region lets the keyboard reach the rest, as for tables.
+      pre.tabIndex = 0;
+      pre.setAttribute('role', 'region');
+      ui(pre, 'aria-label', () => language ?? t('Code'));
       const header = el('div', 'tool-output-header');
       header.append(icon('i-terminal', 'ico'), el('strong', '', language ?? (() => t('Code'))));
       const copy = el('button', 'tool-copy', () => t('Copy')) as HTMLButtonElement;
@@ -7071,11 +7081,13 @@ function enter(node: HTMLElement): void {
 /**
  * Each answer block's markup as it was drawn. Blocks are compared by it, not by what is on screen
  * now: an opened source card, a Copied label or a fade would make a kept block differ forever.
+ * The markup leaves out the labels a language change rewrites in place, so a block drawn before
+ * the change still equals the same block drawn after it, and a focused one is not replaced.
  */
 const drawnBlocks = new WeakMap<Node, string>();
 function drawBlocks(row: Element): void {
   for (const node of row.querySelector('.said > .msg.rich')?.childNodes ?? []) {
-    drawnBlocks.set(node, node instanceof Element ? node.outerHTML : node.nodeValue ?? '');
+    drawnBlocks.set(node, neutralMarkup(node));
   }
 }
 
@@ -7337,7 +7349,9 @@ function paintDetail(followBottom = historyBefore === null): void {
   const project = selectedLocalProject();
   $('chatProjectContext').hidden = !project;
   $('chatProjectName').textContent = project?.name ?? '';
-  ui($('chatTitle'), 'textContent', () => summary ? shownSessionTitle(summary) : t("New chat"));
+  const chatTitle = () => summary ? shownSessionTitle(summary) : t("New chat");
+  ui($('chatTitle'), 'textContent', chatTitle);
+  ui($('chatTitle'), 'title', chatTitle);
 
   paintDeliveryControls();
   paintAgentFilter();
@@ -8718,7 +8732,9 @@ function paintSwarm(state: SwarmState): void {
           top.append(clear);
         }
         const sub = el('div', 'model-sub');
-        ui(sub, 'textContent', () => [tn("{0} pending", "{0} pending", agent.pending), tn("{0} delivered", "{0} delivered", agent.delivered)].join(' · '));
+        const pendingText = () => [tn("{0} pending", "{0} pending", agent.pending), tn("{0} delivered", "{0} delivered", agent.delivered)].join(' · ');
+        ui(sub, 'textContent', pendingText);
+        ui(sub, 'title', pendingText);
         row.append(top, sub);
         if (agent.task) row.append(el('p', 'hint', agent.task));
         // Why it failed, not just that it did. A worker only reaches this state when its
@@ -9309,7 +9325,7 @@ const CHAT_INPUTS = [
   'chatBrowser', 'cosBrowserMinimize', 'browserBridgePort',
   'goalIncludeToolCalls',
   'planBackend',
-  'finishTool', 'finishHoldOnStop', 'finishLeadMinutes', 'rotateTurnMinutes', 'rotateStopFallback', 'idlePageCloseMinutes', 'localAppUsage', 'defaultChatModel', 'defaultChatReasoning', 'workerModel', 'workerReasoning', 'autoSelectSkills', 'backgroundChats', 'backgroundPlacement', 'browserOnly', 'autoRefreshPlugins',
+  'finishTool', 'finishHoldOnStop', 'finishLeadMinutes', 'rotateTurnMinutes', 'rotateStopFallback', 'idlePageCloseMinutes', 'localAppUsage', 'composerUsageChip', 'defaultChatModel', 'defaultChatReasoning', 'workerModel', 'workerReasoning', 'autoSelectSkills', 'backgroundChats', 'backgroundPlacement', 'browserOnly', 'autoRefreshPlugins',
   'goalBackend',
   'loopBackend',
   'helperModel', 'helperReasoning',
@@ -9434,6 +9450,7 @@ export function chatApply(state: AppState, previous?: Config): void {
   // After the picker took this state: the meter's Pro rule reads the picker, and before it could
   // still describe the previous model and fill a Pro chat toward a compaction point it never uses.
   paintContextMeter(sessions.find(session => session.id === selectedId) ?? null, config, confirmedComposerModel());
+  usageChip?.setEnabled(config.ui.composerUsageChip === true);
 
   applyChatChecked($<HTMLInputElement>('autoCompact'), config.compaction.auto, previous?.compaction.auto);
   applyChatValue(
@@ -11043,6 +11060,7 @@ export function initChat(next: Deps): void {
     }
   });
   initContextMeter();
+  usageChip = initUsageChip(() => openSettingsTab('usage'));
   {
     // Only the reader's own scrolling releases the send hold: the wheel, touch, scrolling keys and
     // the scrollbar itself. Clicking content (a tool group, a call's details, a link) never does,

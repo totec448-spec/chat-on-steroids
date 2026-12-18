@@ -2829,10 +2829,12 @@ safe nesting identities. Usage cache version 9 retains the distinction on record
 already available state; it does not retain raw account payloads. App `session/usage.ts` accepts
 one fresh validated snapshot, replaces rather than merges accounts/tabs, and distinguishes
 model, feature and `codex` pools. Missing/expired values mean unreported, never zero/full.
-`codex` rows come from `/backend-api/wham/usage`, which is **Codex's** usage (the 5-hour and weekly
-windows Codex's /status and ChatGPT's sidebar panel show), never a limit on ChatGPT chat messages;
-the Usage tab and the `usage` tool label them as Codex. An extension before 2.1.40 sends them as
-`shared`, which the app reads as `codex`.
+`codex` rows come from `/backend-api/wham/usage` (the 5-hour and weekly windows ChatGPT's usage
+panel and Codex's /status show). They were Codex's alone; since 2026-12-14 OpenAI combines the Chat
+and Codex limits for many accounts, and no post-merge payload is recorded here, so `codex` is only
+the stored scope name. The Usage tab says "Usage limits shown by ChatGPT (shared with Codex on many
+accounts)" and the `usage` tool uses the same neutral wording; neither says the windows are or are
+not chat limits. An extension before 2.1.40 sends them as `shared`, which the app reads as `codex`.
 
 Daily work/cost charts use a **local estimate**: cap final frontend context, then / 2 per unique
 recorded tool call, with editable divisor, multiplier and per-model comparison rates. If the
@@ -2922,6 +2924,23 @@ reading permission is on, like `read`) answers with ChatGPT's reported limits
 (`session/usage.ts` `reportedUsageLimits`), Codex's reported limits and both apps' counted tokens,
 each with its source and age; `src/main/usage-tool.ts` writes that text. Its answer depends on no chat, so the kernel never appends the Unattributed identity notice to it (`IDENTITY_FREE_TOOLS`): it answers before the page's evidence for its request arrives. Tests:
 `provider-usage-parse`, `provider-usage`, `usage-tool`, `renderer-usage`.
+
+**Composer usage chip** (`ui.composerUsageChip`, missing means off; Settings > Usage > Messages and
+limits). A read-only button inside `#contextMeter` showing the base `wham/usage` windows
+(`scope: 'codex'`, model "Codex") the app already holds: "5 h: N% left, resets <time>" and
+"Weekly: N% left, resets <time>", shortest window first. It makes no request to ChatGPT and
+reads no new field: IPC `usage:limits` / preload `getUsageLimits()` return `reportedUsageLimits()`
+(rows of any age, a local in-memory read) and `src/shared/usage-chip.ts` `usageChipState` decides
+what may be shown. Fresh (observed within 10 minutes, like the Usage tab) shows the value; an
+older reading, or a window whose reset has passed, shows only "Last seen <age>" with no percent;
+nothing known hides it. A window that reset while another is still current is left out. The
+renderer (`src/renderer/usage-chip.ts`) re-reads every 30 seconds while the setting is on and when
+the window is shown again; a new reading appears on the next tick. The main process logs each
+change of what the chip may show once (`usage chip: ...`), not each poll. The toolbar shows
+the percentages only ("5 h: 72% left · Weekly: 41% left"): the reset times are in the chip's
+accessible name and title, because the composer has no room for them beside the model name. Below
+a 640 px chat column the chip is hidden. Click opens Settings > Usage. Tests: `usage-chip`, `usage-chip-renderer`,
+`ipc` (`usage:limits`), `config`.
 
 ## 13. Extension, account models and browser preferences
 
