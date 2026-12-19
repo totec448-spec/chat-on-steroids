@@ -6,7 +6,7 @@ import type {
 } from '../codex/filesystem.js';
 import type { RemoteFolder, Root } from '../../shared/types.js';
 import { SftpError, type SftpClient, type SftpStats } from './sftp.js';
-import { sftpFor } from './ssh.js';
+import { sftpFor, sshAddressKey } from './ssh.js';
 
 /**
  * The file system the tools work on (#1469): this computer's, or a server's over SFTP. Both take
@@ -44,6 +44,11 @@ export const localFs: ProjectFs = {
   remove: (target, options) => local.remove(target, options),
   walk: (root, options) => local.walk(root, options)
 };
+
+/** Namespace for state keyed by a resolved file path, shared with the SFTP connection pool. */
+export function projectFilesystemKey(root: Root): string {
+  return root.remote ? `ssh:${sshAddressKey(root.remote)}` : 'local';
+}
 
 export function fsForRoot(root: Root): ProjectFs {
   return root.remote ? sftpFs(root.remote) : localFs;

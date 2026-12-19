@@ -112,6 +112,8 @@ export interface AppliedPatchChange {
 /** `AppliedPatchDelta`: the textual file changes actually committed while applying a patch. */
 export interface AppliedPatchDelta {
   changes: AppliedPatchChange[];
+  /** Primary failed operation, independent of any changes subsequently rolled back. */
+  failedPath?: string;
   /** False once a partial write means the recorded changes may not describe what is on disk. */
   exact: boolean;
 }
@@ -219,8 +221,12 @@ export async function applyHunksWithMode(
   fs: ProjectFs = localFs
 ): Promise<AppliedPatchDelta> {
   const delta = emptyDelta();
+  let activePath: string | undefined;
   try {
-    const affectedPaths = await applyHunksToFiles(hunks, updateFileMode, cwd, resolvePath, delta, fs);
+    const affectedPaths = await applyHunksToFiles(hunks, updateFileMode, cwd, resolvePath, delta, fs, path => {
+      activePath = path;
+    });
+    activePath = undefined;
     printSummary(affectedPaths, stdout);
     return delta;
   } catch (error) {
@@ -228,6 +234,7 @@ export async function applyHunksWithMode(
     writeLine(stderr, message);
     const applyPatchError =
       error instanceof ApplyPatchError ? error : ApplyPatchError.io('I/O error', error);
+    if (activePath !== undefined) delta.failedPath = activePath;
     throw new ApplyPatchFailure(applyPatchError, delta);
   }
 }
@@ -242,7 +249,8 @@ async function applyHunksToFiles(
   cwd: string,
   resolvePath: PatchPathResolver,
   delta: AppliedPatchDelta,
-  fs: ProjectFs
+  fs: ProjectFs,
+  setActivePath: (path: string | undefined) => void
 ): Promise<AffectedPaths> {
   if (hunks.length === 0) throw new Error('No files were modified.');
 
@@ -262,8 +270,10 @@ async function applyHunksToFiles(
   };
 
   for (const hunk of hunks) {
+    setActivePath(undefined);
     const affectedPath = hunkPath(hunk);
     const resolved = resolveHunkPath(hunk, cwd, resolvePath);
+    setActivePath(resolved);
 
     if (hunk.kind === 'add_file') {
       await ensurePatchSourceWithinBudget(fs, resolved, true);
@@ -315,10 +325,13 @@ async function applyHunksToFiles(
     );
 
     if (hunk.movePath !== null) {
+      setActivePath(undefined);
       const destination = resolvePath(hunk.movePath, cwd);
+      setActivePath(destination);
       const overwrittenMoveContent = await readOptionalFileTextForDelta(fs, destination, delta);
       const destinationPreimage = await captureMoveDestinationPreimage(fs, destination, overwrittenMoveContent);
       await tryWrite(writeFileWithMissingParentRetry(fs, destination, newContents));
+      setActivePath(resolved);
       const destinationChangeIndex = delta.changes.length;
       delta.changes.push({
         path: destination,
@@ -637,7 +650,9 @@ export async function verifyApplyPatchArgs(
   cwd: string,
   updateFileMode: ApplyPatchFileUpdateMode,
   resolvePath: PatchPathResolver = defaultPathResolver,
-  fs: ProjectFs = localFs
+  fs: ProjectFs = localFs,
+  /** Reports the resolved target before each sequential check, including move destinations. */
+  onVerifyTarget?: (path: string) => void
 ): Promise<ApplyPatchAction> {
   const effectiveCwd = args.workdir === null ? cwd : resolvePath(args.workdir, cwd);
   const changes = new Map<string, ApplyPatchFileChange>();
@@ -645,6 +660,7 @@ export async function verifyApplyPatchArgs(
 
   for (const hunk of args.hunks) {
     const path = resolveHunkPath(hunk, effectiveCwd, resolvePath);
+    onVerifyTarget?.(path);
     const before = pending.get(path);
     // The budget guards a file this call is about to read off disk. A path an earlier hunk in
     // this patch already wrote has no such read: its content is the patch's own text, which the
@@ -691,7 +707,10 @@ export async function verifyApplyPatchArgs(
     // destination now, while the dry run can still refuse the *whole* patch. A destination an
     // earlier hunk already created/removed is represented by `pending` and must use that
     // simulated state instead of re-reading stale disk state.
-    if (movePath !== null && !pending.has(movePath)) await verifyPatchFileTarget(fs, movePath, true);
+    if (movePath !== null && !pending.has(movePath)) {
+      onVerifyTarget?.(movePath);
+      await verifyPatchFileTarget(fs, movePath, true);
+    }
     changes.set(path, { kind: 'update', movePath, newContent: newContents });
     if (movePath === null) {
       pending.set(path, { present: true, content: newContents });
