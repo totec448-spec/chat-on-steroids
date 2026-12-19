@@ -473,3 +473,32 @@ it('does not clear a mutation block for a file skipped at the read output limit'
     expect(await readFile(`${dir}/a.ts`, 'utf8')).toBe('export const a = 1;\n');
   });
 });
+
+it('keeps a mutation blocked when a range returns no lines from a nonempty file', async () => {
+  await withPatchServer(async call => {
+    const patch = (line: string) => call('apply_patch', {
+      patch: `*** Begin Patch\n*** Update File: /proj/a.ts\n@@\n-${line}\n+ok\n*** End Patch`
+    });
+    for (const bad of ['one', 'two', 'three']) expect((await patch(bad)).isError).toBe(true);
+    const read = await call('read', { paths: ['/proj/a.ts'], start_line: 100 });
+    expect(read.content?.[0]?.text).toContain('no lines');
+    expect((await patch('export const a = 1;')).content?.[0]?.text).toContain('MUTATION_RECOVERY_REQUIRED');
+  });
+});
+
+it('does not penalize a valid hunk when verification fails on another file', async () => {
+  await withPatchServer(async (call, dir) => {
+    const edit = '*** Begin Patch\n*** Update File: /proj/a.ts\n@@\n-export const a = 1;\n+ok\n';
+    for (const bad of ['one', 'two', 'three']) {
+      const reply = await call('apply_patch', { patch: `${edit}*** Update File: /proj/b.ts\n@@\n-${bad}\n+x\n*** End Patch` });
+      expect(reply.content?.[0]?.text).toContain('verification failed');
+    }
+    const blocked = await call('apply_patch', {
+      patch: '*** Begin Patch\n*** Update File: /proj/b.ts\n@@\n-export const b = 1;\n+ok\n*** End Patch'
+    });
+    expect(blocked.content?.[0]?.text).toContain('MUTATION_RECOVERY_REQUIRED');
+    const applied = await call('apply_patch', { patch: `${edit}*** End Patch` });
+    expect(applied.isError, applied.content?.[0]?.text).not.toBe(true);
+    expect(await readFile(`${dir}/a.ts`, 'utf8')).toBe('ok\n');
+  });
+});

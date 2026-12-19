@@ -593,7 +593,9 @@ export async function verifyApplyPatchArgs(
   cwd: string,
   updateFileMode: ApplyPatchFileUpdateMode,
   resolvePath: PatchPathResolver = defaultPathResolver,
-  fs: ProjectFs = localFs
+  fs: ProjectFs = localFs,
+  /** Reports the resolved target before each sequential check, including move destinations. */
+  onVerifyTarget?: (path: string) => void
 ): Promise<ApplyPatchAction> {
   const effectiveCwd = args.workdir === null ? cwd : resolvePath(args.workdir, cwd);
   const changes = new Map<string, ApplyPatchFileChange>();
@@ -601,6 +603,7 @@ export async function verifyApplyPatchArgs(
 
   for (const hunk of args.hunks) {
     const path = resolveHunkPath(hunk, effectiveCwd, resolvePath);
+    onVerifyTarget?.(path);
     const before = pending.get(path);
     // The budget guards a file this call is about to read off disk. A path an earlier hunk in
     // this patch already wrote has no such read: its content is the patch's own text, which the
@@ -647,7 +650,10 @@ export async function verifyApplyPatchArgs(
     // destination now, while the dry run can still refuse the *whole* patch. A destination an
     // earlier hunk already created/removed is represented by `pending` and must use that
     // simulated state instead of re-reading stale disk state.
-    if (movePath !== null && !pending.has(movePath)) await verifyPatchFileTarget(fs, movePath, true);
+    if (movePath !== null && !pending.has(movePath)) {
+      onVerifyTarget?.(movePath);
+      await verifyPatchFileTarget(fs, movePath, true);
+    }
     changes.set(path, { kind: 'update', movePath, newContent: newContents });
     if (movePath === null) {
       pending.set(path, { present: true, content: newContents });

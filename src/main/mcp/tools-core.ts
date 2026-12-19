@@ -1993,7 +1993,6 @@ async function runParsedPatch(
     return { result: fail(friendlyError(error)), content: null, exitCode: null };
   }
   const repeatTargets = [...targets.values()];
-  noteRepeatPatchTargets(repeatTargets);
   const patchCaller = currentCall()?.repeatKey ?? null;
   const streak = checkResolvedPatchStreak(patchCaller, repeatTargets);
   if (streak.blocked && streak.kind === 'patch_streak') {
@@ -2001,6 +2000,7 @@ async function runParsedPatch(
     return { result: failRepeatRecovery(streak.message), content: null, exitCode: null };
   }
   if ('error' in resolution) {
+    noteRepeatPatchTargets(repeatTargets);
     return { result: fail(friendlyError(resolution.error)), content: null, exitCode: null };
   }
   if (caps !== undefined) {
@@ -2016,15 +2016,23 @@ async function runParsedPatch(
   // (and a context-only move under Move alone would rewrite bytes). Keep each file's own endings.
   const patchUpdateMode = 'preserve_line_endings';
 
+  // A failed dry run changes nothing. Only the target being verified failed,
+  // not its already verified or not-yet-visited neighbours.
+  let verifying: string | undefined;
   try {
     await verifyApplyPatchArgs(
       effectiveArgs,
       effectiveBase.real,
       patchUpdateMode,
       resolution.resolve,
-      resolution.fs
+      resolution.fs,
+      path => { verifying = path; }
     );
   } catch (error) {
+    if (verifying !== undefined) {
+      const failed = targets.get(canonicalRepeatTargetKey(resolution.fsId, verifying));
+      if (failed) noteRepeatPatchTargets([failed]);
+    }
     return {
       result: fail(`apply_patch verification failed: ${safePatchOutput(applyPatchErrorText(error, caps?.read === true), resolution)}`),
       content: null,
@@ -2049,6 +2057,8 @@ async function runParsedPatch(
     resolvePath: resolution.resolve,
     fs: resolution.fs
   });
+  // A batch execution error need not identify the offending path.
+  if (execution.exitCode === 0 || repeatTargets.length === 1) noteRepeatPatchTargets(repeatTargets);
   let rollbackNote = '';
   if (execution.exitCode !== 0 && rollbackSnapshots !== null) {
     const rollback = await rollbackFailedPatch(rollbackSnapshots, execution.delta, resolution.fs);
@@ -2158,6 +2168,7 @@ async function patchEffectCapabilityDenial(
 }
 
 interface PatchResolution {
+  fsId: string;
   resolve: PatchPathResolver;
   /** Real path -> safe virtual path, used only for recorder change evidence. */
   virtualPaths: Map<string, string>;
@@ -2259,7 +2270,7 @@ async function resolvePatchPaths(
     }
     return resolved;
   };
-  return { resolve, virtualPaths, displayRewrites, fs: remote ? fsForRoot(remote) : localFs };
+  return { resolve, virtualPaths, displayRewrites, fsId: remote ? projectFilesystemKey(remote) : 'local', fs: remote ? fsForRoot(remote) : localFs };
 }
 
 function patchFileChanges(delta: AppliedPatchDelta, virtualPaths: ReadonlyMap<string, string>): Array<{ change: FileChange; before: string; after: string }> {
@@ -2616,7 +2627,8 @@ async function readOne(
   return {
     text,
     bytes: Buffer.byteLength(text, 'utf8'),
-    resolvedKey: canonicalRepeatTargetKey(projectFilesystemKey(resolved.root), resolved.real)
+    resolvedKey: visibleLastLine >= result.firstLine || result.totalLines === 0
+      ? canonicalRepeatTargetKey(projectFilesystemKey(resolved.root), resolved.real) : undefined
   };
 }
 
