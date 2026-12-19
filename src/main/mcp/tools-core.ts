@@ -2231,6 +2231,16 @@ async function resolvePatchPaths(
       }
     }
     const key = canonicalRepeatTargetKey(projectFilesystemKey(resolved.root), resolved.real);
+    // Codex Add File can overwrite. Only creation of a missing file is
+    // exempt; never downgrade a mutation already identified in this patch.
+    if (kind === 'add' && state === undefined) {
+      try {
+        await fsForRoot(resolved.root).getMetadata(resolved.real);
+        kind = 'mutate';
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
     if (kind !== 'add' || !targets.has(key)) {
       targets.set(key, { key, displayPath: resolved.virtual, kind: kind === 'add' ? 'add' : 'mutate' });
     }

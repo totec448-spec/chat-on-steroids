@@ -703,3 +703,24 @@ it('does not count a metadata-only response as inspection', async () => {
     expect((await patch('export const a = 1;')).content?.[0]?.text).toContain('MUTATION_RECOVERY_REQUIRED');
   }, false);
 });
+
+it.each(['apply_patch', 'exec_command'])('requires recovery before %s overwrites an existing file with Add File', async tool => {
+  await withPatchServer(async (call, dir) => {
+    for (const bad of ['one', 'two', 'three']) {
+      const reply = await call('apply_patch', {
+        patch: `*** Begin Patch\n*** Update File: /proj/a.ts\n@@\n-${bad}\n+ok\n*** End Patch`
+      });
+      expect(reply.isError).toBe(true);
+    }
+    const path = tool === 'apply_patch' ? '/proj/a.ts' : 'a.ts';
+    const patch = `*** Begin Patch\n*** Add File: ${path}\n+replacement\n*** End Patch`;
+    const overwrite = () => tool === 'apply_patch' ? call(tool, { patch })
+      : call(tool, { cmd: `apply_patch <<'PATCH'\n${patch}\nPATCH`, workdir: '/proj' });
+    const blocked = await overwrite();
+    expect(await readFile(`${dir}/a.ts`, 'utf8')).toBe('export const a = 1;\n');
+    expect(blocked.content?.[0]?.text).toContain('MUTATION_RECOVERY_REQUIRED');
+    await call('read', { paths: ['/proj/a.ts'] });
+    expect((await overwrite()).isError).not.toBe(true);
+    expect(await readFile(`${dir}/a.ts`, 'utf8')).toBe('replacement\n');
+  });
+});
