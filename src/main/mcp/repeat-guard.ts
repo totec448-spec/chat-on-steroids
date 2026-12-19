@@ -1,5 +1,4 @@
 import { providerSessionOwner } from '../session/correlation.js';
-import { registerEndpointReset } from './endpoint-state.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
@@ -33,18 +32,37 @@ export interface PatchRepeatTarget {
   kind: 'add' | 'mutate';
 }
 
+// A decision only needs the last threshold outcomes. Keep successes too: a
+// reset in one history can separate failures in another when ownership resolves.
+interface Observation {
+  order: number;
+  failure: string | null;
+}
+
 interface CallerRepeatState {
-  lastFailureSignature: string | null;
-  identicalFailures: number;
-  patchFailuresByPath: Map<string, number>;
+  calls: Observation[];
+  paths: Map<string, Observation[]>;
+}
+
+let completionOrder = 0;
+
+function latest(a: Observation[], b: Observation[], limit: number): Observation[] {
+  return [...a, ...b].sort((x, y) => y.order - x.order).slice(0, limit);
+}
+
+function rememberPath(state: CallerRepeatState, key: string, observations: Observation[]): void {
+  const history = latest(state.paths.get(key) ?? [], observations, MAX_CONSECUTIVE_PATCH_PATH_FAILURES);
+  state.paths.delete(key);
+  state.paths.set(key, history);
 }
 
 const callerStates = new Map<string, CallerRepeatState>();
 
 export function resetRepeatGuard(): void {
   callerStates.clear();
+  completionOrder = 0;
 }
-registerEndpointReset(resetRepeatGuard);
+
 
 export function repeatCallerKey(caller: {
   conversationId?: string | null;
@@ -81,19 +99,10 @@ export function promoteRepeatCallerKey(fromKey: string | null, toKey: string | n
   }
   callerStates.delete(fromKey);
   const target = getOrCreateState(toKey);
-  if (from.lastFailureSignature !== null) {
-    if (target.lastFailureSignature === from.lastFailureSignature) {
-      target.identicalFailures += from.identicalFailures;
-    } else if (target.lastFailureSignature === null || from.identicalFailures > target.identicalFailures) {
-      target.lastFailureSignature = from.lastFailureSignature;
-      target.identicalFailures = from.identicalFailures;
-    }
-  }
-  for (const [targetKey, count] of from.patchFailuresByPath) {
-    const next = (target.patchFailuresByPath.get(targetKey) ?? 0) + count;
-    target.patchFailuresByPath.delete(targetKey);
-    target.patchFailuresByPath.set(targetKey, next);
-  }
+  target.calls = latest(target.calls, from.calls, MAX_CONSECUTIVE_IDENTICAL_FAILURES);
+  for (const [key, history] of from.paths) rememberPath(target, key, history);
+  // Promotion is not a fresh access. Evict by original completion order.
+  target.paths = new Map([...target.paths].sort((a, b) => (a[1][0]?.order ?? 0) - (b[1][0]?.order ?? 0)));
   trimPatchPaths(target);
 }
 
@@ -129,10 +138,10 @@ export function toolCallSignature(surface: string, tool: string, args: unknown):
 }
 
 function trimPatchPaths(state: CallerRepeatState): void {
-  while (state.patchFailuresByPath.size > MAX_PATCH_PATHS_PER_CALLER) {
-    const oldest = state.patchFailuresByPath.keys().next().value as string | undefined;
+  while (state.paths.size > MAX_PATCH_PATHS_PER_CALLER) {
+    const oldest = state.paths.keys().next().value as string | undefined;
     if (!oldest) break;
-    state.patchFailuresByPath.delete(oldest);
+    state.paths.delete(oldest);
   }
 }
 
@@ -144,9 +153,8 @@ function getOrCreateState(key: string): CallerRepeatState {
     return existing;
   }
   const created: CallerRepeatState = {
-    lastFailureSignature: null,
-    identicalFailures: 0,
-    patchFailuresByPath: new Map()
+    calls: [],
+    paths: new Map()
   };
   callerStates.set(key, created);
   while (callerStates.size > MAX_TRACKED_CALLERS) {
@@ -174,8 +182,9 @@ export function checkResolvedPatchStreak(
 
   for (const target of targets) {
     if (target.kind === 'add') continue;
-    const count = state.patchFailuresByPath.get(target.key) ?? 0;
-    if (count >= MAX_CONSECUTIVE_PATCH_PATH_FAILURES) {
+    const history = state.paths.get(target.key);
+    if (history?.length === MAX_CONSECUTIVE_PATCH_PATH_FAILURES && history.every(event => event.failure !== null)) {
+      const count = history.length;
       return {
         blocked: true,
         kind: 'patch_streak',
@@ -205,14 +214,14 @@ export function checkRepeatBlock(
 
   if (!isExemptFromExactRepeat(tool, args)) {
     const signature = toolCallSignature(surface, tool, args);
-    if (state.lastFailureSignature === signature && state.identicalFailures >= MAX_CONSECUTIVE_IDENTICAL_FAILURES) {
+    if (state.calls.length === MAX_CONSECUTIVE_IDENTICAL_FAILURES && state.calls.every(event => event.failure === signature)) {
       return {
         blocked: true,
         kind: 'identical',
         tool,
-        count: state.identicalFailures,
+        count: state.calls.length,
         message:
-          `REPEAT_BLOCKED: ${tool} already failed ${state.identicalFailures} times in a row with identical arguments. ` +
+          `REPEAT_BLOCKED: ${tool} already failed ${state.calls.length} times in a row with identical arguments. ` +
           'No tool was run. Read the previous error, inspect the target again, or change your arguments/approach instead of repeating the same call.'
       };
     }
@@ -237,40 +246,20 @@ export function recordRepeatOutcome(
   if (!callerKey || outcome === 'ignored') return;
   const state = getOrCreateState(callerKey);
 
-  // Only the patch handler knows whether a command was intercepted as a patch.
-  const patchTargets = ctx?.resolvedPatchTargets ?? [];
-
-  if (outcome === 'ok') {
-    if (!isExemptFromExactRepeat(tool, args)) {
-      state.lastFailureSignature = null;
-      state.identicalFailures = 0;
-    }
-    for (const target of patchTargets) {
-      state.patchFailuresByPath.delete(target.key);
-    }
-    if (tool === 'read') {
-      for (const key of ctx?.resolvedReadTargets ?? []) {
-        state.patchFailuresByPath.delete(key);
-      }
-    }
-    return;
-  }
-
+  const order = ++completionOrder;
   if (!isExemptFromExactRepeat(tool, args)) {
-    const signature = toolCallSignature(surface, tool, args);
-    if (state.lastFailureSignature === signature) {
-      state.identicalFailures += 1;
-    } else {
-      state.lastFailureSignature = signature;
-      state.identicalFailures = 1;
-    }
+    const failure = outcome === 'failed' ? toolCallSignature(surface, tool, args) : null;
+    state.calls.unshift({ order, failure });
+    state.calls.length = Math.min(state.calls.length, MAX_CONSECUTIVE_IDENTICAL_FAILURES);
   }
 
-  for (const target of patchTargets) {
-    if (target.kind === 'add') continue;
-    const next = (state.patchFailuresByPath.get(target.key) ?? 0) + 1;
-    state.patchFailuresByPath.delete(target.key);
-    state.patchFailuresByPath.set(target.key, next);
+  // Intercepted shell patches report the same resolved targets as direct patches.
+  const touched = new Set(outcome === 'ok' && tool === 'read' ? ctx?.resolvedReadTargets : []);
+  for (const target of ctx?.resolvedPatchTargets ?? []) {
+    if (outcome === 'ok' || target.kind === 'mutate') touched.add(target.key);
+  }
+  for (const key of touched) {
+    rememberPath(state, key, [{ order, failure: outcome === 'failed' ? tool : null }]);
   }
   trimPatchPaths(state);
 }

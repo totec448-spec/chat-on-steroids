@@ -2,10 +2,11 @@ import { readFile } from 'node:fs/promises';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-const ran = vi.hoisted(() => ({ calls: [] as Array<{ name: string; args: unknown }>, lateReadOwner: false }));
+const ran = vi.hoisted(() => ({ calls: [] as Array<{ name: string; args: unknown }>, lateOwner: false, swarm: false }));
 
 vi.mock('../src/main/agents.js', async (original) => ({
   ...await original<typeof import('../src/main/agents.js')>(),
+  swarmRunning: () => ran.swarm,
   isReviewerConversation: () => false,
   offerMessagesForCaller: () => null,
   acknowledgeOffersForCaller: () => null,
@@ -14,7 +15,8 @@ vi.mock('../src/main/agents.js', async (original) => ({
 }));
 vi.mock('../src/main/session/recorder.js', async (original) => ({
   ...await original<typeof import('../src/main/session/recorder.js')>(),
-  freshCallOrigin: (_tool: string, _at: number, request: string | null) => request === 'req-late' ? (ran.lateReadOwner ? 'chat-1' : null) : request?.startsWith('req-') ? request.slice(4) : null,
+  awaitFreshCallOrigin: async () => null,
+  freshCallOrigin: (_tool: string, _at: number, request: string | null) => request === 'req-late' ? (ran.lateOwner ? 'chat-1' : null) : request?.startsWith('req-') ? request.slice(4) : null,
   recordToolCall: async () => null
 }));
 vi.mock('../src/main/session/store.js', async (original) => ({
@@ -24,18 +26,19 @@ vi.mock('../src/main/session/store.js', async (original) => ({
 vi.mock('../src/main/session/input.js', () => ({
   offerToolInput: async () => ({ messages: [], reminder: '' }),
   acknowledgeToolInput: async (_session: unknown, _chat: unknown, request: string | null) => {
-    if (request === 'req-late') ran.lateReadOwner = true;
+    if (request === 'req-late') ran.lateOwner = true;
   },
   TOOL_INPUT_HEADER: '\n--- New instructions from the user ---\n'
 }));
 
 import { createRegistrar, fail, failIdentity, ok, resetToolClock } from '../src/main/mcp/kernel.js';
 import { withInboundRequestId } from '../src/main/mcp/inbound.js';
-import { defaultConfig } from '../src/main/config.js';
+import { defaultConfig, getConfig } from '../src/main/config.js';
 
 beforeEach(() => {
   ran.calls.length = 0;
-  ran.lateReadOwner = false;
+  ran.lateOwner = false;
+  ran.swarm = false;
   resetToolClock();
 });
 
@@ -52,7 +55,7 @@ function setup(behavior: (name: string, args: Record<string, unknown>) => Return
     ran.calls.push({ name, args });
     return behavior(name, args as Record<string, unknown>);
   });
-  reg('exec_command', z.object({ cmd: z.string() }));
+  reg('exec_command', z.object({ cmd: z.string(), workdir: z.string().optional() }));
   reg('write_stdin', z.object({ session_id: z.number(), chars: z.string().optional() }));
   reg('apply_patch', z.object({ patch: z.string() }));
   reg('read', z.object({ paths: z.array(z.string()) }), true);
@@ -61,16 +64,18 @@ function setup(behavior: (name: string, args: Record<string, unknown>) => Return
     withInboundRequestId(`req-${chat}`, () => calls.get(name)!(args), undefined, undefined, false, provider);
 }
 
-it('blocks a read when its owner becomes known before admission', async () => {
-  const call = setup(() => fail('file not found'));
-  const args = { paths: ['/workspace/missing.txt'] };
-  await call('read', 'chat-1', args);
-  await call('read', 'chat-1', args);
-  const blocked = await call('read', 'late', args);
+it.each([
+  ['read', { paths: ['/workspace/missing.txt'] }],
+  ['exec_command', { cmd: 'npm test' }]
+] as const)('blocks %s when its owner becomes known before admission', async (tool, args) => {
+  const call = setup(() => fail('operation failed'));
+  await call(tool, 'chat-1', args);
+  await call(tool, 'chat-1', args);
+  const blocked = await call(tool, 'late', args);
   expect(blocked.isError).toBe(true);
   expect(blocked.content[0]?.text).toContain('REPEAT_BLOCKED');
   expect(ran.calls).toHaveLength(2);
-  await call('read', 'chat-2', args);
+  await call(tool, 'chat-2', args);
   expect(ran.calls).toHaveLength(3);
 });
 
@@ -410,5 +415,61 @@ it('ignores recovery refusals through dispatch', async () => {
     });
     expect(bOk.isError).not.toBe(true);
     expect(await readFile(`${dir}/b.ts`, 'utf8')).toBe('export const b = 2;\n');
+  });
+});
+
+it.each([false, true])('rejects late proof of a blocked chat before command execution (swarm: %s)', async swarm => {
+  const registry = await import('../src/main/session/blocked-chats.js');
+  const policy = getConfig().multiAgent;
+  const previous = policy.allowUnattributedCalls;
+  policy.allowUnattributedCalls = false;
+  ran.swarm = swarm;
+  const call = setup(() => ok('ran'));
+  try {
+    vi.spyOn(registry, 'isChatBlocked').mockImplementation(id => id === 'chat-1');
+    vi.spyOn(registry, 'anyChatBlocked').mockReturnValue(true);
+    const reply = await call('exec_command', 'late', { cmd: 'npm test', workdir: '/proj' });
+    expect(ran.lateOwner).toBe(true);
+    expect(ran.calls).toHaveLength(0);
+    expect(reply.isError).toBe(true);
+  } finally {
+    policy.allowUnattributedCalls = previous;
+    vi.restoreAllMocks();
+  }
+});
+
+it.each([false, true])('keeps only failures after recovery when merging histories (reverse: %s)', async reverse => {
+  const { checkResolvedPatchStreak, recordRepeatOutcome, promoteRepeatCallerKey, checkRepeatBlock } =
+    await import('../src/main/mcp/repeat-guard.js');
+  const from = 'req:late', to = 'chat:primary';
+  const [first, second] = reverse ? [to, from] : [from, to];
+  const targets = [{ key: 'a', displayPath: '/a', kind: 'mutate' as const }];
+  const failPatch = (key: string) => recordRepeatOutcome(key, 'core', 'apply_patch', {}, 'failed', { resolvedPatchTargets: targets });
+  for (let i = 0; i < 3; i++) failPatch(first);
+  recordRepeatOutcome(second, 'core', 'read', {}, 'ok', { resolvedReadTargets: ['a'] });
+  failPatch(first);
+  promoteRepeatCallerKey(from, to);
+  expect(checkRepeatBlock(to, 'core', 'apply_patch', {}).blocked).toBe(false);
+  expect(checkResolvedPatchStreak(to, targets).blocked).toBe(false);
+  failPatch(to);
+  expect(checkRepeatBlock(to, 'core', 'apply_patch', {}).blocked).toBe(true);
+  expect(checkResolvedPatchStreak(to, targets).blocked).toBe(false);
+  failPatch(to);
+  expect(checkResolvedPatchStreak(to, targets).blocked).toBe(true);
+});
+
+it('does not clear a mutation block for a file skipped at the read output limit', async () => {
+  await withPatchServer(async (call, dir) => {
+    const { writeFile } = await import('node:fs/promises');
+    const { MAX_READ_BYTES } = await import('../src/main/fsops.js');
+    await writeFile(`${dir}/large.txt`, 'abcdefghij\n'.repeat(Math.ceil(MAX_READ_BYTES / 11)));
+    const patch = (line: string) => call('apply_patch', {
+      patch: `*** Begin Patch\n*** Update File: /proj/a.ts\n@@\n-${line}\n+ok\n*** End Patch`
+    });
+    for (const bad of ['one', 'two', 'three']) expect((await patch(bad)).isError).toBe(true);
+    const read = await call('read', { paths: ['/proj/large.txt', '/proj/a.ts'], max_bytes: MAX_READ_BYTES });
+    expect(read.content?.[0]?.text?.includes('read the remaining paths')).toBe(true);
+    expect((await patch('export const a = 1;')).content?.[0]?.text).toContain('MUTATION_RECOVERY_REQUIRED');
+    expect(await readFile(`${dir}/a.ts`, 'utf8')).toBe('export const a = 1;\n');
   });
 });

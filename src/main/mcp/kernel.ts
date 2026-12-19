@@ -1,4 +1,3 @@
-import { resetEndpointState } from './endpoint-state.js';
 import { offerToolInput, acknowledgeToolInput, TOOL_INPUT_HEADER } from '../session/input.js';
 import { STRICT_REFUSAL_PROGRESS_PREFIX, UNPROVEN_WORKER_NOTICE, UNTRUSTED_NOTICE, UNTRUSTED_WORKER_NOTICE } from '../../shared/trust-notices.js';
 import { noteConnectorUse } from '../connector-proof.js';
@@ -37,7 +36,7 @@ import { CAPABILITY_LABELS, WRITE_CAPABILITIES } from '../../shared/types.js';
 import { FsOpError, formatBytes, type FileInfo } from '../fsops.js';
 import { logInfo, logWarn } from '../logger.js';
 import { toolSchema } from './tool-declarations.js';
-import { checkRepeatBlock, promoteRepeatCallerKey, recordRepeatOutcome, repeatCallerKey } from './repeat-guard.js';
+import { checkRepeatBlock, promoteRepeatCallerKey, recordRepeatOutcome, repeatCallerKey, resetRepeatGuard } from './repeat-guard.js';
 import {
   SandboxError,
   isAbsoluteVirtualPath,
@@ -378,7 +377,7 @@ export function resetToolClock(): void {
   toolCallSeenAt = null;
   surfaceToolCallAt.clear();
   transportIdentity = { checked: false, present: false };
-  resetEndpointState();
+  resetRepeatGuard();
 }
 
 /**
@@ -884,7 +883,7 @@ async function dispatchTracked(
     const resolved = callerConversation(name, startedAt, requestId);
     if (resolved) setCallerConversation(context, resolved);
   }
-    const supersededConversation = context.caller.conversationId
+  const supersededConversation = context.caller.conversationId
     ? (await conversationAttachment(context.caller.conversationId, context.caller.sessionId ?? null)) === 'superseded'
     : false;
   // Named so ChatGPT can send the person on: without it, a replaced chat only learns it is dead (#1688).
@@ -1075,14 +1074,16 @@ async function dispatchTracked(
   if (admissionRefusal === STRICT_CHAT_REFUSAL) await recordUntrustedRefusalNotice(context);
   let handlerRan = false;
   markTiming('identity');
-  const preRepeatKey = repeatCallerKey(context.caller);
-  // An absolute read can be admitted without attribution. Recheck exact proof at the
-  // last synchronous admission boundary; do not wait for the browser or reassign the call's
-  // permissions here. Proof arriving after invocation only affects the recorded outcome.
-  const lateReadOwner = name === 'read' && requestId && !context.caller.conversationId
+  // Exact proof arriving during acknowledgement can restrict execution, never
+  // grant permissions. Leave the principal used by the workspace gates untouched.
+  const lateOwner = !admissionRefusal && requestId && !context.caller.conversationId
     ? callerConversation(name, startedAt, requestId) : null;
-  const admissionRepeatKey = lateReadOwner ? repeatCallerKey({ conversationId: lateReadOwner }) : preRepeatKey;
-  if (context.caller.providerSessionKey && (lateReadOwner || context.caller.conversationId)) {
+  const owner = context.caller.conversationId ?? lateOwner;
+  if (!admissionRefusal && isChatBlocked(owner)) admissionRefusal = BLOCKED_CHAT_REFUSAL;
+  const preRepeatKey = repeatCallerKey(context.caller);
+  const admissionRepeatKey = lateOwner ? repeatCallerKey({ conversationId: lateOwner }) : preRepeatKey;
+  context.repeatKey = admissionRepeatKey;
+  if (!admissionRefusal && owner && context.caller.providerSessionKey) {
     promoteRepeatCallerKey(repeatCallerKey({ providerSessionKey: context.caller.providerSessionKey }), admissionRepeatKey);
   }
   const repeatVerdict = checkRepeatBlock(admissionRepeatKey, surface, name, args);

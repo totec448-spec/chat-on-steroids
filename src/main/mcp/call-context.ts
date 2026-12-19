@@ -109,6 +109,8 @@ export interface CallContext {
    * a genuine failure — both come back to the model as an error result.
    */
   outcome: ToolOutcome | null;
+  /** Repeat accounting only; never an authorization principal. */
+  repeatKey?: string | null;
   evidence: CallEvidence;
   /**
    * An agent whose chat this call would identify, if the recorder can place the call.
