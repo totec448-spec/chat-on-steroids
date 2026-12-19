@@ -111,6 +111,8 @@ export interface AppliedPatchChange {
 /** `AppliedPatchDelta`: the textual file changes actually committed while applying a patch. */
 export interface AppliedPatchDelta {
   changes: AppliedPatchChange[];
+  /** Primary failed operation, independent of any changes subsequently rolled back. */
+  failedPath?: string;
   /** False once a partial write means the recorded changes may not describe what is on disk. */
   exact: boolean;
 }
@@ -218,8 +220,12 @@ export async function applyHunksWithMode(
   fs: ProjectFs = localFs
 ): Promise<AppliedPatchDelta> {
   const delta = emptyDelta();
+  let activePath: string | undefined;
   try {
-    const affectedPaths = await applyHunksToFiles(hunks, updateFileMode, cwd, resolvePath, delta, fs);
+    const affectedPaths = await applyHunksToFiles(hunks, updateFileMode, cwd, resolvePath, delta, fs, path => {
+      activePath = path;
+    });
+    activePath = undefined;
     printSummary(affectedPaths, stdout);
     return delta;
   } catch (error) {
@@ -227,6 +233,7 @@ export async function applyHunksWithMode(
     writeLine(stderr, message);
     const applyPatchError =
       error instanceof ApplyPatchError ? error : ApplyPatchError.io('I/O error', error);
+    if (activePath !== undefined) delta.failedPath = activePath;
     throw new ApplyPatchFailure(applyPatchError, delta);
   }
 }
@@ -241,7 +248,8 @@ async function applyHunksToFiles(
   cwd: string,
   resolvePath: PatchPathResolver,
   delta: AppliedPatchDelta,
-  fs: ProjectFs
+  fs: ProjectFs,
+  setActivePath: (path: string | undefined) => void
 ): Promise<AffectedPaths> {
   if (hunks.length === 0) throw new Error('No files were modified.');
 
@@ -261,8 +269,10 @@ async function applyHunksToFiles(
   };
 
   for (const hunk of hunks) {
+    setActivePath(undefined);
     const affectedPath = hunkPath(hunk);
     const resolved = resolveHunkPath(hunk, cwd, resolvePath);
+    setActivePath(resolved);
 
     if (hunk.kind === 'add_file') {
       await ensurePatchSourceWithinBudget(fs, resolved, true);
@@ -314,9 +324,12 @@ async function applyHunksToFiles(
     );
 
     if (hunk.movePath !== null) {
+      setActivePath(undefined);
       const destination = resolvePath(hunk.movePath, cwd);
+      setActivePath(destination);
       const overwrittenMoveContent = await readOptionalFileTextForDelta(fs, destination, delta);
       await tryWrite(writeFileWithMissingParentRetry(fs, destination, newContents));
+      setActivePath(resolved);
       const destinationChangeIndex = delta.changes.length;
       delta.changes.push({
         path: destination,

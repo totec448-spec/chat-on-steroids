@@ -2,19 +2,9 @@ import { providerSessionOwner } from '../session/correlation.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
-/**
- * Consecutive identical failing calls allowed before repeat-blocking intervenes.
- * On the (LIMIT + 1)-th identical consecutive attempt, the dispatcher returns
- * `REPEAT_BLOCKED` before executing the handler.
- */
-export const MAX_CONSECUTIVE_IDENTICAL_FAILURES = 2;
-
-/**
- * Consecutive failed mutating `apply_patch` (`Update`/`Delete`) attempts on the same
- * target allowed before requiring inspection (`MUTATION_RECOVERY_REQUIRED`).
- */
-export const MAX_CONSECUTIVE_PATCH_PATH_FAILURES = 3;
-
+// Thresholds count completed failures, not attempts still in flight.
+const MAX_CONSECUTIVE_IDENTICAL_FAILURES = 2;
+const MAX_CONSECUTIVE_PATCH_PATH_FAILURES = 3;
 const MAX_TRACKED_CALLERS = 512;
 const MAX_PATCH_PATHS_PER_CALLER = 64;
 
@@ -130,7 +120,7 @@ function stableJson(value: unknown, seen = new WeakSet<object>()): string {
   return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableJson(entry, seen)}`).join(',')}}`;
 }
 
-export function toolCallSignature(surface: string, tool: string, args: unknown): string {
+function toolCallSignature(surface: string, tool: string, args: unknown): string {
   return createHash('sha256')
     .update(surface)
     .update('\0')
@@ -165,15 +155,12 @@ function getOrCreateState(key: string): CallerRepeatState {
   return created;
 }
 
-export type RepeatBlockVerdict =
-  | { blocked: true; kind: 'identical'; tool: string; count: number; message: string }
-  | { blocked: true; kind: 'patch_streak'; tool: 'apply_patch'; path: string; count: number; message: string }
-  | { blocked: false };
+type RepeatVerdict = { blocked: false } | { blocked: true; count: number; message: string };
 
 export function checkResolvedPatchStreak(
   callerKey: string | null,
   targets: readonly PatchRepeatTarget[]
-): RepeatBlockVerdict {
+): RepeatVerdict {
   if (!callerKey || targets.length === 0) return { blocked: false };
   const state = touchCaller(callerKey);
   if (!state) return { blocked: false };
@@ -185,9 +172,6 @@ export function checkResolvedPatchStreak(
       const count = history.length;
       return {
         blocked: true,
-        kind: 'patch_streak',
-        tool: 'apply_patch',
-        path: target.displayPath,
         count,
         message:
           `MUTATION_RECOVERY_REQUIRED: apply_patch failed ${count} times in a row on ${target.displayPath}. ` +
@@ -203,27 +187,20 @@ export function checkRepeatBlock(
   surface: string,
   tool: string,
   args: unknown
-): RepeatBlockVerdict {
-  if (!callerKey) return { blocked: false };
-  const state = touchCaller(callerKey);
-  if (!state) return { blocked: false };
-
-  if (!isExemptFromExactRepeat(tool, args)) {
-    const signature = toolCallSignature(surface, tool, args);
-    if (state.calls.length === MAX_CONSECUTIVE_IDENTICAL_FAILURES && state.calls.every(event => event.failure === signature)) {
-      return {
-        blocked: true,
-        kind: 'identical',
-        tool,
-        count: state.calls.length,
-        message:
-          `REPEAT_BLOCKED: ${tool} already failed ${state.calls.length} times in a row with identical arguments. ` +
-          'No tool was run. Read the previous error, inspect the target again, or change your arguments/approach instead of repeating the same call.'
-      };
-    }
+): RepeatVerdict {
+  const calls = callerKey ? touchCaller(callerKey)?.calls : undefined;
+  if (calls?.length !== MAX_CONSECUTIVE_IDENTICAL_FAILURES || isExemptFromExactRepeat(tool, args)) {
+    return { blocked: false };
   }
-
-  return { blocked: false };
+  const signature = toolCallSignature(surface, tool, args);
+  if (!calls.every(event => event.failure === signature)) return { blocked: false };
+  return {
+    blocked: true,
+    count: calls.length,
+    message:
+      `REPEAT_BLOCKED: ${tool} already failed ${calls.length} times in a row with identical arguments. ` +
+      'No tool was run. Read the previous error, inspect the target again, or change your arguments/approach instead of repeating the same call.'
+  };
 }
 
 export interface RepeatOutcomeContext {

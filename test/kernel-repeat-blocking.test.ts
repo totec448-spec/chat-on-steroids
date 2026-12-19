@@ -356,7 +356,7 @@ async function withPatchServer(
   await saveConfig({ ...cfg, roots, readOnly: false });
   const endpoint = await startMcpServer(() => ({
     roots,
-    caps: { ...cfg.capabilities, read, metadata: true, edit: true, create: true, command: true },
+    caps: { ...cfg.capabilities, read, metadata: true, edit: true, create: true, move: true, deleteFile: true, command: true },
     readOnly: false,
     sessionTools: false,
     agentTools: false
@@ -571,30 +571,88 @@ it('evicts the oldest of 65 paths and clears both kinds of history on endpoint r
   expect(checkRepeatBlock(caller, 'core', 'exec_command', args).blocked).toBe(false);
 });
 
-it('does not charge individual files for a multi-file execution failure', async () => {
+async function failUpdates(call: ToolCall, path: string): Promise<void> {
+  for (const line of ['one', 'two', 'three']) {
+    const result = await call('apply_patch', {
+      patch: `*** Begin Patch\n*** Update File: /proj/${path}\n@@\n-${line}\n+ok\n*** End Patch`
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content?.[0]?.text).not.toContain('MUTATION_RECOVERY_REQUIRED');
+  }
+}
+
+it.each(['direct', 'shell'])('uses pre-patch presence for repeated targets and move destinations (%s)', async mode => {
+  await withPatchServer(async (call, dir) => {
+    const root = mode === 'direct' ? '/proj/' : '';
+    const run = async (body: string) => {
+      const patch = `*** Begin Patch\n${body}*** End Patch`;
+      const result = mode === 'direct' ? await call('apply_patch', { patch })
+        : await call('exec_command', { cmd: `apply_patch <<'PATCH'\n${patch}\nPATCH`, workdir: '/proj' });
+      return result.content?.[0]?.text;
+    };
+    await failUpdates(call, 'b.ts');
+    const move = (to: string) => `*** Update File: ${root}a.ts\n*** Move to: ${root}${to}\n@@\n-export const a = 1;\n+moved\n`;
+    expect(await run(move('b.ts'))).toContain('MUTATION_RECOVERY_REQUIRED');
+    expect(await run(`*** Delete File: ${root}b.ts\n*** Add File: ${root}b.ts\n+new\n`)).toContain('MUTATION_RECOVERY_REQUIRED');
+    expect(await readFile(`${dir}/b.ts`, 'utf8')).toBe('export const b = 1;\n');
+    await failUpdates(call, 'moved.ts');
+    expect(await run(move('moved.ts'))).toContain('Exit code: 0');
+    expect(existsSync(`${dir}/a.ts`)).toBe(false);
+    expect(await readFile(`${dir}/moved.ts`, 'utf8')).toBe('moved\n');
+  });
+});
+
+it.each(['direct', 'shell'])('allows edits to a file just created within the same patch (%s)', async mode => {
+  await withPatchServer(async (call, dir) => {
+    await failUpdates(call, 'new.ts');
+    const path = mode === 'direct' ? '/proj/new.ts' : 'new.ts';
+    const patch = `*** Begin Patch\n*** Add File: ${path}\n+one\n*** Update File: ${path}\n@@\n-one\n+two\n*** Update File: ${path}\n@@\n-two\n+three\n*** End Patch`;
+    const result = mode === 'direct' ? await call('apply_patch', { patch })
+      : await call('exec_command', { cmd: `apply_patch <<'PATCH'\n${patch}\nPATCH`, workdir: '/proj' });
+    expect(result.content?.[0]?.text).toContain('Exit code: 0');
+    expect(await readFile(`${dir}/new.ts`, 'utf8')).toBe('three\n');
+  });
+});
+
+it.each(['a', 'b', 'c'])('charges only the failed write in a rolled-back batch (%s)', async failed => {
   const { localFs } = await import('../src/main/remote/project-fs.js');
   const { join } = await import('node:path');
+  const { writeFile } = await import('node:fs/promises');
   await withPatchServer(async (call, dir) => {
-    const edit = (file: string, value: string) => `*** Update File: /proj/${file}.ts\n@@\n-export const ${file} = 1;\n+${value}\n`;
+    const files = ['a', 'b', 'c'];
+    const initial = (file: string) => `export const ${file} = 1;`;
+    await writeFile(join(dir, 'c.ts'), `${initial('c')}\n`);
+    const edit = (file: string, value: string) => `*** Update File: /proj/${file}.ts\n@@\n-${initial(file)}\n+${value}\n`;
     const patch = (body: string) => call('apply_patch', { patch: `*** Begin Patch\n${body}*** End Patch` });
     const write = localFs.writeFile;
+    let attempts = 0;
     const fault = vi.spyOn(localFs, 'writeFile').mockImplementation(async (path, bytes) => {
-      if (path === join(dir, 'b.ts')) throw new Error('simulated write failure');
+      if (path === join(dir, `${failed}.ts`)) {
+        attempts++;
+        throw new Error('simulated write failure');
+      }
       return write(path, bytes);
     });
     try {
       for (const value of ['one', 'two', 'three']) {
-        const result = await patch(edit('a', value) + edit('b', value));
+        const result = await patch(files.map(file => edit(file, value)).join(''));
         expect(result.content?.[0]?.text).toContain('Exit code: 1');
-        expect(await readFile(join(dir, 'a.ts'), 'utf8')).toBe('export const a = 1;\n');
+        for (const file of files) expect(await readFile(join(dir, `${file}.ts`), 'utf8')).toBe(`${initial(file)}\n`);
       }
+      const next = await patch(files.map(file => edit(file, 'four')).join(''));
+      expect(next.content?.[0]?.text).toContain('MUTATION_RECOVERY_REQUIRED');
+      expect(attempts).toBe(3);
     } finally {
       fault.mockRestore();
     }
-    for (const file of ['a', 'b']) {
+    for (const file of files.filter(file => file !== failed)) {
       expect((await patch(edit(file, 'ok'))).isError).not.toBe(true);
       expect(await readFile(join(dir, `${file}.ts`), 'utf8')).toBe('ok\n');
     }
+    expect((await patch(edit(failed, 'ok'))).content?.[0]?.text).toContain('MUTATION_RECOVERY_REQUIRED');
+    await call('read', { paths: [`/proj/${failed}.ts`] });
+    expect((await patch(edit(failed, 'ok'))).isError).not.toBe(true);
+    expect(await readFile(join(dir, `${failed}.ts`), 'utf8')).toBe('ok\n');
   });
 });
 
@@ -790,5 +848,31 @@ it('recovers an image only when read actually returns it', async () => {
     const retried = await patch('six');
     expect(retried.content?.[0]?.text).toContain('verification failed');
     expect(await readFile(file)).toEqual(png);
+  });
+});
+
+it.each(['writeFile', 'remove'] as const)('attributes a failed move to the actual %s target', async operation => {
+  const { localFs } = await import('../src/main/remote/project-fs.js');
+  const { join } = await import('node:path');
+  await withPatchServer(async (call, dir) => {
+    const failed = operation === 'writeFile' ? 'b' : 'a';
+    const other = failed === 'a' ? 'b' : 'a';
+    const patch = (body: string) => call('apply_patch', { patch: `*** Begin Patch\n${body}*** End Patch` });
+    const fault = vi.spyOn(localFs, operation).mockRejectedValue(new Error('simulated move failure'));
+    try {
+      for (const value of ['one', 'two', 'three']) {
+        const result = await patch(`*** Update File: /proj/a.ts\n*** Move to: /proj/b.ts\n@@\n-export const a = 1;\n+${value}\n`);
+        expect(result.content?.[0]?.text).toContain('Exit code: 1');
+        expect(await readFile(join(dir, 'a.ts'), 'utf8')).toBe('export const a = 1;\n');
+        expect(await readFile(join(dir, 'b.ts'), 'utf8')).toBe('export const b = 1;\n');
+      }
+      expect(fault).toHaveBeenCalledTimes(3);
+    } finally {
+      fault.mockRestore();
+    }
+    const update = (file: string) => patch(`*** Update File: /proj/${file}.ts\n@@\n-export const ${file} = 1;\n+ok\n`);
+    expect((await update(failed)).content?.[0]?.text).toContain('MUTATION_RECOVERY_REQUIRED');
+    expect((await update(other)).isError).not.toBe(true);
+    expect(await readFile(join(dir, `${other}.ts`), 'utf8')).toBe('ok\n');
   });
 });

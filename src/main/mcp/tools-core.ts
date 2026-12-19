@@ -1997,8 +1997,8 @@ async function runParsedPatch(
   const call = currentCall();
   const patchCaller = call?.repeatGeneration === repeatGeneration ? call.repeatKey ?? null : null;
   const streak = checkResolvedPatchStreak(patchCaller, repeatTargets);
-  if (streak.blocked && streak.kind === 'patch_streak') {
-    logInfo(`mcp: mutation-recovery blocked apply_patch for ${patchCaller} after ${streak.count} consecutive failures on ${streak.path}`);
+  if (streak.blocked) {
+    logInfo(`mcp: mutation-recovery blocked apply_patch after ${streak.count} consecutive failures on the same file`);
     return { result: failRepeatRecovery(streak.message), content: null, exitCode: null };
   }
   if ('error' in resolution) {
@@ -2018,8 +2018,12 @@ async function runParsedPatch(
   // (and a context-only move under Move alone would rewrite bytes). Keep each file's own endings.
   const patchUpdateMode = 'preserve_line_endings';
 
-  // A failed dry run changes nothing. Only the target being verified failed,
-  // not its already verified or not-yet-visited neighbours.
+  // Neither a successful neighbour nor a rollback identifies the failing operation.
+  const noteFailure = (path: string | undefined) => {
+    if (path === undefined) return;
+    const failed = targets.get(canonicalRepeatTargetKey(resolution.fsId, path));
+    if (failed) noteRepeatPatchTargets([failed]);
+  };
   let verifying: string | undefined;
   try {
     await verifyApplyPatchArgs(
@@ -2031,10 +2035,7 @@ async function runParsedPatch(
       path => { verifying = path; }
     );
   } catch (error) {
-    if (verifying !== undefined) {
-      const failed = targets.get(canonicalRepeatTargetKey(resolution.fsId, verifying));
-      if (failed) noteRepeatPatchTargets([failed]);
-    }
+    noteFailure(verifying);
     return {
       result: fail(`apply_patch verification failed: ${safePatchOutput(applyPatchErrorText(error, caps?.read === true), resolution)}`),
       content: null,
@@ -2059,8 +2060,8 @@ async function runParsedPatch(
     resolvePath: resolution.resolve,
     fs: resolution.fs
   });
-  // A batch execution error need not identify the offending path.
-  if (execution.exitCode === 0 || repeatTargets.length === 1) noteRepeatPatchTargets(repeatTargets);
+  if (execution.exitCode === 0) noteRepeatPatchTargets(repeatTargets);
+  else noteFailure(execution.delta.failedPath);
   let rollbackNote = '';
   if (execution.exitCode !== 0 && rollbackSnapshots !== null) {
     const rollback = await rollbackFailedPatch(rollbackSnapshots, execution.delta, resolution.fs);
@@ -2208,7 +2209,7 @@ async function resolvePatchPaths(
   const displayRewrites = new Map<string, string>();
   const touchedRoots = new Map<string, Root>();
 
-  const add = async (spelledPath: string, kind: 'add' | 'mutate' | 'destination'): Promise<{ error: unknown } | null> => {
+  const add = async (spelledPath: string, kind: PatchRepeatTarget['kind']): Promise<{ error: unknown } | null> => {
     // First resolve the sandbox identity without requiring the leaf to exist. This gives later
     // hunks a stable real key even when the path exists only in the patch's simulated state.
     let resolved = await resolveIn(roots, spelledPath, { base: baseVirtual, allowMissing: true, remote: true });
@@ -2226,8 +2227,8 @@ async function resolvePatchPaths(
         return { error };
       }
     }
-    // Codex Add File can overwrite. Only creation of a missing file is
-    // exempt; never downgrade a mutation already identified in this patch.
+    // Add and Move can both overwrite. Later hunks operate on the patch's
+    // simulated state, not a new preimage: keep the first classification.
     if (kind === 'add' && first) {
       try {
         await fsForRoot(resolved.root).getMetadata(resolved.real);
@@ -2236,9 +2237,7 @@ async function resolvePatchPaths(
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }
     }
-    if (kind !== 'add' || first) {
-      targets.set(key, { key, displayPath: resolved.virtual, kind: kind === 'add' ? 'add' : 'mutate' });
-    }
+    if (first) targets.set(key, { key, displayPath: resolved.virtual, kind });
     touchedRoots.set(resolved.root.name, resolved.root);
     realBySpelling.set(spelledPath, resolved.real);
     virtualPaths.set(resolved.real, resolved.virtual);
@@ -2251,7 +2250,7 @@ async function resolvePatchPaths(
     const sourceError = await add(hunk.path, hunk.kind === 'add_file' ? 'add' : 'mutate');
     if (sourceError) return sourceError;
     if (hunk.kind === 'update_file' && hunk.movePath !== null) {
-      const destinationError = await add(hunk.movePath, 'destination');
+      const destinationError = await add(hunk.movePath, 'add');
       if (destinationError) return destinationError;
     }
   }

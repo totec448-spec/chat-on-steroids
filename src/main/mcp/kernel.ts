@@ -1106,7 +1106,7 @@ async function dispatchTracked(
       }
       const repeat = checkRepeatBlock(key, surface, name, args);
       if (repeat.blocked) {
-        logInfo(`mcp: repeat-blocked ${name} for ${key} after ${repeat.count} consecutive failures`);
+        logInfo(`mcp: repeat-blocked ${name} after ${repeat.count} consecutive failures`);
         return Promise.resolve(fail(repeat.message));
       }
     }
