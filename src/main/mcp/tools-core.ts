@@ -2559,6 +2559,7 @@ async function readOne(
     return {
       text,
       bytes: Buffer.byteLength(text, 'utf8'),
+      resolvedKey: canonicalRepeatTargetKey(projectFilesystemKey(resolved.root), resolved.real),
       image: { data: image.base64, mimeType: image.mimeType }
     };
   }

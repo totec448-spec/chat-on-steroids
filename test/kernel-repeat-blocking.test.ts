@@ -766,3 +766,29 @@ it.skipIf(!sftpServer || process.platform !== 'linux')('keeps SFTP case variants
     server.kill();
   }
 });
+
+it('recovers an image only when read actually returns it', async () => {
+  await withPatchServer(async (call, dir) => {
+    const { writeFile } = await import('node:fs/promises');
+    const path = '/proj/pixel.png';
+    const file = `${dir}/pixel.png`;
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    await writeFile(file, png);
+    const patch = (line: string) => call('apply_patch', {
+      patch: `*** Begin Patch\n*** Update File: ${path}\n@@\n-${line}\n+ok\n*** End Patch`
+    });
+    for (const bad of ['one', 'two', 'three']) expect((await patch(bad)).isError).toBe(true);
+    expect((await patch('four')).content?.[0]?.text).toContain('MUTATION_RECOVERY_REQUIRED');
+    await writeFile(file, 'invalid image');
+    const partial = await call('read', { paths: [path, '/proj/a.ts'] });
+    expect(partial.isError).not.toBe(true);
+    expect(partial.content?.[0]?.text).toContain('ERROR');
+    expect((await patch('five')).content?.[0]?.text).toContain('MUTATION_RECOVERY_REQUIRED');
+    await writeFile(file, png);
+    const read = await call('read', { paths: [path] });
+    expect(read.content).toContainEqual(expect.objectContaining({ type: 'image', mimeType: 'image/png' }));
+    const retried = await patch('six');
+    expect(retried.content?.[0]?.text).toContain('verification failed');
+    expect(await readFile(file)).toEqual(png);
+  });
+});
