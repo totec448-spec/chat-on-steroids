@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-const ran = vi.hoisted(() => ({ calls: [] as Array<{ name: string; args: unknown }>, lateOwner: false, swarm: false, restriction: '' }));
+const ran = vi.hoisted(() => ({ calls: [] as Array<{ name: string; args: unknown }>, lateOwner: false, proveOnAck: true, swarm: false, restriction: '' }));
 
 vi.mock('../src/main/agents.js', async (original) => ({
   ...await original<typeof import('../src/main/agents.js')>(),
@@ -42,7 +42,7 @@ vi.mock('../src/main/rotation-fence.js', async original => ({
 vi.mock('../src/main/session/input.js', () => ({
   offerToolInput: async () => ({ messages: [], reminder: '' }),
   acknowledgeToolInput: async (_session: unknown, _chat: unknown, request: string | null) => {
-    if (request === 'req-late') ran.lateOwner = true;
+    if (request === 'req-late' && ran.proveOnAck) ran.lateOwner = true;
   },
   TOOL_INPUT_HEADER: '\n--- New instructions from the user ---\n'
 }));
@@ -54,12 +54,13 @@ import { defaultConfig, getConfig } from '../src/main/config.js';
 beforeEach(() => {
   ran.calls.length = 0;
   ran.lateOwner = false;
+  ran.proveOnAck = true;
   ran.swarm = false;
   ran.restriction = '';
   resetToolClock();
 });
 
-function setup(behavior: (name: string, args: Record<string, unknown>) => ReturnType<typeof ok>) {
+function setup(behavior: (name: string, args: Record<string, unknown>) => ReturnType<typeof ok> | Promise<ReturnType<typeof ok>>) {
   const calls = new Map<string, (args: object) => Promise<{ isError?: boolean; content: Array<{ text?: string }> }>>();
   const server = { registerTool: (name: string, _schema: unknown, callback: (args: object) => Promise<never>) => { calls.set(name, callback); } };
   const caps = { ...defaultConfig().capabilities, read: true, edit: true, create: true, command: true };
@@ -328,7 +329,7 @@ it('keeps distinct POSIX target names separate', async () => {
 
 type ToolCall = (name: string, args: Record<string, unknown>) => Promise<{ isError?: boolean; content?: Array<{ text?: string }> }>;
 
-async function withPatchServer(run: (call: ToolCall, dir: string) => Promise<void>) {
+async function withPatchServer(run: (call: ToolCall, dir: string) => Promise<void>, read = true) {
   const fsp = await import('node:fs/promises');
   const os = await import('node:os');
   const nodePath = await import('node:path');
@@ -348,7 +349,7 @@ async function withPatchServer(run: (call: ToolCall, dir: string) => Promise<voi
   await saveConfig({ ...cfg, roots: [{ name: 'proj', path: dir }], readOnly: false });
   const endpoint = await startMcpServer(() => ({
     roots: [{ name: 'proj', path: dir }],
-    caps: { ...cfg.capabilities, read: true, edit: true, create: true, command: true },
+    caps: { ...cfg.capabilities, read, metadata: true, edit: true, create: true, command: true },
     readOnly: false,
     sessionTools: false,
     agentTools: false
@@ -644,4 +645,61 @@ it('does not replace an earlier strict allowlist refusal with a late identity', 
     trusted.mockRestore();
     policy.strictChatAllowlist = previous;
   }
+});
+
+it.each(['ingress', 'acknowledgement'])('promotes the same request history before admission at %s', async timing => {
+  const call = setup(() => fail('failed'));
+  const args = { cmd: 'test' };
+  ran.proveOnAck = false;
+  await call('exec_command', 'late', args);
+  await call('exec_command', 'late', args);
+  ran.lateOwner = timing === 'ingress';
+  ran.proveOnAck = true;
+  expect((await call('exec_command', 'late', args)).content[0]?.text).toContain('REPEAT_BLOCKED');
+  expect((await call('exec_command', 'chat-1', args)).content[0]?.text).toContain('REPEAT_BLOCKED');
+  expect(ran.calls).toHaveLength(2);
+  await call('exec_command', 'other', args);
+  expect(ran.calls).toHaveLength(3);
+});
+
+it.each([
+  { reset: false, slowSuccess: false, blocked: true },  // second failure finishes last
+  { reset: false, slowSuccess: true, blocked: false },  // success clears both newer failures
+  { reset: true, slowSuccess: false, blocked: false },  // prior endpoint cannot add a failure
+  { reset: true, slowSuccess: true, blocked: true }      // prior endpoint cannot erase failures
+])('orders concurrent outcomes (reset: $reset, slow success: $slowSuccess)', async ({ reset, slowSuccess, blocked }) => {
+  let enter!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { enter = resolve; });
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let first = true;
+  const call = setup(async () => {
+    if (first) {
+      first = false;
+      enter();
+      await wait;
+      if (slowSuccess) return ok('finished');
+    }
+    return fail('failed');
+  });
+  const run = () => call('exec_command', `parallel-${slowSuccess}`, { cmd: 'test' });
+  const slow = run();
+  await started;
+  if (reset) resetToolClock();
+  await run();
+  if (slowSuccess) await run();
+  release();
+  expect((await slow).content[0]?.text).toContain(slowSuccess ? 'finished' : 'failed');
+  expect((await run()).content[0]?.text?.includes('REPEAT_BLOCKED')).toBe(blocked);
+});
+
+it('does not count a metadata-only response as inspection', async () => {
+  await withPatchServer(async call => {
+    const patch = (line: string) => call('apply_patch', {
+      patch: `*** Begin Patch\n*** Update File: /proj/a.ts\n@@\n-${line}\n+ok\n*** End Patch`
+    });
+    for (const bad of ['one', 'two', 'three']) expect((await patch(bad)).isError).toBe(true);
+    const read = await call('read', { paths: ['/proj/a.ts'] });
+    expect(read.content?.[0]?.text).toContain('file contents need the Read files permission');
+    expect((await patch('export const a = 1;')).content?.[0]?.text).toContain('MUTATION_RECOVERY_REQUIRED');
+  }, false);
 });

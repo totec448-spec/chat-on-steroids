@@ -58,11 +58,14 @@ function rememberPath(state: CallerRepeatState, key: string, observations: Obser
 
 const callerStates = new Map<string, CallerRepeatState>();
 
+// A handler can outlive its HTTP connection and the endpoint that accepted it.
+export let repeatGeneration = Symbol();
+
 export function resetRepeatGuard(): void {
+  repeatGeneration = Symbol();
   callerStates.clear();
   completionOrder = 0;
 }
-
 
 export function repeatCallerKey(caller: {
   conversationId?: string | null;

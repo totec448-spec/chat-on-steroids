@@ -112,6 +112,7 @@ export interface CallContext {
   /** Late evidence can restrict a reviewer, never grant workspace or process access. */
   lateRestrictionOwner?: string;
   /** Repeat accounting only; never an authorization principal. */
+  repeatGeneration?: symbol;
   repeatKey?: string | null;
   evidence: CallEvidence;
   /**

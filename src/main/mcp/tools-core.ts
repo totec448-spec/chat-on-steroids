@@ -154,6 +154,7 @@ import {
 import {
   canonicalRepeatTargetKey,
   checkResolvedPatchStreak,
+  repeatGeneration,
   type PatchRepeatTarget
 } from './repeat-guard.js';
 import {
@@ -1993,7 +1994,8 @@ async function runParsedPatch(
     return { result: fail(friendlyError(error)), content: null, exitCode: null };
   }
   const repeatTargets = [...targets.values()];
-  const patchCaller = currentCall()?.repeatKey ?? null;
+  const call = currentCall();
+  const patchCaller = call?.repeatGeneration === repeatGeneration ? call.repeatKey ?? null : null;
   const streak = checkResolvedPatchStreak(patchCaller, repeatTargets);
   if (streak.blocked && streak.kind === 'patch_streak') {
     logInfo(`mcp: mutation-recovery blocked apply_patch for ${patchCaller} after ${streak.count} consecutive failures on ${streak.path}`);

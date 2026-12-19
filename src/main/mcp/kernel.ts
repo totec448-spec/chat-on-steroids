@@ -36,7 +36,7 @@ import { CAPABILITY_LABELS, WRITE_CAPABILITIES } from '../../shared/types.js';
 import { FsOpError, formatBytes, type FileInfo } from '../fsops.js';
 import { logInfo, logWarn } from '../logger.js';
 import { toolSchema } from './tool-declarations.js';
-import { checkRepeatBlock, promoteRepeatCallerKey, recordRepeatOutcome, repeatCallerKey, resetRepeatGuard } from './repeat-guard.js';
+import { checkRepeatBlock, promoteRepeatCallerKey, recordRepeatOutcome, repeatCallerKey, repeatGeneration, resetRepeatGuard } from './repeat-guard.js';
 import {
   SandboxError,
   isAbsoluteVirtualPath,
@@ -708,6 +708,7 @@ export async function dispatch(
     startedAt: Date.now(),
     tool: name,
     activity: summarizeRunningCall(name, args, emptyEvidence()),
+    repeatGeneration: parent?.repeatGeneration ?? repeatGeneration,
     transportKey,
     agent: null,
     allowUnattributed: getConfig().multiAgent.allowUnattributedCalls,
@@ -1094,16 +1095,20 @@ async function dispatchTracked(
   let handlerRan = false;
   markTiming('identity');
   const preRepeatKey = repeatCallerKey(context.caller);
-  const admissionRepeatKey = lateOwner ? repeatCallerKey({ conversationId: lateOwner }) : preRepeatKey;
-  context.repeatKey = admissionRepeatKey;
   const invokeHandler = (): Promise<ToolResult> => {
-    if (owner && context.caller.providerSessionKey) {
-      promoteRepeatCallerKey(repeatCallerKey({ providerSessionKey: context.caller.providerSessionKey }), admissionRepeatKey);
-    }
-    const repeat = checkRepeatBlock(admissionRepeatKey, surface, name, args);
-    if (repeat.blocked) {
-      logInfo(`mcp: repeat-blocked ${name} for ${admissionRepeatKey} after ${repeat.count} consecutive failures`);
-      return Promise.resolve(fail(repeat.message));
+    if (context.repeatGeneration === repeatGeneration) {
+      const key = lateOwner ? repeatCallerKey({ conversationId: lateOwner }) : preRepeatKey;
+      context.repeatKey = key;
+      // A provider may use one request ID for several calls in the same turn.
+      if (owner) {
+        promoteRepeatCallerKey(repeatCallerKey({ requestId }), key);
+        promoteRepeatCallerKey(repeatCallerKey({ providerSessionKey: context.caller.providerSessionKey }), key);
+      }
+      const repeat = checkRepeatBlock(key, surface, name, args);
+      if (repeat.blocked) {
+        logInfo(`mcp: repeat-blocked ${name} for ${key} after ${repeat.count} consecutive failures`);
+        return Promise.resolve(fail(repeat.message));
+      }
     }
     handlerRan = true;
     return run();
@@ -1193,7 +1198,7 @@ async function dispatchTracked(
   }
   // Nested exec children are counted under their own names, like direct calls.
   noteToolCall(name, toolOutcome(result), Date.now() - callStartedAt);
-  if (handlerRan) {
+  if (handlerRan && context.repeatGeneration === repeatGeneration) {
     const postRepeatKey = repeatCallerKey(context.caller);
     if (!providerIdentityChanged) promoteRepeatCallerKey(preRepeatKey, postRepeatKey);
     const outcomeFailed =
