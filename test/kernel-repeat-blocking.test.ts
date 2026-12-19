@@ -2,12 +2,19 @@ import { readFile } from 'node:fs/promises';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-const ran = vi.hoisted(() => ({ calls: [] as Array<{ name: string; args: unknown }>, lateOwner: false, swarm: false }));
+const ran = vi.hoisted(() => ({ calls: [] as Array<{ name: string; args: unknown }>, lateOwner: false, swarm: false, restriction: '' }));
 
 vi.mock('../src/main/agents.js', async (original) => ({
   ...await original<typeof import('../src/main/agents.js')>(),
   swarmRunning: () => ran.swarm,
-  isReviewerConversation: () => false,
+  workerPrimeOwner: (id: string) => id === 'chat-1' && ran.restriction === 'profile'
+    ? { owned: true, setupProfileId: 'other' } : { owned: false },
+  isReviewerConversation: (id: string) => id === 'chat-1' && ran.restriction === 'reviewer',
+  retiredWorkerForConversation: (id: string) => id === 'chat-1' && ran.restriction === 'retired'
+    ? { id: 'worker-1', reason: 'test' } : null,
+  dormantWorkerNotice: (id: string) => id === 'chat-1' && ran.restriction === 'dormant' ? 'WORKER_DORMANT' : null,
+  endedWorkerNotice: (id: string) => id === 'chat-1' && ran.restriction === 'ended' ? 'WORKER_ENDED' : null,
+  silentCeilingWorkerNotice: (id: string) => id === 'chat-1' && ran.restriction === 'silent' ? 'WORKER_SILENT' : null,
   offerMessagesForCaller: () => null,
   acknowledgeOffersForCaller: () => null,
   noteAgentAlive: () => null,
@@ -21,7 +28,16 @@ vi.mock('../src/main/session/recorder.js', async (original) => ({
 }));
 vi.mock('../src/main/session/store.js', async (original) => ({
   ...await original<typeof import('../src/main/session/store.js')>(),
-  conversationAttachment: async () => 'current'
+  conversationAttachment: async (id: string) => id === 'chat-1' && ran.restriction === 'superseded' ? 'superseded' : 'current',
+  replacementOf: async () => null
+}));
+vi.mock('../src/main/session/continuation.js', async original => ({
+  ...await original<typeof import('../src/main/session/continuation.js')>(),
+  compactingConversation: (id: string) => id === 'chat-1' && ran.restriction === 'compacting' ? {} : null
+}));
+vi.mock('../src/main/rotation-fence.js', async original => ({
+  ...await original<typeof import('../src/main/rotation-fence.js')>(),
+  rotationFenced: (id: string) => id === 'chat-1' && ran.restriction === 'rotation'
 }));
 vi.mock('../src/main/session/input.js', () => ({
   offerToolInput: async () => ({ messages: [], reminder: '' }),
@@ -39,6 +55,7 @@ beforeEach(() => {
   ran.calls.length = 0;
   ran.lateOwner = false;
   ran.swarm = false;
+  ran.restriction = '';
   resetToolClock();
 });
 
@@ -46,7 +63,7 @@ function setup(behavior: (name: string, args: Record<string, unknown>) => Return
   const calls = new Map<string, (args: object) => Promise<{ isError?: boolean; content: Array<{ text?: string }> }>>();
   const server = { registerTool: (name: string, _schema: unknown, callback: (args: object) => Promise<never>) => { calls.set(name, callback); } };
   const caps = { ...defaultConfig().capabilities, read: true, edit: true, create: true, command: true };
-  const registrar = createRegistrar(server as never, { roots: [], caps, readOnly: false }, 'core');
+  const registrar = createRegistrar(server as never, { roots: [], caps, readOnly: false, setupProfileId: 'local' }, 'core');
   const reg = (name: string, schema: z.ZodTypeAny, readOnly = false) => registrar.register(name, {
     description: name,
     inputSchema: schema,
@@ -428,10 +445,13 @@ it.each([false, true])('rejects late proof of a blocked chat before command exec
   try {
     vi.spyOn(registry, 'isChatBlocked').mockImplementation(id => id === 'chat-1');
     vi.spyOn(registry, 'anyChatBlocked').mockReturnValue(true);
+    const { getLog } = await import('../src/main/logger.js');
+    const start = getLog().length;
     const reply = await call('exec_command', 'late', { cmd: 'npm test', workdir: '/proj' });
     expect(ran.lateOwner).toBe(true);
     expect(ran.calls).toHaveLength(0);
     expect(reply.isError).toBe(true);
+    expect(getLog().slice(start).filter(e => /exec_command.*CHAT_BLOCKED/.test(e.message))).toHaveLength(1);
   } finally {
     policy.allowUnattributedCalls = previous;
     vi.restoreAllMocks();
@@ -501,4 +521,127 @@ it('does not penalize a valid hunk when verification fails on another file', asy
     expect(applied.isError, applied.content?.[0]?.text).not.toBe(true);
     expect(await readFile(`${dir}/a.ts`, 'utf8')).toBe('ok\n');
   });
+});
+
+it.each([
+  ['profile', 'WORKER_CONNECTION_PROFILE_MISMATCH'],
+  ['retired', 'WORKER_RETIRED'], ['dormant', 'WORKER_DORMANT'], ['ended', 'WORKER_ENDED'],
+  ['silent', 'WORKER_SILENT'], ['compacting', 'COMPACTION_IN_PROGRESS'],
+  ['superseded', 'CONVERSATION_SUPERSEDED'], ['rotation', 'TURN_CONTINUING'], ['reviewer', 'TOOL_DISABLED']
+])('enforces the %s restriction even when exact proof arrives during acknowledgement', async (restriction, code) => {
+  ran.restriction = restriction;
+  const call = setup(() => ok('ran'));
+  const args = { patch: 'test' };
+  for (const caller of ['chat-1', 'late']) {
+    const result = await call('apply_patch', caller, args);
+    expect(result.content[0]?.text, caller).toContain(code);
+    expect(ran.calls).toHaveLength(0);
+  }
+  expect(ran.lateOwner).toBe(true);
+  await call('apply_patch', 'other', args);
+  expect(ran.calls).toHaveLength(1);
+});
+
+it('evicts the oldest of 65 paths and clears both kinds of history on endpoint reset', async () => {
+  const { checkResolvedPatchStreak, checkRepeatBlock, recordRepeatOutcome } = await import('../src/main/mcp/repeat-guard.js');
+  const caller = 'chat:primary';
+  const target = (n: number) => ({ key: String(n), displayPath: `/${n}`, kind: 'mutate' as const });
+  for (let n = 0; n < 65; n++) {
+    for (let i = 0; i < 3; i++) {
+      recordRepeatOutcome(caller, 'core', 'apply_patch', { n, i }, 'failed', { resolvedPatchTargets: [target(n)] });
+    }
+  }
+  const blocked = (n: number) => checkResolvedPatchStreak(caller, [target(n)]).blocked;
+  expect(blocked(0)).toBe(false);
+  expect(blocked(1)).toBe(true);
+  expect(blocked(64)).toBe(true);
+  const args = { cmd: 'test' };
+  for (let i = 0; i < 2; i++) recordRepeatOutcome(caller, 'core', 'exec_command', args, 'failed');
+  expect(checkRepeatBlock(caller, 'core', 'exec_command', args).blocked).toBe(true);
+  resetToolClock();
+  expect(blocked(64)).toBe(false);
+  expect(checkRepeatBlock(caller, 'core', 'exec_command', args).blocked).toBe(false);
+});
+
+it('does not charge individual files for a multi-file execution failure', async () => {
+  const { localFs } = await import('../src/main/remote/project-fs.js');
+  const { join } = await import('node:path');
+  await withPatchServer(async (call, dir) => {
+    const edit = (file: string, value: string) => `*** Update File: /proj/${file}.ts\n@@\n-export const ${file} = 1;\n+${value}\n`;
+    const patch = (body: string) => call('apply_patch', { patch: `*** Begin Patch\n${body}*** End Patch` });
+    const write = localFs.writeFile;
+    const fault = vi.spyOn(localFs, 'writeFile').mockImplementation(async (path, bytes) => {
+      if (path === join(dir, 'b.ts')) throw new Error('simulated write failure');
+      return write(path, bytes);
+    });
+    try {
+      for (const value of ['one', 'two', 'three']) {
+        const result = await patch(edit('a', value) + edit('b', value));
+        expect(result.content?.[0]?.text).toContain('Exit code: 1');
+        expect(await readFile(join(dir, 'a.ts'), 'utf8')).toBe('export const a = 1;\n');
+      }
+    } finally {
+      fault.mockRestore();
+    }
+    for (const file of ['a', 'b']) {
+      expect((await patch(edit(file, 'ok'))).isError).not.toBe(true);
+      expect(await readFile(join(dir, `${file}.ts`), 'utf8')).toBe('ok\n');
+    }
+  });
+});
+
+it('refuses when late proof disappears during the attachment check', async () => {
+  const store = await import('../src/main/session/store.js');
+  const check = vi.spyOn(store, 'conversationAttachment').mockImplementationOnce(async () => {
+    ran.lateOwner = false;
+    return 'current';
+  });
+  try {
+    const result = await setup(() => ok('ran'))('exec_command', 'late', { cmd: 'test' });
+    expect(result.content[0]?.text).toContain('CALLER_IDENTITY_CHANGED');
+    expect(ran.calls).toHaveLength(0);
+  } finally {
+    check.mockRestore();
+  }
+});
+
+it('does not grant late proof the workspace identity required by an active swarm', async () => {
+  const policy = getConfig().multiAgent;
+  const previous = policy.allowUnattributedCalls;
+  policy.allowUnattributedCalls = false;
+  ran.swarm = true;
+  try {
+    const call = setup(() => ok('ran'));
+    const result = await call('exec_command', 'late', { cmd: 'test' });
+    expect(ran.lateOwner).toBe(true);
+    expect(result.content[0]?.text).toContain('CALLER_IDENTITY_REQUIRED');
+    expect(ran.calls).toHaveLength(0);
+    await call('exec_command', 'chat-1', { cmd: 'test' });
+    expect(ran.calls).toHaveLength(1);
+  } finally {
+    policy.allowUnattributedCalls = previous;
+  }
+});
+
+it('does not replace an earlier strict allowlist refusal with a late identity', async () => {
+  const policy = getConfig().multiAgent;
+  const previous = policy.strictChatAllowlist;
+  const store = await import('../src/main/session/store.js');
+  const trust = await import('../src/main/session/trusted-chats.js');
+  const lookup = vi.spyOn(store, 'findSessionByConversation').mockResolvedValue(null);
+  const trusted = vi.spyOn(trust, 'isChatTrusted').mockImplementation(id => id === 'chat-1');
+  policy.strictChatAllowlist = true;
+  try {
+    const call = setup(() => ok('ran'));
+    const result = await call('exec_command', 'late', { cmd: 'test' });
+    expect(ran.lateOwner).toBe(true);
+    expect(result.content[0]?.text).toContain('CHAT_NOT_TRUSTED');
+    expect(ran.calls).toHaveLength(0);
+    await call('exec_command', 'chat-1', { cmd: 'test' });
+    expect(ran.calls).toHaveLength(1);
+  } finally {
+    lookup.mockRestore();
+    trusted.mockRestore();
+    policy.strictChatAllowlist = previous;
+  }
 });

@@ -109,6 +109,8 @@ export interface CallContext {
    * a genuine failure — both come back to the model as an error result.
    */
   outcome: ToolOutcome | null;
+  /** Late evidence can restrict a reviewer, never grant workspace or process access. */
+  lateRestrictionOwner?: string;
   /** Repeat accounting only; never an authorization principal. */
   repeatKey?: string | null;
   evidence: CallEvidence;

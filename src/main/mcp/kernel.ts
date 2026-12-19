@@ -150,8 +150,8 @@ const WORKER_CONNECTION_PROFILE_REFUSAL =
   'No local tool was run. Return to the owning prime and switch back to the connection that created this worker family; ' +
   'cross-profile worker routing is not automatic.';
 
-function workerConnectionProfileRefusal(caller: CallCaller): string | null {
-  const owner = caller.conversationId ? workerPrimeOwner(caller.conversationId) : null;
+function workerConnectionProfileRefusal(caller: CallCaller, conversationId = caller.conversationId): string | null {
+  const owner = conversationId ? workerPrimeOwner(conversationId) : null;
   return owner?.owned && owner.setupProfileId && caller.setupProfileId &&
     owner.setupProfileId !== caller.setupProfileId ? WORKER_CONNECTION_PROFILE_REFUSAL : null;
 }
@@ -883,7 +883,7 @@ async function dispatchTracked(
     const resolved = callerConversation(name, startedAt, requestId);
     if (resolved) setCallerConversation(context, resolved);
   }
-  const supersededConversation = context.caller.conversationId
+  let supersededConversation = context.caller.conversationId
     ? (await conversationAttachment(context.caller.conversationId, context.caller.sessionId ?? null)) === 'superseded'
     : false;
   // Named so ChatGPT can send the person on: without it, a replaced chat only learns it is dead (#1688).
@@ -997,28 +997,6 @@ async function dispatchTracked(
     }
   }
   context.agent = isFinish ? agentForFinishCaller(context.caller) : agentForCaller(context.caller);
-  const retiredWorker = retiredWorkerForConversation(context.caller.conversationId);
-  // A ceiling-silenced worker is deliberately neither reusable nor terminal. The only ordinary
-  // call allowed through is one whose request id proved the exact retained turn and therefore
-  // cleared the marker above. Conversation identity by itself is not enough: a new user turn in
-  // the same chat must remain fenced from local tools.
-  const silentCeilingWorker = isFinish && silentFinishAuthorized
-    ? null
-    : silentCeilingWorkerNotice(context.caller.conversationId);
-  // Parking a run releases its global execution claim without retiring its worker chats. Those
-  // exact conversations remain workers, though: a stale sleeping/terminal worker tab must not
-  // turn into an ordinary unidentified chat and keep running local tools merely because another
-  // prime currently owns the active run (or because no run is active at all). Only the owning
-  // prime's explicit agents message may wake a sleeping worker.
-  const dormantWorker = isFinish ? null : dormantWorkerNotice(context.caller.conversationId);
-  // A worker that really is over learns so on its own next call. Without this its calls
-  // resolved to nobody and ran anyway, so a chat the user had ended went on writing files
-  // in the name of no agent at all.
-  // A terminal worker may do exactly one thing: retry its own idempotent finish after a lost
-  // result. It still has a tombstone identity for that call so the dispatcher can re-offer the
-  // inbox that rode on the missing result. Every other tool call from the same chat is refused
-  // by endedWorkerNotice as before.
-  const endedWorker = isFinish ? null : endedWorkerNotice(context.caller.conversationId);
   // The user's own verdict on this chat, and the only one that outranks every other. It is not
   // a lifecycle state the broker derived: somebody looked at a rogue turn they could not stop
   // from the page and stopped it here instead, so it applies to every tool on every surface,
@@ -1033,7 +1011,7 @@ async function dispatchTracked(
   // every call passes: from the moment the continuation is filed until its commit hands the
   // chat over to `superseded`, chat A gets no tool at all, and each refusal tells the model
   // the only thing it can usefully do is write the brief.
-  const compacting = !conversationPolicyRefusal && compactingConversation(context.caller.conversationId) !== null;
+  let compacting = !conversationPolicyRefusal && compactingConversation(context.caller.conversationId) !== null;
   const retiredLeaseAmbiguous =
     !allowUnattributed && hasRetiredWorkerLeases() && !context.caller.conversationId;
   const dormantLeaseAmbiguous =
@@ -1063,60 +1041,101 @@ async function dispatchTracked(
   if (!admissionRefusal && strictChatAllowlistEnabled()) {
     admissionRefusal = await conversationAccessRefusal(context.caller.conversationId);
   }
-  if (!admissionRefusal) {
-    // Make the final policy decision with no intervening await before the handler is entered.
-    // This is the revoke race's last fence. Only a final allow ends a prior refusal episode.
-    if (strictChatAllowlistEnabled()) {
-      admissionRefusal = await conversationAccessRefusal(context.caller.conversationId);
-    }
-    if (!admissionRefusal) clearUntrustedRefusalEpisode(context);
-  }
-  if (admissionRefusal === STRICT_CHAT_REFUSAL) await recordUntrustedRefusalNotice(context);
-  let handlerRan = false;
-  markTiming('identity');
-  // Exact proof arriving during acknowledgement can restrict execution, never
-  // grant permissions. Leave the principal used by the workspace gates untouched.
+  // Proof arriving during acknowledgement may restrict this call. It cannot
+  // confer a workspace, revive a worker or satisfy a missing-identity gate.
   const lateOwner = !admissionRefusal && requestId && !context.caller.conversationId
     ? callerConversation(name, startedAt, requestId) : null;
   const owner = context.caller.conversationId ?? lateOwner;
-  if (!admissionRefusal && isChatBlocked(owner)) admissionRefusal = BLOCKED_CHAT_REFUSAL;
+  if (lateOwner) {
+    const proof = requestCorrelation(requestId);
+    const sessionId = proof?.conversationId === lateOwner ? proof.sessionId : null;
+    supersededConversation = await conversationAttachment(lateOwner, sessionId) === 'superseded';
+    const current = requestCorrelation(requestId);
+    if (callerConversation(name, startedAt, requestId) !== lateOwner ||
+        current?.sessionId !== proof?.sessionId || current?.providerSessionAnchor !== proof?.providerSessionAnchor) {
+      admissionRefusal = 'CALLER_IDENTITY_CHANGED: caller proof changed during admission. No local tool was run.';
+    }
+    context.lateRestrictionOwner = lateOwner;
+  }
+  // Strict mode still checks the original principal, not late evidence.
+  if (!admissionRefusal && strictChatAllowlistEnabled()) {
+    admissionRefusal = await conversationAccessRefusal(context.caller.conversationId);
+  }
+  if (!admissionRefusal) {
+    admissionRefusal = isChatBlocked(owner) ? BLOCKED_CHAT_REFUSAL
+      : workerConnectionProfileRefusal(context.caller, owner) ??
+        (rotationFenced(owner) ? ROTATION_FENCE_REFUSAL : null);
+    if (!admissionRefusal) clearUntrustedRefusalEpisode(context);
+  }
+  if (admissionRefusal === STRICT_CHAT_REFUSAL) await recordUntrustedRefusalNotice(context);
+  compacting ||= !admissionRefusal && compactingConversation(owner) !== null;
+  const retiredWorker = retiredWorkerForConversation(owner);
+  // A ceiling-silenced worker is deliberately neither reusable nor terminal. The only ordinary
+  // call allowed through is one whose request id proved the exact retained turn and therefore
+  // cleared the marker above. Conversation identity by itself is not enough: a new user turn in
+  // the same chat must remain fenced from local tools.
+  const silentCeilingWorker = isFinish && silentFinishAuthorized
+    ? null
+    : silentCeilingWorkerNotice(owner);
+  // Parking a run releases its global execution claim without retiring its worker chats. Those
+  // exact conversations remain workers, though: a stale sleeping/terminal worker tab must not
+  // turn into an ordinary unidentified chat and keep running local tools merely because another
+  // prime currently owns the active run (or because no run is active at all). Only the owning
+  // prime's explicit agents message may wake a sleeping worker.
+  const dormantWorker = isFinish ? null : dormantWorkerNotice(owner);
+  // A worker that really is over learns so on its own next call. Without this its calls
+  // resolved to nobody and ran anyway, so a chat the user had ended went on writing files
+  // in the name of no agent at all.
+  // A terminal worker may do exactly one thing: retry its own idempotent finish after a lost
+  // result. It still has a tombstone identity for that call so the dispatcher can re-offer the
+  // inbox that rode on the missing result. Every other tool call from the same chat is refused
+  // by endedWorkerNotice as before.
+  const endedWorker = isFinish ? null : endedWorkerNotice(owner);
+  let handlerRan = false;
+  markTiming('identity');
   const preRepeatKey = repeatCallerKey(context.caller);
   const admissionRepeatKey = lateOwner ? repeatCallerKey({ conversationId: lateOwner }) : preRepeatKey;
   context.repeatKey = admissionRepeatKey;
-  if (!admissionRefusal && owner && context.caller.providerSessionKey) {
-    promoteRepeatCallerKey(repeatCallerKey({ providerSessionKey: context.caller.providerSessionKey }), admissionRepeatKey);
-  }
-  const repeatVerdict = checkRepeatBlock(admissionRepeatKey, surface, name, args);
   const invokeHandler = (): Promise<ToolResult> => {
+    if (owner && context.caller.providerSessionKey) {
+      promoteRepeatCallerKey(repeatCallerKey({ providerSessionKey: context.caller.providerSessionKey }), admissionRepeatKey);
+    }
+    const repeat = checkRepeatBlock(admissionRepeatKey, surface, name, args);
+    if (repeat.blocked) {
+      logInfo(`mcp: repeat-blocked ${name} for ${admissionRepeatKey} after ${repeat.count} consecutive failures`);
+      return Promise.resolve(fail(repeat.message));
+    }
     handlerRan = true;
     return run();
   };
+  const refuse = (reason: string): Promise<ToolResult> => {
+    // Keep only the diagnostic code, never the replacement title or chat ID.
+    const code = /^[A-Z_]+(?=:|$)/.exec(reason)?.[0] ?? 'ACCESS_DENIED';
+    logInfo(`mcp: ${name} refused before execution: ${code}`);
+    return Promise.resolve(fail(reason));
+  };
   let result = await runInCallContext(context, () =>
       admissionRefusal
-        ? Promise.resolve(fail(admissionRefusal))
+        ? refuse(admissionRefusal)
         : compacting
-        ? Promise.resolve(fail(COMPACTION_IN_PROGRESS_REFUSAL))
+        ? refuse(COMPACTION_IN_PROGRESS_REFUSAL)
         : supersededConversation
-        ? Promise.resolve(
-            fail(
-              'CONVERSATION_SUPERSEDED: Compact & Resume replaced this ChatGPT conversation. Its transcript remains readable, but it can no longer execute local tools. ' +
-                (replacement
-                  ? `The work continues in https://chatgpt.com/c/${replacement.conversationId}${replacement.title.trim() ? `, shown in Chat On Steroids as ${JSON.stringify(replacement.title.trim())}` : ''}. Tell the user to continue there; no local tool was run.`
-                  : 'Continue only in the replacement chat; no local tool was run.')
-            )
+        ? refuse(
+            'CONVERSATION_SUPERSEDED: Compact & Resume replaced this ChatGPT conversation. Its transcript remains readable, but it can no longer execute local tools. ' +
+              (replacement
+                ? `The work continues in https://chatgpt.com/c/${replacement.conversationId}${replacement.title.trim() ? `, shown in Chat On Steroids as ${JSON.stringify(replacement.title.trim())}` : ''}. Tell the user to continue there; no local tool was run.`
+                : 'Continue only in the replacement chat; no local tool was run.')
           )
         : silentCeilingWorker
-        ? Promise.resolve(fail(silentCeilingWorker))
+        ? refuse(silentCeilingWorker)
         : dormantWorker
-        ? Promise.resolve(fail(dormantWorker))
+        ? refuse(dormantWorker)
         : retiredWorker
-        ? Promise.resolve(
-            fail(
-              `WORKER_RETIRED: ${retiredWorker.id} was retired because ${retiredWorker.reason}. This chat can no longer use local tools. Stop working and return to the prime chat.`
-            )
+        ? refuse(
+            `WORKER_RETIRED: ${retiredWorker.id} was retired because ${retiredWorker.reason}. This chat can no longer use local tools. Stop working and return to the prime chat.`
           )
         : endedWorker
-        ? Promise.resolve(fail(endedWorker))
+        ? refuse(endedWorker)
         : retiredLeaseAmbiguous
         ? Promise.resolve(
             failIdentity(
@@ -1141,11 +1160,6 @@ async function dispatchTracked(
           )
         : nested && (name === 'exec' || name === 'session_finish' || isFinish)
         ? Promise.resolve(fail('DIRECT_CALL_REQUIRED: call this lifecycle tool directly, outside exec. No action was taken.'))
-        : repeatVerdict.blocked
-        ? (() => {
-            logInfo(`mcp: ${repeatVerdict.kind === 'identical' ? 'repeat-blocked' : 'mutation-recovery blocked'} ${name} for ${admissionRepeatKey} after ${repeatVerdict.count} consecutive failures`);
-            return Promise.resolve(fail(repeatVerdict.message));
-          })()
         : invokeHandler()
   );
   markTiming('handler');
@@ -1194,7 +1208,7 @@ async function dispatchTracked(
       resolvedPatchTargets: context.evidence.repeatPatchTargets
     });
   }
-  const deliveryFenced = providerIdentityChanged || Boolean(conversationPolicyRefusal) || compacting || supersededConversation || Boolean(silentCeilingWorker) ||
+  const deliveryFenced = providerIdentityChanged || Boolean(admissionRefusal) || compacting || supersededConversation || Boolean(silentCeilingWorker) ||
     Boolean(deliveryPolicyRefusal) ||
     compactingConversation(context.caller.conversationId) !== null || Boolean(context.caller.conversationId &&
       (await conversationAttachment(context.caller.conversationId, context.caller.sessionId ?? null)) === 'superseded');
@@ -1722,7 +1736,8 @@ const REVIEWER_AGENT_ACTIONS = new Set(['status', 'finish']);
  * say so rather than promising it. A call whose chat is not known is not a reviewer's.
  */
 export function reviewerRefusal(name: string, readOnly: boolean, args?: unknown): ToolResult | null {
-  if (readOnly || REVIEWER_TOOLS.has(name) || !isReviewerConversation(currentCall()?.caller.conversationId)) return null;
+  const call = currentCall();
+  if (readOnly || REVIEWER_TOOLS.has(name) || !isReviewerConversation(call?.caller.conversationId ?? call?.lateRestrictionOwner)) return null;
   const action = name === 'agents' && args && typeof args === 'object' ? (args as { action?: unknown }).action : undefined;
   if (name === 'agents' && typeof action === 'string' && REVIEWER_AGENT_ACTIONS.has(action)) return null;
   const what = name === 'agents' ? `agents${typeof action === 'string' ? ` action=${action}` : ''}` : name;
