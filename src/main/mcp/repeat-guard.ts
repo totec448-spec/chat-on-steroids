@@ -106,7 +106,7 @@ export function promoteRepeatCallerKey(fromKey: string | null, toKey: string | n
   for (const [key, history] of from.paths) rememberPath(target, key, history);
   // Promotion is not a fresh access. Evict by original completion order.
   target.paths = new Map([...target.paths].sort((a, b) => (a[1][0]?.order ?? 0) - (b[1][0]?.order ?? 0)));
-  trimPatchPaths(target);
+  trimOldest(target.paths, MAX_PATCH_PATHS_PER_CALLER);
 }
 
 function isExemptFromExactRepeat(tool: string, args: unknown): boolean {
@@ -140,31 +140,28 @@ export function toolCallSignature(surface: string, tool: string, args: unknown):
     .digest('hex');
 }
 
-function trimPatchPaths(state: CallerRepeatState): void {
-  while (state.paths.size > MAX_PATCH_PATHS_PER_CALLER) {
-    const oldest = state.paths.keys().next().value as string | undefined;
-    if (!oldest) break;
-    state.paths.delete(oldest);
+function trimOldest<T>(entries: Map<string, T>, limit: number): void {
+  for (const key of entries.keys()) {
+    if (entries.size <= limit) break;
+    entries.delete(key);
   }
 }
 
-function getOrCreateState(key: string): CallerRepeatState {
-  const existing = callerStates.get(key);
-  if (existing) {
+function touchCaller(key: string): CallerRepeatState | undefined {
+  const state = callerStates.get(key);
+  if (state) {
     callerStates.delete(key);
-    callerStates.set(key, existing);
-    return existing;
+    callerStates.set(key, state);
   }
-  const created: CallerRepeatState = {
-    calls: [],
-    paths: new Map()
-  };
+  return state;
+}
+
+function getOrCreateState(key: string): CallerRepeatState {
+  const existing = touchCaller(key);
+  if (existing) return existing;
+  const created: CallerRepeatState = { calls: [], paths: new Map() };
   callerStates.set(key, created);
-  while (callerStates.size > MAX_TRACKED_CALLERS) {
-    const oldest = callerStates.keys().next().value as string | undefined;
-    if (!oldest) break;
-    callerStates.delete(oldest);
-  }
+  trimOldest(callerStates, MAX_TRACKED_CALLERS);
   return created;
 }
 
@@ -178,10 +175,8 @@ export function checkResolvedPatchStreak(
   targets: readonly PatchRepeatTarget[]
 ): RepeatBlockVerdict {
   if (!callerKey || targets.length === 0) return { blocked: false };
-  const state = callerStates.get(callerKey);
+  const state = touchCaller(callerKey);
   if (!state) return { blocked: false };
-  callerStates.delete(callerKey);
-  callerStates.set(callerKey, state);
 
   for (const target of targets) {
     if (target.kind === 'add') continue;
@@ -210,10 +205,8 @@ export function checkRepeatBlock(
   args: unknown
 ): RepeatBlockVerdict {
   if (!callerKey) return { blocked: false };
-  const state = callerStates.get(callerKey);
+  const state = touchCaller(callerKey);
   if (!state) return { blocked: false };
-  callerStates.delete(callerKey);
-  callerStates.set(callerKey, state);
 
   if (!isExemptFromExactRepeat(tool, args)) {
     const signature = toolCallSignature(surface, tool, args);
@@ -264,5 +257,5 @@ export function recordRepeatOutcome(
   for (const key of touched) {
     rememberPath(state, key, [{ order, failure: outcome === 'failed' ? tool : null }]);
   }
-  trimPatchPaths(state);
+  trimOldest(state.paths, MAX_PATCH_PATHS_PER_CALLER);
 }

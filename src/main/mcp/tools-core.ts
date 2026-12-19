@@ -2206,34 +2206,29 @@ async function resolvePatchPaths(
   const realBySpelling = new Map<string, string>();
   const virtualPaths = new Map<string, string>();
   const displayRewrites = new Map<string, string>();
-  // The Codex verifier/runtime is sequential: a later hunk may legally read a path an earlier
-  // Add/Move created, or may deliberately fail because an earlier Delete/Move removed it. Path
-  // resolution has to model that same presence state instead of consulting only pre-patch disk.
-  const pendingPresence = new Map<string, boolean>();
-  const pathKey = (real: string): string => (process.platform === 'win32' ? real.toLowerCase() : real);
   const touchedRoots = new Map<string, Root>();
 
-  const add = async (spelledPath: string, kind: 'add' | 'mutate' | 'destination'): Promise<string | { error: unknown }> => {
+  const add = async (spelledPath: string, kind: 'add' | 'mutate' | 'destination'): Promise<{ error: unknown } | null> => {
     // First resolve the sandbox identity without requiring the leaf to exist. This gives later
     // hunks a stable real key even when the path exists only in the patch's simulated state.
     let resolved = await resolveIn(roots, spelledPath, { base: baseVirtual, allowMissing: true, remote: true });
-    const state = pendingPresence.get(pathKey(resolved.real));
-    // An untouched initial Update/Delete keeps the old strict Not-found behaviour. Once an
-    // earlier hunk has established presence/absence, the verifier owns the sequential verdict.
-    if (kind === 'mutate' && state === undefined) {
+    // Only the first reference consults pre-patch presence. The verifier owns
+    // subsequent Add/Move/Delete effects on this exact filesystem and path.
+    let key = canonicalRepeatTargetKey(projectFilesystemKey(resolved.root), resolved.real);
+    const first = !targets.has(key);
+    if (kind === 'mutate' && first) {
       try {
         resolved = await resolveIn(roots, spelledPath, { base: baseVirtual, allowMissing: false, remote: true });
+        key = canonicalRepeatTargetKey(projectFilesystemKey(resolved.root), resolved.real);
       } catch (error) {
-        const key = canonicalRepeatTargetKey(projectFilesystemKey(resolved.root), resolved.real);
         targets.clear();
         targets.set(key, { key, displayPath: resolved.virtual, kind });
         return { error };
       }
     }
-    const key = canonicalRepeatTargetKey(projectFilesystemKey(resolved.root), resolved.real);
     // Codex Add File can overwrite. Only creation of a missing file is
     // exempt; never downgrade a mutation already identified in this patch.
-    if (kind === 'add' && state === undefined) {
+    if (kind === 'add' && first) {
       try {
         await fsForRoot(resolved.root).getMetadata(resolved.real);
         kind = 'mutate';
@@ -2241,7 +2236,7 @@ async function resolvePatchPaths(
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }
     }
-    if (kind !== 'add' || !targets.has(key)) {
+    if (kind !== 'add' || first) {
       targets.set(key, { key, displayPath: resolved.virtual, kind: kind === 'add' ? 'add' : 'mutate' });
     }
     touchedRoots.set(resolved.root.name, resolved.root);
@@ -2249,19 +2244,15 @@ async function resolvePatchPaths(
     virtualPaths.set(resolved.real, resolved.virtual);
     displayRewrites.set(resolved.real, resolved.virtual);
     if (isNativeWindowsPath(spelledPath)) displayRewrites.set(spelledPath, resolved.virtual);
-    return resolved.real;
+    return null;
   };
 
   for (const hunk of hunks) {
-    const source = await add(hunk.path, hunk.kind === 'add_file' ? 'add' : 'mutate');
-    if (typeof source !== 'string') return source;
+    const sourceError = await add(hunk.path, hunk.kind === 'add_file' ? 'add' : 'mutate');
+    if (sourceError) return sourceError;
     if (hunk.kind === 'update_file' && hunk.movePath !== null) {
-      const destination = await add(hunk.movePath, 'destination');
-      if (typeof destination !== 'string') return destination;
-      pendingPresence.set(pathKey(source), false);
-      pendingPresence.set(pathKey(destination), true);
-    } else {
-      pendingPresence.set(pathKey(source), hunk.kind !== 'delete_file');
+      const destinationError = await add(hunk.movePath, 'destination');
+      if (destinationError) return destinationError;
     }
   }
 
