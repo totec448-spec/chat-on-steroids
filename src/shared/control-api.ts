@@ -38,6 +38,7 @@ export interface ControlApiEndpoint {
   port: number;
   pid: number;
   appVersion: string;
+  /** When this control API listener was created. */
   startedAt: string;
 }
 
@@ -49,8 +50,10 @@ export interface ControlApiHealth {
   actions: { enabled: boolean; routes: string[] };
   pid: number;
   appVersion: string;
-  /** When this app process started. */
+  /** Estimated app process startup time (wall time minus uptime). */
   startedAt: string;
+  /** Exact matching endpoint.json startedAt; absent on older builds. */
+  listenerStartedAt?: string;
   uptimeSeconds: number;
 }
 
