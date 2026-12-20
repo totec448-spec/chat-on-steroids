@@ -11002,7 +11002,10 @@ describe('a stop button that goes missing while the turn is still running', () =
     'A network error occurred. Please check your connection and try again.',
     'Resume stream unavailable',
     'Stream cache expired',
-    'Mesaj akışında hata oluştu'
+    'Mesaj akışında hata oluştu',
+    'Mesaj akışında hata oluştu.',
+    'MESAJ akışında HATA oluştu',
+    'MESAJ AKIŞINDA HATA OLUŞTU'
   ])(
     'classifies the newer shell failure %s as a recoverable transport failure', async (wording) => {
     live = await harness();
@@ -11019,6 +11022,24 @@ describe('a stop button that goes missing while the turn is still running', () =
     await settle();
     expect(emitted(live.sent, 'chat_error').map((entry) => entry.event)).toContainEqual(
       expect.objectContaining({ text: wording, recoverable: true }));
+  });
+
+  it.each([
+    ['account-change notice', 'Hesabınız değiştirildi. Lütfen yeniden giriş yapın.'],
+    ['access-limit notice', 'Verilerinizi korumak için konuşmalara erişim geçici olarak sınırlandırıldı.'],
+    ['different Turkish stream notice', 'Mesaj akışı kullanılamıyor. Lütfen tekrar deneyin.'],
+    ['ASCII-I spelling of the stream notice', 'MESAJ AKISINDA HATA OLUŞTU']
+  ])('does not classify a nearby Turkish %s as a recoverable transport failure', async (_kind, wording) => {
+    live = await harness();
+    startGenerating(live.document);
+    assistantTurn(live.document, 'turn-unrelated-turkish-notice', []);
+    live.hook.observe();
+    await settle();
+    alertBanner(live.document, wording);
+    live.hook.observe();
+    await settle();
+
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
   });
 
   it('records an assistant-turn interruption under the local generation that owns the timeline', async () => {
