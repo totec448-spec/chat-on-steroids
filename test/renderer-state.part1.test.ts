@@ -1092,11 +1092,16 @@ it('limits a chosen project\'s inbox to its tree page across cards and settled l
   const doc = mounted.window.document;
   const row = (id: string) => doc.querySelector<HTMLElement>(`#chatList .sess[data-id="${id}"]`);
   const settledIds = () => [...doc.querySelectorAll<HTMLElement>('.inbox-settled > .sess')].map(entry => entry.dataset.id);
+  expect(globalThis.CSS).toBe(mounted.window.CSS);
+  expect(globalThis.NodeFilter).toBe(mounted.window.NodeFilter);
   await waitFor(() => expect(row('sel')).not.toBeNull());
   row('sel')!.querySelector<HTMLElement>('.sess-top')!.click();
   await settle();
   // Five pinned chats lead the list, so the blocked one comes after a whole page of them.
-  for (const id of ['p0', 'p1', 'p2', 'p3', 'p4']) rowMenuItem(row(id)!, 'pin')!.click();
+  for (const id of ['p0', 'p1', 'p2', 'p3', 'p4']) {
+    rowMenuItem(row(id)!, 'pin')!.click();
+    expect(doc.activeElement).toBe(row(id)!.querySelector('[data-row-menu]'));
+  }
   expect(inboxCardIds(doc).slice(0, 6)).toEqual(['p0', 'p1', 'p2', 'p3', 'p4', 'needs']);
   doc.querySelector<HTMLButtonElement>('#chatList [data-inbox-control="picker"]')!.click();
   [...doc.querySelectorAll<HTMLButtonElement>('.inbox-project-picker [role="option"]')].find(option => option.textContent === 'Alpha')!.click();
@@ -1970,15 +1975,22 @@ it('keeps a quick Disconnecting on screen long enough to read, then shows the re
   const mounted = await mountChat({ hasApiKey: true });
   const doc = mounted.window.document;
   const title = () => doc.getElementById('connectionPopoverTitle')!.textContent;
-  mounted.push({ ...mounted.state, status: { ...mounted.state.status, state: 'connected' } });
-  mounted.push({ ...mounted.state, status: { ...mounted.state.status, state: 'disconnecting' } });
-  expect(title()).toBe('Disconnecting');
-  // Over in a blink: the window still says Disconnecting for a moment.
-  mounted.push({ ...mounted.state, status: { ...mounted.state.status, state: 'disconnected' } });
-  expect(title()).toBe('Disconnecting');
-  await waitFor(() => expect(title()).toBe('Not connected'), { timeout: 2500 });
-  expect(doc.getElementById('sidebarConnectionLabel')!.textContent).toBe('Connect');
-});
+  // The window holds Disconnecting for a wall-clock minimum. On a slow runner (the Intel macOS release
+  // runner, v2.1.61 publish) two pushes can be more than that apart, so the clock is held still between them.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    mounted.push({ ...mounted.state, status: { ...mounted.state.status, state: 'connected' } });
+    mounted.push({ ...mounted.state, status: { ...mounted.state.status, state: 'disconnecting' } });
+    expect(title()).toBe('Disconnecting');
+    // Over in a blink: the window still says Disconnecting for a moment.
+    mounted.push({ ...mounted.state, status: { ...mounted.state.status, state: 'disconnected' } });
+    expect(title()).toBe('Disconnecting');
+    // The minimum is over: the real state is painted when the pending timer fires.
+    vi.setSystemTime(Date.now() + 1200);
+    await waitFor(() => expect(title()).toBe('Not connected'), { timeout: 5000 });
+    expect(doc.getElementById('sidebarConnectionLabel')!.textContent).toBe('Connect');
+  } finally { vi.useRealTimers(); }
+}, 60_000);
 
 it('keeps the Settings footer action visible while settings are open', async () => {
   const mounted = await mountChat({ hasApiKey: true });

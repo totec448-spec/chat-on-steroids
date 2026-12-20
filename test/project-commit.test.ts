@@ -12,6 +12,10 @@ import {
 import { addProject } from '../src/main/projects.js';
 import { validateNewRoot } from '../src/main/sandbox.js';
 
+// Each case drives real git processes (about 200 calls in this file). On the Windows runners one case took longer than the global
+// 30 s limit twice on main (2026-12-11), and the retry then hit EBUSY on the first run's folder, so the file gets a 90 s limit.
+vi.setConfig({ testTimeout: 90_000 });
+
 const logged = vi.hoisted(() => [] as string[]);
 vi.mock('../src/main/logger.js', async original => {
   const real = await original<typeof import('../src/main/logger.js')>();
@@ -171,6 +175,28 @@ describe('commit', () => {
     expect(await git(root, 'show', ':other.ts')).toBe('export const other = 2;');
     expect(await fs.readFile(path.join(root, 'other.ts'), 'utf8')).toBe('export const other = 3;\n');
     await expect(fs.stat(path.join(root, '.git', 'index.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.skipIf(process.platform === 'win32')('runs a commit hook with Git messages in English under a non-English system language', async () => {
+    const { root, id } = await project();
+    await change(root);
+    const seen = path.join(directory, 'hook-language');
+    await fs.writeFile(path.join(root, '.git', 'hooks', 'pre-commit'),
+      `#!/bin/sh\nprintf "%s|%s" "$LC_ALL" "$LANGUAGE" > "${seen}"\n`, { mode: 0o755 });
+    const keys = ['LC_ALL', 'LC_MESSAGES', 'LANG', 'LANGUAGE'];
+    const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+    delete process.env['LC_ALL']; delete process.env['LC_MESSAGES'];
+    process.env['LANG'] = 'ru_RU.UTF-8';
+    process.env['LANGUAGE'] = 'ru';
+    try {
+      await commitProjectChanges(id, { message: 'Language of the hook', paths: ['kept.ts'], expectedToken: await revision(id) });
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+    expect(await fs.readFile(seen, 'utf8')).toBe('C|C');
   });
 
   it('preserves the sparse index and excluded directory when committing an included path', async () => {

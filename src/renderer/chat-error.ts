@@ -38,14 +38,17 @@ const RESOLVED_NOTICES_LIMIT = 1000;
 const noticeKey = (error: ChatError): string => `${error.seq}:${error.time}:${error.turnId ?? ''}:${error.message.text}`;
 
 /** Presentation only: never infer send/reload authority from error prose. */
-export function chatErrorPresentation(error: ChatError, history: readonly SessionEvent[] = []) {
+export function chatErrorPresentation(error: ChatError, history: readonly SessionEvent[] = [], chat: { proModel?: boolean } = {}) {
   const text = error.message.text.trim();
   if (text === CONVERSATION_DELETED) return { title: t('Chat deleted in ChatGPT'),
     message: t('ChatGPT no longer has this chat, so nothing more can be sent to it.'),
     next: t('Start a new chat to continue. This history stays in the app.'), resolved: false, reloaded: false };
   if (MAXIMUM_LENGTH_NOTICE.test(text)) return { title: t('Conversation at its maximum length'),
-    message: t('ChatGPT says this conversation reached its maximum length and accepts no more messages.'),
-    next: t('Start a new chat to continue. This history stays in the app.'), resolved: false, reloaded: false };
+    message: t('ChatGPT\u2019s own length limit for this conversation was reached, so it accepts no more messages. The context meter is only the app\u2019s estimate and can read well below that limit.'),
+    // Automatic compaction never starts for a Pro chat, so lowering its threshold would change nothing there.
+    next: chat.proModel
+      ? t('Start a new chat to continue. This history stays in the app. Compact & Resume, run before this point, carries the work into a fresh chat. Automatic compaction does not run for Pro models, so start Compact & Resume yourself before the limit.')
+      : t('Start a new chat to continue. This history stays in the app. Compact & Resume, run before this point, carries the work into a fresh chat; lower \u201cCompact automatically\u201d in Settings to start it earlier.'), resolved: false, reloaded: false };
   const thinking = text === 'Thinking failed';
   const stalled = text.startsWith('No visible progress for ten minutes.');
   const title = thinking ? t('Thinking failed') : stalled ? t('Response stalled') : t('ChatGPT reported a problem');

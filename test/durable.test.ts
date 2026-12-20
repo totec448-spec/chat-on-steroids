@@ -95,6 +95,32 @@ describe('durable state commit boundary', () => {
     expect(getLog().map(entry => entry.message).filter(line => line.includes('probe state'))).toHaveLength(3);
   });
 
+  it('logs once when a tolerant read finds a damaged file and treats it as empty, without its content', async () => {
+    const dir = await tempStore();
+    // A file that is not there is the normal first run: still silent.
+    await expect(readDurable('probe')).resolves.toBeNull();
+    expect(getLog().map(entry => entry.message).filter(line => line.includes('probe state'))).toHaveLength(0);
+    await writeDurableNow('probe', {});
+    const file = path.join(dir, 'state', 'probe.json');
+    const broken = '{"private-diagnostic":"fixture-only"';
+    await fs.writeFile(file, broken);
+    for (let i = 0; i < 3; i++) await expect(readDurable('probe')).resolves.toBeNull();
+    const lines = getLog().map(entry => entry.message).filter(line => line.includes('probe state'));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('damaged');
+    expect(lines[0]).not.toMatch(/fixture-only|private-diagnostic/);
+    // The file is left as it is, and a strict read of the same file does not log it a second time.
+    expect(await fs.readFile(file, 'utf8')).toBe(broken);
+    await expect(readDurable('probe', { strict: true })).rejects.toThrow();
+    expect(getLog().map(entry => entry.message).filter(line => line.includes('probe state'))).toHaveLength(1);
+    // A file that reads again clears the memory, so a later damage is reported again.
+    await writeDurableNow('probe', {});
+    await readDurable('probe');
+    await fs.writeFile(file, broken);
+    await expect(readDurable('probe')).resolves.toBeNull();
+    expect(getLog().map(entry => entry.message).filter(line => line.includes('probe state'))).toHaveLength(2);
+  });
+
   it('keeps the strict failure memory across a tolerant read of a file that still fails strictly (#2308)', async () => {
     const dir = await tempStore();
     await writeDurableNow('probe', {});

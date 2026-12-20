@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import { appearanceSchema } from '../src/main/appearance-schema.js';
 import { ACCENT_PRESETS, defaultAppearance, effectivePalette, mergeAppearance, paletteTokens, contrastRatio, readableInk, resolveTheme } from '../src/shared/appearance.js';
@@ -99,6 +100,34 @@ describe('high contrast and accent presets', () => {
         expect(contrastRatio(preset[theme], page), `${preset.id} ${theme} swatch`).toBeGreaterThanOrEqual(3);
       }
     }
+  });
+
+  it('keeps text at 4.5:1 on every surface it sits on in the default palettes, hovered rows and washes included', () => {
+    const defaults = defaultAppearance();
+    for (const theme of ['light', 'dark'] as const) {
+      const palette = defaults[theme];
+      for (const [place, background] of [['page', palette.background], ['sidebar', palette.sidebar]] as const) {
+        for (const contrast of [0, palette.contrast, 100]) {
+          for (const preset of ACCENT_PRESETS) {
+            const tokens = paletteTokens(background, preset[theme], contrast);
+            for (const surface of ['--page', '--card', '--sunk', '--hover', '--popover', '--wash', '--accent-wash', '--green-wash', '--red-wash']) {
+              for (const text of ['--ink', '--soft', '--faint', '--accent', '--blue', '--green', '--red']) {
+                expect(contrastRatio(tokens[text]!, tokens[surface] ?? background), `${theme} ${place} ${contrast} ${preset.id} ${text} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('dims a locked permission group without dimming its status line, which stays readable', () => {
+    const css = readFileSync(new URL('../src/renderer/styles.css', import.meta.url), 'utf8');
+    // The whole row at 55% turned "off in read-only mode" (--faint) into 2.2:1 grey on the card.
+    expect(css).not.toMatch(/\n\.perm\.is-locked\s*\{[^}]*opacity/);
+    const dimmed = css.match(/\n\.perm\.is-locked [^{]*\{[^}]*opacity:\s*0?\.55/g)?.join('\n') ?? '';
+    expect(dimmed).toContain('.perm-main b');
+    expect(dimmed).not.toContain('.perm-main em');
   });
 
   it('turns a theme into black or white with text at 7:1 and lines at 3:1, whatever colors were chosen', () => {

@@ -905,6 +905,73 @@ describe('cancelling', () => {
     }
   });
 
+  // #2440: a person who looked at the chat and decided an unconfirmed message did not arrive can retire its record.
+  it('retires an unconfirmed tool message only when the caller says it was not delivered, and never resends it', async () => {
+    const injected = row({ text: 'injected', state: 'tool', owner: 'req-1', conversationId: CHAT, offeredAt: 5, toolTurnId: 'turn-1' });
+    await seed([injected]);
+    const sends = vi.spyOn(startInput, 'sendDesktopInput');
+    try {
+      const plain = await post('/v1/inputs/' + injected.id + '/cancel');
+      expect(plain.status).toBe(409);
+      expect(plain.body.error).toBe('not_cancellable');
+      expect((await outbox()).map((entry) => entry.state)).toEqual(['tool']);
+
+      const dismissed = await post('/v1/inputs/' + injected.id + '/cancel', { dismissUnconfirmed: true });
+      expect(dismissed.status).toBe(200);
+      expect(dismissed.body.dismissed).toBe(true);
+      expect(dismissed.body.cancelled).toBe(false);
+      // The record does not claim the message was not sent: only that it was dismissed and will not be resent.
+      expect(dismissed.body.input).toMatchObject({ id: injected.id, state: 'cancelled', delivery: 'unconfirmed', cancelledByUser: true, deliveredAt: null });
+      expect((await outbox()).map((entry) => entry.state)).toEqual(['cancelled']);
+
+      const again = await post('/v1/inputs/' + injected.id + '/cancel', { dismissUnconfirmed: true });
+      expect(again.status).toBe(200);
+      expect(again.body.dismissed).toBe(false);
+      expect(sends).not.toHaveBeenCalled();
+    } finally {
+      sends.mockRestore();
+    }
+  });
+
+  it('reports a dismissed tool message as unconfirmed even when it still carries a browser authorization flag', async () => {
+    const injected = row({ text: 'injected', state: 'tool', owner: 'req-1', conversationId: CHAT, offeredAt: 5, toolTurnId: 'turn-1', requiresAuthorization: true });
+    await seed([injected]);
+    const dismissed = await post('/v1/inputs/' + injected.id + '/cancel', { dismissUnconfirmed: true });
+    expect(dismissed.status).toBe(200);
+    expect(dismissed.body.input).toMatchObject({ state: 'cancelled', delivery: 'unconfirmed' });
+    expect((await post('/v1/inputs/' + injected.id + '/cancel', { dismissUnconfirmed: true })).body.input.delivery).toBe('unconfirmed');
+  });
+
+  it('keeps an unconfirmed tool message while a tool call of its chat is still running', async () => {
+    const { trackInFlight, emptyEvidence } = await import('../src/main/mcp/call-context.js');
+    const injected = row({ text: 'injected', state: 'tool', owner: 'req-1', conversationId: CHAT, offeredAt: 5, toolTurnId: 'turn-1' });
+    await seed([injected]);
+    await trackInFlight({ startedAt: Date.now(), transportKey: null, agent: null, outcome: null, evidence: emptyEvidence(),
+      caller: { requestId: 'req-running', transportKey: null, conversationId: CHAT } }, async () => {
+      const refused = await post('/v1/inputs/' + injected.id + '/cancel', { dismissUnconfirmed: true });
+      expect(refused.status).toBe(409);
+      expect(refused.body.error).toBe('not_cancellable');
+    });
+    expect((await outbox()).map((entry) => entry.state)).toEqual(['tool']);
+    const after = await post('/v1/inputs/' + injected.id + '/cancel', { dismissUnconfirmed: true });
+    expect(after.status).toBe(200);
+    expect(after.body.dismissed).toBe(true);
+  });
+
+  it('does not retire a delivered message, a message that is not an unconfirmed tool message, or a bad flag', async () => {
+    const delivered = row({ state: 'sent', owner: 'page', conversationId: CHAT, offeredAt: 5, requiresAuthorization: true, sendAuthorizedAt: 6, deliveredAt: 7, messageId: 'native-1' });
+    const authorized = row({ text: 'authorized', state: 'browser', owner: 'page', conversationId: CHAT, offeredAt: Date.now(), requiresAuthorization: true, sendAuthorizedAt: Date.now() });
+    await seed([delivered, authorized]);
+    for (const id of [delivered.id, authorized.id]) {
+      const refused = await post('/v1/inputs/' + id + '/cancel', { dismissUnconfirmed: true });
+      expect(refused.status).toBe(409);
+      expect(refused.body.error).toBe('not_cancellable');
+    }
+    expect((await outbox()).map((entry) => entry.state).sort()).toEqual(['browser', 'sent']);
+    const bad = await post('/v1/inputs/' + delivered.id + '/cancel', { dismissUnconfirmed: 'yes' });
+    expect(bad.status).toBe(400);
+  });
+
   it('withdraws a message that was claimed before Send was authorized, and refuses one after', async () => {
     const claimed = row({ text: 'claimed', state: 'browser', owner: 'page', conversationId: CHAT, offeredAt: Date.now(), requiresAuthorization: true });
     const otherSession = await makeSession('Chat four', 'chat-actions-4');

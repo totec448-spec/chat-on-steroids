@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BROWSER_READ_TOOLS, BROWSER_WRITE_TOOLS, fs, mountChat, path, settle, waitFor } from './renderer-state.harness.js';
 
 vi.mock('../src/renderer/workspace-terminal.js', () => ({ createWorkspaceTerminal: () => ({
@@ -259,6 +259,63 @@ it('puts the secrets shield switch back after a save that was refused, so a late
   expect(saves.at(-1).ui.secretsShield).toBe(true);
 });
 
+it('puts the idle page closer choice back after a save that was refused (#2303)', async () => {
+  let refuse = true;
+  const saves: any[] = [];
+  const mounted = await mountChat({}, [], { saveSettings: (patch: any) => {
+    saves.push(structuredClone(patch));
+    if (refuse) return Promise.resolve({ ok: false, error: 'Settings could not be saved.' });
+    return Promise.resolve({ ok: true, data: mounted.state });
+  } });
+  const doc = mounted.window.document;
+  const select = doc.getElementById('idlePageCloseMinutes') as HTMLSelectElement;
+  select.focus();
+  select.value = '60';
+  select.dispatchEvent(new mounted.window.Event('change', { bubbles: true }));
+  await waitFor(() => expect(saves.at(-1)?.ui.idlePageCloseMinutes).toBe(60));
+  // The refusal leaves Off, as saved, even though the select still has focus.
+  await waitFor(() => expect(select.value).toBe('0'));
+  refuse = false;
+  const follow = doc.getElementById('followOutput') as HTMLInputElement;
+  follow.checked = !follow.checked;
+  follow.dispatchEvent(new mounted.window.Event('change', { bubbles: true }));
+  await waitFor(() => expect(saves.length).toBeGreaterThan(1));
+  expect(saves.at(-1).ui.idlePageCloseMinutes).toBe(0);
+});
+
+it('keeps the newer idle page closer choice while an older save is still pending (#2303)', async () => {
+  const pending: Array<() => void> = [];
+  const calls: any[] = [];
+  const mounted = await mountChat({}, [], { saveSettings: (patch: any) => {
+    calls.push(structuredClone(patch));
+    return new Promise(resolve => pending.push(() => {
+      resolve({ ok: true, data: { ...mounted.state, config: { ...mounted.state.config, ...structuredClone(patch) } } });
+    }));
+  } });
+  const w = mounted.window;
+  const select = w.document.getElementById('idlePageCloseMinutes') as HTMLSelectElement;
+  expect(select.value).toBe('0');
+  select.value = '60';
+  select.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(calls).toHaveLength(1));
+  select.value = '0';
+  select.dispatchEvent(new w.Event('change', { bubbles: true }));
+  pending.shift()!();
+  await waitFor(() => expect(calls).toHaveLength(2));
+  // The first save came back with 60; the person's newer choice is Off and must not be repainted over.
+  expect(select.value).toBe('0');
+  expect(calls[1].ui.idlePageCloseMinutes).toBe(0);
+  const developer = w.document.getElementById('developerMode') as HTMLInputElement;
+  developer.checked = !developer.checked;
+  developer.dispatchEvent(new w.Event('change', { bubbles: true }));
+  pending.shift()!();
+  await waitFor(() => expect(calls).toHaveLength(3));
+  expect(calls[2].ui.idlePageCloseMinutes).toBe(0);
+  pending.shift()!();
+  await settle();
+  expect(select.value).toBe('0');
+});
+
 it('puts the Play sounds switch back after a save that was refused (#1830)', async () => {
   let refuse = true;
   const saves: any[] = [];
@@ -389,6 +446,62 @@ it('uses native menu-bar/Dock wording on macOS instead of Windows tray copy', as
   expect(doc.getElementById('backgroundRunningCopy')!.textContent).toContain('menu bar and Dock');
   expect(doc.getElementById('backgroundRunningCopy')!.textContent).not.toContain('tray');
   expect(doc.getElementById('minimizeToTrayCopy')!.textContent).toBe('Hide the window to the menu bar when closed');
+  expect(doc.getElementById('showTrayIconRow')!.hidden).toBe(false);
+  expect(doc.getElementById('showTrayIconCopy')!.textContent).toBe('Show icon in the menu bar');
+});
+
+it.each([true, false])('restores the focused tray checkbox when saving fails (saved: %s)', async saved => {
+  const saveSettings = vi.fn(async (_patch: any) => ({ ok: false, error: 'Settings could not be saved.' }));
+  const mounted = await mountChat({ platform: { family: 'macos', name: 'macOS', desktopAutomation: true } }, [], { saveSettings });
+  mounted.state.config.ui.showTrayIcon = saved;
+  mounted.push(mounted.state);
+  const box = mounted.window.document.querySelector<HTMLInputElement>('#showTrayIcon')!;
+  box.focus();
+  expect(mounted.window.document.activeElement).toBe(box);
+  expect(box.checked).toBe(saved);
+  box.click();
+  expect(box.checked).toBe(!saved);
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  expect(saveSettings.mock.calls[0]![0].ui.showTrayIcon).toBe(!saved);
+  await waitFor(() => expect(box.checked).toBe(saved));
+  expect(mounted.window.document.activeElement).toBe(box);
+  mounted.window.document.querySelector<HTMLInputElement>('#developerMode')!.click();
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(2));
+  expect(saveSettings.mock.calls[1]![0].ui.showTrayIcon).toBe(saved);
+});
+
+it('keeps the newest tray choice across an earlier push and save reply', async () => {
+  const calls: boolean[] = [];
+  const complete: Array<() => void> = [];
+  const mounted = await mountChat({ platform: { family: 'macos', name: 'macOS', desktopAutomation: true } }, [], {
+    saveSettings: (patch: any) => {
+      calls.push(patch.ui.showTrayIcon);
+      return new Promise(resolve => complete.push(() => {
+        resolve({ ok: true, data: { ...mounted.state, config: { ...mounted.state.config, ...structuredClone(patch) } } });
+      }));
+    }
+  });
+  const box = mounted.window.document.querySelector<HTMLInputElement>('#showTrayIcon')!;
+  expect(box.checked).toBe(true);
+  box.click();
+  await waitFor(() => expect(calls).toEqual([false]));
+  box.click();
+  expect(box.checked).toBe(true);
+  mounted.push({ ...mounted.state, config: { ...mounted.state.config, ui: { ...mounted.state.config.ui, showTrayIcon: false } } });
+  expect(box.checked).toBe(true);
+  complete.shift()!();
+  await waitFor(() => expect(calls).toEqual([false, true]));
+  expect(box.checked).toBe(true);
+  complete.shift()!();
+  await settle();
+  expect(box.checked).toBe(true);
+});
+
+it('hides the menu bar icon setting row on Windows', async () => {
+  const winMounted = await mountChat({
+    platform: { family: 'windows', name: 'Windows', desktopAutomation: true }
+  });
+  expect(winMounted.window.document.getElementById('showTrayIconRow')!.hidden).toBe(true);
 });
 
 it('surfaces the existing root rename API in the folder row', async () => {
@@ -1011,106 +1124,129 @@ it('counts a plugin ChatGPT used in an earlier run, so a restart does not reopen
   expect(chatgpt.classList.contains('is-done')).toBe(false);
 });
 
-// Mounts the whole app many times over; under a fully parallel suite that alone can pass 30 s.
-it('recognizes a finished first step after a restart from live or lasting evidence, without a click', async () => {
+// Each case below mounts the whole app once, so a slow runner slows one case, not a run of twelve.
+// The cases used to be two tests of twelve and forty-three renders; on the Intel macOS release runner
+// either one passed its 60 s limit and the retries only repeated the whole run (#2432).
+describe('recognizes a finished first step after a restart from live or lasting evidence, without a click', () => {
   type External = { present: boolean; version: string | null; lastSeenAt: number | null; signedIn?: boolean | null;
     proof?: { version: string; signedIn: boolean } | null; chatgptAccess?: boolean };
-  // Each scenario is a fresh launch: main.ts binds to the window it is first imported into.
+  // Each case is a fresh launch: main.ts binds to the window it is first imported into.
   const launch = async (overrides: Record<string, unknown> = {}) => { vi.resetModules(); return mountChat(overrides, []); };
-  const scenario = async (browser: 'chrome' | 'cos', external: External | null, extra: Record<string, unknown> = {}) => {
+  const scenario = async (browser: 'chrome' | 'cos', external: (app: string) => External | null,
+    extra: (app: string) => Record<string, unknown> = () => ({})) => {
     const mounted = await launch();
+    const app = mounted.state.update.current as string;
     const state = structuredClone(mounted.state);
     state.config.ui = { ...state.config.ui, chatBrowser: browser };
-    state.bridge = { ...state.bridge, running: true, paired: true, present: true, externalExtension: external, ...extra };
+    state.bridge = { ...state.bridge, running: true, paired: true, present: true, externalExtension: external(app), ...extra(app) };
     mounted.push(state);
     const doc = mounted.window.document;
     return {
       done: doc.querySelector('[data-step="browser"]')!.classList.contains('is-done'),
       choosing: !(doc.getElementById('browserLocationStage') as HTMLElement).hidden,
-      status: doc.getElementById('extensionStatus')!.textContent,
-      version: state.update.current
+      status: doc.getElementById('extensionStatus')!.textContent
     };
   };
-  const now = Date.now();
-  const app = (await launch()).state.update.current as string;
   const old = '0.0.1';
 
-  // Chrome closed, but this browser had the extension and ChatGPT answered signed in there.
-  let result = await scenario('chrome', { present: false, version: null, lastSeenAt: null, signedIn: null, proof: { version: app, signedIn: true } });
-  expect(result).toMatchObject({ done: true, choosing: true, status: 'Extension installed and up to date' });
-  // Chrome open with no ChatGPT tab: no live answer, the lasting one stands.
-  result = await scenario('chrome', { present: true, version: app, lastSeenAt: now, signedIn: null, proof: { version: app, signedIn: true } });
-  expect(result).toMatchObject({ done: true, status: 'Extension connected and up to date' });
-  // Connected, but the browser keeps it off chatgpt.com: nothing could run on a ChatGPT page.
-  result = await scenario('chrome', { present: true, version: app, lastSeenAt: now, signedIn: null, proof: { version: app, signedIn: true }, chatgptAccess: false });
-  expect(result).toMatchObject({ done: false, choosing: false, status: 'The extension may not open ChatGPT' });
-  expect(document.getElementById('extensionSetupDetail')!.textContent).toContain('chatgpt.com');
-  // A live signed-out answer wins over the lasting one.
-  result = await scenario('chrome', { present: true, version: app, lastSeenAt: now, signedIn: false, proof: { version: app, signedIn: true } });
-  expect(result.done).toBe(false);
-  // Never signed in there.
-  result = await scenario('chrome', { present: true, version: app, lastSeenAt: now, signedIn: null, proof: { version: app, signedIn: false } });
-  expect(result.done).toBe(false);
-  // An old extension, live or remembered, asks to update and opens on the install part.
-  result = await scenario('chrome', { present: true, version: old, lastSeenAt: now, signedIn: true, proof: { version: app, signedIn: true } });
-  expect(result).toMatchObject({ done: false, choosing: false, status: 'Update your extension' });
-  result = await scenario('chrome', { present: false, version: null, lastSeenAt: null, proof: { version: old, signedIn: true } });
-  expect(result).toMatchObject({ done: false, choosing: false, status: 'Update your extension' });
-  // No extension ever: the install part, waiting.
-  result = await scenario('chrome', null);
-  expect(result).toMatchObject({ done: false, choosing: false, status: 'Waiting for the browser extension' });
-
+  it('counts the browser step done when Chrome is closed but this browser had the extension and ChatGPT answered signed in there', async () => {
+    const result = await scenario('chrome', (app) => ({ present: false, version: null, lastSeenAt: null, signedIn: null, proof: { version: app, signedIn: true } }));
+    expect(result).toMatchObject({ done: true, choosing: true, status: 'Extension installed and up to date' });
+  });
+  it('lets the lasting answer stand while Chrome is open with no ChatGPT tab', async () => {
+    const result = await scenario('chrome', (app) => ({ present: true, version: app, lastSeenAt: Date.now(), signedIn: null, proof: { version: app, signedIn: true } }));
+    expect(result).toMatchObject({ done: true, status: 'Extension connected and up to date' });
+  });
+  it('says the extension may not open ChatGPT when it is connected but the browser keeps it off chatgpt.com', async () => {
+    const result = await scenario('chrome', (app) => ({ present: true, version: app, lastSeenAt: Date.now(), signedIn: null, proof: { version: app, signedIn: true }, chatgptAccess: false }));
+    expect(result).toMatchObject({ done: false, choosing: false, status: 'The extension may not open ChatGPT' });
+    expect(document.getElementById('extensionSetupDetail')!.textContent).toContain('chatgpt.com');
+  });
+  it('lets a live signed-out answer win over the lasting one', async () => {
+    const result = await scenario('chrome', (app) => ({ present: true, version: app, lastSeenAt: Date.now(), signedIn: false, proof: { version: app, signedIn: true } }));
+    expect(result.done).toBe(false);
+  });
+  it('does not count the step done when the browser never signed in to ChatGPT', async () => {
+    const result = await scenario('chrome', (app) => ({ present: true, version: app, lastSeenAt: Date.now(), signedIn: null, proof: { version: app, signedIn: false } }));
+    expect(result.done).toBe(false);
+  });
+  it('asks a live old extension to update and opens on the install part', async () => {
+    const result = await scenario('chrome', (app) => ({ present: true, version: old, lastSeenAt: Date.now(), signedIn: true, proof: { version: app, signedIn: true } }));
+    expect(result).toMatchObject({ done: false, choosing: false, status: 'Update your extension' });
+  });
+  it('asks a remembered old extension to update and opens on the install part', async () => {
+    const result = await scenario('chrome', () => ({ present: false, version: null, lastSeenAt: null, proof: { version: old, signedIn: true } }));
+    expect(result).toMatchObject({ done: false, choosing: false, status: 'Update your extension' });
+  });
+  it('waits on the install part when there never was an extension', async () => {
+    const result = await scenario('chrome', () => null);
+    expect(result).toMatchObject({ done: false, choosing: false, status: 'Waiting for the browser extension' });
+  });
   // Built-in: the extension proven, signed in in its own jar, and its own copy reaching the app.
-  const proven = { present: false, version: null, lastSeenAt: null, proof: { version: app, signedIn: true } };
-  result = await scenario('cos', proven, { cosBrowserSignedIn: undefined, cosExtension: { present: true } });
-  expect(result.done).toBe(false);
-  const cos = async (signedIn: boolean | null, cosPresent: boolean) => {
+  it('does not count the built-in browser done while its own sign-in is unknown', async () => {
+    const result = await scenario('cos', (app) => ({ present: false, version: null, lastSeenAt: null, proof: { version: app, signedIn: true } }),
+      () => ({ cosBrowserSignedIn: undefined, cosExtension: { present: true } }));
+    expect(result.done).toBe(false);
+  });
+  it.each([
+    ['is signed in and its companion is connected', true, true, true],
+    ['is signed in but its companion is not connected', true, false, false],
+    ['is not signed in', false, true, false]
+  ] as const)('counts the built-in browser step done only when its own jar %s: %s', async (_what, signedIn, cosPresent, done) => {
     const mounted = await launch({ cosBrowserSignedIn: signedIn });
+    const app = mounted.state.update.current as string;
     const state = structuredClone(mounted.state);
     state.config.ui = { ...state.config.ui, chatBrowser: 'cos' };
     state.cosBrowserSignedIn = signedIn;
-    state.bridge = { ...state.bridge, running: true, paired: true, present: true, externalExtension: proven, cosExtension: { present: cosPresent } };
+    state.bridge = { ...state.bridge, running: true, paired: true, present: true,
+      externalExtension: { present: false, version: null, lastSeenAt: null, proof: { version: app, signedIn: true } }, cosExtension: { present: cosPresent } };
     mounted.push(state);
-    return mounted.window.document.querySelector('[data-step="browser"]')!.classList.contains('is-done');
-  };
-  expect(await cos(true, true)).toBe(true);
-  expect(await cos(true, false)).toBe(false);
-  expect(await cos(false, true)).toBe(false);
-}, 60_000);
+    expect(mounted.window.document.querySelector('[data-step="browser"]')!.classList.contains('is-done')).toBe(done);
+  }, 90_000);
+});
 
-// Mounts the whole app many times over; under a fully parallel suite that alone can pass 30 s.
-it('reports each path’s own sign-in, whatever the other browser says, and keeps a logout a logout', async () => {
-  vi.resetModules();
-  const mounted = await mountChat({}, []);
-  const doc = mounted.window.document;
-  const app = mounted.state.update.current as string;
-  const step = doc.querySelector('[data-step="browser"]')!;
+// One mount per case, each repainting a few times, for the same reason as above.
+describe('reports each path’s own sign-in, whatever the other browser says, and keeps a logout a logout', () => {
   type Answer = boolean | null;
-  const paint = (where: 'cos' | 'chrome', cos: { signedIn: Answer; connected: boolean },
-    external: { live: boolean; answer: Answer; proof: Answer }) => {
-    const state = structuredClone(mounted.state);
-    state.config.ui = { ...state.config.ui, chatBrowser: where };
-    state.cosBrowserSignedIn = cos.signedIn;
-    state.bridge = { ...state.bridge, running: true, paired: true, present: true, cosExtension: { present: cos.connected },
-      externalExtension: { present: external.live, version: external.live ? app : null, lastSeenAt: external.live ? Date.now() : null,
-        signedIn: external.answer, proof: { version: app, signedIn: external.proof } } };
-    mounted.push(state);
-    const status = doc.getElementById(where === 'cos' ? 'cosBrowserState' : 'externalBrowserState')!;
-    return { done: step.classList.contains('is-done'), text: status.textContent, tone: status.dataset.tone };
+  const mountPainter = async () => {
+    vi.resetModules();
+    const mounted = await mountChat({}, []);
+    const doc = mounted.window.document;
+    const app = mounted.state.update.current as string;
+    const step = doc.querySelector('[data-step="browser"]')!;
+    return (where: 'cos' | 'chrome', cos: { signedIn: Answer; connected: boolean },
+      external: { live: boolean; answer: Answer; proof: Answer }) => {
+      const state = structuredClone(mounted.state);
+      state.config.ui = { ...state.config.ui, chatBrowser: where };
+      state.cosBrowserSignedIn = cos.signedIn;
+      state.bridge = { ...state.bridge, running: true, paired: true, present: true, cosExtension: { present: cos.connected },
+        externalExtension: { present: external.live, version: external.live ? app : null, lastSeenAt: external.live ? Date.now() : null,
+          signedIn: external.answer, proof: { version: app, signedIn: external.proof } } };
+      mounted.push(state);
+      const status = doc.getElementById(where === 'cos' ? 'cosBrowserState' : 'externalBrowserState')!;
+      return { done: step.classList.contains('is-done'), text: status.textContent, tone: status.dataset.tone };
+    };
   };
-  const anyExternal = [
-    { live: true, answer: true, proof: true }, { live: true, answer: false, proof: false },
-    { live: true, answer: null, proof: null }, { live: false, answer: null, proof: null }
-  ];
   // Built-in: only its own jar and its own companion count; Chrome's sign-in changes nothing.
-  for (const external of anyExternal) {
+  it.each([
+    ['answers signed in', { live: true, answer: true, proof: true }],
+    ['answers signed out', { live: true, answer: false, proof: false }],
+    ['is open with no ChatGPT tab and no lasting answer', { live: true, answer: null, proof: null }],
+    ['is closed with no lasting answer', { live: false, answer: null, proof: null }]
+  ] as const)('reports the built-in browser’s own sign-in when Chrome %s', async (_what, external) => {
+    const paint = await mountPainter();
     expect(paint('cos', { signedIn: true, connected: true }, external)).toEqual({ done: true, text: 'Signed in. ChatGPT is connected.', tone: 'ok' });
     expect(paint('cos', { signedIn: true, connected: false }, external)).toEqual({ done: false, text: 'Signed in. Connecting to ChatGPT…', tone: 'wait' });
     expect(paint('cos', { signedIn: false, connected: true }, external)).toEqual({ done: false, text: 'Not signed in yet.', tone: 'wait' });
     expect(paint('cos', { signedIn: null, connected: true }, external)).toEqual({ done: false, text: 'Starting the built-in browser…', tone: 'wait' });
-  }
+  });
   // Your browser: only ChatGPT's answer there counts; the built-in browser's sign-in changes nothing.
-  for (const cos of [{ signedIn: true, connected: true }, { signedIn: false, connected: false }, { signedIn: null, connected: false }]) {
+  it.each([
+    ['is signed in and connected', { signedIn: true, connected: true }],
+    ['is signed out and not connected', { signedIn: false, connected: false }],
+    ['has not answered and is not connected', { signedIn: null, connected: false }]
+  ] as const)('reports your browser’s own sign-in when the built-in browser %s', async (_what, cos) => {
+    const paint = await mountPainter();
     expect(paint('chrome', cos, { live: true, answer: true, proof: true })).toEqual({ done: true, text: 'Signed in. ChatGPT is connected.', tone: 'ok' });
     expect(paint('chrome', cos, { live: true, answer: false, proof: false })).toEqual({ done: false, text: 'Not signed in to ChatGPT in Chrome.', tone: 'wait' });
     // A live logout wins over an older sign-in.
@@ -1123,8 +1259,9 @@ it('reports each path’s own sign-in, whatever the other browser says, and keep
     expect(paint('chrome', cos, { live: false, answer: null, proof: true })).toEqual({ done: true, text: 'Signed in.', tone: 'ok' });
     expect(paint('chrome', cos, { live: false, answer: null, proof: false })).toEqual({ done: false, text: 'Not signed in to ChatGPT in Chrome.', tone: 'wait' });
     expect(paint('chrome', cos, { live: false, answer: null, proof: null })).toEqual({ done: false, text: 'Open ChatGPT in Chrome to check the sign-in.', tone: 'wait' });
-  }
-}, 60_000);
+  // Nine repaints: about 1 s here, and the Intel macOS release runner is ten times slower.
+  }, 90_000);
+});
 
 it('keeps folder access discoverable after setup and navigates without granting access', async () => {
   const addRoot = vi.fn();
@@ -1214,7 +1351,7 @@ it('saves the stable connector URL option from For developers, and only with sec
   const instructions = mounted.state.config.mcp?.instructions ?? '';
   box.checked = true;
   box.dispatchEvent(new mounted.window.Event('change', { bubbles: true }));
-  await waitFor(() => expect(mounted.calls.at(-1)?.mcp).toEqual({ instructions, persistentUrls: true, suppressUnattributedNotices: false }));
+  await waitFor(() => expect(mounted.calls.at(-1)?.mcp).toEqual({ instructions, persistentUrls: true, suppressUnattributedNotices: false, browserToolsEnabled: true }));
   const unavailable = structuredClone(mounted.state) as any;
   unavailable.secureStorage = { available: false };
   unavailable.config.mcp = { instructions, persistentUrls: false };
@@ -1224,6 +1361,183 @@ it('saves the stable connector URL option from For developers, and only with sec
   unavailable.config.mcp = { instructions, persistentUrls: true };
   mounted.push(structuredClone(unavailable));
   expect(box.disabled).toBe(false);
+});
+
+it('saves browser MCP exposure separately from Desktop permissions', async () => {
+  const mounted = await mountChat();
+  const doc = mounted.window.document;
+  const box = doc.getElementById('browserMcpTools') as HTMLInputElement;
+  expect(doc.querySelector('[data-group="desktop"]')!.contains(box)).toBe(true);
+  expect(box.checked).toBe(true);
+  for (const checked of [false, true]) {
+    box.checked = checked;
+    box.dispatchEvent(new mounted.window.Event('change', { bubbles: true }));
+    await waitFor(() => expect(mounted.calls.at(-1)?.mcp.browserToolsEnabled).toBe(checked));
+    await waitFor(() => expect(doc.querySelector('.toast')?.textContent).toContain('Tools changed. Start a new ChatGPT conversation'));
+  }
+});
+
+it.each([false, true])('restores browser MCP exposure when local validation refuses a save (saved: %s)', async (saved) => {
+  const mounted = await mountChat();
+  const w = mounted.window;
+  mounted.state.config.mcp = { instructions: '', persistentUrls: false, browserToolsEnabled: saved };
+  mounted.push(structuredClone(mounted.state));
+  const box = w.document.getElementById('browserMcpTools') as HTMLInputElement;
+  const rules = w.document.getElementById('commandAllowlistRules') as HTMLTextAreaElement;
+  rules.value = 'git status && echo hi';
+  rules.dispatchEvent(new w.Event('input', { bubbles: true }));
+  expect(w.document.getElementById('commandAllowlistError')!.hidden).toBe(false);
+  box.focus();
+  box.checked = !saved;
+  box.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await settle();
+  expect(mounted.calls).toHaveLength(0);
+  expect(box.checked).toBe(saved);
+  rules.value = 'git status';
+  rules.dispatchEvent(new w.Event('input', { bubbles: true }));
+  const developer = w.document.getElementById('developerMode') as HTMLInputElement;
+  developer.checked = !developer.checked;
+  developer.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(mounted.calls).toHaveLength(1));
+  expect(mounted.calls[0].mcp.browserToolsEnabled).toBe(saved);
+});
+
+it.each([false, true])('keeps the newer queued browser MCP choice after an older save succeeds (saved: %s)', async (saved) => {
+  const pending: Array<() => void> = [];
+  const calls: any[] = [];
+  const mounted = await mountChat({}, [], { saveSettings: (patch: any) => {
+    calls.push(structuredClone(patch));
+    return new Promise(resolve => pending.push(() => {
+      resolve({ ok: true, data: { ...mounted.state, config: { ...mounted.state.config, ...structuredClone(patch) } } });
+    }));
+  } });
+  const w = mounted.window;
+  mounted.state.config.mcp = { instructions: '', persistentUrls: false, browserToolsEnabled: saved };
+  mounted.push(structuredClone(mounted.state));
+  const box = w.document.getElementById('browserMcpTools') as HTMLInputElement;
+  expect(box.checked).toBe(saved);
+  box.checked = !saved;
+  box.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(calls).toHaveLength(1));
+  box.checked = saved;
+  box.dispatchEvent(new w.Event('change', { bubbles: true }));
+  pending.shift()!();
+  await waitFor(() => expect(calls).toHaveLength(2));
+  expect(calls[1].mcp.browserToolsEnabled).toBe(saved);
+  expect(box.checked).toBe(saved);
+  const developer = w.document.getElementById('developerMode') as HTMLInputElement;
+  developer.checked = !developer.checked;
+  developer.dispatchEvent(new w.Event('change', { bubbles: true }));
+  pending.shift()!();
+  await waitFor(() => expect(calls).toHaveLength(3));
+  expect(calls[2].mcp.browserToolsEnabled).toBe(saved);
+  pending.shift()!();
+  await settle();
+  expect(box.checked).toBe(saved);
+});
+
+it.each([false, true])('preserves a repeated newer browser MCP edit when the first save fails (saved: %s)', async (saved) => {
+  const pending: Array<(ok: boolean) => void> = [];
+  const calls: any[] = [];
+  const mounted = await mountChat({}, [], { saveSettings: (patch: any) => {
+    calls.push(structuredClone(patch));
+    return new Promise(resolve => pending.push(ok => {
+      if (!ok) { resolve({ ok: false, error: 'Settings could not be saved.' }); return; }
+      mounted.state.config = { ...mounted.state.config, ...structuredClone(patch) };
+      resolve({ ok: true, data: structuredClone(mounted.state) });
+    }));
+  } });
+  const w = mounted.window;
+  mounted.state.config.mcp = { instructions: '', persistentUrls: false, browserToolsEnabled: saved };
+  mounted.push(structuredClone(mounted.state));
+  const box = w.document.getElementById('browserMcpTools') as HTMLInputElement;
+  const toggle = (checked: boolean) => {
+    box.checked = checked;
+    box.dispatchEvent(new w.Event('change', { bubbles: true }));
+  };
+  box.focus();
+  toggle(!saved);
+  await waitFor(() => expect(calls).toHaveLength(1));
+  toggle(saved);
+  toggle(!saved);
+  pending.shift()!(false);
+  await waitFor(() => expect(calls).toHaveLength(2));
+  expect(box.checked).toBe(!saved);
+  const developer = w.document.getElementById('developerMode') as HTMLInputElement;
+  developer.checked = !developer.checked;
+  developer.dispatchEvent(new w.Event('change', { bubbles: true }));
+  pending.shift()!(true);
+  await waitFor(() => expect(calls).toHaveLength(3));
+  pending.shift()!(true);
+  await waitFor(() => expect(calls).toHaveLength(4));
+  expect(calls.map(patch => patch.mcp.browserToolsEnabled)).toEqual([!saved, saved, !saved, !saved]);
+  pending.shift()!(true);
+  await settle();
+  expect(box.checked).toBe(!saved);
+  expect(mounted.state.config.mcp.browserToolsEnabled).toBe(!saved);
+});
+
+it.each([false, true])('restores browser MCP exposure when a newer edit fails local validation and the pending save is refused (saved: %s)', async (saved) => {
+  let rejectFirst!: () => void;
+  const saveSettings = vi.fn(async (patch: any) => {
+    mounted.state.config = { ...mounted.state.config, ...structuredClone(patch) };
+    return { ok: true, data: structuredClone(mounted.state) };
+  }).mockImplementationOnce(() => new Promise(resolve => {
+    rejectFirst = () => resolve({ ok: false, error: 'Settings could not be saved.' } as any);
+  }));
+  const mounted = await mountChat({}, [], { saveSettings });
+  const w = mounted.window;
+  mounted.state.config.mcp = { instructions: '', persistentUrls: false, browserToolsEnabled: saved };
+  mounted.push(structuredClone(mounted.state));
+  const box = w.document.getElementById('browserMcpTools') as HTMLInputElement;
+  const rules = w.document.getElementById('commandAllowlistRules') as HTMLTextAreaElement;
+  box.focus();
+  box.checked = !saved;
+  box.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  rules.value = 'git status && echo hi';
+  rules.dispatchEvent(new w.Event('input', { bubbles: true }));
+  expect(w.document.getElementById('commandAllowlistError')!.hidden).toBe(false);
+  box.focus();
+  box.checked = saved;
+  box.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await settle();
+  expect(saveSettings).toHaveBeenCalledTimes(1);
+  expect(box.checked).toBe(!saved);
+  rejectFirst();
+  await settle();
+  expect(box.checked).toBe(saved);
+  rules.value = 'git status';
+  rules.dispatchEvent(new w.Event('input', { bubbles: true }));
+  const developer = w.document.getElementById('developerMode') as HTMLInputElement;
+  developer.checked = !developer.checked;
+  developer.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(2));
+  expect(saveSettings.mock.calls[1]?.[0].mcp.browserToolsEnabled).toBe(saved);
+  await settle();
+  expect(mounted.state.config.mcp.browserToolsEnabled).toBe(saved);
+});
+
+it.each([false, true])('restores focused browser MCP exposure after a failed save (saved: %s)', async (saved) => {
+  const saveSettings = vi.fn(async (_patch: any) => ({ ok: false, error: 'Settings could not be saved.' }));
+  const mounted = await mountChat({}, [], { saveSettings });
+  const w = mounted.window;
+  mounted.state.config.mcp = { instructions: '', persistentUrls: false, browserToolsEnabled: saved };
+  mounted.push(structuredClone(mounted.state));
+  const box = w.document.getElementById('browserMcpTools') as HTMLInputElement;
+  expect(box.checked).toBe(saved);
+  box.focus();
+  expect(w.document.activeElement).toBe(box);
+  box.checked = !saved;
+  box.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
+  expect(saveSettings.mock.calls[0]?.[0].mcp.browserToolsEnabled).toBe(!saved);
+  await waitFor(() => expect(box.checked).toBe(saved));
+  const developer = w.document.getElementById('developerMode') as HTMLInputElement;
+  developer.checked = !developer.checked;
+  developer.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(2));
+  expect(saveSettings.mock.calls[1]?.[0].mcp.browserToolsEnabled).toBe(saved);
 });
 
 it('saves unattributed notice suppression independently of the stable URL setting', async () => {
@@ -1238,7 +1552,8 @@ it('saves unattributed notice suppression independently of the stable URL settin
     await waitFor(() => expect(mounted.calls.at(-1)?.mcp).toEqual({
       instructions: mounted.state.config.mcp?.instructions ?? '',
       persistentUrls: mounted.state.config.mcp?.persistentUrls === true,
-      suppressUnattributedNotices: checked
+      suppressUnattributedNotices: checked,
+      browserToolsEnabled: true
     }));
   }
 });

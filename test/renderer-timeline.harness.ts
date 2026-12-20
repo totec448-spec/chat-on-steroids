@@ -36,10 +36,17 @@ export const waitFor = <T>(check: () => T | Promise<T>, options: { timeout?: num
  */
 
 export let dom: JSDOM | null = null;
+// Restore just the browser namespaces supplied by this harness, without
+// interfering with per-test vi.stubGlobal/unstubAllGlobals calls.
+const browserGlobals = (['CSS', 'NodeFilter'] as const).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
 /** Closes the booted window, for a test that boots a second one. */
 export function closeDom(): void {
   dom?.window.close();
   dom = null;
+  for (const [name, descriptor] of browserGlobals) {
+    if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+    else Reflect.deleteProperty(globalThis, name);
+  }
 }
 afterEach(() => {
   closeDom();
@@ -171,7 +178,7 @@ export async function settleHistoryFrame(w: Pick<Window, 'requestAnimationFrame'
   await settle();
 }
 
-export async function boot(events: SessionEvent[], selectExisting = true, pausedHelpers: Array<{ id: string; sourceSessionId: string }> = [], projects: LocalProject[] = [], options: { followSessionTab?: (id: string | null) => Promise<{ ok: boolean; data?: boolean }>; origin?: SessionSummary["origin"]; developerMode?: boolean; playfulStatus?: boolean; announceTurns?: boolean; followOutput?: boolean; followUp?: 'steer' | 'queue'; enterSends?: boolean; sessions?: SessionSummary[]; pro?: boolean; astra?: boolean; reserveOpenings?: boolean; handoff?: Handoff | null; deferProcessStop?: boolean; defaultChatModel?: string; noModels?: boolean; approvalCard?: () => unknown; answerApproval?: (id: string, cardId: string, choice: string) => unknown; summary?: Partial<SessionSummary>; holdInputs?: Promise<void>; storage?: Record<string, string>; inbox?: boolean } = {}) {
+export async function boot(events: SessionEvent[], selectExisting = true, pausedHelpers: Array<{ id: string; sourceSessionId: string }> = [], projects: LocalProject[] = [], options: { followSessionTab?: (id: string | null) => Promise<{ ok: boolean; data?: boolean }>; origin?: SessionSummary["origin"]; developerMode?: boolean; playfulStatus?: boolean; announceTurns?: boolean; followOutput?: boolean; followUp?: 'steer' | 'queue'; enterSends?: boolean; sessions?: SessionSummary[]; pro?: boolean; astra?: boolean; reserveOpenings?: boolean; handoff?: Handoff | null; deferProcessStop?: boolean; defaultChatModel?: string; noModels?: boolean; approvalCard?: () => unknown; answerApproval?: (id: string, cardId: string, choice: string, scope?: string) => unknown; approvalScope?: () => unknown; revokeApprovalScope?: () => unknown; summary?: Partial<SessionSummary>; holdInputs?: Promise<void>; storage?: Record<string, string>; inbox?: boolean } = {}) {
   const html = await fs.readFile(path.join(process.cwd(), 'src', 'renderer', 'index.html'), 'utf8');
   dom = new JSDOM(html, { url: 'https://local.test/', pretendToBeVisual: true });
   const w = dom.window;
@@ -184,6 +191,8 @@ export async function boot(events: SessionEvent[], selectExisting = true, paused
     HTMLElement: w.HTMLElement,
     Element: w.Element,
     Node: w.Node,
+    CSS: w.CSS,
+    NodeFilter: w.NodeFilter,
     DocumentFragment: w.DocumentFragment,
     HTMLInputElement: w.HTMLInputElement,
     HTMLSelectElement: w.HTMLSelectElement,
@@ -289,7 +298,9 @@ export async function boot(events: SessionEvent[], selectExisting = true, paused
         return () => undefined;
       },
       approvalCard: () => ok(options.approvalCard?.() ?? null),
-      answerApproval: (id: string, cardId: string, choice: string) => ok(options.answerApproval?.(id, cardId, choice) ?? { ok: true }),
+      answerApproval: (id: string, cardId: string, choice: string, scope?: string) => ok(options.answerApproval?.(id, cardId, choice, scope) ?? { ok: true }),
+      approvalScope: () => ok(options.approvalScope?.() ?? null),
+      revokeApprovalScope: async () => ok((await options.revokeApprovalScope?.()) ?? true),
       turnTraces: () => ok({}), listPausedHelpers: () => ok(pausedHelpers),
       retryHelper: (id: string, sourceSessionId: string) => {
         live.controlCalls.push({ id: sourceSessionId, action: `retry:${id}` });

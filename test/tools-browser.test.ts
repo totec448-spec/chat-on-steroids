@@ -4,12 +4,12 @@ import type { SurfaceRegistrar } from '../src/main/mcp/kernel.js';
 import { z } from 'zod';
 
 const state = vi.hoisted(() => ({
-  caps: {screen:true,control:true}, unattributed:true,
+  caps: {screen:true,control:true}, unattributed:true, browserToolsEnabled:true,
   caller: null as null | {sessionId?:string;conversationId?:string;requestId?:string},
   proofs: new Map<string,{sessionId:string;conversationId:string}>(),
   attachment:'current', blocked:false, execute:vi.fn(), image:vi.fn(async()=> 'image/jpeg'), log:vi.fn()
 }));
-vi.mock('../src/main/config.js',()=>({getConfig:()=>({multiAgent:{allowUnattributedCalls:state.unattributed}}),effectiveCapabilities:()=>state.caps}));
+vi.mock('../src/main/config.js',()=>({getConfig:()=>({mcp:{browserToolsEnabled:state.browserToolsEnabled},multiAgent:{allowUnattributedCalls:state.unattributed}}),effectiveCapabilities:()=>state.caps}));
 vi.mock('../src/main/mcp/call-context.js',()=>({currentCall:()=>({caller:state.caller})}));
 vi.mock('../src/main/mcp/kernel.js',()=>({fail:(text:string)=>({isError:true,content:[{type:'text',text}]}),failIdentity:(text:string)=>({isError:true,content:[{type:'text',text}]})}));
 vi.mock('../src/main/browser-control.js',()=>({browserControl:{execute:state.execute}}));
@@ -33,12 +33,44 @@ function registrar() {
 const tabId='11111111-1111-4111-8111-111111111111:12';
 const pageId='22222222-2222-4222-8222-222222222222';
 beforeEach(()=>{
-  state.caps={screen:true,control:true};state.unattributed=true;state.caller=null;state.attachment='current';state.blocked=false;
+  state.caps={screen:true,control:true};state.unattributed=true;state.browserToolsEnabled=true;state.caller=null;state.attachment='current';state.blocked=false;
   state.execute.mockReset().mockResolvedValue({value:{ok:true}});state.image.mockClear();state.log.mockClear();
   state.proofs.clear();
 });
 
 describe('Desktop browser invocation boundary',()=>{
+  it('refuses a previously registered browser tool and queued dispatch after disabling it',async()=>{
+    const reg=registrar();
+    await reg.call('browser_tabs',{action:'list'});
+    const allowed=state.execute.mock.calls[0]![4];
+    expect(await allowed()).toBe(true);
+    state.browserToolsEnabled=false;
+    expect(await allowed()).toBe(false);
+    expect(registrar().tools.size).toBe(0);
+    expect((await reg.call('browser_tabs',{action:'list'})).content[0].text).toContain('TOOL_DISABLED');
+    expect(state.execute).toHaveBeenCalledTimes(1);
+    expect(state.log).toHaveBeenCalledWith('browser MCP tool refused: disabled in settings');
+    state.browserToolsEnabled=true;
+    expect(registrar().tools.has('browser_tabs')).toBe(true);
+  });
+  it('returns an already dispatched browser result without retrying when browser MCP is disabled',async()=>{
+    let dispatched!: () => void;
+    const started = new Promise<void>(resolve => { dispatched = resolve; });
+    let finish!: (value: { value: { completed: boolean } }) => void;
+    const result = new Promise<{ value: { completed: boolean } }>(resolve => { finish = resolve; });
+    state.execute.mockImplementationOnce(async (_tool,_args,_owner,_chat,allowed)=>{
+      expect(await allowed()).toBe(true);
+      dispatched();
+      return result;
+    });
+    const work=registrar().call('browser_tabs',{action:'new'});
+    await started;
+    state.browserToolsEnabled=false;
+    finish({value:{completed:true}});
+    expect((await work).structuredContent.value).toEqual({completed:true});
+    state.browserToolsEnabled=true;
+    expect(state.execute).toHaveBeenCalledTimes(1);
+  });
   it.each([
     [{overflow:true},'retention_limit_exceeded'],
     [{invalidBytes:true},'invalid_stream_bytes'],
@@ -87,6 +119,21 @@ describe('Desktop browser invocation boundary',()=>{
     expect(schema.safeParse({tabId,format:'dom',maxChars:24001}).success).toBe(false);
   });
 
+  // #2356: a caller that listed the built-in browser can pin its calls to the binding it saw.
+  it.each([
+    ['browser_tabs',{action:'attach',tabId}],['browser_snapshot',{tabId}],['browser_screenshot',{tabId}],['browser_navigate',{tabId,pageId,url:'https://example.com'}],
+    ['browser_action',{tabId,pageId,action:'key',key:'Enter'}],['browser_evaluate',{tabId,pageId,expression:'1'}],['browser_console',{tabId}],['browser_network',{tabId}]
+  ])('%s accepts the generation the caller expects and hands it to the broker',async(tool,args)=>{
+    const reg=registrar();const generation='33333333-3333-4333-8333-333333333333';
+    expect((await reg.call(tool,{...args,expectedGeneration:generation})).isError).not.toBe(true);
+    expect(state.execute.mock.calls[0]![1]).toMatchObject({expectedGeneration:generation});
+    const schema=reg.tools.get(tool)!.schema;
+    expect(schema.safeParse({...args,expectedGeneration:'x'.repeat(65)}).success).toBe(false);
+    expect(schema.safeParse({...args,expectedGeneration:42}).success).toBe(false);
+    state.execute.mockClear();
+    await reg.call(tool,args);
+    expect(state.execute.mock.calls[0]![1]).not.toHaveProperty('expectedGeneration');
+  });
   it('applies live input policy to new/close even though tabs also has read operations',async()=>{
     const reg=registrar();state.caps.control=false;
     expect((await reg.call('browser_tabs',{action:'list'})).isError).not.toBe(true);

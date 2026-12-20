@@ -4986,6 +4986,15 @@ export function agentForOwnedConversation(conversationId: string): string | null
   return agentInfoForOwnedConversation(conversationId)?.id ?? null;
 }
 
+/** Exact incarnation fence for a recovery that can move every prime family of a chat.
+ * An unpublished family cannot be moved by a historical repair; never use a display id
+ * or the aggregate prime's optional runId as the identity of several retained fleets. */
+export function primeOwnershipFence(conversationId: string): string | null {
+  const owners = allFamilies().filter(owner => owner.primeConversationId === conversationId);
+  if (owners.some(owner => unpublishedRuns.has(owner as Run))) return null;
+  return JSON.stringify(owners.map(familyKey).sort());
+}
+
 /** Exact prime identity for presentation; does not activate or adopt a parked run. */
 export function primeForOwnedConversation(conversationId: string): string | null {
   if (allFamilies().some(owner => !unpublishedRuns.has(owner as Run) && owner.primeConversationId === conversationId)) return conversationId;

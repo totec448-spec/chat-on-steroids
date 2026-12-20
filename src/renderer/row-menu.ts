@@ -218,6 +218,16 @@ function itemButton(item: RowMenuItem, menu: HTMLElement, depth: number): HTMLBu
       if (current?.levels[0] === menu) place(menu, current.options);
     });
   } else button.append(text);
+  // A label or tooltip that depends on live state follows it while the menu is open (#2511): only the text and
+  // the attribute change, so the focused button stays the same node and keeps focus. `ui` renews the language binding.
+  current?.refreshers.push(() => {
+    const label = item.label();
+    const titled = item.title && button.getAttribute('title') !== item.title();
+    if (text.textContent === label && !titled) return;
+    if (text.textContent !== label) ui(text, 'textContent', item.label);
+    if (item.title) ui(button, 'title', item.title);
+    if (current?.levels[0] === menu) place(menu, current.options);
+  });
   if (item.hint) {
     const hint = item.hint;
     const value = el('span', 'row-menu-hint', hint);

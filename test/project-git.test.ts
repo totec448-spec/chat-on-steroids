@@ -7,10 +7,21 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { defaultConfig, initConfigPath, saveConfig } from '../src/main/config.js';
 import { initDurableStore, resetDurableForTests } from '../src/main/durable.js';
-import { gitExecutable, ProjectGitWatchSet, readProjectGitDiff, readProjectGitSnapshot } from '../src/main/project-git.js';
+import { gitExecutable, ProjectGitWatchSet, resetEnglishMessagesNoticeForTests, readProjectGitDiff, readProjectGitSnapshot } from '../src/main/project-git.js';
 import { getLog } from '../src/main/logger.js';
 import { addProject } from '../src/main/projects.js';
 import { validateNewRoot } from '../src/main/sandbox.js';
+
+// Records the environment of every child the app spawns, so the language Git is given can be checked on every system.
+const spawned = vi.hoisted(() => [] as Array<{ command: string; env: NodeJS.ProcessEnv | undefined }>);
+vi.mock('node:child_process', async original => {
+  const real = await original<typeof import('node:child_process')>();
+  return { ...real, spawn: ((command: string, ...rest: unknown[]) => {
+    const options = rest.find(value => value && typeof value === 'object' && !Array.isArray(value)) as { env?: NodeJS.ProcessEnv } | undefined;
+    spawned.push({ command, env: options?.env });
+    return (real.spawn as (...all: unknown[]) => unknown)(command, ...rest);
+  }) as typeof real.spawn };
+});
 
 const exec = promisify(execFile);
 let directory: string;
@@ -127,6 +138,85 @@ it('reports a clean repository and a non-repository without inventing changes', 
   await fs.mkdir(plainRoot);
   const plain = await addProject(plainRoot);
   expect(await readProjectGitSnapshot(plain.id)).toMatchObject({ state: 'not-repository', changes: [] });
+});
+
+// A Git whose messages follow the system language, as a real one does when its translation catalogue is installed:
+// the same refusal reads in Russian unless the child is told to speak the C locale. The host's own Git may have no catalogue.
+const LOCALE_NOTICE = /git: reading Git messages in English/;
+async function plainFolderUnder(locale: Record<string, string | undefined>): Promise<{ snapshot: unknown; notices: number }> {
+  const bin = path.join(directory, 'fake-bin');
+  await fs.mkdir(bin, { recursive: true });
+  await fs.writeFile(path.join(bin, 'git'), [
+    '#!/bin/sh',
+    'if [ "$LC_ALL" = "C" ]; then echo "fatal: not a git repository (or any of the parent directories): .git" >&2',
+    'else echo "fatal: не найден git репозиторий (или один из его каталогов вплоть до точки монтирования /)" >&2; fi',
+    'exit 128',
+    ''
+  ].join('\n'), { mode: 0o755 });
+  const plainRoot = path.join(approved, 'plain-locale');
+  await fs.mkdir(plainRoot);
+  const plain = await addProject(plainRoot);
+  const keys = ['PATH', 'LC_ALL', 'LC_MESSAGES', 'LANG', 'LANGUAGE'];
+  const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  process.env['PATH'] = `${bin}${path.delimiter}${saved['PATH'] ?? ''}`;
+  for (const key of keys.slice(1)) {
+    if (locale[key] === undefined) delete process.env[key];
+    else process.env[key] = locale[key];
+  }
+  resetEnglishMessagesNoticeForTests();
+  const noticesBefore = getLog().filter(entry => LOCALE_NOTICE.test(entry.message)).length;
+  try {
+    const snapshot = await readProjectGitSnapshot(plain.id);
+    await readProjectGitSnapshot(plain.id);
+    return { snapshot, notices: getLog().filter(entry => LOCALE_NOTICE.test(entry.message)).length - noticesBefore };
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    resetEnglishMessagesNoticeForTests();
+  }
+}
+
+it.skipIf(process.platform === 'win32')('tells a folder that is not a repository apart under a non-English system language, and says so once', async () => {
+  const { snapshot, notices } = await plainFolderUnder({ LC_ALL: 'ru_RU.UTF-8', LANGUAGE: 'ru' });
+  expect(snapshot).toMatchObject({ state: 'not-repository', changes: [] });
+  expect(notices).toBe(1);
+});
+
+it.skipIf(process.platform === 'win32').each([
+  ['English', { LANG: 'en_US.UTF-8' }],
+  ['English set by LC_ALL', { LC_ALL: 'en_GB.UTF-8' }],
+  ['C', { LC_ALL: 'C' }],
+  ['C with UTF-8', { LANG: 'C.UTF-8' }],
+  ['POSIX', { LANG: 'POSIX' }],
+  ['no language set', {}]
+])('writes no locale notice when the system language is %s', async (_name, locale) => {
+  const { snapshot, notices } = await plainFolderUnder(locale);
+  expect(snapshot).toMatchObject({ state: 'not-repository', changes: [] });
+  expect(notices).toBe(0);
+});
+
+it('starts every Git child with LC_ALL=C and LANGUAGE=C under a non-English system language, on every system', async () => {
+  const keys = ['LC_ALL', 'LC_MESSAGES', 'LANG', 'LANGUAGE'];
+  const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  delete process.env['LC_ALL']; delete process.env['LC_MESSAGES'];
+  process.env['LANG'] = 'ru_RU.UTF-8';
+  process.env['LANGUAGE'] = 'ru';
+  const plainRoot = path.join(approved, 'plain-env');
+  await fs.mkdir(plainRoot);
+  const plain = await addProject(plainRoot);
+  spawned.length = 0;
+  try {
+    await readProjectGitSnapshot(plain.id);
+    expect(spawned.length).toBeGreaterThan(0);
+    for (const call of spawned) expect(call.env).toMatchObject({ LC_ALL: 'C', LANGUAGE: 'C', LANG: 'ru_RU.UTF-8' });
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });
 
 it('compares committed branch history without changing the checkout or including local edits', async () => {

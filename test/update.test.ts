@@ -168,6 +168,10 @@ async function asPlatform(platform: string, appImage: string | undefined, run: (
 }
 
 beforeEach(() => {
+  // `undefined` passed to manualDownloadName()/stagedArtifact() means "no AppImage" only if the
+  // host has none: their default is process.env.APPIMAGE, set when the tests run from a shell
+  // that the Linux AppImage started.
+  vi.stubEnv('APPIMAGE', undefined);
   userData = mkdtempSync(path.join(tmpdir(), 'cos-update-'));
   packaged = true;
   spawned.length = 0;
@@ -183,6 +187,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   rmSync(userData, { recursive: true, force: true });
 });
 
@@ -652,6 +657,19 @@ describe('staging the new version', () => {
     // Asked to install now: the installer is shown, not silent (2026-10-15).
     expect(script).toContain("-ArgumentList '--updated','--force-run'");
     expect(script).toContain('-Verb RunAs');
+  });
+
+  it('doubles a typographic apostrophe in the installer path, which PowerShell reads as a single quote', async () => {
+    rmSync(userData, { recursive: true, force: true });
+    userData = mkdtempSync(path.join(tmpdir(), 'cos-update-O\u2019Brien-'));
+    github();
+    await asPlatform('win32', undefined, () => checkForUpdates());
+    const staged = path.join(userData, 'updates', NEXT, WINDOWS_ASSET);
+    setInstallFolderAccessForTests(async () => false);
+    expect(markInstallOnQuit(NEXT)).toBe(true);
+    await asPlatform('win32', undefined, () => applyStagedUpdate());
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]!.args.at(-1)).toContain(`Start-Process -FilePath '${staged.replace(/['\u2018\u2019\u201a\u201b]/g, quote => quote + quote)}'`);
   });
 
   it('waits for Windows to answer, with the permission step attached to this app', async () => {

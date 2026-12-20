@@ -84,6 +84,16 @@ it('reports missing, malformed and header-conflicting provider metadata without 
   for (const raw of ['opaque-private-session', 'opaque-private-subject', 'contradictory-private-session']) expect(line).not.toContain(raw);
 });
 
+it('also reports presence-level identity for update_plan, naming the tool in the line', () => {
+  const body = { method: 'tools/call', params: { name: 'update_plan', arguments: {}, _meta: {
+    'openai/session': 'opaque-private-session', 'openai/subject': 'opaque-private-subject'
+  } } };
+  const line = providerSessionDiagnostic('core', body, null, providerSessionKey('core', 'profile-a', {}, body));
+  expect(line).toContain('MCP update_plan identity diagnostic: surface=core request_id=missing openai_session=present openai_subject=present');
+  expect(line).toContain('provider_key=valid');
+  for (const raw of ['opaque-private-session', 'opaque-private-subject']) expect(line).not.toContain(raw);
+});
+
 it('does not produce provider identity diagnostics for other tools or non-call messages', () => {
   const body = { method: 'tools/call', params: { name: 'read', _meta: {
     'openai/session': 'opaque-chat-a', 'openai/subject': 'opaque-user'

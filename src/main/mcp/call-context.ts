@@ -15,6 +15,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AssetRef, FileChange, RunningToolActivity, ToolOutcome } from '../../shared/session.js';
 import type { OutputPublication, ProcessCompletion } from '../codex/unified-exec.js';
+import type { PatchRepeatTarget } from './repeat-guard.js';
 
 export interface CallEvidence {
   processCompletion?: Promise<ProcessCompletion>;
@@ -34,6 +35,8 @@ export interface CallEvidence {
   running: boolean | null;
   /** Managed-process id when the command continues beyond one MCP response. */
   processSessionId: string | null;
+  repeatReadTargets?: string[];
+  repeatPatchTargets?: PatchRepeatTarget[];
 }
 
 /**
@@ -80,6 +83,8 @@ export interface CallCaller {
 }
 
 export interface CallContext {
+  /** Transport cancellation, inherited by nested Windows observation calls. */
+  signal?: AbortSignal;
   /** Presentation witness captured at admission; never consumed by caller/permission routing. */
   recordingContext?: import('../session/recorder.js').RecordingContext | null;
   /** Result publication belongs to the transport, not to the generation-wide request ID. */
@@ -106,6 +111,11 @@ export interface CallContext {
    * a genuine failure — both come back to the model as an error result.
    */
   outcome: ToolOutcome | null;
+  /** Late evidence can restrict a reviewer, never grant workspace or process access. */
+  lateRestrictionOwner?: string;
+  /** Repeat accounting only; never an authorization principal. */
+  repeatGeneration?: symbol;
+  repeatKey?: string | null;
   evidence: CallEvidence;
   /**
    * An agent whose chat this call would identify, if the recorder can place the call.
@@ -445,4 +455,16 @@ export function noteExec(result: {
     noteOutcome('process_exit_nonzero');
   }
   if (result.timedOut === true) noteOutcome('tool_internal_error');
+}
+
+export function noteRepeatReadTarget(targetKey: string): void {
+  const store = storage.getStore();
+  if (!store) return;
+  (store.evidence.repeatReadTargets ??= []).push(targetKey);
+}
+
+export function noteRepeatPatchTargets(targets: readonly PatchRepeatTarget[]): void {
+  const store = storage.getStore();
+  if (!store || targets.length === 0) return;
+  store.evidence.repeatPatchTargets = [...targets];
 }

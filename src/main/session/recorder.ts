@@ -32,7 +32,7 @@ import type {
 } from '../../shared/session.js';
 import { CHAT_ACTIVE_MS, estimateTokens, isUnattributedSession, originTitle, UNATTRIBUTED_SESSION_TITLE } from '../../shared/session.js';
 import { isProModel } from '../../shared/chat-models.js';
-import { chatErrorMessageKey } from '../../shared/chat-error.js';
+import { chatErrorMessageKey, MAXIMUM_LENGTH_NOTICE } from '../../shared/chat-error.js';
 import { continuedRequestTurn, effectiveFinalTurnId, overlappingRequestTurns, recordedRequestTurn, responseTurnId, turnOpenAt } from '../../shared/chronology.js';
 import { getConfig } from '../config.js';
 import { logInfo, logWarn } from '../logger.js';
@@ -90,6 +90,7 @@ import { editReplacement, replacedQuestion } from './edits.js';
 import { takeAutomaticReply } from './automatic-replies.js';
 import { noteRouteRequestSighted } from '../tunnel/route-settle.js';
 import { isChatBlocked } from './blocked-chats.js';
+import { APP_NOTES, fillNote } from '../../shared/app-notes.js';
 
 interface LiveConversation {
   /** Recording-only workflow continuity, advanced solely by explicit continued turn ends. */
@@ -815,7 +816,7 @@ const repairBuckets = new Map<string, { toolCalls: number; updatedAt: number; re
  * journal for it (20 such chats of 113 MB: 133 MB read per pass). A pass triggered by other request ids skips a chat
  * whose revision is unchanged and whose unproved ids it does not name.
  */
-const provisionalScans = new Map<string, { revision: string; requestIds: Set<string> }>();
+const provisionalScans = new Map<string, { revision: string; requestIds: Set<string>; skipLogged?: boolean }>();
 const MAX_REPAIR_BUCKETS = 128;
 const MAX_REPAIR_REQUEST_IDS = 50_000;
 let attributionRepairChain: Promise<void> = Promise.resolve();
@@ -1049,7 +1050,10 @@ async function repairAttributionNow(affected?: ReadonlySet<string>): Promise<{ s
       const revision = `${summary.toolCalls}:${summary.updatedAt}:${summary.provisionalToolCalls ?? 0}:${summary.providerSessionToolCalls ?? 0}`;
       const scanned = provisionalScans.get(summary.id);
       if (affected && scanned?.revision === revision && ![...affected].some(id => scanned.requestIds.has(id))) {
-        logInfo(`request attribution: not rereading ${summary.id} for its provisional call(s): unchanged since the last pass and none of its request ids has new evidence`);
+        if (!scanned.skipLogged) {
+          scanned.skipLogged = true;
+          logInfo(`request attribution: not rereading ${summary.id} for its provisional call(s): unchanged since the last pass and none of its request ids has new evidence`);
+        }
       } else {
       provisionalScans.delete(summary.id);
       const events = await readEvents(summary.id, { kinds: ['tool_call'] });
@@ -2742,6 +2746,30 @@ async function recordSupersededMessages(
   return stored;
 }
 
+/** The questions the record holds before a batch is applied: their ids and the time of the newest one. */
+async function recordedQuestions(sessionId: string): Promise<{ known: Set<string>; lastTime: number }> {
+  const known = new Set<string>();
+  let lastTime = 0;
+  for (const event of await readEvents(sessionId, { kinds: ['user_message'] })) {
+    if (event.kind !== 'user_message') continue;
+    if (event.messageId) known.add(event.messageId);
+    lastTime = Math.max(lastTime, event.time);
+  }
+  return { known, lastTime };
+}
+
+/** One note per chat in ten minutes: a long history arrives in several batches, and each is the same gap. */
+const GAP_NOTE_COOLDOWN_MS = 10 * 60_000;
+const gapNotedAt = new Map<string, number>();
+async function noteRecordGap(sessionId: string, conversationId: string, evidence: { messageId: string; time: number }): Promise<void> {
+  const now = Date.now();
+  const last = gapNotedAt.get(conversationId);
+  if (last !== undefined && now - last < GAP_NOTE_COOLDOWN_MS) return;
+  gapNotedAt.set(conversationId, now);
+  logInfo(`recorder: session ${sessionId} adopted a page whose history holds a newer question the record never had (${evidence.messageId}); noting that the record may be incomplete`);
+  await recordAppNote(sessionId, APP_NOTES.recordGap);
+}
+
 async function recordChatObservationsNow(
   conversationId: string,
   observations: readonly ChatObservation[],
@@ -2795,6 +2823,11 @@ async function recordChatObservationsNow(
   // Only a turn already open before this batch qualifies; apply the end after all
   // observations so a newer turn or an explicit verdict cannot be overwritten.
   const recoverableTurns = new Set(live?.openTurns);
+  // #2436: a page adopted after a gap republishes the chat's history. A question from that history that the
+  // record has never held, and that is newer than every question it holds, is evidence the page was away.
+  const gapBefore = observations.some((item) => item.kind === 'user_message' && item.messageId && item.authoredTime === true && item.authoredNow !== true)
+    ? await recordedQuestions(sessionId) : null;
+  let gapEvidence: { messageId: string; time: number } | null = null;
   let recoveredFinal: { turnId: string; time: number; seq: number; origin: number; native: boolean } | undefined;
   let terminalFinalAt: number | undefined;
 
@@ -2859,6 +2892,10 @@ async function recordChatObservationsNow(
               }
             }
           }
+        }
+        if (written.changed && gapBefore && gapBefore.known.size > 0 && item.authoredTime === true && item.authoredNow !== true &&
+            !gapBefore.known.has(item.messageId) && written.event.time > gapBefore.lastTime && !gapEvidence) {
+          gapEvidence = { messageId: item.messageId, time: written.event.time };
         }
         if (!written.changed) continue;
         if (item.authoredNow === true) {
@@ -3143,6 +3180,9 @@ async function recordChatObservationsNow(
             item.retryAt! - item.time <= 24 * 60 * 60_000 ? { retryAt: item.retryAt } : {}),
           message: await storeText(sessionId, item.text ?? '', 2000)
         });
+        // The context meter is the app's estimate; ChatGPT's own length limit can come first (#2513).
+        if (MAXIMUM_LENGTH_NOTICE.test((item.text ?? '').trim()))
+          logInfo(`session ${sessionId}: ChatGPT reported its own maximum conversation length; the context meter is an estimate and does not know that limit`);
         activity.meaningful = true;
         break;
       }
@@ -3286,6 +3326,7 @@ async function recordChatObservationsNow(
     stored++;
   }
   if (pageTitle) await promoteConversationTitle(sessionId, pageTitle.text, conversationId, true);
+  if (gapEvidence) await noteRecordGap(sessionId, conversationId, gapEvidence);
   // Completion and delivery readiness are separate: retain the exact native final
   // while a tool drains. The input owner keeps its in-flight fence until sending is safe.
   // Reload republishes historical request-owned finals as activeNow, including HTML-only
@@ -3327,16 +3368,30 @@ async function recordChatObservationsNow(
 }
 
 /** Records something the app itself decided, e.g. a saved handoff. */
-export async function recordNote(sessionId: string, text: string, continuation?: string): Promise<void> {
+/**
+ * The timeline shows `t(key, args)` instead of the recorded sentence, so the arguments must hold everything the recorded
+ * sentence does (it keeps 4000 characters). A note whose argument is longer than that is recorded without its key and shows
+ * as recorded, in English, rather than shown cut short.
+ */
+const NOTE_ARG_LIMIT = 4000;
+const fitsTranslation = (args: readonly string[] | undefined): boolean => (args ?? []).every(arg => typeof arg === 'string' && arg.length <= NOTE_ARG_LIMIT);
+
+export async function recordNote(sessionId: string, text: string, continuation?: string, translation?: { key: string; args?: string[] }): Promise<void> {
   if (!recordingEnabled()) return;
   await appendEvent(sessionId, {
     time: Date.now(),
     source: 'app',
     kind: 'note',
     message: await storeText(sessionId, text, 4000),
-    ...(continuation ? { continuation } : {})
+    ...(continuation ? { continuation } : {}),
+    ...(translation && fitsTranslation(translation.args) ? { key: translation.key, ...(translation.args?.length ? { args: translation.args } : {}) } : {})
   }).catch(() => undefined);
   notifyChanged(sessionId);
+}
+
+/** A note that can be shown in the person's language: its English sentence is recorded, its key and arguments beside it (#2343). */
+export function recordAppNote(sessionId: string, key: string, args?: string[], continuation?: string): Promise<void> {
+  return recordNote(sessionId, fillNote(key, args), continuation, { key, ...(args ? { args } : {}) });
 }
 
 /**
@@ -3581,6 +3636,7 @@ export function estimate(text: string): number {
 export function resetRecorderForTests(): void {
   resetCorrelationRegistryForTests();
   conversations.clear();
+  gapNotedAt.clear();
   observationChains.clear();
   sessionInitializations.clear();
   pendingOrigins.clear();

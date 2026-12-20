@@ -7,7 +7,10 @@ import {
   createSession, deleteSession, flushSessions, initSessionStore, readEvents, renameSession, resetSessionStoreForTests, sessionSearchIndexPath, upsertMessageEvent, writeOverflowText
 } from '../src/main/session/store.js';
 import { findInSession, foldCase, locateMessage, locateSearchMatch, queryTerms, resetSessionSearchForTests, searchIndexingSettled, searchSessions, snippetFor } from '../src/main/session/search.js';
+import path from 'node:path';
+import { sessionsRoot } from '../src/main/session/store.js';
 import { positionOf } from '../src/shared/chronology.js';
+import { rebindSession } from '../src/main/session/store.js';
 import { faultGate, makeTempDir, removeTempDir } from './helpers.js';
 
 let directory: string;
@@ -25,7 +28,7 @@ afterEach(async () => {
 });
 
 let counter = 0;
-async function chat(title: string, said: Array<['user' | 'assistant', string, string?]>, origin?: 'helper'): Promise<string> {
+async function chat(title: string, said: Array<['user' | 'assistant', string, string?]>, origin?: 'helper' | 'worker'): Promise<string> {
   const session = await createSession({ conversationId: `search-chat-${++counter}`, title, ...(origin ? { origin: { kind: origin, fromSessionId: null, agentId: null, task: '' } } : {}) });
   for (const [role, text, authored] of said) {
     const messageId = `message-${++counter}`;
@@ -40,11 +43,29 @@ async function chat(title: string, said: Array<['user' | 'assistant', string, st
   await flushSessions();
   return session.id;
 }
-async function search(query: string) {
-  await searchSessions(query);
+async function search(query: string, primeOnly = false) {
+  await searchSessions(query, undefined, { primeOnly });
   await searchIndexingSettled();
-  return searchSessions(query);
+  return searchSessions(query, undefined, { primeOnly });
 }
+
+// #1985: a worker or sub-agent chat is found by default, and left out when only prime chats are asked for.
+it('leaves worker chats out of the results, and out of the count, when only prime chats are asked for', async () => {
+  const prime = await chat('Parser refactor', [['user', 'refactor the parser please']]);
+  const byTitle = await chat('Parser worker', [['user', 'unrelated words']], 'worker');
+  const byText = await chat('Task 7', [['user', 'the parser needs a rewrite']], 'worker');
+  await chat('Helper parser', [['user', 'parser']], 'helper');
+  const everything = await search('parser');
+  expect(everything.results.map(result => result.id).sort()).toEqual([prime, byTitle, byText].sort());
+  expect(everything).toMatchObject({ indexed: 3, total: 3 });
+  const primeOnly = await search('parser', true);
+  expect(primeOnly.results.map(result => result.id)).toEqual([prime]);
+  expect(primeOnly).toMatchObject({ indexed: 1, total: 1 });
+  // The same query without the flag is unchanged afterwards.
+  expect((await search('parser')).results).toHaveLength(3);
+  // An empty query still reports how many prime chats there are.
+  expect(await searchSessions('', undefined, { primeOnly: true })).toMatchObject({ results: [], total: 1 });
+});
 
 it('finds chats by title and by what was said, every word in any order, titles first', async () => {
   const bridge = await chat('Flaky bridge test', [['user', 'why does the bridge test fail on Windows?']]);
@@ -65,6 +86,39 @@ it('finds chats by title and by what was said, every word in any order, titles f
   expect(fromText.titleMatches).toBeUndefined();
   expect(reply.results.find(result => result.id === bridge)!.titleMatches).toEqual([[6, 12]]);
   expect((await search('   ')).results).toEqual([]);
+});
+
+// #1985: while indexing is unfinished, the prime-only progress counts only the prime chats. Indexing is held
+// at a gate on the worker chat's index file (newest first: prime, worker, prime), so the boundary is exact.
+it('counts only the prime chats in the progress while indexing is unfinished, and finishes when released', async () => {
+  let clock = Date.now();
+  vi.spyOn(Date, 'now').mockImplementation(() => ++clock);
+  const older = await chat('Older parser notes', [['user', 'parserneedle old']]);
+  const worker = await chat('Worker parser run', [['user', 'parserneedle worker']], 'worker');
+  const newer = await chat('Newer parser notes', [['user', 'parserneedle new']]);
+  const held = sessionSearchIndexPath(worker);
+  const gate = faultGate();
+  const rename = fs.rename.bind(fs);
+  vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    if (to === held) await gate.hold();
+    return rename(from, to);
+  });
+  try {
+    const first = await searchSessions('parserneedle', undefined, { primeOnly: true });
+    await gate.entered;
+    // The newest prime chat is indexed; the worker's index is being written; the older prime chat waits behind it.
+    const filtered = await searchSessions('parserneedle', undefined, { primeOnly: true });
+    expect(filtered).toMatchObject({ indexed: 1, total: 2 });
+    expect(filtered.results.map(result => result.id)).toEqual([newer]);
+    expect(first.total).toBe(2);
+    // The same moment without the filter counts every searchable chat.
+    expect(await searchSessions('parserneedle')).toMatchObject({ indexed: 1, total: 3 });
+  } finally { gate.release(); }
+  await searchIndexingSettled();
+  const done = await searchSessions('parserneedle', undefined, { primeOnly: true });
+  expect(done).toMatchObject({ indexed: 2, total: 2 });
+  expect(done.results.map(result => result.id)).toEqual([newer, older]);
+  expect(await searchSessions('parserneedle')).toMatchObject({ indexed: 3, total: 3 });
 });
 
 it('indexes the user\'s own words, not the instructions an app-sent message carried', async () => {
@@ -471,4 +525,66 @@ it('tries a changed chat immediately during failure cooldown without blocking ot
   publish.mockRestore();
   expect(await search('replacement')).toMatchObject({ results: [{ id }], indexed: 2, total: 2 });
   expect((await search('needle')).results).toEqual([]);
+});
+
+// #1989: a pasted ChatGPT address finds the chat it names, by conversation id, not by words.
+it('finds the one chat a pasted ChatGPT address names, also after the chat moved on', async () => {
+  const first = '11111111-aaaa-4bbb-8ccc-111111111111', second = '22222222-aaaa-4bbb-8ccc-222222222222', other = '33333333-aaaa-4bbb-8ccc-333333333333';
+  const moved = (await createSession({ conversationId: first, title: 'Release planning' })).id;
+  await createSession({ conversationId: other, title: 'Release planning' });
+  expect(await rebindSession(moved, first, second)).toBe(true);
+  await flushSessions();
+  // The current address and an earlier one of the same session both find it; a same-titled chat is not offered.
+  for (const id of [second, first]) {
+    const reply = await searchSessions(`https://chatgpt.com/c/${id}`);
+    expect(reply.results.map(result => result.id)).toEqual([moved]);
+    expect(reply.results[0]).toMatchObject({ title: 'Release planning', projectId: null });
+    expect(reply.results[0]!.snippet).toBeUndefined();
+  }
+  expect((await searchSessions(`https://chatgpt.com/g/g-p-0123456789abcdef0123456789abcdef-x/c/${second}/`)).results.map(result => result.id)).toEqual([moved]);
+  // An address of a chat this app never recorded finds nothing, and does not fall back to searching its words.
+  const unknown = await searchSessions('https://chatgpt.com/c/99999999-aaaa-4bbb-8ccc-999999999999');
+  expect(unknown.results).toEqual([]);
+  // A shared snapshot is not a chat: its words are searched as words, as before.
+  expect((await searchSessions(`https://chatgpt.com/share/c/${second}`)).results).toEqual([]);
+});
+
+it('does not offer a helper chat for its address, and still searches words that contain no address', async () => {
+  const helperChat = '44444444-aaaa-4bbb-8ccc-444444444444';
+  await createSession({ conversationId: helperChat, title: 'Goal helper', origin: { kind: 'helper', fromSessionId: null, agentId: null, task: '' } });
+  expect((await searchSessions(`https://chatgpt.com/c/${helperChat}`)).results).toEqual([]);
+  const titled = await chat('Address notes', [['user', 'keep chatgpt.com/c/ links short']]);
+  expect((await search('address notes')).results.map(result => result.id)).toEqual([titled]);
+});
+
+/** Rewrites a saved session's metadata the way an older or damaged build left it, then loads the store again. */
+async function reloadWithMeta(id: string, edit: (meta: Record<string, unknown>) => void): Promise<void> {
+  await flushSessions();
+  for (const name of ['meta.json', 'meta.backup.json']) {
+    const file = path.join(sessionsRoot(), id, name);
+    let meta: Record<string, unknown>;
+    try { meta = JSON.parse(await fs.readFile(file, 'utf8')) as Record<string, unknown>; } catch { continue; }
+    edit(meta);
+    await fs.writeFile(file, JSON.stringify(meta));
+  }
+  resetSessionStoreForTests();
+  resetSessionSearchForTests();
+  initSessionStore(directory);
+}
+
+it('finds a chat saved before the lineage existed by the conversation it is in (#1989)', async () => {
+  const conversation = '55555555-aaaa-4bbb-8ccc-555555555555';
+  const id = (await createSession({ conversationId: conversation, title: 'Saved long ago' })).id;
+  await reloadWithMeta(id, meta => { delete meta['chatIds']; });
+  expect((await searchSessions(`https://chatgpt.com/c/${conversation}`)).results.map(result => result.id)).toEqual([id]);
+});
+
+it('still finds the intact chat when another saved chat has a damaged lineage entry (#1989)', async () => {
+  const good = '66666666-aaaa-4bbb-8ccc-666666666666', damaged = '77777777-aaaa-4bbb-8ccc-777777777777';
+  const goodId = (await createSession({ conversationId: good, title: 'Intact' })).id;
+  const damagedId = (await createSession({ conversationId: damaged, title: 'Damaged' })).id;
+  await reloadWithMeta(damagedId, meta => { meta['chatIds'] = [42, null, damaged]; });
+  const reply = await searchSessions(`https://chatgpt.com/c/${good}`);
+  expect(reply.results.map(result => result.id)).toEqual([goodId]);
+  expect((await searchSessions(`https://chatgpt.com/c/${damaged}`)).results.map(result => result.id)).toEqual([damagedId]);
 });

@@ -351,9 +351,11 @@ async function ensureOverlay(): Promise<BrowserWindow> {
     resizable: false, show: false, skipTaskbar: true, title: 'Pets', transparent: true,
     webPreferences: {
       backgroundThrottling: false, contextIsolation: true, nodeIntegration: false, sandbox: true,
-      // Pets own their saved desktop positions and must keep them across app restarts.
-      // A private persistent session also keeps the main window's origin zoom out of this surface.
-      partition: 'persist:cos-pet-overlay',
+      // A private session keeps the main window's origin zoom out of this surface. It is deliberately
+      // not `persist:`: a saved-data session opens Chromium's cookie store, which makes macOS ask for the
+      // "Safe Storage" Keychain key the moment a pet is shown. Desktop positions are saved by the app
+      // itself (pet-library.ts), not by this session.
+      partition: 'cos-pet-overlay',
       zoomFactor: 1,
       preload: path.join(__dirname, '../preload/pet-overlay.js'), webSecurity: true
     }

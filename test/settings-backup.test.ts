@@ -162,6 +162,14 @@ describe('applying a backup over the current settings', () => {
 });
 
 describe('what an import would open up', () => {
+  it('warns when a settings import re-enables browser MCP tools', () => {
+    const off = { mcp: { browserToolsEnabled: false } };
+    const on = { mcp: { browserToolsEnabled: true } };
+    expect(widerAccess(off, on)).toEqual(['mcp.browserToolsEnabled']);
+    expect(widerAccess(off, {})).toEqual(['mcp.browserToolsEnabled']);
+    expect(widerAccess(on, off)).toEqual([]);
+    expect(widerAccess({}, on)).toEqual([]);
+  });
   const base = {
     capabilities: { read: true, edit: false, command: false, screen: false }, readOnly: true,
     commandAllowlist: { enabled: true, mode: 'allow', rules: ['npm test'] },

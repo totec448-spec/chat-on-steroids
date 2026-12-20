@@ -14,6 +14,32 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.1.61': {
+    lead: () => t("Compact & Resume works again in the new ChatGPT sidebar, queued messages say why they wait, and an optional chip shows your ChatGPT usage."),
+    highlights: [
+      { icon: 'i-retry', title: () => t("Compact & Resume enters Projects again"), text: () => t("The handoff finds its Project from ChatGPT's new sidebar.") },
+      { icon: 'i-clock', title: () => t("Waiting messages say why"), text: () => t("A queued message now says what it is waiting for.") },
+      { icon: 'i-chart', title: () => t("Usage limits in the composer"), text: () => t("An optional chip beside the message box shows your ChatGPT usage limits.") }
+    ]
+  },
+  '2.1.60': {
+    lead: () => t("Search by pasted address and Prime chats only, chats open in a browser tab marked, undelivered messages shown as such, and a fuller Compact & Resume."),
+    highlights: [
+      { icon: 'i-search', title: () => t("Find chats faster"), text: () => t("Paste a ChatGPT address to find its chat, or limit search to Prime chats.") },
+      { icon: 'i-browser', title: () => t("See which chats are open"), text: () => t("A globe marks a chat that is open in a browser tab, and its menu offers Show browser tab.") },
+      { icon: 'i-chat', title: () => t("Undelivered messages are visible"), text: () => t("A message ChatGPT has not received carries a Queued or Failed badge.") },
+      { icon: 'i-retry', title: () => t("A fuller Compact & Resume"), text: () => t("The brief carries a verified snapshot of files and commands, and /compact takes a focus.") }
+    ]
+  },
+  '2.1.59': {
+    lead: () => t("A steadier Compact & Resume, sends that no longer block the chat, a right-click menu in the built-in browser, and renames that reach ChatGPT."),
+    highlights: [
+      { icon: 'i-retry', title: () => t("A steadier Compact & Resume"), text: () => t("A restored handoff and a repeated journal entry no longer stall it.") },
+      { icon: 'i-stop', title: () => t("Sends no longer block the chat"), text: () => t("A message whose delivery was never confirmed no longer stops every later message.") },
+      { icon: 'i-gear', title: () => t("Right-click in the built-in browser"), text: () => t("Pages in the built-in browser now have a menu to cut, copy, paste and select, and to copy links and images.") },
+      { icon: 'i-chat', title: () => t("Renames reach ChatGPT"), text: () => t("An opt-in setting renames the open ChatGPT chat when you rename it here.") }
+    ]
+  },
   '2.1.58': {
     lead: () => t("Answers recorded again on ChatGPT's new layout, queues that release sooner, endless reloads stopped, and Electron 45."),
     highlights: [

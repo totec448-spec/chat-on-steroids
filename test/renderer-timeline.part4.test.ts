@@ -1,4 +1,6 @@
 import { expect, it, vi } from 'vitest';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import { PLAYFUL_WORDS, T0, TOKEN, boot, dom, positionOf, projectTimeline, settle, settleHistoryFrame, summary, text, toolCall, waitFor, type InputArgs, type InputEntry, type SessionEvent } from './renderer-timeline.harness.js';
 
 vi.mock('../src/renderer/workspace-terminal.js', () => ({ createWorkspaceTerminal: () => ({
@@ -710,6 +712,115 @@ it('preserves composer drafts across chat and settings navigation without forcin
   expect(input.style.height).toBe('');
 });
 
+// #1975 and #1973: a chat with a live ChatGPT page open in a browser says so on its row, and the row's existing
+// "Open in browser" item then says it shows that tab (the action already focuses an open tab, else opens the chat).
+it('marks chats that are open in a browser tab, and lets the mark go when the tab closes', async () => {
+  const first = summary([]), second = { ...first, id: 'second-chat', title: 'Second chat', conversationId: 'chat-other' };
+  const { w } = await boot([], false, [], [], { sessions: [first, second] });
+  const chat = await import('../src/renderer/chat.js');
+  const state = (await (w as any).api.getState()).data;
+  const row = (id: string) => w.document.querySelector<HTMLElement>(`#sessionList .sess[data-id="${id}"]`)!;
+  const open = (ids: string[] | undefined) => chat.chatApply({ ...state, bridge: { ...state.bridge, ...(ids ? { openChats: ids } : {}) } });
+  expect(row(first.id).querySelector('.sess-tab-mark')).toBeNull();
+  open([first.conversationId!]);
+  await settle();
+  const mark = row(first.id).querySelector<HTMLElement>('[data-session-select] .sess-tab-mark')!;
+  expect(mark).not.toBeNull();
+  expect(mark.getAttribute('aria-label')).toBe('Open in a browser tab');
+  expect(mark.getAttribute('role')).toBe('img');
+  expect(row(first.id).title).toContain('Open in a browser tab');
+  expect(row(second.id).querySelector('.sess-tab-mark')).toBeNull();
+  expect(row(second.id).title).not.toContain('Open in a browser tab');
+  // The same report again repaints nothing new: exactly one mark.
+  open([first.conversationId!]);
+  await settle();
+  expect(row(first.id).querySelectorAll('.sess-tab-mark')).toHaveLength(1);
+  // The row's menu item that already shows an open tab (else opens the chat) is labelled for what it does: "Show
+  // browser tab" for an open chat, "Open in browser" otherwise. Same action either way.
+  const openItem = (id: string) => {
+    row(id).dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    const item = w.document.querySelector<HTMLElement>('.row-menu [data-row-action="open"]')!;
+    const shown = { label: item.textContent?.trim() ?? '', title: item.title || item.getAttribute('aria-label') || '' };
+    w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    return shown;
+  };
+  expect(openItem(first.id)).toEqual({ label: 'Show browser tab', title: "Show this chat's browser tab" });
+  expect(openItem(second.id)).toEqual({ label: 'Open in browser', title: 'Open this chat in your browser' });
+  // Both chats, then none; an older main process that sends no list marks nothing.
+  open([first.conversationId!, 'chat-other']);
+  await settle();
+  expect(row(second.id).querySelector('.sess-tab-mark')).not.toBeNull();
+  open([]);
+  await settle();
+  expect(w.document.querySelectorAll('#sessionList .sess-tab-mark')).toHaveLength(0);
+  open([first.conversationId!]);
+  await settle();
+  open(undefined);
+  await settle();
+  expect(w.document.querySelectorAll('#sessionList .sess-tab-mark')).toHaveLength(0);
+  expect(openItem(first.id).label).toBe('Open in browser');
+});
+
+// Review of #2511: with the CoS browser selected the action opens the chat in CoS (it cannot raise a tab another
+// browser reported), so the row keeps its globe mark but the menu item keeps the generic text. Unset means Chrome.
+it('keeps the generic menu text while the CoS browser is selected, and shows the tab text for an external browser', async () => {
+  const first = summary([]);
+  const { w } = await boot([], false, [], [], { sessions: [first] });
+  const chat = await import('../src/renderer/chat.js');
+  const state = (await (w as any).api.getState()).data;
+  const row = () => w.document.querySelector<HTMLElement>(`#sessionList .sess[data-id="${first.id}"]`)!;
+  const item = () => {
+    row().dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    const found = w.document.querySelector<HTMLElement>('.row-menu [data-row-action="open"]')!;
+    const shown = `${found.textContent?.trim()} | ${found.title || found.getAttribute('aria-label')}`;
+    w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    return shown;
+  };
+  const generic = 'Open in browser | Open this chat in your browser', tab = "Show browser tab | Show this chat's browser tab";
+  state.config.ui.chatBrowser = 'cos';
+  chat.chatApply({ ...state, bridge: { ...state.bridge, openChats: [first.conversationId!] } });
+  await settle();
+  expect(row().querySelector('.sess-tab-mark')).not.toBeNull();
+  expect(item()).toBe(generic);
+  for (const browser of ['chrome', 'edge', 'firefox', undefined]) {
+    state.config.ui.chatBrowser = browser;
+    expect(item(), String(browser)).toBe(tab);
+  }
+});
+
+// Review of #2511: a menu that is open when the chat's tab goes away (or appears) follows the mark, in place.
+it('updates the label and tooltip of an open row menu when the chat leaves or enters the open tabs, keeping focus', async () => {
+  const first = summary([]);
+  const { w } = await boot([], false, [], [], { sessions: [first] });
+  const chat = await import('../src/renderer/chat.js');
+  const state = (await (w as any).api.getState()).data;
+  const row = w.document.querySelector<HTMLElement>(`#sessionList .sess[data-id="${first.id}"]`)!;
+  const open = (ids: string[]) => chat.chatApply({ ...state, bridge: { ...state.bridge, openChats: ids } });
+  const item = () => w.document.querySelector<HTMLButtonElement>('.row-menu [data-row-action="open"]')!;
+  const shown = () => `${item().textContent?.trim()} | ${item().title}`;
+  open([first.conversationId!]);
+  await settle();
+  row.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  const button = item();
+  button.focus();
+  expect(shown()).toBe("Show browser tab | Show this chat's browser tab");
+  // The tab closes while the menu is open: the same button says what the action now does, and keeps focus.
+  open([]);
+  await settle();
+  expect(item()).toBe(button);
+  expect(shown()).toBe('Open in browser | Open this chat in your browser');
+  expect(w.document.activeElement).toBe(button);
+  open([first.conversationId!]);
+  await settle();
+  expect(item()).toBe(button);
+  expect(shown()).toBe("Show browser tab | Show this chat's browser tab");
+  expect(w.document.activeElement).toBe(button);
+  // The label span itself carries the text.
+  open([]);
+  await settle();
+  expect(button.querySelector('.row-menu-label')!.textContent).toBe('Open in browser');
+});
+
 it('marks chats that hold an unsent draft, and gives drafts back after a restart', async () => {
   const first = summary([]), second = { ...first, id: 'second-chat', title: 'Second chat' };
   const sessions = [first, second];
@@ -849,6 +960,59 @@ it('says the goal was reached instead of still pursuing it, and only once', asyn
   draft = null; await append([]);
   expect(goalRow.textContent).toContain('Pursuing goal · Write one poem about tides');
   expect(goalRow.querySelector('.ico')!.className).toContain('ph-activity');
+});
+
+// #2387 (CodeRabbit on #2556): the action is the point of this row, so a narrow dock wraps it instead of clipping it.
+it('names the action when the helper says only the user can act, and lets a long one wrap', async () => {
+  const { w, append } = await boot([]);
+  const api = (w as any).api;
+  const original = api.getSessionControls;
+  const action = 'Sign in to the hosting dashboard and approve the pending deployment request for the production environment';
+  let draft: unknown = { stage: 'no-reply', model: 'fixture', text: '', error: null, userAction: action };
+  api.getSessionControls = async (id: string) => ({ ok: true, data: { ...(await original(id)).data, automation: 'goal',
+    objective: 'Ship the release', goalDraft: draft } });
+  await append([]);
+  const goalRow = w.document.getElementById('activeGoalRow')!;
+  const label = goalRow.querySelector<HTMLElement>('.queue-label')!;
+  expect(label.textContent).toBe(`Goal needs your action · ${action}`);
+  expect(goalRow.textContent).not.toContain('Goal reached');
+  expect(label.classList.contains('goal-action-label')).toBe(true);
+  const css = await fs.readFile(path.join(process.cwd(), 'src', 'renderer', 'styles.css'), 'utf8');
+  expect(css).toMatch(/#activeGoalRow \.queue-label\.goal-action-label\s*\{[^}]*white-space:\s*normal[^}]*overflow-wrap:\s*anywhere/);
+  // The other states keep the one-line label.
+  draft = { stage: 'no-reply', model: 'fixture', text: '', error: null }; await append([]);
+  expect(goalRow.querySelector<HTMLElement>('.queue-label')!.classList.contains('goal-action-label')).toBe(false);
+});
+
+// #2387 (CodeRabbit on #2556): the row is rebuilt on every paint, so a stable polite region announces the news.
+it('announces a needs-your-action stop once in a stable live region, and never shows the objective as the action', async () => {
+  const { w, append } = await boot([]);
+  const api = (w as any).api;
+  const original = api.getSessionControls;
+  let draft: unknown = { stage: 'no-reply', model: 'fixture', text: '', error: null };
+  api.getSessionControls = async (id: string) => ({ ok: true, data: { ...(await original(id)).data, automation: 'goal',
+    objective: 'Ship the release', goalDraft: draft } });
+  await append([]);
+  const live = w.document.getElementById('goalActionLive')!;
+  expect(live.getAttribute('role')).toBe('status');
+  expect(live.getAttribute('aria-live')).toBe('polite');
+  expect(live.textContent).toBe('');
+  draft = { stage: 'no-reply', model: 'fixture', text: '', error: null, userAction: 'Sign in to the dashboard' }; await append([]);
+  expect(w.document.getElementById('goalActionLive')).toBe(live);
+  expect(live.textContent).toBe('Goal needs your action: Sign in to the dashboard');
+  // A repaint of the same decision does not announce it again.
+  let writes = 0;
+  new w.MutationObserver(() => { writes += 1; }).observe(live, { childList: true, characterData: true, subtree: true });
+  await append([]); await append([]);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(writes).toBe(0);
+  // No reason given: the objective is not the missing action.
+  draft = { stage: 'no-reply', model: 'fixture', text: '', error: null, userAction: '' }; await append([]);
+  expect(w.document.getElementById('activeGoalRow')!.querySelector('.queue-label')!.textContent).toBe('Goal needs your action');
+  expect(live.textContent).toBe('Goal needs your action');
+  // Leaving the state clears it.
+  draft = null; await append([]);
+  expect(live.textContent).toBe('');
 });
 
 it('shows the immediate recovery deadline before a draft exists and clears it on fresh work', async () => {
@@ -1425,6 +1589,65 @@ it('keeps the latest recovery verdict in view until the chat works again', async
   expect(host.textContent).toContain('Could not restart this chat automatically');
   await app.append([{ seq: 4, time: T0 + 4000, source: 'extension', kind: 'turn_start', turnId: 'resumed' } as SessionEvent]);
   expect(host.hidden).toBe(true);
+});
+
+it('shows the latest app note in the person\'s language when it names a translatable one (#2343)', async () => {
+  const key = "The browser did not pick up this chat's recovery, so the app is showing its tab to go on.";
+  const { setLanguage, t } = await import('../src/renderer/i18n.js');
+  const translated = await boot([{ seq: 1, time: T0 + 1000, source: 'app', kind: 'note', message: text(key), key }] as SessionEvent[]);
+  const host = translated.w.document.getElementById('recoveryStatus')!;
+  expect(host.textContent).toContain(key);
+  setLanguage('de');
+  expect(host.textContent).toContain(t(key));
+  expect(host.textContent).not.toContain(key);
+  setLanguage('en');
+  expect(host.textContent).toContain(key);
+});
+
+it('lists a note with an argument in the person\'s language in the recovery episode, with its count (#2343)', async () => {
+  const key = 'Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.';
+  const english = key.replace('{0}', '10');
+  const { setLanguage, t } = await import('../src/renderer/i18n.js');
+  const app = await boot([
+    { seq: 1, time: T0 + 1000, source: 'extension', kind: 'turn_start', turnId: 'long' },
+    { seq: 2, time: T0 + 2000, source: 'extension', kind: 'chat_error', turnId: 'long', message: text('The response stream is unavailable (resume HTTP 404).') },
+    { seq: 3, time: T0 + 3000, source: 'app', kind: 'note', message: text(english), key, args: ['10'] }
+  ] as SessionEvent[]);
+  const host = app.w.document.getElementById('recoveryStatus')!;
+  setLanguage('de');
+  const german = t(key, ['10']);
+  expect(german).not.toBe(english);
+  (host.querySelector('.recovery-episode-meta') as HTMLElement).click();
+  const lines = [...host.querySelectorAll('.recovery-episode-item')].map(line => line.textContent ?? '');
+  // The list names the stop in German with its count; the English sentence is not in it.
+  expect(lines.some(line => line.includes(german))).toBe(true);
+  expect(lines.some(line => line.includes(english))).toBe(false);
+  setLanguage('en');
+});
+
+it('lists a note recorded without a key as recorded in the recovery episode, in every language (#2343)', async () => {
+  // The sentence of a note an older build recorded without a key; it has a catalog entry now, and must not be translated by its words.
+  const old = 'This chat stopped: its last turn ran for ten minutes without producing anything and nothing followed it. Send a message here to start a fresh turn, or continue in a new chat.';
+  const { setLanguage } = await import('../src/renderer/i18n.js');
+  const app = await boot([
+    { seq: 1, time: T0 + 1000, source: 'extension', kind: 'turn_start', turnId: 'long' },
+    { seq: 2, time: T0 + 2000, source: 'extension', kind: 'chat_error', turnId: 'long', message: text('The response stream is unavailable (resume HTTP 404).') },
+    { seq: 3, time: T0 + 3000, source: 'app', kind: 'note', message: text(old) }
+  ] as SessionEvent[]);
+  const host = app.w.document.getElementById('recoveryStatus')!;
+  setLanguage('de');
+  (host.querySelector('.recovery-episode-meta') as HTMLElement).click();
+  const lines = [...host.querySelectorAll('.recovery-episode-item')].map(line => line.textContent ?? '');
+  expect(lines.some(line => line.includes(old))).toBe(true);
+  setLanguage('en');
+});
+
+it('keeps a note as recorded when it names a key the app does not list, in every language (#2343)', async () => {
+  const { setLanguage } = await import('../src/renderer/i18n.js');
+  const other = await boot([{ seq: 1, time: T0 + 1000, source: 'app', kind: 'note', message: text('Stopped by an older build'), key: 'Settings' }] as SessionEvent[]);
+  setLanguage('de');
+  expect(other.w.document.getElementById('recoveryStatus')!.textContent).toContain('Stopped by an older build');
+  setLanguage('en');
 });
 
 it('clears a stop note once an answer begun before it grows, but not on a revision that adds no text (CodeRabbit on #2062)', async () => {

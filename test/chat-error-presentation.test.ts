@@ -168,6 +168,6 @@ it('keeps a notice that is not recoverable exactly as recorded, spaces included 
 it('names a conversation ChatGPT closed at its maximum length and points to a new chat (#2284)', () => {
   const full = error('You\u2019ve reached the maximum length for this conversation, but you can keep talking by starting a new chat.', { recoverable: false });
   expect(chatErrorPresentation(full)).toEqual({ title: 'Conversation at its maximum length',
-    message: 'ChatGPT says this conversation reached its maximum length and accepts no more messages.',
-    next: 'Start a new chat to continue. This history stays in the app.', resolved: false, reloaded: false });
+    message: 'ChatGPT\u2019s own length limit for this conversation was reached, so it accepts no more messages. The context meter is only the app\u2019s estimate and can read well below that limit.',
+    next: 'Start a new chat to continue. This history stays in the app. Compact & Resume, run before this point, carries the work into a fresh chat; lower \u201cCompact automatically\u201d in Settings to start it earlier.', resolved: false, reloaded: false });
 });

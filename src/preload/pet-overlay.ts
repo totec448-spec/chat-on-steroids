@@ -7,6 +7,8 @@ const call = <T>(channel: string, payload?: unknown): Promise<Reply<T>> => ipcRe
 const api = {
   listPets: () => call<PetLibraryState>('pets:list'),
   petAsset: (id: string) => call<PetRuntimeAsset>('pets:asset', { id, preview: false }),
+  petPositions: () => call<Record<string, { x: number; y: number }>>('pets:positions'),
+  savePetPosition: (id: string, x: number, y: number): void => { void call<null>('pets:position', { id, x, y }); },
   hidePet: (id: string): void => ipcRenderer.send('pet-overlay:hidePet', id),
   setInteractive: (interactive: boolean, regions: PetOverlayHitRegion[] = []): void =>
     ipcRenderer.send('pet-overlay:interactive', { interactive: interactive === true, regions }),

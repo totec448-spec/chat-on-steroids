@@ -29,6 +29,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       include: ${{ steps.plan.outputs.include }}
+      verify: ${{ steps.plan.outputs.verify }}
       files: ${{ steps.plan.outputs.files }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,9 +58,68 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  verify:
+    name: Verify ${{ matrix.name }} (${{ matrix.shard }})
+    needs: plan
+    strategy:
+      fail-fast: false
+      # One entry per target and test shard, from scripts/release-targets.mjs. The slow Intel macOS runner
+      # gets three shards, so it no longer takes an hour for the suite before it packages anything.
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.verify) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          architecture: ${{ matrix.arch }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # One command per step: Windows runs a step in PowerShell, which takes the exit code of the last
+      # native command only, so a failed check followed by a passing one would not fail the step.
+      - name: Fetch ripgrep
+        run: npm run rg
+
+      - name: Check that Electron loads
+        run: node -e "require('electron')"
+
+      - name: Privacy check
+        if: matrix.first
+        run: npm run verify:privacy
+
+      - name: Third-party notices
+        if: matrix.first
+        run: npm run verify:notices
+
+      - name: Typecheck
+        if: matrix.first
+        run: npm run typecheck
+
+      - name: Unit tests
+        env:
+          # A failed test is retried; the flaky reporter still names every retried test as a warning.
+          # Windows had no retry, so a known timing flake failed 3 of 8 canaries on 2026-10-04 (plugins-manager,
+          # bridge, code-mode-mcp), each green in its PR's CI. The 2.1.59 candidate then failed on macOS arm64 with
+          # a timeline test that had no retry here and one in CI.
+          COS_TEST_RETRY: ${{ matrix.retry }}
+        run: npx vitest run --shard=${{ matrix.shard }} --exclude test/mcp-shutdown.test.ts --exclude test/computer.test.ts
+
+      - name: Tests that need the machine to themselves
+        if: matrix.first
+        env:
+          COS_TEST_RETRY: ${{ matrix.retry }}
+        run: npx vitest run --maxWorkers=1 test/computer.test.ts test/mcp-shutdown.test.ts
+
   package:
     name: Package ${{ matrix.name }}
-    needs: plan
+    needs: [plan, verify]
     strategy:
       fail-fast: false
       # The six targets live in .github/release-targets.json; a canary packages only the common ones.
@@ -83,14 +143,6 @@ jobs:
       - name: Verify tag matches package version
         if: github.ref_type == 'tag'
         run: node -e "const v=require('./package.json').version;if(process.env.GITHUB_REF_NAME!=='v'+v)throw new Error('Tag '+process.env.GITHUB_REF_NAME+' does not match package version '+v)"
-
-      - name: Verify
-        run: npm run verify:ci
-        env:
-          # The slow Intel macOS and Windows runners retry a failed test; the flaky reporter still names
-          # every retried test as a warning. Windows had no retry, so a known timing flake failed 3 of 8
-          # canaries on 2026-10-04 (plugins-manager, bridge, code-mode-mcp), each green in its PR's CI.
-          COS_TEST_RETRY: ${{ ((matrix.platform == 'darwin' && matrix.arch == 'x64') || matrix.platform == 'win32') && '2' || '0' }}
 
       - name: Prove native runner target
         run: node -e "if(process.platform!=='${{ matrix.platform }}'||process.arch!=='${{ matrix.arch }}')throw new Error('Expected ${{ matrix.platform }}-${{ matrix.arch }}, got '+process.platform+'-'+process.arch)"

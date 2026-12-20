@@ -57,6 +57,7 @@ export function initChatSearch(options: ChatSearchOptions): ChatSearch {
   const dialog = $<HTMLDialogElement>('searchDialog');
   const field = $<HTMLInputElement>('chatSearch');
   const clear = $<HTMLButtonElement>('chatSearchClear');
+  const prime = $<HTMLButtonElement>('chatSearchPrime');
   const results = $('searchResults');
   const opener = $<HTMLButtonElement>('searchChatsButton');
   let generation = 0;
@@ -64,6 +65,11 @@ export function initChatSearch(options: ChatSearchOptions): ChatSearch {
   let recheckTimer = 0;
   let last: SessionSearchReply | null = null;
   let searchedAt = 0;
+  // #1985: only the chats the person started. Off whenever the dialog opens; never saved.
+  let primeOnly = false;
+  const showPrime = (): void => {
+    prime.setAttribute('aria-pressed', String(primeOnly));
+  };
 
   const query = (): string => field.value.trim();
 
@@ -203,7 +209,7 @@ export function initChatSearch(options: ChatSearchOptions): ChatSearch {
     clear.hidden = !field.value;
     if (!text) { last = null; paint(); return; }
     searchedAt = Date.now();
-    const reply = await run(api.searchSessions(text));
+    const reply = await run(primeOnly ? api.searchSessions(text, true) : api.searchSessions(text));
     if (mine !== generation || !dialog.open) return;
     if (!reply) { last = null; paint(); return; }
     last = reply;
@@ -232,6 +238,15 @@ export function initChatSearch(options: ChatSearchOptions): ChatSearch {
   ui(field, 'placeholder', () => t("Search chats"));
   ui(field, 'aria-label', () => t("Search chats"));
   ui(dialog, 'aria-label', () => t("Search chats"));
+  ui(prime, 'title', () => t("Search only the chats you started. Worker and sub-agent chats are left out."));
+  prime.replaceChildren(el('span', '', () => t("Prime chats")));
+  prime.addEventListener('click', () => {
+    primeOnly = !primeOnly; showPrime();
+    // Results of the other filter must not stay on screen (or open with Enter) while the new ones load;
+    // `search` bumps the generation, so a late reply of the old request is still dropped.
+    last = null; paint();
+    field.focus(); void search();
+  });
   ui(clear, 'title', () => t("Clear search"));
   ui(clear, 'aria-label', () => t("Clear search"));
   ui(opener, 'title', () => `${t("Search chats")} (${primaryShortcut('K')})`);
@@ -271,6 +286,7 @@ export function initChatSearch(options: ChatSearchOptions): ChatSearch {
     // The close event arrives after the fact: when the dialog was opened again meanwhile, the
     // search typed into it is current and must not be cancelled.
     if (dialog.open) return;
+    primeOnly = false; showPrime();
     window.clearTimeout(typingTimer);
     window.clearTimeout(recheckTimer);
     generation++;

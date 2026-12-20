@@ -22,11 +22,6 @@ export function turnEditCount(events: readonly SessionEvent[], turnId: string): 
     event.call.outcome === 'ok' && (event.call.changes?.length ?? 0) > 0).length;
 }
 
-/** Whether the chat's own calls in this turn recorded a successful edit; a worker's do not count. */
-export function turnEdited(events: readonly SessionEvent[], turnId: string): boolean {
-  return turnEditCount(events, turnId) > 0;
-}
-
 /**
  * Whether the turn is over: its latest boundary is its end, or another turn began after both its
  * answer and that boundary. A turn that started again after its answer runs until one does.

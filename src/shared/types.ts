@@ -209,6 +209,8 @@ export interface UiPrefs {
   /** Set once the notice that the CoS browser hid to the tray, still running, was shown. */
   cosBrowserTrayHint?: boolean;
   minimizeToTray: boolean;
+  /** Whether to show the system tray / menu bar icon (macOS option, default true). */
+  showTrayIcon?: boolean;
   autoConnect: boolean;
   startAtLogin?: boolean;
   /** A notification when a chat finishes a turn while the window is in the background. Missing means on. */
@@ -221,6 +223,11 @@ export interface UiPrefs {
    */
   rotateTurnMinutes?: number;
   /**
+   * #2303: minutes of quiet after which the browser page of a chat may be closed (0 = off, the
+   * default; the app clamps a small value to 5). The chat and its history stay; the next message reopens it.
+   */
+  idlePageCloseMinutes?: number;
+  /**
    * Opt-in: where ChatGPT offers no Send for a fresh-turn continue at a tool result (it shows only
    * Stop there), stop the turn right after a result instead and send the continue as an ordinary
    * message once the stop shows. Missing means off.
@@ -230,6 +237,8 @@ export interface UiPrefs {
   rotateStopFallbackAdopted?: boolean;
   /** Usage › Other apps: read Codex's and Claude Code's local logs (numbers only). Missing means on. */
   localAppUsage?: boolean;
+  /** Composer: a read-only chip with the ChatGPT usage windows the page already reported. Missing means off. */
+  composerUsageChip?: boolean;
   /** Codex's "Follow-up behavior": a message typed during a turn joins it (`steer`, the default) or waits for its end (`queue`). */
   followUp?: 'steer' | 'queue';
   /** Codex's "Enter key behavior": Enter sends (missing or true), or only Cmd/Ctrl+Enter sends (false). */
@@ -472,6 +481,8 @@ export interface McpSettings {
   persistentUrls?: boolean;
   /** Omit informational identity notices when unattributed calls are allowed. Off by default. */
   suppressUnattributedNotices?: boolean;
+  /** Expose CoS browser MCP tools independently of native Desktop permissions. On by default. */
+  browserToolsEnabled?: boolean;
 }
 
 /** The opt-in local control API for an agent watching this app (`src/main/control-api.ts`). */
@@ -676,6 +687,11 @@ export interface LogEntry {
 
 /** What the renderer needs to know about the extension bridge, without any secrets. */
 export interface BridgeStatus {
+  /**
+   * Conversation ids a browser that is still polling reports open (#1975), sorted. The chat list marks the
+   * rows whose chat is in it. Display only; ids of chats the app does not know are harmless and never shown.
+   */
+  openChats?: string[];
   /** "Chats working at once" (#1694): ChatGPT asked the app to slow down; automatic sends wait until then. Null otherwise. */
   automaticPauseUntil?: number | null;
   /** Effective environment override, independent of the saved Settings choice. */
@@ -759,7 +775,7 @@ export interface CompanionEnvironment {
   /** ChatGPT tabs by state. */
   tabs: { open: number; discarded: number; frozen: number; loading: number; grouped: number; inBackgroundWindow: number };
   /** Which of ChatGPT's controls the most recently used awake ChatGPT tab still has. */
-  page: { composer: boolean; sendArea: boolean; modelMenu: boolean; plusMenu: boolean; renameControl?: boolean; language: string | null } | null;
+  page: { composer: boolean; sendArea: boolean; modelMenu: boolean; plusMenu: boolean; renameControl?: boolean; modelPicker?: string; modelPickerEpisode?: string; language: string | null } | null;
 }
 
 export interface CompanionTraceEntry {

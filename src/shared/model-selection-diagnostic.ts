@@ -20,6 +20,8 @@ export const modelSelectionDiagnostic = z.object({
   offered: z.array(pair.extend({ available: z.boolean() }).strict()).max(16), offeredTruncated: z.boolean(),
   elapsedMs: z.number().int().min(0).max(600000), visibility: z.enum(['visible', 'hidden']),
   // Versions with no row to open (#2305), absent when none: their models are unknown, not refused.
-  skippedVersions: z.array(versionId).max(16).optional()
+  skippedVersions: z.array(versionId).max(16).optional(),
+  // The picker showed the locked Instant fallback while its native reasoning control kept another value (#2571), absent otherwise.
+  lockedFallback: z.literal(true).optional()
 }).strict();
 export type ModelSelectionDiagnostic = z.infer<typeof modelSelectionDiagnostic>;

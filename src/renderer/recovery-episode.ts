@@ -13,6 +13,9 @@ export interface EpisodeItem {
   kind: 'error' | 'reload' | 'continue' | 'turn' | 'note';
   /** Recorded text, or a key for the renderer to translate ('continue', 'fresh-turn', 'turn-failed'). */
   text: string;
+  /** A note that names a translatable app note (src/shared/app-notes.ts): its key and arguments, shown in the person's language (#2343). */
+  noteKey?: string;
+  noteArgs?: string[];
 }
 export interface RecoveryEpisode {
   since: number;
@@ -70,7 +73,7 @@ export function recoveryEpisode(events: readonly SessionEvent[]): RecoveryEpisod
     } else if (event.kind === 'turn_end' && event.outcome === 'failed') {
       item = { time: event.time, kind: 'turn', text: 'turn-failed' };
     } else if (event.kind === 'note' && event.source === 'app' && !event.continuation) {
-      item = { time: event.time, kind: 'note', text: event.message.text };
+      item = { time: event.time, kind: 'note', text: event.message.text, ...(event.key ? { noteKey: event.key, ...(event.args ? { noteArgs: event.args } : {}) } : {}) };
     }
     if (!item) continue;
     items.push(item);

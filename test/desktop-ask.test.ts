@@ -141,6 +141,50 @@ it('asks one question at a time, in order, and checks again after waiting', asyn
   expect(asked).toHaveLength(1);
 });
 
+it('skips cancelled queued observed input and asks the next live caller', async () => {
+  let release!: (answer: 'not-now') => void;
+  const ask = gate('always', { prompt: request => {
+    asked.push(request);
+    return asked.length === 1 ? new Promise(resolve => { release = resolve; }) : Promise.resolve('go');
+  } });
+  const first = ask.admit({ words: 'click', app: null }, chat1);
+  const abort = new AbortController();
+  const cancelled = ask.admit({ words: 'type', app: null, observe: true }, chat2, abort.signal);
+  const live = ask.admit({ words: 'keys', app: null }, chat2);
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  abort.abort();
+  // The cancelled call settles even though the preceding prompt is still open.
+  await expect(cancelled).resolves.toMatch(/^VERIFY_CANCELLED:.*No input ran/);
+  expect(asked).toHaveLength(1);
+  release('not-now');
+  expect(await first).toBe(DECLINED_TEXT);
+  expect(await cancelled).toMatch(/^VERIFY_CANCELLED:.*No input ran/);
+  expect(await live).toBeNull();
+  expect(asked.map(prompt => prompt.words)).toEqual(['click', 'keys']);
+});
+
+it('does not grant a cancelled observed Ask and proceeds with the next question', async () => {
+  const abort = new AbortController();
+  let started!: () => void;
+  const ready = new Promise<void>(resolve => { started = resolve; });
+  const ask = gate('always', { prompt: (request, signal) => {
+    asked.push(request);
+    if (asked.length > 1) return Promise.resolve('go');
+    expect(signal).toBe(abort.signal);
+    return new Promise(resolve => {
+      signal!.addEventListener('abort', () => resolve('cancelled'), { once: true });
+      started();
+    });
+  } });
+  const cancelled = ask.admit({ words: 'type', app: null, observe: true }, chat1, abort.signal);
+  await ready;
+  const next = ask.admit({ words: 'click', app: null }, chat1);
+  abort.abort();
+  expect(await cancelled).toMatch(/^VERIFY_CANCELLED:.*No input ran/);
+  expect(await next).toBeNull();
+  expect(asked.map(prompt => prompt.words)).toEqual(['type', 'click']);
+});
+
 it('asks when the system cannot say when it was last used, and in Always ask every time without a grant', async () => {
   lastInputAt = null;
   answers = ['not-now'];
@@ -203,6 +247,7 @@ it('words the step with its app: the app a step goes to, or the app it opens (li
   const { stepLine } = await import('../src/main/desktop-ask.js');
   const same = (text: string) => text;
   expect(stepLine({ words: 'click', app: 'Notepad' }, same)).toBe('Click in Notepad');
+  expect(stepLine({ words: 'click', app: 'Notepad', observe: true }, same)).toBe('Click in Notepad, then read the window');
   // Opening an app names that app as what opens, not as where the step happens.
   expect(stepLine({ words: 'launch', app: 'notepad.exe' }, same)).toBe('Open notepad.exe');
   expect(stepLine({ words: 'launch', app: null }, same)).toBe('Open an app');

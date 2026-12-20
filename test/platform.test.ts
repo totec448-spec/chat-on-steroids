@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defaultConfig, effectiveCapabilities } from '../src/main/config.js';
+import { defaultConfig, effectiveCapabilities, getConfig } from '../src/main/config.js';
 import {
   capabilitiesForPlatform,
   desktopAutomationSupported,
@@ -28,6 +28,26 @@ const allCapabilities = (): Capabilities => ({
 });
 
 describe('cross-platform product surface', () => {
+  it.each([
+    { platform: 'win32', release: '10.0.19045', linuxDesktopEnabled: false, available: true },
+    { platform: 'darwin', release: '21.4.0', linuxDesktopEnabled: false, available: true },
+    { platform: 'linux', release: undefined, linuxDesktopEnabled: false, available: false },
+    { platform: 'linux', release: undefined, linuxDesktopEnabled: true, available: true }
+  ] as const)('advertises Screen-only Desktop without browser MCP on $platform (Linux opt-in: $linuxDesktopEnabled)', ({ platform, release, linuxDesktopEnabled, available }) => {
+    const config = getConfig();
+    const previousMcp = config.mcp;
+    const previousLinuxDesktop = config.ui.linuxDesktopEnabled;
+    try {
+      config.mcp = { ...previousMcp, browserToolsEnabled: false };
+      config.ui.linuxDesktopEnabled = linuxDesktopEnabled;
+      const caps = { ...allCapabilities(), screen: true, control: false, clipboardRead: false, clipboardWrite: false };
+      expect(surfaceIsUseful('desktop', caps, platform, release)).toBe(available);
+    } finally {
+      config.mcp = previousMcp;
+      config.ui.linuxDesktopEnabled = previousLinuxDesktop;
+    }
+  });
+
   it('starts macOS with Core on and Desktop off, and keeps a Desktop the user switched on', () => {
     const config = defaultConfig('darwin', '21.4.0');
     for (const capability of DESKTOP_CAPABILITIES) expect(config.capabilities[capability], capability).toBe(false);

@@ -63,7 +63,7 @@
     "message": "该命令未授权进入项目；未发送任何内容"
   },
   "content_bootstrap_project_open_failed": {
-    "message": "ChatGPT 无法通过原生链接打开源项目；未发送任何内容"
+    "message": "ChatGPT 无法打开源项目；未发送任何内容"
   },
   "content_bootstrap_project_source_changed": {
     "message": "项目条目已不再与源对话匹配；未发送任何内容"
@@ -1225,5 +1225,14 @@
   },
   "content_revival_draft_appeared": {
     "message": "准备唤醒工作者时，对话中输入了内容，因此唤醒没有替换它。"
+  },
+  "content_stage_retrying_open": {
+    "message": "正在重试打开新聊天"
+  },
+  "content_retry_open_at": {
+    "message": "ChatGPT 未能及时打开该项目。交接内容已保存；应用将在 $1 重试。"
+  },
+  "content_retry_open_soon": {
+    "message": "ChatGPT 未能及时打开该项目。交接内容已保存；应用稍后将重试。"
   }
 }

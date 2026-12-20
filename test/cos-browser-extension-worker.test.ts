@@ -1,4 +1,5 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WORKER_INSTANCE_CALL, isWorkerInstance, resetWorkerInstances } from '../src/main/cos-browser/worker-instance.js';
 import { API_CHANNEL, EVENT_CHANNEL, ExtensionWorkerLink, PENDING_EVENT_LIMIT, type WorkerLike, type WorkerRegistry } from '../src/main/cos-browser/extension-worker.js';
 
 const SCOPE = 'chrome-extension://companion/';
@@ -131,4 +132,46 @@ it("does not report a start that raced Electron's own, and reports one that keep
   failing.link.send('runtime.onStartup', []);
   await vi.advanceTimersByTimeAsync(2000);
   expect(failing.warn).toHaveBeenCalledWith(expect.stringContaining('could not start the extension worker'));
+});
+
+describe('the worker instance proof (#2356)', () => {
+  afterEach(() => resetWorkerInstances());
+  const ask = (w: ReturnType<typeof worker>) => w.handlers.get(API_CHANNEL)!({}, WORKER_INSTANCE_CALL, []) as Promise<{ ok: true; value: string }>;
+
+  it('hands each worker its own proof over its own channel, and never forwards the call to chrome', async () => {
+    const a = worker(), b = worker();
+    const { link: channel, answer } = link(registry({ 1: a, 2: b }).value);
+    channel.statusChanged(1, 'running');
+    channel.statusChanged(2, 'running');
+    const [one, two] = [await ask(a), await ask(b)];
+    expect(one.ok && two.ok).toBe(true);
+    expect(one.value).not.toBe(two.value);
+    expect(isWorkerInstance(one.value) && isWorkerInstance(two.value)).toBe(true);
+    expect(answer).not.toHaveBeenCalled();
+  });
+  it('gives the same worker the same proof until it stops, then a new one', async () => {
+    const first = worker(), again = worker();
+    const reg = registry({ 1: first });
+    const { link: channel } = link(reg.value);
+    channel.statusChanged(1, 'running');
+    const proof = (await ask(first)).value;
+    expect((await ask(first)).value).toBe(proof);
+    channel.statusChanged(1, 'stopped');
+    expect(isWorkerInstance(proof)).toBe(false);
+    reg.value.getWorkerFromVersionID = id => (id === 4 ? again.value : undefined);
+    channel.statusChanged(4, 'running');
+    const next = (await ask(again)).value;
+    expect(next).not.toBe(proof);
+    expect(isWorkerInstance(next)).toBe(true);
+  });
+  it('keeps the proof while a worker is only stopping, and releases every proof when the link closes', async () => {
+    const w = worker();
+    const { link: channel } = link(registry({ 1: w }).value);
+    channel.statusChanged(1, 'running');
+    const proof = (await ask(w)).value;
+    channel.statusChanged(1, 'stopping');
+    expect(isWorkerInstance(proof)).toBe(true);
+    channel.close();
+    expect(isWorkerInstance(proof)).toBe(false);
+  });
 });

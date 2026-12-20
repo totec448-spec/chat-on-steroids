@@ -121,3 +121,14 @@ it('keeps at most the limit when a saved file holds more, the ones bookmarked fi
   expect(listed.some(mark => mark.messageId === idOf(MAX_BOOKMARKS))).toBe(false);
   expect(listed.map(mark => mark.messageTime)).toEqual([...listed.map(mark => mark.messageTime)].sort((a, b) => a - b));
 });
+
+it('never cuts an emoji in half when it shortens the excerpt of a bookmark', async () => {
+  const { id } = await createSession({ conversationId: 'bookmarks-emoji', title: 'Emoji excerpt' });
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  for (let shift = 0; shift < 3; shift++) {
+    const marks = await setBookmark(id, { messageId: shift === 0 ? A : shift === 1 ? B : C, excerpt: 'x'.repeat(shift) + '\u{1F600}'.repeat(400), messageTime: 1 }, true);
+    const excerpt = marks.find(mark => mark.messageId === (shift === 0 ? A : shift === 1 ? B : C))!.excerpt;
+    expect(excerpt.endsWith('\u2026')).toBe(true);
+    expect(lone.test(excerpt), `a lone surrogate with ${shift} characters before the emoji`).toBe(false);
+  }
+});

@@ -28,9 +28,6 @@ export const DEFAULT_PHONE_PUSH: PhonePushSettings = {
   onlyWhenAway: true, quietHours: null, includeDetails: false
 };
 
-/** The choices Settings offers for a finished chat, in minutes of work; null is never. */
-export const PHONE_PUSH_FINISHED_AFTER = [null, 0, 5, 15, 30, 60] as const;
-
 const minutesOf = (clock: string): number | null => {
   const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(clock);
   return match ? Number(match[1]) * 60 + Number(match[2]) : null;

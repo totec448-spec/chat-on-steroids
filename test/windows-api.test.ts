@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createWindowsComputerApi, WINDOWS_API_METHODS, type WindowsComputerBackend } from '../src/main/computer/windows-api.js';
-import type { WindowInfo, Screenshot } from '../src/main/computer/index.js';
+import { createWindowsComputerApi, WINDOWS_API_METHODS, WINDOWS_API_SCHEMAS, type WindowsComputerBackend } from '../src/main/computer/windows-api.js';
+import { ComputerError, type WindowInfo, type Screenshot } from '../src/main/computer/index.js';
+import { toolSchemaJson } from '../src/main/mcp/tool-declarations.js';
 
 const window = { id: 42, app: 'C:\\Apps\\fixture.exe', title: 'Fixture' };
 const nativeWindow: WindowInfo = { ...window, process: 'fixture', dpi: 144, x: 100, y: 200, width: 600, height: 450, state: 'open' };
@@ -14,6 +15,13 @@ function fixture() {
   };
   const backend: WindowsComputerBackend = {
     getWindowState: vi.fn(async () => result),
+    actAndObserve: vi.fn(async (_action, _input, opts, beforeInput, actionsDone) => {
+      opts.check?.();
+      beforeInput();
+      actionsDone?.();
+      return { result: { cursor: null, clipboard: [], completedCount: 1, routes: ['sendinput' as const] },
+        observation: { ...result, screenshot: null, related: [] } };
+    }),
     listWindows: vi.fn(async () => ({ windows: [nativeWindow], screen: shot.region })),
     listDesktopApps: vi.fn(async () => ({ apps: [{ id: window.app, displayName: 'Fixture', windows: [nativeWindow] }], truncated: false })),
     act: vi.fn(async () => ({ cursor: null, clipboard: [], completedCount: 1, routes: ['sendinput' as const] }))
@@ -22,6 +30,124 @@ function fixture() {
 }
 
 describe('Windows Window2 interface', () => {
+  it('returns fresh text and authorizes its indexes after an observed input', async () => {
+    const { api, backend } = fixture();
+    const response = await api.type_text({ window, text: 'hello', observe: {} });
+    expect(response).toMatchObject({ completed_count: 1, completed_routes: ['sendinput'], observation: { screenshots: [], accessibility: { tree: expect.stringContaining('Toggle') } } });
+    expect(backend.actAndObserve).toHaveBeenCalledOnce();
+    expect(backend.act).not.toHaveBeenCalled();
+    await expect(api.click({ window, element_index: 0 })).resolves.toBeUndefined();
+  });
+  it('rejects invalid observe before input and preserves completed evidence on rejected publication', async () => {
+    const { api, backend } = fixture();
+    await expect(api.type_text({ window, text: 'hello', observe: { wait: { until: 'ui_appears' } } })).rejects.toThrow();
+    expect(backend.actAndObserve).not.toHaveBeenCalled();
+    await expect(api.type_text({ window, text: 'hello', observe: {} }, {
+      check: () => undefined, actionsDone: () => undefined,
+      validateResult: () => { throw new Error('transport rejected'); }
+    })).rejects.toMatchObject({ completedCount: 1, completedRoutes: ['sendinput'], message: expect.stringContaining('CAPTURE_AFTER_FAILED') });
+    expect(backend.actAndObserve).toHaveBeenCalledOnce();
+    await expect(api.click({ window, element_index: 0 })).rejects.toThrow('STALE_WINDOW_STATE');
+  });
+  it('publishes the wait vocabulary instead of an opaque object while retaining strict runtime validation', () => {
+    const schema = toolSchemaJson(WINDOWS_API_SCHEMAS.get_window_state) as any;
+    expect(schema.properties.wait).toMatchObject({
+      type: 'object', required: ['until'], additionalProperties: false,
+      properties: { until: { enum: ['foreground', 'ui_appears', 'ui_disappears'] },
+        query: { type: 'string', minLength: 1, maxLength: 256 },
+        timeout_ms: { type: 'integer', minimum: 0, maximum: 10000 } }
+    });
+    expect(JSON.stringify(schema)).not.toMatch(/"(if|then|anyOf|oneOf)":/);
+    expect(WINDOWS_API_SCHEMAS.get_window_state.safeParse({ window, wait: { until: 'ui_appears' } }).success).toBe(false);
+    expect(WINDOWS_API_SCHEMAS.get_window_state.safeParse({ window, wait: { until: 'foreground', query: 'unexpected' } }).success).toBe(false);
+    expect(WINDOWS_API_SCHEMAS.get_window_state.safeParse({ window, wait: { until: 'foreground', role: 'Button' } }).success).toBe(false);
+    expect(WINDOWS_API_SCHEMAS.get_window_state.safeParse({ window, wait: { until: 'foreground', extra: true } }).success).toBe(false);
+    expect(WINDOWS_API_SCHEMAS.get_window_state.safeParse({ window, wait: { until: 'ui_disappears', query: ' Saved ' } })).toMatchObject({ success: true, data: { wait: { query: 'Saved' } } });
+  });
+  it('passes a bounded text-only wait to the backend and returns its fresh state', async () => {
+    const { api, backend, result } = fixture();
+    result.screenshot = null; result.related = [];
+    const state = await api.get_window_state({ window, wait: { until: 'ui_appears', query: 'Toggle', timeout_ms: 500 } });
+    expect(backend.getWindowState).toHaveBeenLastCalledWith(expect.objectContaining({
+      includeScreenshot: false, includeUi: true, wait: { until: 'ui_appears', query: 'Toggle', timeout_ms: 500 }, expectedApp: window.app
+    }));
+    expect(state.screenshots).toEqual([]);
+    expect(state.accessibility?.tree).toContain('Toggle');
+  });
+
+  it('rejects invalid wait bounds and image requests without invoking the backend', async () => {
+    const { api, backend } = fixture();
+    for (const wait of [
+      { until: 'ui_appears', query: ' ' }, { until: 'ui_disappears', query: 'x'.repeat(257) },
+      { until: 'foreground', timeout_ms: -1 }, { until: 'foreground', timeout_ms: 10001 },
+      { until: 'foreground', timeout_ms: 0.1 }
+    ]) await expect(api.get_window_state({ window, wait })).rejects.toThrow();
+    await expect(api.get_window_state({ window, include_screenshot: true, wait: { until: 'foreground' } })).rejects.toThrow();
+    await expect(api.get_window_state({ window, include_text: false, wait: { until: 'foreground' } })).rejects.toThrow();
+    expect(backend.getWindowState).not.toHaveBeenCalled();
+  });
+
+  it('fences a wait superseded by a later observation of the same caller', async () => {
+    const { api, backend, result } = fixture();
+    let finish!: () => void;
+    vi.mocked(backend.getWindowState).mockImplementationOnce(async opts => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      opts.check?.();
+      return result;
+    });
+    const first = api.get_window_state({ window, wait: { until: 'foreground' } });
+    const checked = expect(first).rejects.toThrow('STALE_WINDOW_STATE');
+    await api.get_window_state({ window, include_text: true });
+    finish();
+    await checked;
+    await expect(api.perform_secondary_action({ window, element_index: 0, action: 'Toggle' })).resolves.toBeUndefined();
+  });
+
+  it('does not publish wait indexes if validation or the live grant fails', async () => {
+    const { api, backend, result } = fixture();
+    result.screenshot = null; result.related = [];
+    let allowed = true;
+    const guard = {
+      check: () => { if (!allowed) throw new ComputerError('TOOL_DISABLED: revoked'); },
+      validateResult: () => { allowed = false; }
+    };
+    await expect(api.get_window_state({ window, wait: { until: 'foreground' } }, guard)).rejects.toThrow('TOOL_DISABLED');
+    await expect(api.click({ window, element_index: 0 })).rejects.toThrow('STALE_WINDOW_STATE');
+    expect(backend.act).not.toHaveBeenCalled();
+  });
+
+  it('defers wait index publication until the transport has checked the live grant', async () => {
+    const { api, backend, result } = fixture();
+    result.screenshot = null; result.related = [];
+    let publish!: () => void;
+    let allowed = true;
+    result.publishRefs = vi.fn();
+    await api.get_window_state({ window, wait: { until: 'foreground' } }, {
+      check: () => { if (!allowed) throw new ComputerError('TOOL_DISABLED: revoked'); },
+      validateResult: (_value, commit) => { publish = commit; }
+    });
+    await expect(api.click({ window, element_index: 0 })).rejects.toThrow('STALE_WINDOW_STATE');
+    allowed = false;
+    expect(publish).toThrow('TOOL_DISABLED');
+    expect(result.publishRefs).not.toHaveBeenCalled();
+    await expect(api.click({ window, element_index: 0 })).rejects.toThrow('STALE_WINDOW_STATE');
+    expect(backend.act).not.toHaveBeenCalled();
+  });
+
+  it('invalidates pending and published observations before indexed input', async () => {
+    const { api, backend } = fixture();
+    await api.get_window_state({ window, include_text: true });
+    api.invalidateObservations();
+    await expect(api.click({ window, element_index: 0 })).rejects.toThrow('STALE_WINDOW_STATE');
+    let publish!: () => void;
+    await api.get_window_state({ window, wait: { until: 'foreground' } }, {
+      check: () => {}, validateResult: (_value, commit) => { publish = commit; }
+    });
+    api.invalidateObservations();
+    expect(publish).toThrow('STALE_WINDOW_STATE');
+    expect(backend.act).not.toHaveBeenCalled();
+  });
+
   it('exposes exactly the thirteen methods and defaults to image-only state', async () => {
     const { api, backend } = fixture();
     expect(WINDOWS_API_METHODS).toHaveLength(13);

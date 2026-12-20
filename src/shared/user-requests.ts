@@ -25,15 +25,12 @@ export const userRequestInputSchema = z.object({
     .describe('Files the step should create or change, relative to the folder. The app reports whether they exist, with size and time; it reads nothing else.'),
   constraints: z.string().trim().max(USER_REQUEST_LIMITS.constraints).optional().describe('Anything the person must know, such as "run once" or "takes about 2 hours".')
 }).strict();
-export type UserRequestInput = z.infer<typeof userRequestInputSchema>;
 
 export const userRequestStatusInputSchema = z.object({
   id: z.string().regex(/^ur_[a-z0-9]{12}$/).describe('The id ask_user_to_run returned.')
 }).strict();
 
 export const USER_REQUEST_ID = /\bur_[a-z0-9]{12}\b/;
-
-export type UserRequestState = 'open' | 'done' | 'skipped';
 
 const expectedFileSchema = z.object({
   /** As ChatGPT wrote it, shown to the person. */

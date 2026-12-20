@@ -4,4 +4,3 @@ export const WINDOWS_COMPUTER_INPUT_METHODS = ['launch_app', 'click', 'press_key
 export const WINDOWS_COMPUTER_METHODS = [...WINDOWS_COMPUTER_READ_METHODS, ...WINDOWS_COMPUTER_INPUT_METHODS] as const;
 /** These inputs consume the observation retained for the exact caller. */
 export const WINDOWS_COMPUTER_STATE_INPUT_METHODS = ['click', 'scroll', 'set_value', 'drag', 'perform_secondary_action'] as const;
-export type WindowsComputerMethod = typeof WINDOWS_COMPUTER_METHODS[number];

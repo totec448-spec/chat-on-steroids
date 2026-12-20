@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  APPROVAL_ANSWER_MS, APPROVAL_FRESH_MS, APPROVAL_GONE_MS, APPROVAL_NOTICE_GRACE_MS, approvalAnswerFor, approvalCardView, approvalCardWaiting, approvalWaitingChats, noteApprovalCard,
-  requestApprovalAnswer, resetApprovalWaits, settleApprovalAnswer, type ApprovalWaitDeps
+  APPROVAL_ANSWER_MS, APPROVAL_FRESH_MS, APPROVAL_GONE_MS, APPROVAL_NOTICE_GRACE_MS, APPROVAL_SCOPE_IDLE_MS, APPROVAL_SCOPE_MAX_USES, approvalAnswerFor, approvalCardView, approvalCardWaiting,
+  approvalScopeFor, approvalWaitingChats, grantApprovalScope, noteApprovalCard, parseApprovalCard, requestApprovalAnswer, resetApprovalWaits, revokeApprovalScope, settleApprovalAnswer, type ApprovalWaitDeps
 } from '../src/main/approval-wait.js';
 import { APPROVAL_ANSWERED_TEXT, APPROVAL_WAITING_TEXT } from '../src/shared/approval-wait.js';
 
@@ -220,10 +220,210 @@ describe('answering the card from the app', () => {
   });
 });
 
+// #2393: a person may let one chat answer an identical card for them. The grant is the person's own
+// click on that card, in memory only, and covers exactly the words they were shown.
+describe('allowing an identical request in one chat', () => {
+  let deps: ApprovalWaitDeps;
+  let logs: string[];
+  const lines = ['Chat On Steroids Core', 'Allow ChatGPT to use Chat On Steroids Core?', 'Run a command.', 'Command: echo test'];
+  const card = (id: string, over: Partial<{ lines: string[]; allow: boolean; more: boolean }> = {}) => ({ id, lines, allow: true, more: false, ...over });
+  const grant = async (chat = 'chat', now = 1_000) => {
+    await noteApprovalCard(chat, true, 'session', deps, now, card('c1'));
+    return grantApprovalScope(chat, 'c1', now + 10, message => logs.push(message));
+  };
+  beforeEach(() => {
+    resetApprovalWaits();
+    logs = [];
+    deps = { record: async () => ({ seq: 1, time: 1 }), notify: () => undefined, log: message => logs.push(message) };
+  });
+
+  it('files Allow once for the card it was chosen on and answers the same words again, once per card', async () => {
+    const granted = await grant();
+    expect(granted).toMatchObject({ ok: true });
+    expect(approvalAnswerFor('chat', 1_100)).toMatchObject({ cardId: 'c1', choice: 'allow' });
+    expect(approvalScopeFor('chat', 1_100)).toMatchObject({ uses: 0, max: APPROVAL_SCOPE_MAX_USES });
+    // The card goes away, and a later card with exactly the same words stands.
+    await noteApprovalCard('chat', false, 'session', deps, 5_000);
+    await noteApprovalCard('chat', true, 'session', deps, 9_000, card('c2'));
+    expect(approvalAnswerFor('chat', 9_000)).toMatchObject({ cardId: 'c2', choice: 'allow' });
+    expect(approvalScopeFor('chat', 9_000)?.uses).toBe(1);
+    // Redrawn polls of the same card do not answer or count again.
+    await noteApprovalCard('chat', true, 'session', deps, 10_000, card('c2'));
+    expect(approvalScopeFor('chat', 10_000)?.uses).toBe(1);
+    expect(logs.filter(line => line.includes('allowed it by the chat scope'))).toHaveLength(1);
+    expect(logs.join('\n')).toMatch(/chat scope.*chat/);
+  });
+
+  it('never widens: other words, another chat, a hidden detail or a disabled Allow ask the person again', async () => {
+    await grant();
+    await noteApprovalCard('chat', false, 'session', deps, 5_000);
+    for (const [index, other] of [
+      card('x1', { lines: [...lines.slice(0, 3), 'Command: rm -rf test'] }),
+      card('x2', { lines: [...lines, 'Folder: /'] }),
+      card('x3', { lines: lines.slice(0, 3) }),
+      card('x4', { more: true }),
+      card('x5', { allow: false })
+    ].entries()) {
+      await noteApprovalCard('chat', true, 'session', deps, 6_000 + index * 5_000, other);
+      expect(approvalAnswerFor('chat', 6_000 + index * 5_000), other.id).toBeNull();
+      await noteApprovalCard('chat', false, 'session', deps, 7_000 + index * 5_000);
+    }
+    await noteApprovalCard('other-chat', true, 'session', deps, 40_000, card('y1'));
+    expect(approvalAnswerFor('other-chat', 40_000)).toBeNull();
+    expect(approvalScopeFor('other-chat', 40_000)).toBeNull();
+    expect(approvalScopeFor('chat', 40_000)?.uses).toBe(0);
+  });
+
+  it('is offered only for a card that shows its whole request', async () => {
+    const long = 'x'.repeat(300);
+    for (const [id, over] of Object.entries({
+      unknown: { more: undefined as never }, hidden: { more: true }, disabled: { allow: false },
+      empty: { lines: [] }, capped: { lines: Array.from({ length: 8 }, (_, i) => `line ${i}`) }, cut: { lines: ['Allow ChatGPT to use Core?', long] }
+    })) {
+      await noteApprovalCard('offer', true, 'session', deps, 1_000, { ...card(id), ...over });
+      expect(approvalCardView('offer', 1_000)?.scopeOffer, id).toBe(false);
+      expect(grantApprovalScope('offer', id, 1_100, () => undefined), id).toMatchObject({ ok: false, error: 'scope_unavailable' });
+      expect(approvalScopeFor('offer', 1_100), id).toBeNull();
+    }
+    await noteApprovalCard('offer', true, 'session', deps, 2_000, card('good'));
+    expect(approvalCardView('offer', 2_000)?.scopeOffer).toBe(true);
+    expect(grantApprovalScope('offer', 'old-card', 2_100, () => undefined)).toEqual({ ok: false, error: 'card_changed' });
+    expect(grantApprovalScope('nobody', 'good', 2_100, () => undefined)).toEqual({ ok: false, error: 'no_card' });
+  });
+
+  it('does not offer a line the page cut at 300 characters, even when the cut left a trailing space', async () => {
+    // The page caps a line at 300 characters and the parser trims, so 299 x and " safe" arrive as
+    // 299 x plus a space and would look like a complete 299-character line.
+    const cut = JSON.stringify({ id: 'card-cut-1', allow: true, more: false, lines: ['Allow ChatGPT to use Core?', `${'x'.repeat(299)} `] });
+    const raw = JSON.stringify({ id: 'card-cut-2', allow: true, more: false, lines: ['Allow ChatGPT to use Core?', `${'x'.repeat(299)} safe`] });
+    const whole = JSON.stringify({ id: 'card-whole', allow: true, more: false, lines: ['Allow ChatGPT to use Core?', 'x'.repeat(298)] });
+    expect(parseApprovalCard(cut)?.more).toBe(true);
+    expect(parseApprovalCard(raw)?.more).toBe(true);
+    expect(parseApprovalCard(whole)?.more).toBe(false);
+    await noteApprovalCard('cutchat', true, 'session', deps, 1_000, parseApprovalCard(cut));
+    expect(approvalCardView('cutchat', 1_000)?.scopeOffer).toBe(false);
+    expect(grantApprovalScope('cutchat', 'card-cut-1', 1_100, () => undefined)).toMatchObject({ ok: false, error: 'scope_unavailable' });
+  });
+
+  it('never treats a command with a different run of spaces as the same request', async () => {
+    // `cat 'a b.txt'` and `cat 'a  b.txt'` name different files; whitespace normalization would make them equal.
+    const raw = (id: string, command: string) => JSON.stringify({ id, allow: true, more: false, lines: ['Allow ChatGPT to use Core?', command] });
+    const first = parseApprovalCard(raw('card-space-1', "Command: cat 'a b.txt'"));
+    expect(first?.more).toBe(false);
+    await noteApprovalCard('spaces', true, 'session', deps, 1_000, first);
+    expect(grantApprovalScope('spaces', 'card-space-1', 1_100, message => logs.push(message))).toMatchObject({ ok: true });
+    await noteApprovalCard('spaces', false, 'session', deps, 2_000);
+    for (const [index, command] of ["Command: cat 'a  b.txt'", "Command: cat 'a\tb.txt'", "Command: cat 'a\u00a0b.txt'", "Command: cat 'a\nb.txt'"].entries()) {
+      const other = parseApprovalCard(raw(`card-space-${index + 2}`, command));
+      expect(other?.more, command).toBe(true);
+      await noteApprovalCard('spaces', true, 'session', deps, 3_000 + index * 2_000, other);
+      expect(approvalAnswerFor('spaces', 3_000 + index * 2_000), command).toBeNull();
+      expect(approvalCardView('spaces', 3_000 + index * 2_000)?.scopeOffer, command).toBe(false);
+      await noteApprovalCard('spaces', false, 'session', deps, 4_000 + index * 2_000);
+    }
+    expect(approvalScopeFor('spaces', 12_000)?.uses).toBe(0);
+    // Edge whitespace is only layout.
+    expect(parseApprovalCard(raw('card-space-9', "  Command: cat 'a b.txt' \n"))?.more).toBe(false);
+  });
+
+  it('counts a card once even when two tabs of the chat report A, B, A', async () => {
+    await grant();
+    await noteApprovalCard('chat', true, 'session', deps, 2_000, card('c2'));
+    expect(approvalScopeFor('chat', 2_000)?.uses).toBe(1);
+    await noteApprovalCard('chat', true, 'session', deps, 2_500, card('other-tab-card', { lines: ['Another request'] }));
+    await noteApprovalCard('chat', true, 'session', deps, 3_000, card('c2'));
+    await noteApprovalCard('chat', true, 'session', deps, 3_500, card('c1'));
+    expect(approvalScopeFor('chat', 3_500)?.uses).toBe(1);
+    expect(logs.filter(line => line.includes('allowed it by the chat scope'))).toHaveLength(1);
+    expect(approvalAnswerFor('chat', 3_500)).toBeNull();
+  });
+
+  it('logs why a scoped grant was refused, with the chat and the code', async () => {
+    await noteApprovalCard('refusedchat', true, 'session', deps, 1_000, card('r1', { more: true }));
+    grantApprovalScope('refusedchat', 'r1', 1_100, message => logs.push(message));
+    grantApprovalScope('refusedchat', 'stale-card', 1_100, message => logs.push(message));
+    grantApprovalScope('nobody', 'r1', 1_100, message => logs.push(message));
+    const refusals = logs.filter(line => line.includes('was refused'));
+    expect(refusals).toHaveLength(3);
+    expect(refusals[0]).toContain('refusedchat');
+    expect(refusals[0]).toContain('scope_unavailable');
+    expect(refusals.join('\n')).toContain('card_changed');
+    expect(refusals.join('\n')).toContain('nobody');
+  });
+
+  it('ends on revoke, after idle time, after its use limit and when the app restarts', async () => {
+    await grant();
+    await noteApprovalCard('chat', false, 'session', deps, 2_000);
+    expect(revokeApprovalScope('chat', message => logs.push(message))).toBe(true);
+    expect(revokeApprovalScope('chat', () => undefined)).toBe(false);
+    await noteApprovalCard('chat', true, 'session', deps, 3_000, card('c3'));
+    expect(approvalAnswerFor('chat', 3_000)).toBeNull();
+    expect(logs.some(line => line.includes('revoked'))).toBe(true);
+
+    await noteApprovalCard('chat', false, 'session', deps, 4_000);
+    await noteApprovalCard('chat', true, 'session', deps, 5_000, card('c4'));
+    await grantApprovalScope('chat', 'c4', 5_010, () => undefined);
+    await noteApprovalCard('chat', false, 'session', deps, 6_000);
+    // Idle: nothing since the grant for the whole window.
+    const late = 5_010 + APPROVAL_SCOPE_IDLE_MS;
+    expect(approvalScopeFor('chat', late - 1)).not.toBeNull();
+    await noteApprovalCard('chat', true, 'session', deps, late, card('c5'));
+    expect(approvalAnswerFor('chat', late)).toBeNull();
+    expect(approvalScopeFor('chat', late)).toBeNull();
+    expect(logs.some(line => line.includes('idle'))).toBe(true);
+
+    // Use limit.
+    await noteApprovalCard('chat', false, 'session', deps, late + 100);
+    await noteApprovalCard('chat', true, 'session', deps, late + 200, card('d0'));
+    await grantApprovalScope('chat', 'd0', late + 210, () => undefined);
+    let now = late + 1_000;
+    for (let use = 0; use < APPROVAL_SCOPE_MAX_USES; use++) {
+      await noteApprovalCard('chat', false, 'session', deps, now);
+      now += 5_000;
+      await noteApprovalCard('chat', true, 'session', deps, now, card(`u${use}`));
+      expect(approvalAnswerFor('chat', now), `use ${use}`).toMatchObject({ choice: 'allow' });
+      now += 5_000;
+    }
+    await noteApprovalCard('chat', false, 'session', deps, now);
+    await noteApprovalCard('chat', true, 'session', deps, now + 5_000, card('over'));
+    expect(approvalAnswerFor('chat', now + 5_000)).toBeNull();
+    expect(approvalScopeFor('chat', now + 5_000)).toBeNull();
+    expect(logs.some(line => line.includes('used'))).toBe(true);
+
+    // A restart is a new module: no grant survives it, and resetting the waits clears it too.
+    await noteApprovalCard('chat', true, 'session', deps, now + 6_000, card('e0'));
+    await grantApprovalScope('chat', 'e0', now + 6_010, () => undefined);
+    resetApprovalWaits();
+    expect(approvalScopeFor('chat', now + 6_020)).toBeNull();
+    await grant('chat', now + 7_000);
+    vi.resetModules();
+    const fresh = await import('../src/main/approval-wait.js');
+    expect(fresh.approvalScopeFor('chat', now + 7_100)).toBeNull();
+    await fresh.noteApprovalCard('chat', true, 'session', deps, now + 8_000, card('f0'));
+    expect(fresh.approvalAnswerFor('chat', now + 8_000)).toBeNull();
+    fresh.resetApprovalWaits();
+  });
+
+  it('reads the hidden-detail flag from the page and treats a missing one as hidden', () => {
+    const base = { id: 'card-12345', lines: ['A'], allow: true };
+    expect(parseApprovalCard(JSON.stringify({ ...base, more: false }))?.more).toBe(false);
+    expect(parseApprovalCard(JSON.stringify({ ...base, more: true }))?.more).toBe(true);
+    expect(parseApprovalCard(JSON.stringify(base))?.more).toBeUndefined();
+    expect(parseApprovalCard(JSON.stringify({ ...base, more: 'no' }))?.more).toBeUndefined();
+  });
+
+  it('answers only Allow, never Deny, so a person who denies later still can', async () => {
+    await grant();
+    await noteApprovalCard('chat', false, 'session', deps, 2_000);
+    await noteApprovalCard('chat', true, 'session', deps, 3_000, card('n1', { lines: ['Something else'] }));
+    expect(requestApprovalAnswer('chat', 'n1', 'deny', 3_100)).toMatchObject({ ok: true });
+  });
+});
+
 describe('the page detector', () => {
   const source = readFileSync(new URL('../extension/chatgpt-dom.js', import.meta.url), 'utf8');
   let dom: JSDOM;
-  let api: { approvalWaiting(): boolean; approvalCard(): null | { node: Element; lines: string[]; allow: boolean }; answerApprovalCard(node: Element, choice: string): string };
+  let api: { approvalWaiting(): boolean; approvalCard(): null | { node: Element; lines: string[]; allow: boolean; more: boolean }; answerApprovalCard(node: Element, choice: string): string };
   beforeEach(() => {
     dom = new JSDOM('<main></main>', { url: 'https://chatgpt.com/c/chat', runScripts: 'outside-only', pretendToBeVisual: true });
     Object.defineProperty(dom.window.HTMLElement.prototype, 'getClientRects', {
@@ -288,6 +488,39 @@ describe('the page detector', () => {
       <button>Ablehnen<kbd>Esc</kbd></button><button>Einmal zulassen<kbd>⏎</kbd></button></div>`;
     expect(api.approvalCard()?.lines).toEqual(['ChatGPT erlauben, Chat On Steroids Core zu verwenden?', 'Zu den geteilten Daten gehören:',
       'Zugangsschlüssel: sk-proj-FAKE0123', 'Befehl: echo test', 'ohne Label', 'Nur Label']);
+  });
+
+  // #2393: a card with a Details button holds part of its request out of the text the app shows, so
+  // the app must not allow it for a chat. Only Deny, Allow once and the options menu are expected.
+  it('flags a card that holds anything besides Deny, Allow once and the options menu', () => {
+    const main = dom.window.document.querySelector('main')!;
+    main.innerHTML = liveCard();
+    expect(api.approvalCard()?.more).toBe(true);
+    main.innerHTML = `<div data-codex-approval-surface="true"><div role="alert"><dl><div><dt>Befehl</dt><dd>echo test</dd></div></dl></div>
+      <button>Ablehnen<kbd>Esc</kbd></button><div><button>Einmal zulassen<kbd>⏎</kbd></button><button aria-haspopup="menu" aria-label="Optionen"></button></div></div>`;
+    expect(api.approvalCard()?.more).toBe(false);
+    main.innerHTML = `<div data-codex-approval-surface="true"><div role="alert"><details><summary>Mehr</summary>secret</details></div>
+      <button>Ablehnen<kbd>Esc</kbd></button><button>Einmal zulassen<kbd>⏎</kbd></button></div>`;
+    expect(api.approvalCard()?.more).toBe(true);
+    main.innerHTML = `<div data-codex-approval-surface="true"><div role="alert">Text</div><button>Ablehnen<kbd>Esc</kbd></button>
+      <button>Einmal zulassen<kbd>⏎</kbd></button><button>Anzeigen</button></div>`;
+    expect(api.approvalCard()?.more).toBe(true);
+  });
+
+  // #2393: the page joins a card's text with whitespace collapsed, so `cat 'a  b.txt'` and
+  // `cat 'a b.txt'` would read alike; a line that normalization changed counts as not fully shown.
+  it('flags a card whose words changed when whitespace was normalized', () => {
+    const main = dom.window.document.querySelector('main')!;
+    const shell = (command: string) => `<div data-codex-approval-surface="true"><div role="alert"><dl><div><dt>Befehl</dt><dd>${command}</dd></div></dl></div>
+      <button>Ablehnen<kbd>Esc</kbd></button><div><button>Einmal zulassen<kbd>⏎</kbd></button><button aria-haspopup="menu" aria-label="Optionen"></button></div></div>`;
+    main.innerHTML = shell("cat 'a b.txt'");
+    expect(api.approvalCard()).toMatchObject({ lines: ["Befehl: cat 'a b.txt'"], more: false });
+    for (const command of ["cat 'a  b.txt'", "cat 'a\tb.txt'", "cat 'a\u00a0b.txt'", "cat 'a\nb.txt'", "cat 'a <span>x</span>\n  b'"]) {
+      main.innerHTML = shell(command);
+      expect(api.approvalCard()?.more, command).toBe(true);
+    }
+    main.innerHTML = shell("  cat 'a b.txt'  ");
+    expect(api.approvalCard()?.more).toBe(false);
   });
 
   it('presses Deny or Allow once by their key hints, never the options menu, and only on that card', () => {

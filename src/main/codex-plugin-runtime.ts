@@ -108,6 +108,27 @@ function executableFile(candidate: string): boolean {
   } catch { return false; }
 }
 
+function vendoredWindowsCodexExecutable(directory: string): string | null {
+  const target = process.arch === 'arm64'
+    ? { pkg: 'codex-win32-arm64', triple: 'aarch64-pc-windows-msvc' }
+    : process.arch === 'x64'
+      ? { pkg: 'codex-win32-x64', triple: 'x86_64-pc-windows-msvc' }
+      : null;
+  if (!target) return null;
+  const vendorRoots = [
+    path.join(directory, 'node_modules', '@openai', 'codex', 'node_modules', '@openai', target.pkg, 'vendor', target.triple),
+    path.join(directory, 'node_modules', '@openai', target.pkg, 'vendor', target.triple),
+    path.join(directory, 'node_modules', '@openai', 'codex', 'vendor', target.triple)
+  ];
+  // Support both current @openai/codex (`vendor/<triple>/bin/codex.exe`) and older releases
+  // (`vendor/<triple>/codex/codex.exe`, e.g. rust-v0.120.0).
+  const candidates = vendorRoots.flatMap(root => [
+    path.join(root, 'bin', 'codex.exe'),
+    path.join(root, 'codex', 'codex.exe')
+  ]);
+  return candidates.find(executableFile) ?? null;
+}
+
 /** Resolve only absolute inherited PATH entries so a project-local `codex` cannot become runtime authority. */
 export function locateCodexRuntime(): RuntimeCommand | null {
   const names = process.platform === 'win32' ? ['codex.exe', 'codex.com'] : ['codex'];
@@ -118,6 +139,11 @@ export function locateCodexRuntime(): RuntimeCommand | null {
       if (executableFile(candidate)) return { file: candidate, prefix: [] };
     }
     if (process.platform === 'win32' && executableFile(path.join(directory, 'codex.cmd'))) {
+      // Prefer the vendored native codex.exe directly so listInstalledCodexPlugins() spawns it
+      // with windowsHide: true. Going through codex.js makes its internal spawn(codex.exe) omit
+      // windowsHide, flashing a visible Windows Terminal window whenever the `/` picker opens.
+      const vendored = vendoredWindowsCodexExecutable(directory);
+      if (vendored) return { file: vendored, prefix: [] };
       // npm's Windows shim is a batch file. Execute the package's JS entry directly through the
       // already-running executable in Node mode so a packaged Electron app cannot relaunch its
       // main entrypoint and cmd.exe expansion never participates in path handling.

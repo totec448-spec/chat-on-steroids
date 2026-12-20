@@ -36,6 +36,7 @@ import { CAPABILITY_LABELS, WRITE_CAPABILITIES } from '../../shared/types.js';
 import { FsOpError, formatBytes, type FileInfo } from '../fsops.js';
 import { logInfo, logWarn } from '../logger.js';
 import { toolSchema } from './tool-declarations.js';
+import { checkRepeatBlock, promoteRepeatCallerKey, recordRepeatOutcome, repeatCallerKey, repeatGeneration, resetRepeatGuard } from './repeat-guard.js';
 import {
   SandboxError,
   isAbsoluteVirtualPath,
@@ -149,8 +150,8 @@ const WORKER_CONNECTION_PROFILE_REFUSAL =
   'No local tool was run. Return to the owning prime and switch back to the connection that created this worker family; ' +
   'cross-profile worker routing is not automatic.';
 
-function workerConnectionProfileRefusal(caller: CallCaller): string | null {
-  const owner = caller.conversationId ? workerPrimeOwner(caller.conversationId) : null;
+function workerConnectionProfileRefusal(caller: CallCaller, conversationId = caller.conversationId): string | null {
+  const owner = conversationId ? workerPrimeOwner(conversationId) : null;
   return owner?.owned && owner.setupProfileId && caller.setupProfileId &&
     owner.setupProfileId !== caller.setupProfileId ? WORKER_CONNECTION_PROFILE_REFUSAL : null;
 }
@@ -276,6 +277,13 @@ export function failIdentity(text: string): ToolResult {
   return result;
 }
 
+const recoveryRefusals = new WeakSet<ToolResult>();
+export function failRepeatRecovery(text: string): ToolResult {
+  const result = fail(text);
+  recoveryRefusals.add(result);
+  return result;
+}
+
 // Advisory, process-local history; never ownership or permission. Exact correlation
 // remains the only join, including when late proof belongs to an earlier request.
 const identityRecovery = new Map<string, { tools: Set<string>; offer?: CallContext['publication'] }>();
@@ -369,6 +377,7 @@ export function resetToolClock(): void {
   toolCallSeenAt = null;
   surfaceToolCallAt.clear();
   transportIdentity = { checked: false, present: false };
+  resetRepeatGuard();
 }
 
 /**
@@ -462,8 +471,8 @@ function setCallerConversation(context: CallContext, conversationId: string | nu
   context.caller.providerSessionAnchor = exact?.conversationId === conversationId ? exact.providerSessionAnchor : undefined;
 }
 
-/** The only SDK handler context field this layer consumes; request identity comes from ingress ALS. */
-type McpCallContext = Pick<ServerContext, 'sessionId'>;
+/** SDK handler context fields used here; request identity comes from ingress ALS. */
+type McpCallContext = Pick<ServerContext, 'sessionId'> & { mcpReq?: Pick<ServerContext['mcpReq'], 'signal'> };
 
 /**
  * ChatGPT's id for this request, from `x-request-id`, without the per-attempt suffix.
@@ -685,7 +694,8 @@ export async function dispatch(
   surface: SurfaceId,
   run: () => Promise<ToolResult>,
   parent?: CallContext,
-  setupProfileId: string | null = null
+  setupProfileId: string | null = null,
+  signal?: AbortSignal
 ): Promise<ToolResult> {
   // The context is built here, one layer out from where the work happens, because the
   // compaction barrier asks about the whole request and not just the handler. A call is
@@ -694,11 +704,13 @@ export async function dispatch(
   // those gaps describes a machine that has not finished changing. The counter therefore
   // opens with the request and closes with it.
   const context: CallContext = {
+    signal: parent?.signal ?? signal,
     recordingContext: parent?.recordingContext ?? (inboundProviderRequest() && requestId ? captureRecordingContext(Date.now()) : null),
     publication: parent?.publication ?? inboundPublication() ?? { completedAt: null, failed: false },
     startedAt: Date.now(),
     tool: name,
     activity: summarizeRunningCall(name, args, emptyEvidence()),
+    repeatGeneration: parent?.repeatGeneration ?? repeatGeneration,
     transportKey,
     agent: null,
     allowUnattributed: getConfig().multiAgent.allowUnattributedCalls,
@@ -744,6 +756,39 @@ export const COMPACTION_IN_PROGRESS_REFUSAL =
   'Nothing will run here until the handoff is done. Make no further tool calls of any kind. The latest ' +
   'user message asks for the handoff brief: write that brief now, as plain text, and then stop. ' +
   'Work continues in the replacement chat.';
+
+/** A wait shorter than this is a registry lookup, not a hold worth a log line. */
+const HOLD_LOG_MIN_MS = 5;
+
+/**
+ * Waits for the page to prove which chat a request belongs to, and says in one line why the
+ * call was held and how it ended. The wait itself is unchanged: this only names the condition
+ * that caused it (the log used to show only the 20 s warning after the fact) and never carries
+ * a request id, a chat id or any argument.
+ */
+async function holdForPageEvidence(
+  reason: string,
+  hint: string,
+  name: string,
+  surface: SurfaceId,
+  startedAt: number,
+  windowMs: number,
+  requestId: string
+): Promise<string | null> {
+  const began = Date.now();
+  const conversationId = await awaitFreshCallOrigin(name, startedAt, windowMs, { requestId });
+  const waited = Date.now() - began;
+  if (waited < HOLD_LOG_MIN_MS) return conversationId;
+  const head = `request attribution: held ${name} on ${surface} for page evidence (reason=${reason}, limit ${windowMs}ms); `;
+  if (conversationId) logInfo(`${head}page proved the request after ${waited}ms. ${hint}`);
+  else {
+    logWarn(
+      `${head}no page evidence after ${waited}ms, so the call goes on without a proven chat. ${hint} ` +
+        'To get proof: keep the chat open in the app\'s own browser window with the extension connected.'
+    );
+  }
+  return conversationId;
+}
 
 async function dispatchTracked(
   context: CallContext,
@@ -816,9 +861,11 @@ async function dispatchTracked(
       : desktopContext && allowUnattributed
       ? UNATTRIBUTED_DESKTOP_EVIDENCE_MS
       : IDENTITY_EVIDENCE_MS;
+    const exactReason = name === 'session_finish' ? 'session_finish' : stepForPerson ? 'step_for_person'
+      : desktopContext ? 'desktop_state' : name === 'exec' || name === 'update_plan' ? `${name}_unattributed_off` : 'swarm_workspace';
     setCallerConversation(
       context,
-      await awaitFreshCallOrigin(name, startedAt, identityWindow(wait), { requestId })
+      await holdForPageEvidence(exactReason, 'This tool needs its exact chat before it runs.', name, surface, startedAt, identityWindow(wait), requestId)
     );
   }
   // A run that ended leaves an explicit short-lived lease tombstone for each open worker
@@ -827,7 +874,8 @@ async function dispatchTracked(
   if (!context.caller.conversationId && hasRetiredWorkerLeases() && requestId) {
     setCallerConversation(
       context,
-      await awaitFreshCallOrigin(name, startedAt, identityWindow(IDENTITY_EVIDENCE_MS), { requestId })
+      await holdForPageEvidence('retired_worker_leases', 'A retired worker chat still holds a lease, so each call waits for its own proof.',
+        name, surface, startedAt, identityWindow(IDENTITY_EVIDENCE_MS), requestId)
     );
   }
   // Dormant histories are long-lived identity fences, not active slot claims. An old worker tab
@@ -838,7 +886,8 @@ async function dispatchTracked(
   if (!context.caller.conversationId && hasDormantWorkerLeases() && requestId) {
     setCallerConversation(
       context,
-      await awaitFreshCallOrigin(name, startedAt, identityWindow(workerStarting() ? SPAWN_EVIDENCE_MS : IDENTITY_EVIDENCE_MS), { requestId })
+      await holdForPageEvidence('dormant_worker_leases', 'A parked worker chat still holds a lease, so each call waits for its own proof.',
+        name, surface, startedAt, identityWindow(workerStarting() ? SPAWN_EVIDENCE_MS : IDENTITY_EVIDENCE_MS), requestId)
     );
   }
   // And the user's own block, which needs identity resolved to the same depth as everything
@@ -865,12 +914,22 @@ async function dispatchTracked(
     (strictChatAllowlistEnabled() || anyChatBlocked() || anyContinuationOpen()) &&
     requestId
   ) {
+    const blockReason = [
+      anyChatBlocked() ? 'chat_blocked' : '', anyContinuationOpen() ? 'compact_open' : '',
+      strictChatAllowlistEnabled() ? 'strict_allowlist' : ''
+    ].filter(Boolean).join('+');
     setCallerConversation(
       context,
-      await awaitFreshCallOrigin(name, startedAt, identityWindow(REQUEST_ID_GRACE_MS), { requestId })
+      await holdForPageEvidence(blockReason,
+        'While a chat is blocked, a Compact & Resume is open or the strict chat allowlist is on, every call without proof waits so a block cannot be bypassed.',
+        name, surface, startedAt, identityWindow(REQUEST_ID_GRACE_MS), requestId)
     );
   }
-  const supersededConversation = context.caller.conversationId
+  if (!context.caller.conversationId) {
+    const resolved = callerConversation(name, startedAt, requestId);
+    if (resolved) setCallerConversation(context, resolved);
+  }
+  let supersededConversation = context.caller.conversationId
     ? (await conversationAttachment(context.caller.conversationId, context.caller.sessionId ?? null)) === 'superseded'
     : false;
   // Named so ChatGPT can send the person on: without it, a replaced chat only learns it is dead (#1688).
@@ -984,28 +1043,6 @@ async function dispatchTracked(
     }
   }
   context.agent = isFinish ? agentForFinishCaller(context.caller) : agentForCaller(context.caller);
-  const retiredWorker = retiredWorkerForConversation(context.caller.conversationId);
-  // A ceiling-silenced worker is deliberately neither reusable nor terminal. The only ordinary
-  // call allowed through is one whose request id proved the exact retained turn and therefore
-  // cleared the marker above. Conversation identity by itself is not enough: a new user turn in
-  // the same chat must remain fenced from local tools.
-  const silentCeilingWorker = isFinish && silentFinishAuthorized
-    ? null
-    : silentCeilingWorkerNotice(context.caller.conversationId);
-  // Parking a run releases its global execution claim without retiring its worker chats. Those
-  // exact conversations remain workers, though: a stale sleeping/terminal worker tab must not
-  // turn into an ordinary unidentified chat and keep running local tools merely because another
-  // prime currently owns the active run (or because no run is active at all). Only the owning
-  // prime's explicit agents message may wake a sleeping worker.
-  const dormantWorker = isFinish ? null : dormantWorkerNotice(context.caller.conversationId);
-  // A worker that really is over learns so on its own next call. Without this its calls
-  // resolved to nobody and ran anyway, so a chat the user had ended went on writing files
-  // in the name of no agent at all.
-  // A terminal worker may do exactly one thing: retry its own idempotent finish after a lost
-  // result. It still has a tombstone identity for that call so the dispatcher can re-offer the
-  // inbox that rode on the missing result. Every other tool call from the same chat is refused
-  // by endedWorkerNotice as before.
-  const endedWorker = isFinish ? null : endedWorkerNotice(context.caller.conversationId);
   // The user's own verdict on this chat, and the only one that outranks every other. It is not
   // a lifecycle state the broker derived: somebody looked at a rogue turn they could not stop
   // from the page and stopped it here instead, so it applies to every tool on every surface,
@@ -1020,7 +1057,7 @@ async function dispatchTracked(
   // every call passes: from the moment the continuation is filed until its commit hands the
   // chat over to `superseded`, chat A gets no tool at all, and each refusal tells the model
   // the only thing it can usefully do is write the brief.
-  const compacting = !conversationPolicyRefusal && compactingConversation(context.caller.conversationId) !== null;
+  let compacting = !conversationPolicyRefusal && compactingConversation(context.caller.conversationId) !== null;
   const retiredLeaseAmbiguous =
     !allowUnattributed && hasRetiredWorkerLeases() && !context.caller.conversationId;
   const dormantLeaseAmbiguous =
@@ -1050,47 +1087,105 @@ async function dispatchTracked(
   if (!admissionRefusal && strictChatAllowlistEnabled()) {
     admissionRefusal = await conversationAccessRefusal(context.caller.conversationId);
   }
-  if (!admissionRefusal) {
-    // Make the final policy decision with no intervening await before the handler is entered.
-    // This is the revoke race's last fence. Only a final allow ends a prior refusal episode.
-    if (strictChatAllowlistEnabled()) {
-      admissionRefusal = await conversationAccessRefusal(context.caller.conversationId);
+  // Proof arriving during acknowledgement may restrict this call. It cannot
+  // confer a workspace, revive a worker or satisfy a missing-identity gate.
+  const lateOwner = !admissionRefusal && requestId && !context.caller.conversationId
+    ? callerConversation(name, startedAt, requestId) : null;
+  const owner = context.caller.conversationId ?? lateOwner;
+  if (lateOwner) {
+    const proof = requestCorrelation(requestId);
+    const sessionId = proof?.conversationId === lateOwner ? proof.sessionId : null;
+    supersededConversation = await conversationAttachment(lateOwner, sessionId) === 'superseded';
+    const current = requestCorrelation(requestId);
+    if (callerConversation(name, startedAt, requestId) !== lateOwner ||
+        current?.sessionId !== proof?.sessionId || current?.providerSessionAnchor !== proof?.providerSessionAnchor) {
+      admissionRefusal = 'CALLER_IDENTITY_CHANGED: caller proof changed during admission. No local tool was run.';
     }
+    context.lateRestrictionOwner = lateOwner;
+  }
+  // Strict mode still checks the original principal, not late evidence.
+  if (!admissionRefusal && strictChatAllowlistEnabled()) {
+    admissionRefusal = await conversationAccessRefusal(context.caller.conversationId);
+  }
+  if (!admissionRefusal) {
+    admissionRefusal = isChatBlocked(owner) ? BLOCKED_CHAT_REFUSAL
+      : workerConnectionProfileRefusal(context.caller, owner) ??
+        (rotationFenced(owner) ? ROTATION_FENCE_REFUSAL : null);
     if (!admissionRefusal) clearUntrustedRefusalEpisode(context);
   }
   if (admissionRefusal === STRICT_CHAT_REFUSAL) await recordUntrustedRefusalNotice(context);
+  compacting ||= !admissionRefusal && compactingConversation(owner) !== null;
+  const retiredWorker = retiredWorkerForConversation(owner);
+  // A ceiling-silenced worker is deliberately neither reusable nor terminal. The only ordinary
+  // call allowed through is one whose request id proved the exact retained turn and therefore
+  // cleared the marker above. Conversation identity by itself is not enough: a new user turn in
+  // the same chat must remain fenced from local tools.
+  const silentCeilingWorker = isFinish && silentFinishAuthorized
+    ? null
+    : silentCeilingWorkerNotice(owner);
+  // Parking a run releases its global execution claim without retiring its worker chats. Those
+  // exact conversations remain workers, though: a stale sleeping/terminal worker tab must not
+  // turn into an ordinary unidentified chat and keep running local tools merely because another
+  // prime currently owns the active run (or because no run is active at all). Only the owning
+  // prime's explicit agents message may wake a sleeping worker.
+  const dormantWorker = isFinish ? null : dormantWorkerNotice(owner);
+  // A worker that really is over learns so on its own next call. Without this its calls
+  // resolved to nobody and ran anyway, so a chat the user had ended went on writing files
+  // in the name of no agent at all.
+  // A terminal worker may do exactly one thing: retry its own idempotent finish after a lost
+  // result. It still has a tombstone identity for that call so the dispatcher can re-offer the
+  // inbox that rode on the missing result. Every other tool call from the same chat is refused
+  // by endedWorkerNotice as before.
+  const endedWorker = isFinish ? null : endedWorkerNotice(owner);
   let handlerRan = false;
   markTiming('identity');
+  const preRepeatKey = repeatCallerKey(context.caller);
   const invokeHandler = (): Promise<ToolResult> => {
+    if (context.repeatGeneration === repeatGeneration) {
+      const key = lateOwner ? repeatCallerKey({ conversationId: lateOwner }) : preRepeatKey;
+      context.repeatKey = key;
+      // A provider may use one request ID for several calls in the same turn.
+      if (owner) {
+        promoteRepeatCallerKey(repeatCallerKey({ requestId }), key);
+        promoteRepeatCallerKey(repeatCallerKey({ providerSessionKey: context.caller.providerSessionKey }), key);
+      }
+      const repeat = checkRepeatBlock(key, surface, name, args);
+      if (repeat.blocked) {
+        logInfo(`mcp: repeat-blocked ${name} after ${repeat.count} consecutive failures`);
+        return Promise.resolve(fail(repeat.message));
+      }
+    }
     handlerRan = true;
     return run();
   };
+  const refuse = (reason: string): Promise<ToolResult> => {
+    // Keep only the diagnostic code, never the replacement title or chat ID.
+    const code = /^[A-Z_]+(?=:|$)/.exec(reason)?.[0] ?? 'ACCESS_DENIED';
+    logInfo(`mcp: ${name} refused before execution: ${code}`);
+    return Promise.resolve(fail(reason));
+  };
   let result = await runInCallContext(context, () =>
       admissionRefusal
-        ? Promise.resolve(fail(admissionRefusal))
+        ? refuse(admissionRefusal)
         : compacting
-        ? Promise.resolve(fail(COMPACTION_IN_PROGRESS_REFUSAL))
+        ? refuse(COMPACTION_IN_PROGRESS_REFUSAL)
         : supersededConversation
-        ? Promise.resolve(
-            fail(
-              'CONVERSATION_SUPERSEDED: Compact & Resume replaced this ChatGPT conversation. Its transcript remains readable, but it can no longer execute local tools. ' +
-                (replacement
-                  ? `The work continues in https://chatgpt.com/c/${replacement.conversationId}${replacement.title.trim() ? `, shown in Chat On Steroids as ${JSON.stringify(replacement.title.trim())}` : ''}. Tell the user to continue there; no local tool was run.`
-                  : 'Continue only in the replacement chat; no local tool was run.')
-            )
+        ? refuse(
+            'CONVERSATION_SUPERSEDED: Compact & Resume replaced this ChatGPT conversation. Its transcript remains readable, but it can no longer execute local tools. ' +
+              (replacement
+                ? `The work continues in https://chatgpt.com/c/${replacement.conversationId}${replacement.title.trim() ? `, shown in Chat On Steroids as ${JSON.stringify(replacement.title.trim())}` : ''}. Tell the user to continue there; no local tool was run.`
+                : 'Continue only in the replacement chat; no local tool was run.')
           )
         : silentCeilingWorker
-        ? Promise.resolve(fail(silentCeilingWorker))
+        ? refuse(silentCeilingWorker)
         : dormantWorker
-        ? Promise.resolve(fail(dormantWorker))
+        ? refuse(dormantWorker)
         : retiredWorker
-        ? Promise.resolve(
-            fail(
-              `WORKER_RETIRED: ${retiredWorker.id} was retired because ${retiredWorker.reason}. This chat can no longer use local tools. Stop working and return to the prime chat.`
-            )
+        ? refuse(
+            `WORKER_RETIRED: ${retiredWorker.id} was retired because ${retiredWorker.reason}. This chat can no longer use local tools. Stop working and return to the prime chat.`
           )
         : endedWorker
-        ? Promise.resolve(fail(endedWorker))
+        ? refuse(endedWorker)
         : retiredLeaseAmbiguous
         ? Promise.resolve(
             failIdentity(
@@ -1148,7 +1243,22 @@ async function dispatchTracked(
   }
   // Nested exec children are counted under their own names, like direct calls.
   noteToolCall(name, toolOutcome(result), Date.now() - callStartedAt);
-  const deliveryFenced = providerIdentityChanged || Boolean(conversationPolicyRefusal) || compacting || supersededConversation || Boolean(silentCeilingWorker) ||
+  if (handlerRan && context.repeatGeneration === repeatGeneration) {
+    const postRepeatKey = repeatCallerKey(context.caller);
+    if (!providerIdentityChanged) promoteRepeatCallerKey(preRepeatKey, postRepeatKey);
+    const outcomeFailed =
+      result.isError ||
+      context.outcome === 'process_exit_nonzero' ||
+      context.outcome === 'tool_internal_error';
+    const repeatOutcome = providerIdentityChanged || identityRefusals.has(result) || recoveryRefusals.has(result)
+      ? 'ignored'
+      : outcomeFailed ? 'failed' : 'ok';
+    recordRepeatOutcome(postRepeatKey, surface, name, args, repeatOutcome, {
+      resolvedReadTargets: context.evidence.repeatReadTargets,
+      resolvedPatchTargets: context.evidence.repeatPatchTargets
+    });
+  }
+  const deliveryFenced = providerIdentityChanged || Boolean(admissionRefusal) || compacting || supersededConversation || Boolean(silentCeilingWorker) ||
     Boolean(deliveryPolicyRefusal) ||
     compactingConversation(context.caller.conversationId) !== null || Boolean(context.caller.conversationId &&
       (await conversationAttachment(context.caller.conversationId, context.caller.sessionId ?? null)) === 'superseded');
@@ -1637,7 +1747,8 @@ export function createRegistrar(server: McpServer | null, ctx: ToolContext, surf
           surface,
           () => handler(args),
           undefined,
-          ctx.setupProfileId ?? null
+          ctx.setupProfileId ?? null,
+          mcpCtx?.mcpReq?.signal
         )) as never);
     },
     guarded(cap, name, fn) {
@@ -1676,7 +1787,8 @@ const REVIEWER_AGENT_ACTIONS = new Set(['status', 'finish']);
  * say so rather than promising it. A call whose chat is not known is not a reviewer's.
  */
 export function reviewerRefusal(name: string, readOnly: boolean, args?: unknown): ToolResult | null {
-  if (readOnly || REVIEWER_TOOLS.has(name) || !isReviewerConversation(currentCall()?.caller.conversationId)) return null;
+  const call = currentCall();
+  if (readOnly || REVIEWER_TOOLS.has(name) || !isReviewerConversation(call?.caller.conversationId ?? call?.lateRestrictionOwner)) return null;
   const action = name === 'agents' && args && typeof args === 'object' ? (args as { action?: unknown }).action : undefined;
   if (name === 'agents' && typeof action === 'string' && REVIEWER_AGENT_ACTIONS.has(action)) return null;
   const what = name === 'agents' ? `agents${typeof action === 'string' ? ` action=${action}` : ''}` : name;

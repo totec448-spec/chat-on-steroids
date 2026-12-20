@@ -3,19 +3,19 @@ import { SUPPORTED_ARCHES, SUPPORTED_PLATFORMS } from './packaging-targets.mjs';
 export { SUPPORTED_ARCHES, SUPPORTED_PLATFORMS };
 
 export const TUNNEL_CLIENT = Object.freeze({
-  version: 'v0.0.21',
+  version: 'v0.0.23',
   targets: Object.freeze({
     win32: Object.freeze({
-      x64: Object.freeze({ upstreamArch: 'amd64', sha256: '2faf80ae62b58485fcef534cd3f78cd8b82e71cb04d14c2a5c73dbb4eb6c575a' }),
-      arm64: Object.freeze({ upstreamArch: 'arm64', sha256: '6cb625dbc7a9b0e5dc62e4844bd97f421dd88ec0bd135654c66abccd0aa01a5e' })
+      x64: Object.freeze({ upstreamArch: 'amd64', sha256: '9a6916c05318ec1eca4caeb2b1706e6f888560476633784aa93b887519bc5e36' }),
+      arm64: Object.freeze({ upstreamArch: 'arm64', sha256: '29e8c117560d0ec4b81c0ae4ce99d9469a4070a6c842ce18af8f46a0c7270ba1' })
     }),
     darwin: Object.freeze({
-      x64: Object.freeze({ upstreamArch: 'amd64', sha256: '4aff53fb903374b83284657c39cf940e7cb9cfebfb7b2eb8c2e85da94c583770' }),
-      arm64: Object.freeze({ upstreamArch: 'arm64', sha256: '353a535d2513f599f9fe7897606e89b3248611453b30203ebddfb6e62fd4f58b' })
+      x64: Object.freeze({ upstreamArch: 'amd64', sha256: '26de56db159b428c583e29ddeaf5fdce29847c42bf9cd3b2e05c33ff9fdf11ee' }),
+      arm64: Object.freeze({ upstreamArch: 'arm64', sha256: '945de1baef2786169f61ea487e6ba5d97ceaa675fa4d4be6f96908eba70232e7' })
     }),
     linux: Object.freeze({
-      x64: Object.freeze({ upstreamArch: 'amd64', sha256: '9e91a539e3ae1c436d499f216a1d7514b3c86cc7779032f41b2a05821d74b03a' }),
-      arm64: Object.freeze({ upstreamArch: 'arm64', sha256: '78a5202e0737199208a0c3e8f7c123805634546b0a587b83303b973b7f56aca6' })
+      x64: Object.freeze({ upstreamArch: 'amd64', sha256: 'efec9415c4a565f569d93cb535782428bf53d0ec9566afbb80a352e8525c192f' }),
+      arm64: Object.freeze({ upstreamArch: 'arm64', sha256: 'eb2613d8d6dbcfdb6ed1babf9e7cedb031a4294e9ebddeead74b59621a06787a' })
     })
   })
 });
