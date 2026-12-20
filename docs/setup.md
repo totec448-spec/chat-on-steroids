@@ -161,6 +161,14 @@ retained across broker restarts and checked before worker workspace use. The str
 receipt includes `projectBinding` with `projectId` and `workspaceSha256` (SHA-256 of the
 exact UTF-8 native path). Legacy spawn receipts are unchanged. This selects a
 working directory, not a new permission boundary or OS sandbox.
+Known ownership and project-binding refusals return path-free 409 codes, including
+`worker_run_unavailable`, `run_selection_required`, `project_binding_required`,
+`project_binding_mismatch`, `project_binding_invalid`, `project_binding_requires_new_owner`,
+`project_workspace_mismatch`, `project_workspace_unavailable`, `project_roots_changed`,
+`worker_capacity_exceeded`, and `worker_not_found`.
+Malformed requests return 400, disabled actions return 403, and a failed durable broker
+write returns 503. Unexpected failures return `500 internal_error`; private error text,
+native paths and project names are not included in the response.
 The [worker API contract](../AGENTS.md#18-desktop-workspace-plugins-connection-and-native-control)
 lists the request fields and limits.
 For a CLI and agent skill, see [cos-bridge](https://github.com/abdulsalamgs/cos-bridge).

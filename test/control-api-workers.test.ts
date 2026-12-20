@@ -19,7 +19,9 @@ vi.mock('electron', () => ({
 
 const config = await import('../src/main/config.js');
 const api = await import('../src/main/control-api.js');
+const workerControl = await import('../src/main/control-workers.js');
 const broker = await import('../src/main/agents.js');
+const { getLog } = await import('../src/main/logger.js');
 const durable = await import('../src/main/durable.js');
 const { addProject, removeProject } = await import('../src/main/projects.js');
 const { resetWorkspaces, setWorkspaceFor } = await import('../src/main/workspace.js');
@@ -157,6 +159,12 @@ it('binds a fresh external owner to the exact expected local project workspace',
   const assignment = { ownerId, workers: [{ task: 'Inspect this bound project.' }] };
   const wrong = await worker('spawn', { ...assignment, projectId: project.id, expectedWorkspace: otherFolder });
   expect(wrong.status).toBe(409);
+  expect(wrong.body).toEqual({ error: 'project_workspace_mismatch' });
+  expect(JSON.stringify(wrong.body)).not.toContain(otherFolder);
+  const nonCanonical = selectedFolder + path.sep + '..' + path.sep + path.basename(selectedFolder);
+  const alias = await worker('spawn', { ...assignment, expectedWorkspace: nonCanonical });
+  expect(alias.status).toBe(409);
+  expect(alias.body).toEqual({ error: 'project_workspace_mismatch' });
   expect((await worker('status', { ownerId })).body.workers).toEqual([]);
   expect((await worker('spawn', { ...assignment, expectedWorkspace: '' })).status).toBe(400);
   const accepted = await worker('spawn', { ...assignment, projectId: project.id, expectedWorkspace: selectedFolder });
@@ -165,6 +173,8 @@ it('binds a fresh external owner to the exact expected local project workspace',
     projectId: project.id,
     workspaceSha256: createHash('sha256').update(selectedFolder, 'utf8').digest('hex')
   });
+  expect(JSON.stringify(accepted.body)).not.toContain(selectedFolder);
+  expect(JSON.stringify(accepted.body)).not.toContain(project.name);
   expect((await worker('spawn', { ...assignment, projectId: project.id, expectedWorkspace: selectedFolder })).status).toBe(409);
   // An explicit exact run may replay its original assignment without minting
   // a new worker. A new assignment is covered separately below.
@@ -206,6 +216,57 @@ it('extends only the exact active bound project family, including after restore'
   expect((await worker('status', { ownerId, runId })).body.workers).toHaveLength(2);
 });
 
+it('refuses stale and foreign run ids without crossing local or provider-session owners', async () => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'owner-boundary-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  await addProject(selected);
+
+  const providerSessionKey = 'a'.repeat(64);
+  const provider = broker.spawn({ caller: { providerSessionKey, setupProfileId: 'default' },
+    workers: [{ task: 'Provider-owned worker.' }] });
+  const providerRunAttempt = await worker('spawn', { ownerId, runId: provider.runId, expectedWorkspace: selected,
+    workers: [{ task: 'Must remain local-owner isolated.' }] });
+  expect(providerRunAttempt.status).toBe(409);
+  expect(providerRunAttempt.body).toEqual({ error: 'worker_run_unavailable' });
+  expect(JSON.stringify(providerRunAttempt.body)).not.toContain(selected);
+
+  const local = await worker('spawn', { ownerId, expectedWorkspace: selected, workers: [{ task: 'Local owner worker.' }] });
+  expect(local.status).toBe(202);
+  expect(local.body.runId).not.toBe(provider.runId);
+  expect(broker.statusForCaller({ providerSessionKey, setupProfileId: 'default' }).runId).toBe(provider.runId);
+
+  const otherOwner = '22222222-2222-4222-8222-222222222222';
+  const otherOwnerRunAttempt = await worker('spawn', { ownerId: otherOwner, runId: local.body.runId,
+    expectedWorkspace: selected, workers: [{ task: 'Must remain a different local owner.' }] });
+  expect(otherOwnerRunAttempt.status).toBe(409);
+  expect(otherOwnerRunAttempt.body).toEqual({ error: 'worker_run_unavailable' });
+  expect((await worker('status', { ownerId })).body.workers).toHaveLength(1);
+});
+
+it('requires the exact current run incarnation when extending a revived strict family', async () => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'incarnation-bound-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  await addProject(selected);
+  const first = await worker('spawn', { ownerId, expectedWorkspace: selected, workers: [{ task: 'First incarnation.' }] });
+  expect(first.status).toBe(202);
+  const formerRunId = first.body.runId;
+  broker.bindConversation('worker-1', 'incarnation-bound-worker', formerRunId);
+  broker.finishAgent({ conversationId: 'incarnation-bound-worker' }, 'RESULT: parked');
+  broker.releaseQuiescentRun({ allowPendingReports: true }, formerRunId);
+  const wake = await worker('message', { ownerId, runId: formerRunId, messages: [{ to: 'worker-1', text: 'Continue.' }] });
+  expect(wake.status).toBe(202);
+  expect(wake.body.runId).not.toBe(formerRunId);
+
+  const stale = await worker('spawn', { ownerId, runId: formerRunId, expectedWorkspace: selected,
+    workers: [{ task: 'Stale incarnation must not extend.' }] });
+  expect(stale.status).toBe(409);
+  expect(stale.body).toEqual({ error: 'project_binding_requires_new_owner' });
+  const current = await worker('spawn', { ownerId, runId: wake.body.runId, expectedWorkspace: selected,
+    workers: [{ task: 'Current incarnation extension.' }] });
+  expect(current.status).toBe(202);
+  expect(current.body.workers.map((row: any) => row.id)).toEqual(['worker-2']);
+});
+
 it('does not retrofit a strict project onto an existing legacy family', async () => {
   const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'legacy-project-')));
   await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
@@ -235,6 +296,18 @@ it('resolves one approved local project by its exact path without exposing the c
   const result = await workerRead(accepted.body.runId, 'path-bound-worker');
   expect(result.isError).not.toBe(true);
   expect(result.content).toContainEqual({ type: 'text', text: expect.stringContaining('Exact local project content') });
+});
+
+it('maps a disappeared bound project to a path-free workspace refusal', async () => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'missing-bound-project-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  const project = await addProject(selected);
+  await fs.rm(selected, { recursive: true, force: true });
+  const result = await worker('spawn', { ownerId, expectedWorkspace: selected, workers: [{ task: 'Cannot use a missing project.' }] });
+  expect(result.status).toBe(409);
+  expect(result.body).toEqual({ error: 'project_workspace_unavailable' });
+  expect(JSON.stringify(result.body)).not.toContain(selected);
+  expect(JSON.stringify(result.body)).not.toContain(project.name);
 });
 
 it('restores the strict local project workspace from durable worker admission, not the cwd cache', async () => {
@@ -358,6 +431,56 @@ it.each((['active', 'parked'] as const).flatMap(state =>
     expect(() => broker.externalProjectForCaller({ conversationId: 'corrupt-bound-two' })).toThrow('PROJECT_BINDING_INVALID');
   });
 
+it.each(['active', 'parked'] as const)('does not downgrade a strict %s family after every worker row is lost', async state => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'zero-worker-rows-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  await addProject(selected);
+  const accepted = await worker('spawn', { ownerId, expectedWorkspace: selected, workers: [{ task: 'Strict worker.' }] });
+  expect(accepted.status).toBe(202);
+  const runId = accepted.body.runId;
+  broker.bindConversation('worker-1', 'zero-worker-row-chat', runId);
+  if (state === 'parked') {
+    broker.finishAgent({ conversationId: 'zero-worker-row-chat' }, 'RESULT: parked');
+    broker.releaseQuiescentRun({ allowPendingReports: true }, runId);
+  }
+
+  const snapshot = broker.snapshotSwarm()!;
+  const family = state === 'parked' ? snapshot.dormantRuns![0]! : snapshot.activeRuns![0]!;
+  expect(family.externalProjectRequired).toBe(true);
+  family.agents = family.agents.filter(row => row.info.role !== 'worker');
+  broker.resetAgentsForTests();
+  resetWorkspaces();
+  broker.restoreSwarm(snapshot);
+  broker.onSwarmPersistNow(value => durable.writeDurableNow('swarm', value));
+
+  const recovered = broker.snapshotSwarm()!;
+  const recoveredFamily = recovered.activeRuns?.[0] ?? recovered.dormantRuns?.[0];
+  expect(recoveredFamily?.externalProjectRequired).toBe(true);
+  const refused = await worker('spawn', { ownerId, workers: [{ task: 'Must not fall back to an unbound workspace.' }] });
+  expect(refused.status).toBe(409);
+  expect(refused.body).toEqual({ error: 'project_binding_required' });
+  expect((await worker('status', { ownerId })).body.workers).toEqual([]);
+});
+
+it('logs a path-free reason when a strict project family refuses an unbound extension', async () => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'logged-project-refusal-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  await addProject(selected);
+  const accepted = await worker('spawn', { ownerId, expectedWorkspace: selected, workers: [{ task: 'Bind the family.' }] });
+  expect(accepted.status, JSON.stringify(accepted.body)).toBe(202);
+
+  const before = getLog().length;
+  const refused = await worker('spawn', {
+    ownerId, runId: accepted.body.runId, workers: [{ task: 'An unbound extension must be refused.' }]
+  });
+  expect(refused.status).toBe(409);
+  expect(refused.body).toEqual({ error: 'project_binding_required' });
+  expect(getLog().slice(before).filter(entry => entry.level === 'warn')).toEqual([
+    expect.objectContaining({ level: 'warn', message: 'control API: worker request refused (project_binding_required)' })
+  ]);
+  expect(JSON.stringify(getLog().slice(before))).not.toContain(selected);
+});
+
 it('does not accept two concurrent strict project bindings for one fresh owner', async () => {
   const selectedFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'concurrent-project-')));
   const otherFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'concurrent-other-')));
@@ -411,6 +534,12 @@ it('lets a local orchestrator spawn real broker workers without a ChatGPT prime 
   expect(broker.primeConversation(result.body.runId)).toBeNull();
 });
 
+it('preserves the exact unauthorized refusal supplied by the action authorizer', async () => {
+  await expect(workerControl.serveWorkerAction('POST', `/v1/workers/${ownerId}/spawn`,
+    { workers: [{ task: 'Must not be admitted.' }] }, () => { throw { status: 401, code: 'unauthorized' }; }))
+    .rejects.toMatchObject({ status: 401, code: 'unauthorized' });
+});
+
 it('collects exact worker reports across parking, explicitly acknowledges them, and reuses the sleeper', async () => {
   const spawn = (await worker('spawn', { ownerId, workers: [{ task: 'First assignment.' }] })).body;
   broker.bindConversation('worker-1', 'local-worker-chat', spawn.runId);
@@ -426,6 +555,14 @@ it('collects exact worker reports across parking, explicitly acknowledges them, 
   expect(wake.body.waking).toEqual(['worker-1']);
   expect(wake.body.runId).not.toBe(spawn.runId);
   expect((await worker('status', { ownerId, runId: wake.body.runId })).body.workers).toMatchObject([{ id: 'worker-1', state: 'waking', label: 'Follow-up' }]);
+});
+
+it('maps an unknown worker destination to a bounded conflict code', async () => {
+  const spawn = (await worker('spawn', { ownerId, workers: [{ task: 'Known worker.' }] })).body;
+  const result = await worker('message', { ownerId, runId: spawn.runId,
+    messages: [{ to: 'worker-999', text: 'This destination does not exist.' }] });
+  expect(result.status).toBe(409);
+  expect(result.body).toEqual({ error: 'worker_not_found' });
 });
 
 it('retains local ownership and unread reports through a broker restart', async () => {
@@ -461,10 +598,16 @@ it('cannot use another local owner or a ChatGPT prime family through its run id'
   const otherOwner = '22222222-2222-4222-8222-222222222222';
   const own = (await worker('spawn', { ownerId, workers: [{ task: 'Owner one.' }] })).body;
   const foreign = (await worker('spawn', { ownerId: otherOwner, workers: [{ task: 'Owner two.' }] })).body;
-  expect((await worker('status', { ownerId, runId: foreign.runId })).status).toBe(500);
-  expect((await worker('message', { ownerId, runId: foreign.runId, messages: [{ to: 'worker-1', text: 'Wrong owner.' }] })).status).toBe(500);
+  const foreignStatus = await worker('status', { ownerId, runId: foreign.runId });
+  expect(foreignStatus.status).toBe(409);
+  expect(foreignStatus.body).toEqual({ error: 'worker_run_unavailable' });
+  const foreignMessage = await worker('message', { ownerId, runId: foreign.runId, messages: [{ to: 'worker-1', text: 'Wrong owner.' }] });
+  expect(foreignMessage.status).toBe(409);
+  expect(foreignMessage.body).toEqual({ error: 'worker_run_unavailable' });
   const chat = broker.spawn({ caller: { conversationId: 'chatgpt-prime' }, workers: [{ task: 'Existing ChatGPT family.' }] });
-  expect((await worker('status', { ownerId, runId: chat.runId })).status).toBe(500);
+  const providerStatus = await worker('status', { ownerId, runId: chat.runId });
+  expect(providerStatus.status).toBe(409);
+  expect(providerStatus.body).toEqual({ error: 'worker_run_unavailable' });
   expect((await worker('status', { ownerId, runId: own.runId })).body.workers).toMatchObject([{ id: 'worker-1', state: 'invited' }]);
   expect((await worker('status', { ownerId: otherOwner, runId: foreign.runId })).body.workers).toMatchObject([{ id: 'worker-1', state: 'invited' }]);
 });

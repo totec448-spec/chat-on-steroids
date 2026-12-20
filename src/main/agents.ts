@@ -346,6 +346,8 @@ interface Run {
   primeProviderSessionKey?: string;
   /** Trusted local control API principal; never a claimed ChatGPT conversation. */
   localOwnerId?: string;
+  /** Retained even if every worker row carrying the original project binding is damaged or lost. */
+  externalProjectRequired?: true;
   startedAt: number;
   agents: Map<string, Agent>;
   /**
@@ -419,6 +421,8 @@ interface DormantRun {
   primeRequestId?: string;
   primeProviderSessionKey?: string;
   localOwnerId?: string;
+  /** Retained even if every worker row carrying the original project binding is damaged or lost. */
+  externalProjectRequired?: true;
   startedAt: number;
   parkedAt: number;
   agents: Map<string, Agent>;
@@ -1202,6 +1206,7 @@ function reactivateDormantRun(dormant: DormantRun): Run | null {
     primeRequestId: dormant.primeRequestId,
     primeProviderSessionKey: dormant.primeProviderSessionKey,
     localOwnerId: dormant.localOwnerId,
+    externalProjectRequired: dormant.externalProjectRequired,
     // The browser-command fence gets a new incarnation id, but this is still the same prime's
     // worker history. Keep the original history start instead of pretending the workers were
     // created again when one of them wakes.
@@ -1804,6 +1809,7 @@ function parkRun(run: Run | null, reason: string): boolean {
     primeRequestId: current.primeRequestId,
     primeProviderSessionKey: current.primeProviderSessionKey,
     localOwnerId: current.localOwnerId,
+    externalProjectRequired: current.externalProjectRequired,
     startedAt: current.startedAt,
     parkedAt: Date.now(),
     agents: current.agents,
@@ -2292,6 +2298,9 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
   let run = runForCaller(input.caller, true);
   const family = run ?? dormantRunForCaller(input.caller);
   const members = family ? [...family.agents.values()].filter(agent => agent.info.role === 'worker') : [];
+  if (family?.externalProjectRequired && !input.externalProject) {
+    throw new AgentError('PROJECT_BINDING_REQUIRED: this family was admitted with a strict project binding and cannot be extended without it');
+  }
   if (input.externalProject) {
     const binding = input.externalProject;
     if (!input.caller.localOwnerId || (family && (!run || input.caller.runId !== run.runId ||
@@ -2471,6 +2480,7 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
 
   const created: AgentInfo[] = [];
   const createdAgents: Agent[] = [];
+  if (input.externalProject) activeRun.externalProjectRequired = true;
   for (const [index, worker] of planned.entries()) {
     const id = ids[index] as string;
     const agent = makeWorker(id, worker.label || id, worker.task, worker.model, worker.reasoningEffort);
@@ -5602,11 +5612,11 @@ function savedFormerRunIds(saved: unknown, current: string): string[] | undefine
   return bounded.length ? bounded : undefined;
 }
 
-function serializeFamilyProject(agents: Map<string, Agent>, includeUnpublished: boolean) {
+function serializeFamilyProject(agents: Map<string, Agent>, includeUnpublished: boolean, required = false) {
   const rows = serializeAgents(agents, includeUnpublished);
   return {
     agents: rows,
-    ...(rows.some(row => row.externalProject !== undefined) ? { externalProjectRequired: true as const } : {})
+    ...(required || rows.some(row => row.externalProject !== undefined) ? { externalProjectRequired: true as const } : {})
   };
 }
 
@@ -5628,20 +5638,20 @@ function buildSwarmSnapshot(includeUnpublished: boolean): SwarmSnapshot | null {
     primeConversationId: sole?.primeConversationId ?? null,
     ...(sole?.primeProviderSessionKey ? { primeProviderSessionKey: sole.primeProviderSessionKey } : {}),
     startedAt: sole?.startedAt ?? null,
-    ...(sole ? serializeFamilyProject(sole.agents, includeUnpublished) : { agents: [] }),
+    ...(sole ? serializeFamilyProject(sole.agents, includeUnpublished, sole.externalProjectRequired === true) : { agents: [] }),
     activeRuns: active.map(r => ({ runId: r.runId, ...(r.formerRunIds?.length ? { formerRunIds: r.formerRunIds } : {}),
       ...(r.setupProfileId ? { setupProfileId: r.setupProfileId } : {}), primeConversationId: r.primeConversationId,
       primeRequestId: r.primeRequestId,
       primeProviderSessionKey: r.primeProviderSessionKey,
       localOwnerId: r.localOwnerId,
-      startedAt: r.startedAt, ...serializeFamilyProject(r.agents, includeUnpublished) })),
+      startedAt: r.startedAt, ...serializeFamilyProject(r.agents, includeUnpublished, r.externalProjectRequired === true) })),
     ...(retiredManagedWorkerConversations.size ? { managedRetiredConversations: [...retiredManagedWorkerConversations] } : {}),
     dormantRuns: dormant.map(h => ({ ...(h.formerRunIds?.length ? { formerRunIds: h.formerRunIds } : {}),
       ...(h.setupProfileId ? { setupProfileId: h.setupProfileId } : {}), primeConversationId: h.primeConversationId, startedAt: h.startedAt,
       primeRequestId: h.primeRequestId,
       primeProviderSessionKey: h.primeProviderSessionKey,
       localOwnerId: h.localOwnerId,
-      parkedAt: h.parkedAt, ...serializeFamilyProject(h.agents, includeUnpublished) })) };
+      parkedAt: h.parkedAt, ...serializeFamilyProject(h.agents, includeUnpublished, h.externalProjectRequired === true) })) };
   const offers = collectManagedWorktreeCleanupOffers([
     ...(snapshot.activeRuns ?? []).map(run => run.agents),
     ...(snapshot.dormantRuns ?? []).map(run => run.agents)
@@ -5846,6 +5856,7 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
         primeRequestId: snapshot.version >= 7 ? saved.primeRequestId : undefined,
         primeProviderSessionKey: snapshot.version >= 8 ? saved.primeProviderSessionKey : undefined,
         localOwnerId: saved.localOwnerId,
+        externalProjectRequired: restored.externalProjectRequired ? true : undefined,
         startedAt: Number.isFinite(saved.startedAt) ? saved.startedAt : snapshot.savedAt || Date.now(),
         parkedAt: Number.isFinite(saved.parkedAt) ? saved.parkedAt : snapshot.savedAt || Date.now(),
         agents: restored.agents,
@@ -5902,6 +5913,7 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
           primeRequestId,
           primeProviderSessionKey,
           localOwnerId: saved.localOwnerId,
+          externalProjectRequired: restored.externalProjectRequired ? true : undefined,
           startedAt: Number.isFinite(saved.startedAt) ? (saved.startedAt as number) : snapshot.savedAt || Date.now(),
           agents: restored.agents,
           transfer: null,
@@ -5946,7 +5958,7 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
 }
 
 function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number, localOwnerId: unknown,
-  externalProjectRequired: unknown): { agents: Map<string, Agent>; repaired: boolean } {
+  externalProjectRequired: unknown): { agents: Map<string, Agent>; repaired: boolean; externalProjectRequired: boolean } {
   const agents = new Map<string, Agent>();
   let repaired = false;
   for (const entry of entries) {
@@ -6036,7 +6048,8 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number,
   // Older snapshots have no family marker; an explicit binding on any saved
   // row still proves that this is not an ordinary unbound family. The marker
   // grants nothing and also detects loss of every per-worker binding.
-  if (externalProjectRequired !== undefined || entries.some(entry => entry?.externalProject !== undefined)) {
+  const projectRequired = externalProjectRequired !== undefined || entries.some(entry => entry?.externalProject !== undefined);
+  if (projectRequired) {
     const workers = [...agents.values()].filter(agent => agent.info.role === 'worker');
     const binding = workers[0]?.externalProject;
     const consistent = (externalProjectRequired === undefined || externalProjectRequired === true) &&
@@ -6056,7 +6069,7 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number,
       logWarn('multi-agent: refused inconsistent recovered worker project bindings');
     }
   }
-  return { agents, repaired };
+  return { agents, repaired, externalProjectRequired: projectRequired };
 }
 
 /** Test seam: forgets everything without touching disk. */

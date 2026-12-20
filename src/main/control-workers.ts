@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { acknowledgeLocalReports, offerMessagesForCaller, persistCriticalSwarmNow, requestWorkerBootstraps,
+import { AgentError, acknowledgeLocalReports, offerMessagesForCaller, persistCriticalSwarmNow, requestWorkerBootstraps,
   requestWorkerRevivals, stageMessages, statusForCaller, type Caller } from './agents.js';
 import { acceptAgentMutation, measureSleepingWorkers, spawnAgentWorkers } from './agent-admission.js';
 import { effectiveCapabilities, getConfig } from './config.js';
@@ -42,13 +42,64 @@ function refuseProjectBinding(status: number, code: string): never {
   throw new RequestError(status, code);
 }
 
+/** Only stable broker refusal prefixes cross the local API boundary; their prose may contain private context. */
+const workerRefusals: ReadonlyArray<readonly [string, string]> = [
+  ['AGENTS_NO_CHAT:', 'worker_identity_unavailable'],
+  ['AGENTS_BUSY:', 'worker_run_unavailable'],
+  ['WORKER_IDENTITY_LOST:', 'worker_identity_unavailable'],
+  ['CONNECTION_PROFILE_MISMATCH:', 'connection_profile_changed'],
+  ['RUN_SELECTION_REQUIRED:', 'run_selection_required'],
+  ['PROJECT_BINDING_REQUIRED:', 'project_binding_required'],
+  ['PROJECT_BINDING_MISMATCH:', 'project_binding_mismatch'],
+  ['PROJECT_BINDING_INVALID', 'project_binding_invalid'],
+  ['SPAWN_IN_PROGRESS:', 'spawn_in_progress'],
+  ['GLOBAL_WORKER_LIMIT:', 'worker_capacity_exceeded'],
+  ['CHATS_AT_ONCE:', 'worker_capacity_exceeded'],
+  ['That would make ', 'worker_capacity_exceeded'],
+  ['NO_FREE_SLOT:', 'worker_capacity_exceeded'],
+  ['QUEUE_FULL:', 'worker_queue_full'],
+  ['OWNER_TRANSITION_IN_PROGRESS:', 'worker_owner_transition'],
+  ['FINISH_IN_PROGRESS:', 'worker_owner_transition'],
+  ['REVIVE_IN_PROGRESS:', 'worker_owner_transition'],
+  ['PRIME_TRANSFER_IN_PROGRESS:', 'worker_owner_transition'],
+  ['WORKTREE_OWNER_UNAVAILABLE:', 'worker_owner_unavailable'],
+  ['Unknown agent ', 'worker_not_found']
+];
+
+function normalizeWorkerError(error: unknown): Error {
+  if (error instanceof RequestError) return error;
+  if (error && typeof error === 'object' && 'status' in error && 'code' in error &&
+      error.status === 401 && error.code === 'unauthorized') {
+    return new RequestError(401, 'unauthorized');
+  }
+  if (error instanceof AgentError) {
+    const code = workerRefusals.find(([prefix]) => error.message.startsWith(prefix))?.[1];
+    if (code) {
+      // CHATS_AT_ONCE already records the concrete refusal at the broker boundary.
+      if (!error.message.startsWith('CHATS_AT_ONCE:')) logWarn(`control API: worker request refused (${code})`);
+      return new RequestError(409, code);
+    }
+  }
+  // The outer listener logs Error.message. Do not let unexpected broker/filesystem errors
+  // disclose a native path, project name or other private context in that log entry.
+  return new Error('Worker control operation failed');
+}
+
 async function resolveExpectedProject(expected: string, projectId?: string) {
-  const matches = (await listProjects()).filter(project => !project.remote && !project.ungrouped && project.path === expected);
+  let projects: Awaited<ReturnType<typeof listProjects>>;
+  try { projects = await listProjects(); }
+  catch { refuseProjectBinding(409, 'project_workspace_unavailable'); }
+  const matches = projects.filter(project => !project.remote && !project.ungrouped && project.path === expected);
   const match = matches[0];
   if (matches.length !== 1 || !match || (projectId !== undefined && match.id !== projectId)) {
     refuseProjectBinding(409, 'project_workspace_mismatch');
   }
   return match.id;
+}
+
+async function resolveProjectWorkspace(projectId: string) {
+  try { return await projectWorkspace(projectId); }
+  catch { refuseProjectBinding(409, 'project_workspace_unavailable'); }
 }
 
 async function status(caller: Caller) {
@@ -70,96 +121,104 @@ async function status(caller: Caller) {
 export async function serveWorkerRead(route: string, params: URLSearchParams): Promise<unknown | undefined> {
   const selected = callerFor(route);
   if (!selected || (selected.action !== undefined && selected.action !== 'reports')) return undefined;
-  enabled();
-  const query: Record<string, string> = Object.create(null);
-  for (const [key, value] of params) {
-    if (Object.hasOwn(query, key)) throw new RequestError(400, 'invalid_query');
-    query[key] = value;
+  try {
+    enabled();
+    const query: Record<string, string> = Object.create(null);
+    for (const [key, value] of params) {
+      if (Object.hasOwn(query, key)) throw new RequestError(400, 'invalid_query');
+      query[key] = value;
+    }
+    const result = z.object(run).strict().safeParse(query);
+    if (!result.success) throw new RequestError(400, 'invalid_query');
+    const caller = { ...selected.caller, ...result.data };
+    if (!selected.action) return await status(caller);
+    statusForCaller(caller); // Reject foreign/unknown run selection before any inbox offer.
+    const offered = offerMessagesForCaller(caller)?.messages ?? [];
+    return { messages: offered.map(message => ({ id: message.id, runId: message.runId ?? caller.runId ?? null,
+      from: message.from, time: message.time, text: redactSecretText(message.text) })) };
+  } catch (error) {
+    throw normalizeWorkerError(error);
   }
-  const result = z.object(run).strict().safeParse(query);
-  if (!result.success) throw new RequestError(400, 'invalid_query');
-  const caller = { ...selected.caller, ...result.data };
-  if (!selected.action) return status(caller);
-  statusForCaller(caller); // Reject foreign/unknown run selection before any inbox offer.
-  const offered = offerMessagesForCaller(caller)?.messages ?? [];
-  return { messages: offered.map(message => ({ id: message.id, runId: message.runId ?? caller.runId ?? null,
-    from: message.from, time: message.time, text: redactSecretText(message.text) })) };
 }
 
 export async function serveWorkerAction(method: string, route: string, raw: unknown, authorize: () => void) {
   const selected = callerFor(route);
   if (method !== 'POST' || !selected || !['spawn', 'message', 'ack'].includes(selected.action ?? '')) return undefined;
-  enabled();
-  const authorizeCurrent = () => {
-    authorize();
+  try {
     enabled();
-    if ((getConfig().tunnel.profileId ?? 'default') !== selected.caller.setupProfileId) throw new RequestError(409, 'connection_profile_changed');
-  };
-  authorizeCurrent();
-  if (selected.action === 'spawn') {
-    const body = parse(spawnBody, raw);
-    const caller = { ...selected.caller, runId: body.runId };
-    const roots = JSON.stringify(getConfig().roots);
-    const strictBinding = body.expectedWorkspace !== undefined;
-    const projectId = body.expectedWorkspace !== undefined
-      ? await resolveExpectedProject(body.expectedWorkspace, body.projectId) : body.projectId;
-    const workspace = projectId ? await projectWorkspace(projectId) : null;
-    if (strictBinding) {
-      // The caller supplies the exact canonical local path it has authorized.
-      // Do not reinterpret a remote path as a local one.
-      if (!workspace || serverRootOf(workspace.virtual) || workspace.real !== body.expectedWorkspace) {
-        refuseProjectBinding(409, 'project_workspace_mismatch');
-      }
-      authorizeCurrent();
-      const existing = statusForCaller(caller);
-      if (body.runId ? existing.runId !== body.runId :
-          existing.runId || existing.state.retainedHistory || existing.state.agents.some(agent => agent.role === 'worker')) {
-        refuseProjectBinding(409, 'project_binding_requires_new_owner');
-      }
-    }
-    const projectBinding = strictBinding && projectId && workspace ? {
-      projectId, workspaceSha256: projectWorkspaceDigest(workspace.real)
-    } : undefined;
-    const result = await spawnAgentWorkers(
-      { caller, context: body.context, workers: body.workers,
-        ...(projectBinding ? { externalProject: projectBinding } : {}) }, async () => workspace,
-      () => {
-        const caps = effectiveCapabilities(getConfig());
-        return caps.command && caps.create && caps.edit;
-      }, {
-        workspace,
-        assertCurrent: () => {
-          authorizeCurrent();
-          if (workspace && JSON.stringify(getConfig().roots) !== roots) throw new RequestError(409, 'project_roots_changed');
-        },
-        validate: async () => {
-          if (!projectId) return;
-          if (body.expectedWorkspace !== undefined) await resolveExpectedProject(body.expectedWorkspace, projectId);
-          const current = await projectWorkspace(projectId);
-          if (strictBinding && (!workspace || serverRootOf(current.virtual) ||
-              current.real !== workspace.real || current.virtual !== workspace.virtual)) {
-            refuseProjectBinding(409, 'project_workspace_mismatch');
-          }
-        }
-      });
-    requestWorkerBootstraps(result.created.map(worker => worker.id), result.runId);
-    return { status: 202, body: { runId: result.runId, workers: result.created.map(worker => ({ id: worker.id, label: worker.label, state: worker.state })),
-      notes: [...result.defaultNotes ?? [], ...result.isolationNotes],
-      ...(projectBinding ? { projectBinding } : {}) } };
-  }
-  if (selected.action === 'message') {
-    const body = parse(messageBody, raw);
-    const caller = { ...selected.caller, runId: body.runId };
-    await measureSleepingWorkers(caller);
+    const authorizeCurrent = () => {
+      authorize();
+      enabled();
+      if ((getConfig().tunnel.profileId ?? 'default') !== selected.caller.setupProfileId) throw new RequestError(409, 'connection_profile_changed');
+    };
     authorizeCurrent();
-    const staged = stageMessages(caller, body.messages);
-    await acceptAgentMutation(staged, 'Worker message admission failed.', undefined, { validate: async () => undefined, assertCurrent: authorizeCurrent });
-    requestWorkerRevivals(staged.waking, staged.runId);
-    return { status: 202, body: { runId: staged.runId, queued: staged.messages.map(message => ({ id: message.id, to: message.to })), waking: staged.waking } };
+    if (selected.action === 'spawn') {
+      const body = parse(spawnBody, raw);
+      const caller = { ...selected.caller, runId: body.runId };
+      const roots = JSON.stringify(getConfig().roots);
+      const strictBinding = body.expectedWorkspace !== undefined;
+      const projectId = body.expectedWorkspace !== undefined
+        ? await resolveExpectedProject(body.expectedWorkspace, body.projectId) : body.projectId;
+      const workspace = projectId ? await resolveProjectWorkspace(projectId) : null;
+      if (strictBinding) {
+        // The caller supplies the exact canonical local path it has authorized.
+        // Do not reinterpret a remote path as a local one.
+        if (!workspace || serverRootOf(workspace.virtual) || workspace.real !== body.expectedWorkspace) {
+          refuseProjectBinding(409, 'project_workspace_mismatch');
+        }
+        authorizeCurrent();
+        const existing = statusForCaller(caller);
+        if (body.runId ? existing.runId !== body.runId :
+            existing.runId || existing.state.retainedHistory || existing.state.agents.some(agent => agent.role === 'worker')) {
+          refuseProjectBinding(409, 'project_binding_requires_new_owner');
+        }
+      }
+      const projectBinding = strictBinding && projectId && workspace ? {
+        projectId, workspaceSha256: projectWorkspaceDigest(workspace.real)
+      } : undefined;
+      const result = await spawnAgentWorkers(
+        { caller, context: body.context, workers: body.workers,
+          ...(projectBinding ? { externalProject: projectBinding } : {}) }, async () => workspace,
+        () => {
+          const caps = effectiveCapabilities(getConfig());
+          return caps.command && caps.create && caps.edit;
+        }, {
+          workspace,
+          assertCurrent: () => {
+            authorizeCurrent();
+            if (workspace && JSON.stringify(getConfig().roots) !== roots) throw new RequestError(409, 'project_roots_changed');
+          },
+          validate: async () => {
+            if (!projectId) return;
+            if (body.expectedWorkspace !== undefined) await resolveExpectedProject(body.expectedWorkspace, projectId);
+            const current = await resolveProjectWorkspace(projectId);
+            if (strictBinding && (!workspace || serverRootOf(current.virtual) ||
+                current.real !== workspace.real || current.virtual !== workspace.virtual)) {
+              refuseProjectBinding(409, 'project_workspace_mismatch');
+            }
+          }
+        });
+      requestWorkerBootstraps(result.created.map(worker => worker.id), result.runId);
+      return { status: 202, body: { runId: result.runId, workers: result.created.map(worker => ({ id: worker.id, label: worker.label, state: worker.state })),
+        notes: [...result.defaultNotes ?? [], ...result.isolationNotes],
+        ...(projectBinding ? { projectBinding } : {}) } };
+    }
+    if (selected.action === 'message') {
+      const body = parse(messageBody, raw);
+      const caller = { ...selected.caller, runId: body.runId };
+      await measureSleepingWorkers(caller);
+      authorizeCurrent();
+      const staged = stageMessages(caller, body.messages);
+      await acceptAgentMutation(staged, 'Worker message admission failed.', undefined, { validate: async () => undefined, assertCurrent: authorizeCurrent });
+      requestWorkerRevivals(staged.waking, staged.runId);
+      return { status: 202, body: { runId: staged.runId, queued: staged.messages.map(message => ({ id: message.id, to: message.to })), waking: staged.waking } };
+    }
+    const body = parse(ackBody, raw);
+    authorizeCurrent();
+    const acknowledged = acknowledgeLocalReports({ ...selected.caller, runId: body.runId }, body.messageIds);
+    if (!(await persistCriticalSwarmNow())) throw new RequestError(503, 'broker_persistence_failed');
+    return { status: 200, body: { acknowledged: acknowledged.map(message => message.id) } };
+  } catch (error) {
+    throw normalizeWorkerError(error);
   }
-  const body = parse(ackBody, raw);
-  authorizeCurrent();
-  const acknowledged = acknowledgeLocalReports({ ...selected.caller, runId: body.runId }, body.messageIds);
-  if (!(await persistCriticalSwarmNow())) throw new RequestError(503, 'broker_persistence_failed');
-  return { status: 200, body: { acknowledged: acknowledged.map(message => message.id) } };
 }

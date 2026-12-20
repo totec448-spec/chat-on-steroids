@@ -6894,6 +6894,15 @@ has the same binding. It must exactly match the canonical native path of one
 registered, non-remote, grouped local project; an optional `projectId` must match it too.
 The strict spawn response adds `projectBinding` with `projectId` and `workspaceSha256`
 (SHA-256 of the exact UTF-8 native path); legacy receipts omit it.
+The local API maps known broker ownership and binding refusals to path-free 409 codes:
+`worker_run_unavailable`, `worker_identity_unavailable`, `run_selection_required`,
+`connection_profile_changed`, `project_binding_required`, `project_binding_mismatch`,
+`project_binding_invalid`, `project_binding_requires_new_owner`, `project_workspace_mismatch`,
+`project_workspace_unavailable`, `project_roots_changed`, `spawn_in_progress`,
+`worker_capacity_exceeded`, `worker_queue_full`, `worker_not_found`,
+`worker_owner_transition`, and `worker_owner_unavailable`. Invalid request shapes remain
+400; unavailable durable broker persistence remains 503. Unexpected failures return only
+`500 internal_error`; their private error text is not included in the response or API log.
 The adapter resolves through the existing approved-root authority and rechecks the
 catalog and workspace at the durable acceptance barrier. The broker checks the
 entire existing family before staging: no legacy/unbound worker may be added to
