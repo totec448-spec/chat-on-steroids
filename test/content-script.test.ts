@@ -11003,6 +11003,7 @@ describe('a stop button that goes missing while the turn is still running', () =
     'Resume stream unavailable',
     'Stream cache expired',
     'Mesaj akışında hata oluştu',
+    'Mesaj ak\u0131s\u0327\u0131nda hata olus\u0327tu',
     'Mesaj akışında hata oluştu.',
     'MESAJ akışında HATA oluştu',
     'MESAJ AKIŞINDA HATA OLUŞTU'
@@ -11028,7 +11029,10 @@ describe('a stop button that goes missing while the turn is still running', () =
     ['account-change notice', 'Hesabınız değiştirildi. Lütfen yeniden giriş yapın.'],
     ['access-limit notice', 'Verilerinizi korumak için konuşmalara erişim geçici olarak sınırlandırıldı.'],
     ['different Turkish stream notice', 'Mesaj akışı kullanılamıyor. Lütfen tekrar deneyin.'],
-    ['ASCII-I spelling of the stream notice', 'MESAJ AKISINDA HATA OLUŞTU']
+    ['ASCII-I spelling of the stream notice', 'MESAJ AKISINDA HATA OLUŞTU'],
+    ['exclamation punctuation', 'Mesaj akışında hata oluştu!'],
+    ['repeated punctuation and retry wording', 'Mesaj akışında hata oluştu.. Tekrar deneyin.'],
+    ['appended retry wording', 'Mesaj akışında hata oluştu ve tekrar deneyin']
   ])('does not classify a nearby Turkish %s as a recoverable transport failure', async (_kind, wording) => {
     live = await harness();
     startGenerating(live.document);
@@ -11039,6 +11043,26 @@ describe('a stop button that goes missing while the turn is still running', () =
     live.hook.observe();
     await settle();
 
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
+  });
+
+  it('keeps the exact Turkish stream-error wording when it is authored assistant prose', async () => {
+    live = await harness();
+    userTurn(live.document, 'turkish-authored-answer-user', 'Translate this Turkish sentence.');
+    startGenerating(live.document);
+    const section = assistantTurn(live.document, 'turkish-authored-answer-turn', []);
+    const markdown = live.document.createElement('div');
+    markdown.className = 'markdown'; // The renderer's authored-prose fallback has no data-message-id.
+    markdown.textContent = 'Mesaj akışında hata oluştu';
+    section.append(markdown);
+    live.hook.observe();
+    await settle();
+    const dom = (live.window as any).CLF_DOM;
+    const turn = dom.turns().find((candidate: { id: string }) => candidate.id === 'turkish-authored-answer-turn');
+    expect(dom.messagesIn(turn)).toContainEqual(expect.objectContaining({
+      id: 'assistant:turkish-authored-answer-turn', role: 'assistant', text: 'Mesaj akışında hata oluştu'
+    }));
+    expect(dom.errors()).toEqual([]);
     expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
   });
 

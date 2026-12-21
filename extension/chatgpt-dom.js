@@ -377,7 +377,7 @@ var CLF_DOM = (() => {
   // The newer shell's wording, measured live after failed stream recovery: "A network error
   // occurred. Please check your connection and try again.", "Resume stream unavailable", and
   // "Stream cache expired" (2026-10-05).
-  function transportFailure(value) {
+  function transportFailure(value, surface = 'authored') {
     const line = String(value || '').replace(/\s+/g, ' ').trim();
     // The same failures on a pt-BR account, as measured 2026-10-12 (a send that never reached the
     // model, and its dropped answer). Only observed wording; other languages stay unrecognised.
@@ -387,7 +387,9 @@ var CLF_DOM = (() => {
     // Turkish stream-error notice reported by an operator. Turkish casing maps I/ı
     // differently from default Unicode lowercasing; normalize the whole line first
     // while keeping the exact wording separate from account-change/access-limit notices.
-    if (/^mesaj akışında hata oluştu\.?$/.test(line.normalize('NFKC').toLocaleLowerCase('tr-TR'))) return true;
+    // This exact Turkish sentence is also ordinary assistant prose (for example, a
+    // translation request). Only classify it when read from a provider notice surface.
+    if (surface === 'provider-notice' && /^mesaj akışında hata oluştu\.?$/.test(line.normalize('NFKC').toLocaleLowerCase('tr-TR'))) return true;
     return /^(?:message delivery timed out(?:\. please try again\.?)?|connection interrupted\.? waiting for the complete answer\.?|chatgpt stream recovery polling timed out\.?|stream cache expired\.?|unknown error occurred\.?|there was an error generating (?:a|the) response\.?|error in message stream\.?|network error\.?|a network error occurred\.?(?: please check your connection and try again\.?)?|resume stream unavailable\.?|something went wrong\.?|something went wrong while generating the response(?:\. if this issue persists please contact us through our help center at help\.openai\.com\.?)?\.?)(?: retry)?$/i.test(line);
   }
 
@@ -424,12 +426,12 @@ var CLF_DOM = (() => {
         if (value.length >= 500) return null;
         if (!displayed(node)) continue;
         if (english) {
-          if (transportFailure(value)) return { text: value, node };
+          if (transportFailure(value, 'provider-notice')) return { text: value, node };
           continue;
         }
         if (!value.endsWith(label) || [...node.querySelectorAll('button')].filter(displayed).length !== 1) continue;
         const notice = value.slice(0, -label.length).trim();
-        if (notice && transportFailure(notice)) return { text: notice, node };
+        if (notice && transportFailure(notice, 'provider-notice')) return { text: notice, node };
       }
       return null;
     }, null);
@@ -2051,7 +2053,7 @@ var CLF_DOM = (() => {
         // Provider live regions also announce successful settings/actions changes. Only the
         // existing transport classifier makes an announcement a chat error. A failed send
         // can precede an assistant section, so recognized failures still need no turn id.
-        if (!transportFailure(value)) continue;
+        if (!transportFailure(value, 'provider-notice')) continue;
         out.push({ text: value, node, turnId: null, recoverable: true });
         texts.add(value);
       }
