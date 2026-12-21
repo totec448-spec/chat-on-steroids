@@ -13433,7 +13433,12 @@ describe('how a turn is recorded as having ended', () => {
 
     live.hook.observe();
     await settle();
-    expect((live.window as any).CLF_DOM.errors()).toEqual([]);
+    const dom = (live.window as any).CLF_DOM;
+    const turn = dom.turns().find((candidate: { id: string }) => candidate.id === 'turkish-authored-paragraph-turn');
+    const captured = dom.messagesIn(turn).find((message: { id: string }) => message.id === 'turkish-authored-paragraph-message');
+    expect(captured).toEqual(expect.objectContaining({ role: 'assistant', text: expect.stringContaining('Mesaj akışında') }));
+    expect(captured.text).toContain('hata oluştu');
+    expect(dom.errors()).toEqual([]);
     expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
   });
 
