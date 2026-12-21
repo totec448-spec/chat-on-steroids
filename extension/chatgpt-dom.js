@@ -222,6 +222,15 @@ var CLF_DOM = (() => {
 
   /** How an accessible page hides a live region from sight while keeping it announced. */
   const SCREEN_READER_ONLY = '.sr-only, .visually-hidden, [data-testid="visually-hidden"]';
+  // Both native renderers use one of these shapes for authored assistant prose.
+  // Keep message extraction and Retry-card exclusion on the same selector contract.
+  const AUTHORED_ASSISTANT_PROSE = '.markdown, [data-markdown-text-style="assistant-message"]';
+
+  function authoredAssistantProse(node) {
+    return [...node.querySelectorAll(AUTHORED_ASSISTANT_PROSE)]
+      .filter(part => !(part.closest && part.closest('[data-interrupted]')))
+      .filter(part => !(part.closest && part.closest(TOOL)));
+  }
 
   /**
    * Whether a node is rendered for a person to read, rather than only announced.
@@ -285,9 +294,7 @@ var CLF_DOM = (() => {
         if (parts.length > 0) return parts.join('\n');
       }
       if (role === 'assistant') {
-        const parts = [...node.querySelectorAll('.markdown, [data-markdown-text-style="assistant-message"]')]
-          .filter((part) => !(part.closest && part.closest('[data-interrupted]')))
-          .filter((part) => !(part.closest && part.closest(TOOL)))
+        const parts = authoredAssistantProse(node)
           .map((part) => text(part))
           .filter(Boolean);
         if (parts.length > 0) return parts.join('\n\n');
@@ -422,8 +429,8 @@ var CLF_DOM = (() => {
       const english = /^retry$/i.test(label);
       if (!label || !displayed(button)) return null;
       if (!english && button.closest(`${OWN_SURFACES}, .markdown, [data-message-author-role], [hidden], [inert]`)) return null;
-      const authoredMarkdownHasNotice = (candidate, notice) => [...candidate.querySelectorAll('.markdown')].some(markdown =>
-        (markdown.innerText || markdown.textContent || '').replace(/\s+/g, ' ').trim() === notice);
+      const authoredMarkdownHasNotice = (candidate, notice) => authoredAssistantProse(candidate).some(prose =>
+        text(prose).replace(/\s+/g, ' ').trim() === notice);
       let node = button.parentElement;
       for (let up = 0; node && up < 8 && node !== document.body; up++, node = node.parentElement) {
         if (node.closest && node.closest(OWN_SURFACES)) return null;
