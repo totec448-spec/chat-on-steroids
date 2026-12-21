@@ -11001,7 +11001,12 @@ describe('a stop button that goes missing while the turn is still running', () =
   it.each([
     'A network error occurred. Please check your connection and try again.',
     'Resume stream unavailable',
-    'Stream cache expired'
+    'Stream cache expired',
+    'Mesaj akışında hata oluştu',
+    'Mesaj ak\u0131s\u0327\u0131nda hata olus\u0327tu',
+    'Mesaj akışında hata oluştu.',
+    'MESAJ akışında HATA oluştu',
+    'MESAJ AKIŞINDA HATA OLUŞTU'
   ])(
     'classifies the newer shell failure %s as a recoverable transport failure', async (wording) => {
     live = await harness();
@@ -11018,6 +11023,47 @@ describe('a stop button that goes missing while the turn is still running', () =
     await settle();
     expect(emitted(live.sent, 'chat_error').map((entry) => entry.event)).toContainEqual(
       expect.objectContaining({ text: wording, recoverable: true }));
+  });
+
+  it.each([
+    ['account-change notice', 'Hesabınız değiştirildi. Lütfen yeniden giriş yapın.'],
+    ['access-limit notice', 'Verilerinizi korumak için konuşmalara erişim geçici olarak sınırlandırıldı.'],
+    ['different Turkish stream notice', 'Mesaj akışı kullanılamıyor. Lütfen tekrar deneyin.'],
+    ['ASCII-I spelling of the stream notice', 'MESAJ AKISINDA HATA OLUŞTU'],
+    ['exclamation punctuation', 'Mesaj akışında hata oluştu!'],
+    ['repeated punctuation and retry wording', 'Mesaj akışında hata oluştu.. Tekrar deneyin.'],
+    ['appended retry wording', 'Mesaj akışında hata oluştu ve tekrar deneyin']
+  ])('does not classify a nearby Turkish %s as a recoverable transport failure', async (_kind, wording) => {
+    live = await harness();
+    startGenerating(live.document);
+    assistantTurn(live.document, 'turn-unrelated-turkish-notice', []);
+    live.hook.observe();
+    await settle();
+    alertBanner(live.document, wording);
+    live.hook.observe();
+    await settle();
+
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
+  });
+
+  it('keeps the exact Turkish stream-error wording when it is authored assistant prose', async () => {
+    live = await harness();
+    userTurn(live.document, 'turkish-authored-answer-user', 'Translate this Turkish sentence.');
+    startGenerating(live.document);
+    const section = assistantTurn(live.document, 'turkish-authored-answer-turn', []);
+    const markdown = live.document.createElement('div');
+    markdown.className = 'markdown'; // The renderer's authored-prose fallback has no data-message-id.
+    markdown.textContent = 'Mesaj akışında hata oluştu';
+    section.append(markdown);
+    live.hook.observe();
+    await settle();
+    const dom = (live.window as any).CLF_DOM;
+    const turn = dom.turns().find((candidate: { id: string }) => candidate.id === 'turkish-authored-answer-turn');
+    expect(dom.messagesIn(turn)).toContainEqual(expect.objectContaining({
+      id: 'assistant:turkish-authored-answer-turn', role: 'assistant', text: 'Mesaj akışında hata oluştu'
+    }));
+    expect(dom.errors()).toEqual([]);
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
   });
 
   it('records an assistant-turn interruption under the local generation that owns the timeline', async () => {
@@ -13282,7 +13328,8 @@ describe('how a turn is recorded as having ended', () => {
    */
   it.each([
     ['Reintentar', 'Resume stream unavailable'],
-    ['Erneut versuchen', 'A network error occurred. Please check your connection and try again.']
+    ['Erneut versuchen', 'A network error occurred. Please check your connection and try again.'],
+    ['Retry', 'Mesaj akışında hata oluştu']
   ])('records the non-alert failure card whose button reads %s', async (label, message) => {
     live = await harness();
     startGenerating(live.document);
@@ -13322,6 +13369,144 @@ describe('how a turn is recorded as having ended', () => {
     await settle();
 
     expect(emitted(live.sent, 'chat_error')).toEqual([]);
+  });
+
+  it.each(['.markdown', '[data-markdown-text-style="assistant-message"]'])('keeps authored Turkish prose rendered as %s beside a sibling Retry button', async selector => {
+    live = await harness();
+    userTurn(live.document, 'turkish-authored-copy-user', 'Translate this Turkish sentence.');
+    startGenerating(live.document);
+    const section = assistantTurn(live.document, 'turkish-authored-copy-turn', []);
+    const message = live.document.createElement('div');
+    message.setAttribute('data-message-id', 'turkish-authored-copy-message');
+    message.setAttribute('data-message-author-role', 'assistant');
+    const prose = live.document.createElement('div');
+    if (selector === '.markdown') prose.className = 'markdown';
+    else prose.setAttribute('data-markdown-text-style', 'assistant-message');
+    prose.textContent = 'Mesaj akışında hata oluştu';
+    message.append(prose);
+    section.append(message);
+    const wrapper = live.document.createElement('div');
+    section.replaceWith(wrapper);
+    wrapper.append(section);
+    const retry = live.document.createElement('button');
+    retry.textContent = 'Retry';
+    wrapper.append(retry);
+
+    live.hook.observe();
+    await settle();
+    const dom = (live.window as any).CLF_DOM;
+    const turn = dom.turns().find((candidate: { id: string }) => candidate.id === 'turkish-authored-copy-turn');
+    expect(dom.messagesIn(turn)).toContainEqual(expect.objectContaining({
+      id: 'turkish-authored-copy-message', role: 'assistant', text: 'Mesaj akışında hata oluştu'
+    }));
+    expect(dom.errors()).toEqual([]);
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
+  });
+
+  it.each(['.markdown', '[data-markdown-text-style="assistant-message"]'])('keeps authored Turkish prose rendered as %s when sibling Copy response and Retry buttons share its wrapper', async selector => {
+    live = await harness();
+    userTurn(live.document, 'turkish-authored-controls-user', 'Translate this Turkish sentence.');
+    startGenerating(live.document);
+    const section = assistantTurn(live.document, 'turkish-authored-controls-turn', []);
+    const message = live.document.createElement('div');
+    message.setAttribute('data-message-id', 'turkish-authored-controls-message');
+    message.setAttribute('data-message-author-role', 'assistant');
+    const prose = live.document.createElement('div');
+    if (selector === '.markdown') prose.className = 'markdown';
+    else prose.setAttribute('data-markdown-text-style', 'assistant-message');
+    prose.textContent = 'Mesaj akışında hata oluştu';
+    message.append(prose);
+    section.append(message);
+    const wrapper = live.document.createElement('div');
+    section.replaceWith(wrapper);
+    wrapper.append(section);
+    const copy = live.document.createElement('button');
+    copy.textContent = 'Copy response';
+    const retry = live.document.createElement('button');
+    retry.textContent = 'Retry';
+    wrapper.append(copy, retry);
+
+    live.hook.observe();
+    await settle();
+    const dom = (live.window as any).CLF_DOM;
+    const turn = dom.turns().find((candidate: { id: string }) => candidate.id === 'turkish-authored-controls-turn');
+    expect(dom.messagesIn(turn)).toContainEqual(expect.objectContaining({
+      id: 'turkish-authored-controls-message', role: 'assistant', text: 'Mesaj akışında hata oluştu'
+    }));
+    expect(dom.errors()).toEqual([]);
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
+  });
+
+  it.each(['.markdown', '[data-markdown-text-style="assistant-message"]'])('keeps authored Turkish prose rendered as %s out of Retry classification', async selector => {
+    live = await harness();
+    userTurn(live.document, 'turkish-authored-retry-user', 'Translate this Turkish sentence.');
+    startGenerating(live.document);
+    const section = assistantTurn(live.document, 'turkish-authored-retry-turn', []);
+    const message = live.document.createElement('div');
+    message.setAttribute('data-message-id', 'turkish-authored-retry-message');
+    message.setAttribute('data-message-author-role', 'assistant');
+    const prose = live.document.createElement('div');
+    if (selector === '.markdown') prose.className = 'markdown';
+    else prose.setAttribute('data-markdown-text-style', 'assistant-message');
+    prose.textContent = 'Mesaj akışında hata oluştu';
+    message.append(prose);
+    section.append(message);
+    const wrapper = live.document.createElement('div');
+    section.replaceWith(wrapper);
+    wrapper.append(section);
+    const retry = live.document.createElement('button');
+    retry.textContent = 'Retry';
+    wrapper.append(retry);
+
+    live.hook.observe();
+    await settle();
+    const dom = (live.window as any).CLF_DOM;
+    const turn = dom.turns().find((candidate: { id: string }) => candidate.id === 'turkish-authored-retry-turn');
+    expect(dom.messagesIn(turn)).toContainEqual(expect.objectContaining({
+      id: 'turkish-authored-retry-message', role: 'assistant', text: 'Mesaj akışında hata oluştu'
+    }));
+    expect(dom.errors()).toEqual([]);
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
+  });
+
+  it('keeps paragraph-separated authored Turkish prose out of Retry classification', async () => {
+    live = await harness();
+    userTurn(live.document, 'turkish-authored-paragraph-user', 'Translate this Turkish sentence.');
+    startGenerating(live.document);
+    const section = assistantTurn(live.document, 'turkish-authored-paragraph-turn', []);
+    const message = live.document.createElement('div');
+    message.setAttribute('data-message-id', 'turkish-authored-paragraph-message');
+    message.setAttribute('data-message-author-role', 'assistant');
+    const prose = live.document.createElement('div');
+    prose.setAttribute('data-markdown-text-style', 'assistant-message');
+    const first = live.document.createElement('p');
+    first.textContent = 'Mesaj akışında';
+    const second = live.document.createElement('p');
+    second.textContent = 'hata oluştu';
+    prose.append(first, second);
+    // jsdom has no layout engine; model the browser's rendered paragraph separators explicitly.
+    Object.defineProperty(prose, 'innerText', { configurable: true, value: 'Mesaj akışında\nhata oluştu' });
+    message.append(prose);
+    section.append(message);
+    const wrapper = live.document.createElement('div');
+    section.replaceWith(wrapper);
+    wrapper.append(section);
+    const retry = live.document.createElement('button');
+    retry.textContent = 'Retry';
+    wrapper.append(retry);
+    Object.defineProperty(wrapper, 'innerText', {
+      configurable: true, value: 'Mesaj akışında\nhata oluştu\nRetry'
+    });
+
+    live.hook.observe();
+    await settle();
+    const dom = (live.window as any).CLF_DOM;
+    const turn = dom.turns().find((candidate: { id: string }) => candidate.id === 'turkish-authored-paragraph-turn');
+    const captured = dom.messagesIn(turn).find((message: { id: string }) => message.id === 'turkish-authored-paragraph-message');
+    expect(captured).toEqual(expect.objectContaining({ role: 'assistant', text: expect.stringContaining('Mesaj akışında') }));
+    expect(captured.text).toContain('hata oluştu');
+    expect(dom.errors()).toEqual([]);
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
   });
 
   it('keeps a generating transport failure open through reload and records the recovered final under its original identity', async () => {

@@ -222,6 +222,15 @@ var CLF_DOM = (() => {
 
   /** How an accessible page hides a live region from sight while keeping it announced. */
   const SCREEN_READER_ONLY = '.sr-only, .visually-hidden, [data-testid="visually-hidden"]';
+  // Both native renderers use one of these shapes for authored assistant prose.
+  // Keep message extraction and Retry-card exclusion on the same selector contract.
+  const AUTHORED_ASSISTANT_PROSE = '.markdown, [data-markdown-text-style="assistant-message"]';
+
+  function authoredAssistantProse(node) {
+    return [...node.querySelectorAll(AUTHORED_ASSISTANT_PROSE)]
+      .filter(part => !(part.closest && part.closest('[data-interrupted]')))
+      .filter(part => !(part.closest && part.closest(TOOL)));
+  }
 
   /**
    * Whether a node is rendered for a person to read, rather than only announced.
@@ -285,9 +294,7 @@ var CLF_DOM = (() => {
         if (parts.length > 0) return parts.join('\n');
       }
       if (role === 'assistant') {
-        const parts = [...node.querySelectorAll('.markdown, [data-markdown-text-style="assistant-message"]')]
-          .filter((part) => !(part.closest && part.closest('[data-interrupted]')))
-          .filter((part) => !(part.closest && part.closest(TOOL)))
+        const parts = authoredAssistantProse(node)
           .map((part) => text(part))
           .filter(Boolean);
         if (parts.length > 0) return parts.join('\n\n');
@@ -377,13 +384,24 @@ var CLF_DOM = (() => {
   // The newer shell's wording, measured live after failed stream recovery: "A network error
   // occurred. Please check your connection and try again.", "Resume stream unavailable", and
   // "Stream cache expired" (2026-10-05).
-  function transportFailure(value) {
+  function turkishTransportFailure(value) {
+    const line = String(value || '').replace(/\s+/g, ' ').trim();
+    return /^mesaj akışında hata oluştu\.?$/.test(line.normalize('NFKC').toLocaleLowerCase('tr-TR'));
+  }
+
+  function transportFailure(value, surface = 'authored') {
     const line = String(value || '').replace(/\s+/g, ' ').trim();
     // The same failures on a pt-BR account, as measured 2026-10-12 (a send that never reached the
     // model, and its dropped answer). Only observed wording; other languages stay unrecognised.
     if (/^(?:a entrega da mensagem atingiu o tempo limite(?:\. tente novamente\.?)?|conexão interrompida\.? aguardando a resposta completa\.?)(?: tentar novamente)?$/i.test(line)) return true;
     // The same two on a German account, as measured 2026-10-14 after a long answer's stream broke.
     if (/^(?:zeitüberschreitung bei der übermittlung der nachricht(?:\. bitte versuche es erneut\.?)?|verbindung unterbrochen\.? warten auf die vollständige antwort\.?)(?: erneut versuchen)?$/i.test(line)) return true;
+    // Turkish stream-error notice reported by an operator. Turkish casing maps I/ı
+    // differently from default Unicode lowercasing; normalize the whole line first
+    // while keeping the exact wording separate from account-change/access-limit notices.
+    // This exact Turkish sentence is also ordinary assistant prose (for example, a
+    // translation request). Only classify it when read from a provider notice surface.
+    if (surface === 'provider-notice' && turkishTransportFailure(line)) return true;
     return /^(?:message delivery timed out(?:\. please try again\.?)?|connection interrupted\.? waiting for the complete answer\.?|chatgpt stream recovery polling timed out\.?|stream cache expired\.?|unknown error occurred\.?|there was an error generating (?:a|the) response\.?|error in message stream\.?|network error\.?|a network error occurred\.?(?: please check your connection and try again\.?)?|resume stream unavailable\.?|something went wrong\.?|something went wrong while generating the response(?:\. if this issue persists please contact us through our help center at help\.openai\.com\.?)?\.?)(?: retry)?$/i.test(line);
   }
 
@@ -411,6 +429,8 @@ var CLF_DOM = (() => {
       const english = /^retry$/i.test(label);
       if (!label || !displayed(button)) return null;
       if (!english && button.closest(`${OWN_SURFACES}, .markdown, [data-message-author-role], [hidden], [inert]`)) return null;
+      const authoredMarkdownHasNotice = (candidate, notice) => authoredAssistantProse(candidate).some(prose =>
+        (prose.innerText || prose.textContent || '').replace(/\s+/g, ' ').trim() === notice);
       let node = button.parentElement;
       for (let up = 0; node && up < 8 && node !== document.body; up++, node = node.parentElement) {
         if (node.closest && node.closest(OWN_SURFACES)) return null;
@@ -420,12 +440,16 @@ var CLF_DOM = (() => {
         if (value.length >= 500) return null;
         if (!displayed(node)) continue;
         if (english) {
-          if (transportFailure(value)) return { text: value, node };
+          if (transportFailure(value, 'provider-notice')) return { text: value, node };
+          // The generic English matcher has always accepted its own Retry suffix. Turkish is
+          // exact, so strip this English control label before trying only that new wording.
+          const notice = value.endsWith(label) ? value.slice(0, -label.length).trim() : '';
+          if (notice && !authoredMarkdownHasNotice(node, notice) && turkishTransportFailure(notice)) return { text: notice, node };
           continue;
         }
         if (!value.endsWith(label) || [...node.querySelectorAll('button')].filter(displayed).length !== 1) continue;
         const notice = value.slice(0, -label.length).trim();
-        if (notice && transportFailure(notice)) return { text: notice, node };
+        if (notice && !authoredMarkdownHasNotice(node, notice) && transportFailure(notice, 'provider-notice')) return { text: notice, node };
       }
       return null;
     }, null);
@@ -2047,7 +2071,7 @@ var CLF_DOM = (() => {
         // Provider live regions also announce successful settings/actions changes. Only the
         // existing transport classifier makes an announcement a chat error. A failed send
         // can precede an assistant section, so recognized failures still need no turn id.
-        if (!transportFailure(value)) continue;
+        if (!transportFailure(value, 'provider-notice')) continue;
         out.push({ text: value, node, turnId: null, recoverable: true });
         texts.add(value);
       }
