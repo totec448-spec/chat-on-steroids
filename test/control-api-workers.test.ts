@@ -505,6 +505,40 @@ it('logs a path-free reason when a strict project family refuses an unbound exte
   }
 });
 
+it('returns a path-free 500 when strict worker admission persistence rejects', async () => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'rejected-persistence-project-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  await addProject(selected);
+  const privateFailure = '/private/durable/state/swarm.json: injected write failure';
+  let rejected = false;
+  broker.onSwarmPersistNow(async snapshot => {
+    if (!rejected) {
+      rejected = true;
+      throw new Error(privateFailure);
+    }
+    // The compensating rollback must still be allowed to reach disk.
+    await durable.writeDurableNow('swarm', snapshot);
+  });
+  const observed: ReturnType<typeof getLog> = [];
+  const unsubscribe = onLog(entry => observed.push(entry));
+  try {
+    const result = await worker('spawn', {
+      ownerId, expectedWorkspace: selected, workers: [{ task: 'Refuse when persistence rejects.' }]
+    });
+    expect(rejected).toBe(true);
+    expect(result.status).toBe(500);
+    expect(result.body).toEqual({ error: 'internal_error' });
+    expect(JSON.stringify(result.body)).not.toContain(selected);
+    expect(JSON.stringify(result.body)).not.toContain(privateFailure);
+    expect(JSON.stringify(observed)).not.toContain(selected);
+    expect(JSON.stringify(observed)).not.toContain(privateFailure);
+    expect((await worker('status', { ownerId })).body.workers).toEqual([]);
+  } finally {
+    unsubscribe();
+    broker.onSwarmPersistNow(snapshot => durable.writeDurableNow('swarm', snapshot));
+  }
+});
+
 it('does not accept two concurrent strict project bindings for one fresh owner', async () => {
   const selectedFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'concurrent-project-')));
   const otherFolder = await fs.realpath(await fs.mkdtemp(path.join(directory, 'concurrent-other-')));
