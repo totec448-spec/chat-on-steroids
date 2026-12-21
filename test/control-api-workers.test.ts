@@ -682,6 +682,30 @@ it('withdraws an expectedWorkspace spawn when its approved root is removed at th
   expect((await worker('status', { ownerId })).body.workers).toEqual([]);
 });
 
+it('withdraws an expectedWorkspace spawn when its approved root is renamed at the durable barrier', async () => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'expected-root-renamed-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  const project = await addProject(selected);
+  const barrier = faultGate();
+  let first = true;
+  broker.onSwarmPersistNow(async snapshot => {
+    if (first) { first = false; await barrier.hold(); }
+    await durable.writeDurableNow('swarm', snapshot);
+  });
+  const pending = worker('spawn', { ownerId, expectedWorkspace: selected, workers: [{ task: 'Do not use a renamed root.' }] });
+  await barrier.entered;
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'renamed', path: directory }] });
+  barrier.release();
+  const refused = await pending;
+  expect(refused.status).toBe(409);
+  expect(refused.body).toEqual({ error: 'project_workspace_mismatch' });
+  expect(JSON.stringify(refused.body)).not.toContain(selected);
+  expect(JSON.stringify(refused.body)).not.toContain(project.name);
+  expect(JSON.stringify(getLog())).not.toContain(selected);
+  expect(JSON.stringify(getLog())).not.toContain(project.name);
+  expect((await worker('status', { ownerId })).body.workers).toEqual([]);
+});
+
 it('withdraws a project worker if its approved root disappears before admission commits', async () => {
   const projectFolder = await fs.mkdtemp(path.join(directory, 'revoked-project-'));
   const current = config.getConfig();
