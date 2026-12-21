@@ -13371,7 +13371,12 @@ describe('how a turn is recorded as having ended', () => {
     expect(emitted(live.sent, 'chat_error')).toEqual([]);
   });
 
-  it.each(['Copy response', 'Retry'])('keeps attribute-only authored Turkish prose beside a sibling %s button', async label => {
+  it.each([
+    ['.markdown', 'Copy response'],
+    ['.markdown', 'Retry'],
+    ['[data-markdown-text-style="assistant-message"]', 'Copy response'],
+    ['[data-markdown-text-style="assistant-message"]', 'Retry']
+  ])('keeps authored Turkish prose rendered as %s beside a sibling %s button', async (selector, label) => {
     live = await harness();
     userTurn(live.document, 'turkish-authored-copy-user', 'Translate this Turkish sentence.');
     startGenerating(live.document);
@@ -13380,7 +13385,8 @@ describe('how a turn is recorded as having ended', () => {
     message.setAttribute('data-message-id', 'turkish-authored-copy-message');
     message.setAttribute('data-message-author-role', 'assistant');
     const prose = live.document.createElement('div');
-    prose.setAttribute('data-markdown-text-style', 'assistant-message');
+    if (selector === '.markdown') prose.className = 'markdown';
+    else prose.setAttribute('data-markdown-text-style', 'assistant-message');
     prose.textContent = 'Mesaj akışında hata oluştu';
     message.append(prose);
     section.append(message);
