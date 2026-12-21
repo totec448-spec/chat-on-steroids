@@ -536,9 +536,12 @@ void app.whenReady().then(async () => {
   try { await initSkillsPath(userData); }
   catch (error) { logWarn(`Skills library unavailable: ${error instanceof Error ? error.message : String(error)}`); }
   initDurableStore(userData);
-  startupTiming.restore(await readDurable<unknown>(STARTUP_STATE));
-  savedWindowBounds = await readDurable<unknown>(WINDOW_BOUNDS_STATE);
-  restoreMainTextTranslations(await readDurable<unknown>(MAIN_TEXTS_STATE));
+  const [savedTiming, bounds, translations] = await Promise.all([
+    readDurable<unknown>(STARTUP_STATE), readDurable<unknown>(WINDOW_BOUNDS_STATE), readDurable<unknown>(MAIN_TEXTS_STATE)
+  ]);
+  startupTiming.restore(savedTiming);
+  savedWindowBounds = bounds;
+  restoreMainTextTranslations(translations);
   refreshNativeBrand(window);
   onMainTextsChange(() => refreshNativeBrand(window));
   await loadConnectorIdentity();
@@ -738,19 +741,19 @@ void app.whenReady().then(async () => {
   nativeTheme.themeSource = getConfig().ui.theme;
   // System (#1914): the window follows the operating system when it switches.
   watchSystemTheme(() => getConfig().ui, () => window, refreshPetOverlayAppearance);
-  const savedGoalObjectives = await readDurable<GoalObjectivesSnapshot>(GOAL_OBJECTIVES_STATE);
+  const [savedGoalObjectives, savedGoalSwitches, savedGoalOutcomes, savedGoalReplies, helperSize] = await Promise.all([
+    readDurable<GoalObjectivesSnapshot>(GOAL_OBJECTIVES_STATE),
+    readDurable<GoalSwitchesSnapshot>(GOAL_SWITCHES_STATE),
+    readDurable<GoalOutcomesSnapshot>(GOAL_OUTCOMES_STATE),
+    readDurable<GoalRepliesSnapshot>(GOAL_REPLIES_STATE),
+    readDurable<unknown>(GOAL_HELPER_SIZE_STATE)
+  ]);
   if (windowActivation.isDisabled()) return;
   restoreGoalObjectives(savedGoalObjectives);
-  const savedGoalSwitches = await readDurable<GoalSwitchesSnapshot>(GOAL_SWITCHES_STATE);
-  if (windowActivation.isDisabled()) return;
   restoreGoalSwitches(savedGoalSwitches);
-  const savedGoalOutcomes = await readDurable<GoalOutcomesSnapshot>(GOAL_OUTCOMES_STATE);
-  if (windowActivation.isDisabled()) return;
   restoreGoalOutcomes(savedGoalOutcomes);
-  const savedGoalReplies = await readDurable<GoalRepliesSnapshot>(GOAL_REPLIES_STATE);
-  if (windowActivation.isDisabled()) return;
   restoreGoalReplies(savedGoalReplies);
-  restoreGoalHelperSize(await readDurable(GOAL_HELPER_SIZE_STATE));
+  restoreGoalHelperSize(helperSize);
   // Request ownership must exist before either side of the bridge can race in. A request id
   // that was proved yesterday remains the same workflow today even if its ChatGPT tab closed.
   await restoreRequestCorrelations();
