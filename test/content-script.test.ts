@@ -13328,7 +13328,8 @@ describe('how a turn is recorded as having ended', () => {
    */
   it.each([
     ['Reintentar', 'Resume stream unavailable'],
-    ['Erneut versuchen', 'A network error occurred. Please check your connection and try again.']
+    ['Erneut versuchen', 'A network error occurred. Please check your connection and try again.'],
+    ['Retry', 'Mesaj akışında hata oluştu']
   ])('records the non-alert failure card whose button reads %s', async (label, message) => {
     live = await harness();
     startGenerating(live.document);
@@ -13368,6 +13369,33 @@ describe('how a turn is recorded as having ended', () => {
     await settle();
 
     expect(emitted(live.sent, 'chat_error')).toEqual([]);
+  });
+
+  it('keeps authored Turkish markdown when a sibling Copy response button shares its wrapper', async () => {
+    live = await harness();
+    userTurn(live.document, 'turkish-authored-copy-user', 'Translate this Turkish sentence.');
+    startGenerating(live.document);
+    const section = assistantTurn(live.document, 'turkish-authored-copy-turn', []);
+    const markdown = live.document.createElement('div');
+    markdown.className = 'markdown';
+    markdown.textContent = 'Mesaj akışında hata oluştu';
+    section.append(markdown);
+    const wrapper = live.document.createElement('div');
+    section.replaceWith(wrapper);
+    wrapper.append(section);
+    const copy = live.document.createElement('button');
+    copy.textContent = 'Copy response';
+    wrapper.append(copy);
+
+    live.hook.observe();
+    await settle();
+    const dom = (live.window as any).CLF_DOM;
+    const turn = dom.turns().find((candidate: { id: string }) => candidate.id === 'turkish-authored-copy-turn');
+    expect(dom.messagesIn(turn)).toContainEqual(expect.objectContaining({
+      id: 'assistant:turkish-authored-copy-turn', role: 'assistant', text: 'Mesaj akışında hata oluştu'
+    }));
+    expect(dom.errors()).toEqual([]);
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
   });
 
   it('keeps a generating transport failure open through reload and records the recovered final under its original identity', async () => {

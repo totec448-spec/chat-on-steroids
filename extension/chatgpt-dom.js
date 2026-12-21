@@ -377,6 +377,11 @@ var CLF_DOM = (() => {
   // The newer shell's wording, measured live after failed stream recovery: "A network error
   // occurred. Please check your connection and try again.", "Resume stream unavailable", and
   // "Stream cache expired" (2026-10-05).
+  function turkishTransportFailure(value) {
+    const line = String(value || '').replace(/\s+/g, ' ').trim();
+    return /^mesaj akışında hata oluştu\.?$/.test(line.normalize('NFKC').toLocaleLowerCase('tr-TR'));
+  }
+
   function transportFailure(value, surface = 'authored') {
     const line = String(value || '').replace(/\s+/g, ' ').trim();
     // The same failures on a pt-BR account, as measured 2026-10-12 (a send that never reached the
@@ -389,7 +394,7 @@ var CLF_DOM = (() => {
     // while keeping the exact wording separate from account-change/access-limit notices.
     // This exact Turkish sentence is also ordinary assistant prose (for example, a
     // translation request). Only classify it when read from a provider notice surface.
-    if (surface === 'provider-notice' && /^mesaj akışında hata oluştu\.?$/.test(line.normalize('NFKC').toLocaleLowerCase('tr-TR'))) return true;
+    if (surface === 'provider-notice' && turkishTransportFailure(line)) return true;
     return /^(?:message delivery timed out(?:\. please try again\.?)?|connection interrupted\.? waiting for the complete answer\.?|chatgpt stream recovery polling timed out\.?|stream cache expired\.?|unknown error occurred\.?|there was an error generating (?:a|the) response\.?|error in message stream\.?|network error\.?|a network error occurred\.?(?: please check your connection and try again\.?)?|resume stream unavailable\.?|something went wrong\.?|something went wrong while generating the response(?:\. if this issue persists please contact us through our help center at help\.openai\.com\.?)?\.?)(?: retry)?$/i.test(line);
   }
 
@@ -417,6 +422,8 @@ var CLF_DOM = (() => {
       const english = /^retry$/i.test(label);
       if (!label || !displayed(button)) return null;
       if (!english && button.closest(`${OWN_SURFACES}, .markdown, [data-message-author-role], [hidden], [inert]`)) return null;
+      const authoredMarkdownHasNotice = (candidate, notice) => [...candidate.querySelectorAll('.markdown')].some(markdown =>
+        (markdown.innerText || markdown.textContent || '').replace(/\s+/g, ' ').trim() === notice);
       let node = button.parentElement;
       for (let up = 0; node && up < 8 && node !== document.body; up++, node = node.parentElement) {
         if (node.closest && node.closest(OWN_SURFACES)) return null;
@@ -427,11 +434,15 @@ var CLF_DOM = (() => {
         if (!displayed(node)) continue;
         if (english) {
           if (transportFailure(value, 'provider-notice')) return { text: value, node };
+          // The generic English matcher has always accepted its own Retry suffix. Turkish is
+          // exact, so strip this English control label before trying only that new wording.
+          const notice = value.endsWith(label) ? value.slice(0, -label.length).trim() : '';
+          if (notice && !authoredMarkdownHasNotice(node, notice) && turkishTransportFailure(notice)) return { text: notice, node };
           continue;
         }
         if (!value.endsWith(label) || [...node.querySelectorAll('button')].filter(displayed).length !== 1) continue;
         const notice = value.slice(0, -label.length).trim();
-        if (notice && transportFailure(notice, 'provider-notice')) return { text: notice, node };
+        if (notice && !authoredMarkdownHasNotice(node, notice) && transportFailure(notice, 'provider-notice')) return { text: notice, node };
       }
       return null;
     }, null);
