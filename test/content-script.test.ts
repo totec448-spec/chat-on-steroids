@@ -13402,6 +13402,41 @@ describe('how a turn is recorded as having ended', () => {
     expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
   });
 
+  it('keeps paragraph-separated authored Turkish prose out of Retry classification', async () => {
+    live = await harness();
+    userTurn(live.document, 'turkish-authored-paragraph-user', 'Translate this Turkish sentence.');
+    startGenerating(live.document);
+    const section = assistantTurn(live.document, 'turkish-authored-paragraph-turn', []);
+    const message = live.document.createElement('div');
+    message.setAttribute('data-message-id', 'turkish-authored-paragraph-message');
+    message.setAttribute('data-message-author-role', 'assistant');
+    const prose = live.document.createElement('div');
+    prose.setAttribute('data-markdown-text-style', 'assistant-message');
+    const first = live.document.createElement('p');
+    first.textContent = 'Mesaj akışında';
+    const second = live.document.createElement('p');
+    second.textContent = 'hata oluştu';
+    prose.append(first, second);
+    // jsdom has no layout engine; model the browser's rendered paragraph separators explicitly.
+    Object.defineProperty(prose, 'innerText', { configurable: true, value: 'Mesaj akışında\nhata oluştu' });
+    message.append(prose);
+    section.append(message);
+    const wrapper = live.document.createElement('div');
+    section.replaceWith(wrapper);
+    wrapper.append(section);
+    const retry = live.document.createElement('button');
+    retry.textContent = 'Retry';
+    wrapper.append(retry);
+    Object.defineProperty(wrapper, 'innerText', {
+      configurable: true, value: 'Mesaj akışında\nhata oluştu\nRetry'
+    });
+
+    live.hook.observe();
+    await settle();
+    expect((live.window as any).CLF_DOM.errors()).toEqual([]);
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
+  });
+
   it('keeps a generating transport failure open through reload and records the recovered final under its original identity', async () => {
     live = await harness();
     startGenerating(live.document);

@@ -430,7 +430,7 @@ var CLF_DOM = (() => {
       if (!label || !displayed(button)) return null;
       if (!english && button.closest(`${OWN_SURFACES}, .markdown, [data-message-author-role], [hidden], [inert]`)) return null;
       const authoredMarkdownHasNotice = (candidate, notice) => authoredAssistantProse(candidate).some(prose =>
-        text(prose).replace(/\s+/g, ' ').trim() === notice);
+        (prose.innerText || prose.textContent || '').replace(/\s+/g, ' ').trim() === notice);
       let node = button.parentElement;
       for (let up = 0; node && up < 8 && node !== document.body; up++, node = node.parentElement) {
         if (node.closest && node.closest(OWN_SURFACES)) return null;
