@@ -2,7 +2,7 @@ import http from 'node:http';
 import { spawnSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { makeTempDir, removeTempDir } from './helpers.js';
 import { faultGate } from './helpers.js';
@@ -23,7 +23,7 @@ const workerControl = await import('../src/main/control-workers.js');
 const broker = await import('../src/main/agents.js');
 const { getLog } = await import('../src/main/logger.js');
 const durable = await import('../src/main/durable.js');
-const { addProject, removeProject } = await import('../src/main/projects.js');
+const { addProject, addRemoteProject, removeProject } = await import('../src/main/projects.js');
 const { resetWorkspaces, setWorkspaceFor } = await import('../src/main/workspace.js');
 const { createRegistrar } = await import('../src/main/mcp/kernel.js');
 const { registerCoreTools } = await import('../src/main/mcp/tools-core.js');
@@ -372,7 +372,7 @@ it.each(['active', 'parked'] as const)('preserves a coherent legacy strict bindi
 });
 
 it.each((['active', 'parked'] as const).flatMap(state =>
-  (['missing', 'null', 'malformed', 'conflicting', 'all-missing', 'legacy-mixed'] as const)
+  (['missing', 'null', 'malformed', 'conflicting', 'all-missing', 'legacy-mixed', 'duplicate-conflicting', 'duplicate-role-conflicting'] as const)
     .map(damage => ({ state, damage }))))(
   'refuses $damage recovered project bindings in a $state family instead of falling back to a learned cwd', async ({ state, damage }) => {
     const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'strict-recovery-')));
@@ -406,6 +406,15 @@ it.each((['active', 'parked'] as const).flatMap(state =>
     if (damage === 'conflicting') second.externalProject = {
       projectId: foreign.id, workspaceSha256: createHash('sha256').update(other).digest('hex')
     };
+    if (damage === 'duplicate-conflicting') saved.agents.push({
+      ...rows[0]!,
+      externalProject: { projectId: foreign.id, workspaceSha256: createHash('sha256').update(other).digest('hex') }
+    });
+    if (damage === 'duplicate-role-conflicting') saved.agents.push({
+      ...rows[0]!,
+      info: { ...rows[0]!.info, role: 'prime' as any },
+      externalProject: undefined
+    } as any);
     if (damage === 'all-missing') for (const row of rows) delete row.externalProject;
     broker.resetAgentsForTests();
     resetWorkspaces();
@@ -503,6 +512,125 @@ it('does not accept two concurrent strict project bindings for one fresh owner',
   expect(accepted.status).toBe(202);
   expect(refused.status).toBeGreaterThanOrEqual(400);
   expect((await worker('status', { ownerId })).body.workers).toHaveLength(1);
+});
+
+it.each(['remote', 'ungrouped'] as const)('refuses a strict binding to a %s project without exposing its path', async kind => {
+  let expectedWorkspace: string;
+  let privateName: string;
+  if (kind === 'remote') {
+    const project = await addRemoteProject('worker@example.test', '/srv/private-project', {
+      connect: async () => ({
+        realpath: async () => '/srv/private-project',
+        stat: async () => ({ isDirectory: true })
+      } as any)
+    }, { chatgpt: 'later' });
+    expectedWorkspace = project.path;
+    privateName = project.name;
+  } else {
+    const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'ungrouped-project-')));
+    const project = await addProject(selected);
+    await removeProject(project.id);
+    expectedWorkspace = selected;
+    privateName = project.name;
+  }
+  const before = getLog().length;
+  const refused = await worker('spawn', { ownerId, expectedWorkspace, workers: [{ task: 'Reject this non-local project.' }] });
+  expect(refused.status).toBe(409);
+  expect(refused.body).toEqual({ error: 'project_workspace_mismatch' });
+  expect(JSON.stringify(refused.body)).not.toContain(expectedWorkspace);
+  expect(JSON.stringify(getLog().slice(before))).not.toContain(expectedWorkspace);
+  expect(JSON.stringify(getLog().slice(before))).not.toContain(privateName);
+  expect((await worker('status', { ownerId })).body.workers).toEqual([]);
+});
+
+it('refuses an ambiguous catalog containing two registered projects at the same exact path', async () => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'ambiguous-project-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  const project = await addProject(selected);
+  const saved = await durable.readDurable<any[]>('projects') ?? [];
+  const matching = saved.filter(row => row.path === selected);
+  expect(matching).toHaveLength(1);
+  await durable.writeDurableNow('projects', [...saved, { ...matching[0], id: randomUUID(), name: 'ambiguous-private-name' }]);
+  const before = getLog().length;
+  const refused = await worker('spawn', { ownerId, expectedWorkspace: selected, workers: [{ task: 'Reject an ambiguous project.' }] });
+  expect(refused.status).toBe(409);
+  expect(refused.body).toEqual({ error: 'project_workspace_mismatch' });
+  expect(JSON.stringify(refused.body)).not.toContain(selected);
+  expect(JSON.stringify(getLog().slice(before))).not.toContain(selected);
+  expect(JSON.stringify(getLog().slice(before))).not.toContain(project.name);
+  expect(JSON.stringify(getLog().slice(before))).not.toContain('ambiguous-private-name');
+  expect((await worker('status', { ownerId })).body.workers).toEqual([]);
+});
+
+it('refuses an explicit projectId that does not identify the exact expectedWorkspace', async () => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'project-id-selected-')));
+  const other = await fs.realpath(await fs.mkdtemp(path.join(directory, 'project-id-other-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  const selectedProject = await addProject(selected);
+  await addProject(other);
+  const refused = await worker('spawn', { ownerId, projectId: selectedProject.id, expectedWorkspace: other,
+    workers: [{ task: 'Reject mismatched project identity.' }] });
+  expect(refused.status).toBe(409);
+  expect(refused.body).toEqual({ error: 'project_workspace_mismatch' });
+  expect(JSON.stringify(refused.body)).not.toContain(other);
+  expect((await worker('status', { ownerId })).body.workers).toEqual([]);
+});
+
+it('rejects an expectedWorkspace longer than the API bound without admitting workers', async () => {
+  const oversized = await worker('spawn', { ownerId, expectedWorkspace: '/approved/' + 'x'.repeat(4097),
+    workers: [{ task: 'This request is too large.' }] });
+  expect(oversized.status).toBe(400);
+  expect(oversized.body).toEqual({ error: 'invalid_body' });
+  expect((await worker('status', { ownerId })).body.workers).toEqual([]);
+});
+
+it.each(['profile', 'authorizer'] as const)('withdraws a strict spawn when %s changes during its durable barrier', async changed => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, `barrier-${changed}-`)));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  await addProject(selected);
+  const barrier = faultGate();
+  let first = true;
+  broker.onSwarmPersistNow(async snapshot => {
+    if (first) { first = false; await barrier.hold(); }
+    await durable.writeDurableNow('swarm', snapshot);
+  });
+  let authorised = true;
+  const pending = workerControl.serveWorkerAction('POST', `/v1/workers/${ownerId}/spawn`, {
+    expectedWorkspace: selected, workers: [{ task: 'Do not admit after authority changes.' }]
+  }, () => {
+    if (changed === 'authorizer' && !authorised) throw { status: 401, code: 'unauthorized' };
+  });
+  await barrier.entered;
+  if (changed === 'profile') {
+    await config.saveConfig({ ...config.getConfig(), tunnel: { ...config.getConfig().tunnel, profileId: 'profile-changed-at-barrier' } });
+  } else authorised = false;
+  barrier.release();
+  if (changed === 'profile') await expect(pending).rejects.toMatchObject({ status: 409, code: 'connection_profile_changed' });
+  else await expect(pending).rejects.toMatchObject({ status: 401, code: 'unauthorized' });
+  expect((await worker('status', { ownerId })).body.workers).toEqual([]);
+  expect(JSON.stringify(getLog())).not.toContain(selected);
+});
+
+it('withdraws an expectedWorkspace spawn when its approved root is removed at the durable barrier', async () => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'expected-root-revoked-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  await addProject(selected);
+  const barrier = faultGate();
+  let first = true;
+  broker.onSwarmPersistNow(async snapshot => {
+    if (first) { first = false; await barrier.hold(); }
+    await durable.writeDurableNow('swarm', snapshot);
+  });
+  const pending = worker('spawn', { ownerId, expectedWorkspace: selected, workers: [{ task: 'Do not use a revoked root.' }] });
+  await barrier.entered;
+  await config.saveConfig({ ...config.getConfig(), roots: [] });
+  barrier.release();
+  const refused = await pending;
+  expect(refused.status).toBe(409);
+  expect(['project_workspace_unavailable', 'project_roots_changed']).toContain(refused.body.error);
+  expect(JSON.stringify(refused.body)).not.toContain(selected);
+  expect(JSON.stringify(getLog())).not.toContain(selected);
+  expect((await worker('status', { ownerId })).body.workers).toEqual([]);
 });
 
 it('withdraws a project worker if its approved root disappears before admission commits', async () => {

@@ -6330,10 +6330,14 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // current run id or the display-only worker slot name.
       let allocation: { runId: string; agentId: string } | null;
       let workingDirectory: string | undefined;
+      let boundProjectId: string | undefined;
       try {
         allocation = workerBootstrapWorktreeIdentity(command.spec.runId, command.spec.agent);
         const binding = externalProjectForBootstrap(command.spec.runId, command.spec.agent);
-        if (binding) workingDirectory = (await boundLocalProjectWorkspace(binding)).virtual;
+        if (binding) {
+          boundProjectId = binding.projectId;
+          workingDirectory = (await boundLocalProjectWorkspace(binding)).virtual;
+        }
       } catch {
         logWarn('bridge: refused worker bootstrap with unavailable identity or project binding');
         return json(res, 409, { error: 'worker_identity_changed' }, origin);
@@ -6353,7 +6357,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         const sourceConversation = primeConversation(command.spec.runId);
         const source = sourceConversation ? await findSessionByConversation(sourceConversation, { requireUnique: true }) : null;
         const sessionId = source?.conversationId === sourceConversation ? source?.id : undefined;
-        described.text = await prepareSessionPrompt(described.text, { sessionId, workingDirectory, subAgent: true });
+        described.text = await prepareSessionPrompt(described.text, {
+          sessionId: boundProjectId ? undefined : sessionId,
+          projectId: boundProjectId,
+          workingDirectory,
+          allocatedWorktree: Boolean(allocation),
+          subAgent: true
+        });
       } else if (workingDirectory) {
         // Revivals carry the prime's latest user-authored message, without repeating Core or
         // source AGENTS. Reassert the same checkout after a restart or worker reuse.

@@ -27,6 +27,9 @@ import { inheritWorkspace, releasePrimeWorkspace, bindAgentWorkspace } from './w
 import { providerSessionConflicting, providerSessionOwner, requestCorrelation, requestCorrelationMatchesProviderSession, type RequestCorrelation } from './session/correlation.js';
 import { getSession, findSessionByConversation, recordWorkerAssignment } from './session/store.js';
 import { continuationForSession, continuationForSourceConversation } from './session/continuation.js';
+import { AgentError } from './agent-errors.js';
+
+export { AgentError };
 
 export const PRIME_ID = 'prime';
 
@@ -123,8 +126,6 @@ export const WORKER_THINKING_MAX_MS = 2 * 60 * 60_000;
  * at the end of it is `finished` instead.
  */
 export const WORKER_CONTEXT_CEILING_TOKENS = 400_000;
-
-export class AgentError extends Error {}
 
 /** Raised at every `agents` action reached from a conversation outside the active run. */
 export class AgentsBusyError extends AgentError {
@@ -5961,6 +5962,26 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number,
   externalProjectRequired: unknown): { agents: Map<string, Agent>; repaired: boolean; externalProjectRequired: boolean } {
   const agents = new Map<string, Agent>();
   let repaired = false;
+  // Validate duplicate worker identities before the first row wins the Map. A conflicting
+  // later row must not be discarded before its project authority has been compared.
+  const savedProjectBindings = new Map<string, { role: unknown; binding: string }>();
+  let duplicateProjectBindingConflict = false;
+  for (const entry of entries) {
+    const id = entry?.info?.id;
+    if (typeof id !== 'string') continue;
+    const value = entry.externalProject;
+    const signature = value === undefined ? 'missing' : value === null ? 'null' :
+      typeof value === 'object' && typeof value.projectId === 'string' &&
+        typeof value.workspaceSha256 === 'string'
+        ? `binding:${value.projectId}:${value.workspaceSha256}` : 'malformed';
+    const previous = savedProjectBindings.get(id);
+    if (previous) {
+      if ((previous.role === 'worker' || entry.info.role === 'worker') &&
+          (previous.role !== entry.info.role || previous.binding !== signature)) {
+        duplicateProjectBindingConflict = true;
+      }
+    } else savedProjectBindings.set(id, { role: entry.info.role, binding: signature });
+  }
   for (const entry of entries) {
     if (!entry?.info?.id || agents.has(entry.info.id)) {
       repaired = true;
@@ -6053,6 +6074,7 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number,
     const workers = [...agents.values()].filter(agent => agent.info.role === 'worker');
     const binding = workers[0]?.externalProject;
     const consistent = (externalProjectRequired === undefined || externalProjectRequired === true) &&
+      !duplicateProjectBindingConflict &&
       validLocalOwner(localOwnerId) && !!binding &&
       !entries.some(entry => entry?.externalProject !== undefined && entry.info?.role !== 'worker') &&
       workers.every(agent => agent.externalProject?.projectId === binding.projectId &&

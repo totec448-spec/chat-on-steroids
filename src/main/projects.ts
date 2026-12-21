@@ -13,6 +13,7 @@ import { workspaceForChat } from './workspace.js';
 import { moveChatGroup } from './chat-groups.js';
 import type { ChatGroupsState } from '../shared/chat-groups.js';
 import { logInfo, logWarn } from './logger.js';
+import { AgentError } from './agent-errors.js';
 import { isListedChatgptProject } from './chatgpt-project-catalog.js';
 import { CHATGPT_PROJECT_ID, MAX_RELATED_FOLDERS, PROJECT_COLORS, type ChatgptProjectLink, type LocalProject, type ProjectColor, type RelatedFolderView } from '../shared/projects.js';
 
@@ -277,7 +278,7 @@ export async function boundLocalProjectWorkspace(binding: { projectId: string; w
     return workspace;
   } catch {
     logWarn('projects: refused an unavailable external worker project binding');
-    throw new Error('PROJECT_BINDING_UNAVAILABLE');
+    throw new AgentError('PROJECT_BINDING_UNAVAILABLE: the previously admitted local project no longer matches its approved binding');
   }
 }
 async function resolveProject(project: LocalProject): Promise<{ virtual: string; real: string }> {

@@ -6901,8 +6901,10 @@ The local API maps known broker ownership and binding refusals to path-free 409 
 `project_workspace_unavailable`, `project_roots_changed`, `spawn_in_progress`,
 `worker_capacity_exceeded`, `worker_queue_full`, `worker_not_found`,
 `worker_owner_transition`, and `worker_owner_unavailable`. Invalid request shapes remain
-400; unavailable durable broker persistence remains 503. Unexpected failures return only
-`500 internal_error`; their private error text is not included in the response or API log.
+400; disabled actions return 403. An acknowledgement returns 503 only when the broker
+reports that no durable persistence sink is available; rejected writes during spawn/message
+admission and thrown acknowledgement writes return `500 internal_error`. Unexpected failures
+also return only `500 internal_error`; private error text is not included in the response or API log.
 The adapter resolves through the existing approved-root authority and rechecks the
 catalog and workspace at the durable acceptance barrier. The broker checks the
 entire existing family before staging: no legacy/unbound worker may be added to

@@ -52,6 +52,7 @@ const workerRefusals: ReadonlyArray<readonly [string, string]> = [
   ['PROJECT_BINDING_REQUIRED:', 'project_binding_required'],
   ['PROJECT_BINDING_MISMATCH:', 'project_binding_mismatch'],
   ['PROJECT_BINDING_INVALID', 'project_binding_invalid'],
+  ['PROJECT_BINDING_UNAVAILABLE:', 'project_workspace_unavailable'],
   ['SPAWN_IN_PROGRESS:', 'spawn_in_progress'],
   ['GLOBAL_WORKER_LIMIT:', 'worker_capacity_exceeded'],
   ['CHATS_AT_ONCE:', 'worker_capacity_exceeded'],
