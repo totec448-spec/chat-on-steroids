@@ -17,7 +17,7 @@ export interface ProjectFs {
   /** How paths are spelled there: this computer's own rules, or POSIX on a server. */
   readonly path: path.PlatformPath;
   getMetadata(path: string): Promise<FileMetadata>;
-  readDirectory(path: string): Promise<ReadDirectoryEntry[]>;
+  readDirectory(path: string, includeSizes?: boolean): Promise<ReadDirectoryEntry[]>;
   readFileStream(path: string): AsyncGenerator<Buffer, void, undefined>;
   readFile(path: string, maxBytes?: number): Promise<Buffer>;
   /** `readFile` plus the strict UTF-8 decode, byte-order mark kept. */
@@ -98,8 +98,9 @@ export function sftpFs(remote: RemoteFolder): ProjectFs {
     return metadataOf(link, link.isSymbolicLink ? await client.stat(target) : link);
   });
   // Entries carry the link's own attributes: a link stays opaque, as in a local listing.
-  const readDirectory = (target: string) => withClient(async client => (await client.readdir(target)).map(entry => ({
+  const readDirectory = (target: string, includeSizes = false) => withClient(async client => (await client.readdir(target)).map(entry => ({
     fileName: entry.name,
+    ...(includeSizes && entry.isFile && !entry.isSymbolicLink && !entry.sizeMissing ? { size: entry.size } : {}),
     isDirectory: !entry.isSymbolicLink && entry.isDirectory,
     isFile: !entry.isSymbolicLink && entry.isFile
   })));
