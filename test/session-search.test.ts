@@ -218,6 +218,18 @@ it.each(['legacy', 'damaged'])('rebuilds a %s index from the recording', async k
   expect(await fs.readFile(file, 'utf8')).toMatch(/^2:/);
 });
 
+it('writes the stamp and short paragraphs together without losing line breaks', async () => {
+  const id = await chat('Batches', [['user', 'firstneedle'], ['assistant', 'lastneedle']]);
+  const writes = vi.spyOn(fs, 'writeFile');
+  try {
+    expect((await search('firstneedle lastneedle')).results).toHaveLength(1);
+    const batches = writes.mock.calls.filter(([, data]) => typeof data === 'string' && data.includes('firstneedle'));
+    expect(batches).toHaveLength(1);
+    expect(batches[0]![1]).toContain('firstneedle\nlastneedle\n');
+    expect(await fs.readFile(sessionSearchIndexPath(id), 'utf8')).toBe(batches[0]![1]);
+  } finally { writes.mockRestore(); }
+});
+
 it('reuses and truncates a crash-leftover temporary index after restart', async () => {
   const id = await chat('Interrupted build', [['user', 'currentneedle']]);
   const file = sessionSearchIndexPath(id), temporary = `${file}.tmp`;
