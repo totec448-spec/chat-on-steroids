@@ -21,7 +21,7 @@ const config = await import('../src/main/config.js');
 const api = await import('../src/main/control-api.js');
 const workerControl = await import('../src/main/control-workers.js');
 const broker = await import('../src/main/agents.js');
-const { getLog } = await import('../src/main/logger.js');
+const { getLog, onLog } = await import('../src/main/logger.js');
 const durable = await import('../src/main/durable.js');
 const { addProject, addRemoteProject, removeProject } = await import('../src/main/projects.js');
 const { resetWorkspaces, setWorkspaceFor } = await import('../src/main/workspace.js');
@@ -372,7 +372,7 @@ it.each(['active', 'parked'] as const)('preserves a coherent legacy strict bindi
 });
 
 it.each((['active', 'parked'] as const).flatMap(state =>
-  (['missing', 'null', 'malformed', 'conflicting', 'all-missing', 'legacy-mixed', 'duplicate-conflicting', 'duplicate-role-conflicting'] as const)
+  (['missing', 'null', 'malformed', 'conflicting', 'all-missing', 'legacy-mixed', 'duplicate-conflicting', 'duplicate-role-conflicting', 'duplicate-signature-collision'] as const)
     .map(damage => ({ state, damage }))))(
   'refuses $damage recovered project bindings in a $state family instead of falling back to a learned cwd', async ({ state, damage }) => {
     const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'strict-recovery-')));
@@ -415,6 +415,16 @@ it.each((['active', 'parked'] as const).flatMap(state =>
       info: { ...rows[0]!.info, role: 'prime' as any },
       externalProject: undefined
     } as any);
+    if (damage === 'duplicate-signature-collision') {
+      const binding = rows[0]!.externalProject!;
+      saved.agents.push({
+        ...rows[0]!,
+        externalProject: {
+          projectId: `${binding.projectId}:${binding.workspaceSha256[0]}`,
+          workspaceSha256: binding.workspaceSha256.slice(1)
+        }
+      });
+    }
     if (damage === 'all-missing') for (const row of rows) delete row.externalProject;
     broker.resetAgentsForTests();
     resetWorkspaces();
@@ -478,16 +488,21 @@ it('logs a path-free reason when a strict project family refuses an unbound exte
   const accepted = await worker('spawn', { ownerId, expectedWorkspace: selected, workers: [{ task: 'Bind the family.' }] });
   expect(accepted.status, JSON.stringify(accepted.body)).toBe(202);
 
-  const before = getLog().length;
-  const refused = await worker('spawn', {
-    ownerId, runId: accepted.body.runId, workers: [{ task: 'An unbound extension must be refused.' }]
-  });
-  expect(refused.status).toBe(409);
-  expect(refused.body).toEqual({ error: 'project_binding_required' });
-  expect(getLog().slice(before).filter(entry => entry.level === 'warn')).toEqual([
-    expect.objectContaining({ level: 'warn', message: 'control API: worker request refused (project_binding_required)' })
-  ]);
-  expect(JSON.stringify(getLog().slice(before))).not.toContain(selected);
+  const observed: ReturnType<typeof getLog> = [];
+  const unsubscribe = onLog(entry => observed.push(entry));
+  try {
+    const refused = await worker('spawn', {
+      ownerId, runId: accepted.body.runId, workers: [{ task: 'An unbound extension must be refused.' }]
+    });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toEqual({ error: 'project_binding_required' });
+    expect(observed.filter(entry => entry.level === 'warn')).toEqual([
+      expect.objectContaining({ level: 'warn', message: 'control API: worker request refused (project_binding_required)' })
+    ]);
+    expect(JSON.stringify(observed)).not.toContain(selected);
+  } finally {
+    unsubscribe();
+  }
 });
 
 it('does not accept two concurrent strict project bindings for one fresh owner', async () => {

@@ -5970,10 +5970,12 @@ function deserializeAgents(entries: readonly SerializedAgent[], savedAt: number,
     const id = entry?.info?.id;
     if (typeof id !== 'string') continue;
     const value = entry.externalProject;
-    const signature = value === undefined ? 'missing' : value === null ? 'null' :
+    // Keep the fields structured: joining them with a delimiter lets a malformed
+    // projectId containing that delimiter collide with a different projectId/hash pair.
+    const signature = value === undefined ? JSON.stringify(['missing']) : value === null ? JSON.stringify(['null']) :
       typeof value === 'object' && typeof value.projectId === 'string' &&
         typeof value.workspaceSha256 === 'string'
-        ? `binding:${value.projectId}:${value.workspaceSha256}` : 'malformed';
+        ? JSON.stringify(['binding', value.projectId, value.workspaceSha256]) : JSON.stringify(['malformed']);
     const previous = savedProjectBindings.get(id);
     if (previous) {
       if ((previous.role === 'worker' || entry.info.role === 'worker') &&
