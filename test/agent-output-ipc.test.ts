@@ -12,7 +12,7 @@ vi.mock('../src/main/codex/manager.js', () => ({ unifiedExecManager: { watchOutp
   return { history: Buffer.from('so far\n'), startedAt: 0, unsubscribe: () => { watched.unsubscribed++; } };
 } } }));
 const shieldRead = vi.hoisted(() => ({ wait: null as null | Promise<void> }));
-vi.mock('../src/main/projects.js', () => ({ sessionSecretsShieldOff: async () => { await shieldRead.wait; return false; } }));
+vi.mock('../src/main/projects.js', () => ({ sessionSecretsShieldOff: vi.fn(async () => { await shieldRead.wait; return false; }) }));
 const { getLog } = await import('../src/main/logger.js');
 const { registerAgentOutputIpc } = await import('../src/main/agent-output-ipc.js');
 
@@ -50,6 +50,22 @@ it('says how the command ended, and closing the tab stops watching without touch
   expect(watched.unsubscribed).toBe(1);
 });
 
+it.each(['close', 'reload'])('ignores late chunks and exit after %s and reuse of the same view id', async action => {
+  await open(1);
+  const oldChunk = watched.chunk!, oldExit = watched.exit!;
+  if (action === 'close') await call({ action: 'close', id: id(1) });
+  else webContents.emit('did-start-loading');
+  await open(1);
+  expect(watched.calls).toBe(2);
+  sent.length = 0;
+  oldChunk(Buffer.from('late'));
+  oldExit({ exitCode: 1, durationMs: 2000 });
+  expect(sent).toEqual([]);
+  watched.chunk!(Buffer.from('current'));
+  watched.exit!({ exitCode: 0, durationMs: 3000 });
+  expect(sent).toEqual([{ id: id(1), data: 'current' }, { id: id(1), exit: { exitCode: 0, seconds: 3 } }]);
+});
+
 it('keeps at most eight views open, and a reload of the window closes them all', async () => {
   for (let n = 0; n < 8; n++) expect((await open(n)).ok).toBe(true);
   expect(await open(9)).toEqual({ ok: false, error: 'Close an agent output tab first' });
@@ -79,4 +95,46 @@ it('says in the log why it refused, without the request itself', async () => {
   const lines = refusals().slice(before);
   expect(lines).toEqual(['agent output: refused a request: it was not a valid request', 'agent output: refused to open a view: the command is no longer running']);
   expect(lines.join('\n')).not.toContain('secret-session-name');
+});
+
+it('shows a partial prompt after idle without waiting for another chunk', async () => {
+  vi.useFakeTimers();
+  try {
+    // With the shield enabled a credential prompt is intentionally held back.
+    const projects = await import('../src/main/projects.js');
+    vi.mocked(projects.sessionSecretsShieldOff).mockResolvedValueOnce(true);
+    await open(1);
+    vi.advanceTimersByTime(2000);
+    watched.chunk!(Buffer.from('Password: '));
+    vi.advanceTimersByTime(999);
+    expect(sent).toHaveLength(1);
+    vi.advanceTimersByTime(501);
+    expect(sent.slice(1)).toEqual([{ id: id(1), data: 'Password: ' }]);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    await call({ action: 'close', id: id(1) });
+    vi.useRealTimers();
+  }
+});
+
+it('releases the idle timer and both navigation listeners when a view reloads', async () => {
+  vi.useFakeTimers();
+  try {
+    webContents.emit('did-start-loading');
+    const before = webContents.listenerCount('destroyed');
+    for (let i = 0; i < 2; i++) {
+      expect(await open(1)).toMatchObject({ ok: true });
+      expect(vi.getTimerCount()).toBe(0);
+      watched.chunk!(Buffer.from('next line\n'));
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(1000);
+      expect(vi.getTimerCount()).toBe(0);
+      webContents.emit('did-start-loading');
+      expect(webContents.listenerCount('destroyed')).toBe(before);
+      const count = sent.length;
+      watched.exit!({ exitCode: 0, durationMs: 200 });
+      expect(sent).toHaveLength(count);
+    }
+    expect(watched.unsubscribed).toBe(2);
+  } finally { vi.useRealTimers(); }
 });
