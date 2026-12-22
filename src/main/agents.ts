@@ -473,6 +473,8 @@ const retiredWorkers = new Map<string, RetiredChat>();
  * No entry can authorize a checkout; snapshots preserve exact browser-bound IDs.
  */
 const retiredManagedWorkerConversations = new Set<string>();
+/** Denial-only identity after a strict project-bound family leaves bounded broker history. */
+const retiredProjectBoundWorkerConversations = new Set<string>();
 /** Cheap negative guard for the common feature-off installation, where no worker ever had a checkout. */
 let managedWorktreeHistoryPossible = false;
 /**
@@ -1784,6 +1786,8 @@ function endRun(run: Run, reason: string): void {
   for (const agent of run.agents.values()) {
     if (agent.info.role === 'worker' && agent.info.managedWorktree && agent.info.conversationId)
       retiredManagedWorkerConversations.add(agent.info.conversationId);
+    if (agent.info.role === 'worker' && (run.externalProjectRequired === true || agent.externalProject !== undefined) && agent.info.conversationId)
+      retiredProjectBoundWorkerConversations.add(agent.info.conversationId);
   }
   retiredPersist?.();
   const what = `${run.runId} (${[...run.agents.keys()].join(', ')})`;
@@ -1846,6 +1850,8 @@ function pruneDormantRuns(now = Date.now()): boolean {
     for (const agent of dormant.agents.values()) {
       if (agent.info.role !== 'worker' || !agent.info.conversationId) continue;
       if (agent.info.managedWorktree) retiredManagedWorkerConversations.add(agent.info.conversationId);
+      if (dormant.externalProjectRequired === true || agent.externalProject !== undefined)
+        retiredProjectBoundWorkerConversations.add(agent.info.conversationId);
       retiredWorkers.set(agent.info.conversationId, {
         id: agent.info.id,
         conversationId: agent.info.conversationId,
@@ -2210,6 +2216,7 @@ export function managedWorkerAllocationIdentity(input: Caller): { runId: string;
 export function externalProjectForCaller(input: Caller): ExternalProjectBinding | undefined {
   const caller = exactCaller(input);
   if (!caller.conversationId) return undefined;
+  if (retiredProjectBoundWorkerConversations.has(caller.conversationId)) throw new AgentError('PROJECT_BINDING_INVALID');
   const member = resolve({ ...caller, runId: undefined });
   if (!member || member.info.role !== 'worker' || member.info.conversationId !== caller.conversationId ||
       unpublishedAgents.has(member)) return undefined;
@@ -5247,6 +5254,8 @@ export function resetSwarm(): void {
     for (const agent of dormant.agents.values()) {
       if (agent.info.role !== 'worker' || !agent.info.conversationId) continue;
       if (agent.info.managedWorktree) retiredManagedWorkerConversations.add(agent.info.conversationId);
+      if (dormant.externalProjectRequired === true || agent.externalProject !== undefined)
+        retiredProjectBoundWorkerConversations.add(agent.info.conversationId);
       retiredWorkers.set(agent.info.conversationId, {
         id: agent.info.id,
         conversationId: agent.info.conversationId,
@@ -5479,6 +5488,8 @@ export interface SwarmSnapshot {
   dormantRuns?: DormantRunSnapshot[];
   /** Denial-only managed worker identities after family eviction or explicit Clear. */
   managedRetiredConversations?: string[];
+  /** Denial-only identities after strict project-bound worker families are evicted or cleared. */
+  projectBoundRetiredConversations?: string[];
   /** Cleanup-only authority retained when a managed worker's family leaves broker history. */
   managedWorktreeCleanupOffers?: ManagedWorktreeCleanupOffer[];
 }
@@ -5630,6 +5641,7 @@ function buildSwarmSnapshot(includeUnpublished: boolean): SwarmSnapshot | null {
     (!unpublishedRuns.has(r) || (includeUnpublished && stageEligible(r))));
   const dormant = [...dormantRuns.values()];
   if (active.length === 0 && dormant.length === 0 && retiredManagedWorkerConversations.size === 0 &&
+      retiredProjectBoundWorkerConversations.size === 0 &&
       managedWorktreeCleanupHistory.size === 0) return null;
   // Legacy top-level projection is deliberately empty with multiple owners. Version 6 readers
   // use activeRuns exclusively; retaining a sole-owner projection keeps older diagnostic readers useful.
@@ -5647,6 +5659,7 @@ function buildSwarmSnapshot(includeUnpublished: boolean): SwarmSnapshot | null {
       localOwnerId: r.localOwnerId,
       startedAt: r.startedAt, ...serializeFamilyProject(r.agents, includeUnpublished, r.externalProjectRequired === true) })),
     ...(retiredManagedWorkerConversations.size ? { managedRetiredConversations: [...retiredManagedWorkerConversations] } : {}),
+    ...(retiredProjectBoundWorkerConversations.size ? { projectBoundRetiredConversations: [...retiredProjectBoundWorkerConversations] } : {}),
     dormantRuns: dormant.map(h => ({ ...(h.formerRunIds?.length ? { formerRunIds: h.formerRunIds } : {}),
       ...(h.setupProfileId ? { setupProfileId: h.setupProfileId } : {}), primeConversationId: h.primeConversationId, startedAt: h.startedAt,
       primeRequestId: h.primeRequestId,
@@ -5732,6 +5745,7 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
   runs.clear();
   dormantRuns.clear();
   retiredManagedWorkerConversations.clear();
+  retiredProjectBoundWorkerConversations.clear();
   managedWorktreeHistoryPossible = false;
   managedWorktreeCleanupHistory.clear();
   unpublishedRuns.clear();
@@ -5776,6 +5790,12 @@ export function restoreSwarm(snapshot: SwarmSnapshot | null): void {
     for (const conversationId of snapshot.managedRetiredConversations) {
       if (typeof conversationId === 'string' && conversationId.length > 0 && conversationId.length <= 512)
         retiredManagedWorkerConversations.add(conversationId);
+    }
+  }
+  if (Array.isArray(snapshot.projectBoundRetiredConversations)) {
+    for (const conversationId of snapshot.projectBoundRetiredConversations) {
+      if (typeof conversationId === 'string' && conversationId.length > 0 && conversationId.length <= 512)
+        retiredProjectBoundWorkerConversations.add(conversationId);
     }
   }
   let repaired = false;
@@ -6104,6 +6124,7 @@ export function resetAgentsForTests(): void {
   runs.clear();
   dormantRuns.clear();
   retiredManagedWorkerConversations.clear();
+  retiredProjectBoundWorkerConversations.clear();
   managedWorktreeHistoryPossible = false;
   managedWorktreeCleanupHistory.clear();
   archivedAssignments.clear();

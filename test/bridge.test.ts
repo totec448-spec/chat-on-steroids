@@ -7762,6 +7762,69 @@ describe('delivering a bootstrap', () => {
     }
   });
 
+  it('rebuilds a bound worker bootstrap after its approved root is renamed during send-check', async () => {
+    const fs = await import('node:fs/promises');
+    const path = await import('node:path');
+    const { addProject, projectWorkspaceDigest } = await import('../src/main/projects.js');
+    const sourcePath = path.join(dir, 'bound-root-rename');
+    await fs.mkdir(sourcePath, { recursive: true });
+    await saveConfig({ ...suiteConfig, roots: [{ name: 'project', path: dir }] });
+    const project = await addProject(sourcePath);
+    const binding = { projectId: project.id, workspaceSha256: projectWorkspaceDigest(sourcePath) };
+    const asked: Array<Record<string, any>> = [];
+    let release!: () => void;
+    let notify!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const entered = new Promise<void>(resolve => { notify = resolve; });
+    const server = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', chunk => { raw += chunk; });
+      req.on('end', () => {
+        asked.push(JSON.parse(raw));
+        notify();
+        void held.then(() => {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ allow: true }));
+        });
+      });
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui,
+        sendCheckUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}/check` } });
+      await pair();
+      const staged = stageSpawn({ caller: { localOwnerId: '11111111-1111-4111-8111-111111111111' },
+        externalProject: binding, workers: [{ task: 'Use the currently approved project workspace.' }] });
+      staged.prepareDurability();
+      expect(await persistCriticalSwarmNow()).toBe(true);
+      staged.commit();
+      expect(requestWorkerBootstraps(['worker-1'], staged.runId)).toBe(1);
+      await waitForOpened(1, 5_000);
+      const id = new URL(opened[0]!).searchParams.get('clf')!;
+      const pending = request('POST', '/commands/redeem', { body: { id, client: 'tab-1' } });
+      await entered;
+      await saveConfig({ ...getConfig(), roots: [{ name: 'renamed', path: dir }] });
+      release();
+      const stale = await pending;
+
+      expect(stale.status).toBe(503);
+      expect(stale.body).toEqual({ error: 'worker_workspace_changed', retryable: true });
+      expect(stale.body.command).toBeUndefined();
+      expect(asked).toHaveLength(1);
+      expect(asked[0]!.text).toContain('/project/bound-root-rename');
+
+      const command = await redeem(id, 'tab-1');
+      expect(command.text).toContain('/renamed/bound-root-rename');
+      expect(command.text).not.toContain('/project/bound-root-rename');
+      expect(asked).toHaveLength(2);
+      expect(asked[1]!.text).toContain('/renamed/bound-root-rename');
+      expect(asked[1]!.text).not.toContain('/project/bound-root-rename');
+    } finally {
+      release();
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
+
   it('asks a newly configured send check again for a worker start an earlier program allowed (CodeRabbit)', async () => {
     const http = await import('node:http');
     const servers: Array<import('node:http').Server> = [];

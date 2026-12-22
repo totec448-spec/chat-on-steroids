@@ -21,6 +21,7 @@ const config = await import('../src/main/config.js');
 const api = await import('../src/main/control-api.js');
 const workerControl = await import('../src/main/control-workers.js');
 const broker = await import('../src/main/agents.js');
+const worktrees = await import('../src/main/worktrees/index.js');
 const { getLog, onLog } = await import('../src/main/logger.js');
 const durable = await import('../src/main/durable.js');
 const { addProject, addRemoteProject, removeProject } = await import('../src/main/projects.js');
@@ -730,6 +731,49 @@ it('withdraws an expectedWorkspace spawn when its approved root is renamed at th
   expect(JSON.stringify(getLog())).not.toContain(selected);
   expect(JSON.stringify(getLog())).not.toContain(project.name);
   expect((await worker('status', { ownerId })).body.workers).toEqual([]);
+});
+
+it('preserves a path-free project refusal after a managed checkout was allocated', async () => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'allocated-project-refusal-')));
+  await fs.writeFile(path.join(selected, 'tracked.txt'), 'committed\n');
+  for (const args of [['init'], ['add', 'tracked.txt'], ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'fixture']]) {
+    const result = spawnSync('git', ['-C', selected, ...args], { encoding: 'utf8' });
+    if (result.status !== 0) throw new Error('Git fixture failed: ' + result.stderr);
+  }
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }],
+    multiAgent: { ...config.getConfig().multiAgent, autoWorktrees: true } });
+  const project = await addProject(selected);
+  const allocation = vi.spyOn(worktrees, 'allocWorkerWorkspace');
+  const bootstraps = vi.spyOn(broker, 'requestWorkerBootstraps');
+  const persistedSnapshots: Array<ReturnType<typeof broker.snapshotSwarm>> = [];
+  const barrier = faultGate();
+  let first = true;
+  broker.onSwarmPersistNow(async snapshot => {
+    persistedSnapshots.push(snapshot);
+    if (first) { first = false; await barrier.hold(); }
+    await durable.writeDurableNow('swarm', snapshot);
+  });
+
+  const pending = worker('spawn', { ownerId, projectId: project.id, expectedWorkspace: selected,
+    workers: [{ task: 'Do not admit after the owning root is renamed.' }] });
+  await barrier.entered;
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'renamed', path: directory }] });
+  barrier.release();
+  const refused = await pending;
+  const lease = await allocation.mock.results[0]?.value;
+
+  expect(allocation).toHaveBeenCalledTimes(1);
+  expect(lease?.newlyCreated).toBe(true);
+  expect(refused.status).toBe(409);
+  expect(refused.body).toEqual({ error: 'project_workspace_mismatch' });
+  expect(JSON.stringify(refused.body)).not.toContain(selected);
+  expect(persistedSnapshots.length).toBeGreaterThanOrEqual(2);
+  expect(persistedSnapshots.at(-1)).toBeNull();
+  expect(broker.snapshotSwarm()).toBeNull();
+  expect((await worker('status', { ownerId })).body.workers).toEqual([]);
+  expect(bootstraps).not.toHaveBeenCalled();
+  expect(await fs.readFile(path.join(lease!.worktreePath, 'tracked.txt'), 'utf8')).toBe('committed\n');
+  expect(JSON.stringify(getLog())).toContain('unaccepted managed worktree(s) retained for safe inspection');
 });
 
 it('withdraws a project worker if its approved root disappears before admission commits', async () => {

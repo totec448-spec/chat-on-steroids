@@ -6323,7 +6323,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         return json(res, 503, { error: 'continuation_claim_not_durable', retryable: true }, origin);
       }
     }
+    const describedSpec = command.spec;
+    const describedClaimedAt = command.claimedAt;
     const described = describe(command, client, claimedSummary);
+    let boundProjectBinding: { projectId: string; workspaceSha256: string } | undefined;
+    let boundProjectWorkspace: { virtual: string; real: string } | undefined;
     if (described.text && (command.spec.type === 'worker' || command.spec.type === 'revive')) {
       // The broker knows whether this *exact* worker was allocated an isolated checkout.
       // Its allocation id survives a restart or a new active run incarnation, unlike the
@@ -6336,7 +6340,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         const binding = externalProjectForBootstrap(command.spec.runId, command.spec.agent);
         if (binding) {
           boundProjectId = binding.projectId;
-          workingDirectory = (await boundLocalProjectWorkspace(binding)).virtual;
+          boundProjectBinding = binding;
+          boundProjectWorkspace = await boundLocalProjectWorkspace(binding);
+          workingDirectory = boundProjectWorkspace.virtual;
         }
       } catch {
         logWarn('bridge: refused worker bootstrap with unavailable identity or project binding');
@@ -6372,7 +6378,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           : `\n\n(Chat On Steroids worker working directory: ${workingDirectory}.)`;
       }
     }
-    if (!commands.includes(command) || command.owner !== client) return json(res, 409, { error: 'command_taken' }, origin);
+    if (!commands.includes(command) || command.owner !== client || command.spec !== describedSpec || command.claimedAt !== describedClaimedAt)
+      return json(res, 409, { error: 'command_taken' }, origin);
     // #1794: a worker's start or wake is an automatic send, first checked with the person's send
     // check. Held, the page keeps redeeming (retryable) and the program is asked at most every
     // 30 s; the command's own deadline still ends it, then with the hold as its reason.
@@ -6401,6 +6408,33 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       }
       command.sendCheck = { attempt, nextAt: 0, allowed: { text: described.text, spec, url } };
       if (command.lastError?.startsWith("the person's send check")) { command.lastError = null; changed(); }
+    }
+    if (boundProjectBinding && boundProjectWorkspace &&
+        (describedSpec.type === 'worker' || describedSpec.type === 'revive')) {
+      let bindingUnavailable = false;
+      let workspaceChanged = false;
+      try {
+        const currentBinding = externalProjectForBootstrap(describedSpec.runId, describedSpec.agent);
+        if (!currentBinding || currentBinding.projectId !== boundProjectBinding.projectId ||
+            currentBinding.workspaceSha256 !== boundProjectBinding.workspaceSha256) {
+          bindingUnavailable = true;
+        } else {
+          const currentWorkspace = await boundLocalProjectWorkspace(currentBinding);
+          workspaceChanged = currentWorkspace.real !== boundProjectWorkspace.real ||
+            currentWorkspace.virtual !== boundProjectWorkspace.virtual;
+        }
+      } catch {
+        bindingUnavailable = true;
+      }
+      // The project lookup is asynchronous. Do not let a replaced command inherit the
+      // identity check performed for the command that was actually redeemed.
+      if (!commands.includes(command) || command.owner !== client || command.spec !== describedSpec || command.claimedAt !== describedClaimedAt)
+        return json(res, 409, { error: 'command_taken' }, origin);
+      if (bindingUnavailable) return json(res, 409, { error: 'worker_identity_changed' }, origin);
+      // A root rename keeps the native project but changes its virtual workspace name.
+      // Retry redemption so the bootstrap and any send-check approval are rebuilt against
+      // the new name; never return the prompt captured before the awaited lookup.
+      if (workspaceChanged) return json(res, 503, { error: 'worker_workspace_changed', retryable: true }, origin);
     }
     const liveResume = command.spec.type === 'resume' ? continuationByToken(command.spec.token) : null;
     if (command.spec.type === 'resume' && (!liveResume || !sendUnattempted(liveResume.destinationSend)))

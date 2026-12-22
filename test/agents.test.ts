@@ -100,6 +100,7 @@ const {
   markStagedWorkerWorktree,
   managedWorkerAllocationIdentity,
   managedWorkerIsolationRequired,
+  externalProjectForCaller,
   managedWorkerRecoveryIdentities,
   managedWorktreeCleanupOffers,
   resolveManagedWorktreeCleanupOffer,
@@ -3240,6 +3241,42 @@ describe('restart', () => {
       resetAgentsForTests();
       restoreSwarm(evicted);
       expect(managedWorkerIsolationRequired({ conversationId, sessionId: session.id })).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps strict project-bound worker chats fenced after dormant eviction and restart', async () => {
+    const binding = { projectId: 'project-bound-retirement', workspaceSha256: 'a'.repeat(64) };
+    const staged = stageSpawn({ caller: { localOwnerId: '11111111-1111-4111-8111-111111111111' },
+      workers: [{ task: 'never fall back from the admitted project' }], externalProject: binding });
+    staged.commit();
+    const conversationId = 'evicted-project-bound-worker';
+    expect(bindConversation('worker-1', conversationId, staged.runId)).toBe(true);
+    sleepWorker('worker-1', 'finished', staged.runId);
+    expect(releaseQuiescentRun()).toBe(true);
+    const saved = structuredClone(snapshotSwarm());
+    expect(saved?.dormantRuns?.[0]?.externalProjectRequired).toBe(true);
+    const workerRow = saved?.dormantRuns?.[0]?.agents.find(row => row.info.id === 'worker-1');
+    expect(workerRow?.externalProject).toEqual(binding);
+    if (workerRow) delete workerRow.externalProject;
+    resetAgentsForTests();
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(saved!.savedAt + 8 * 24 * 60 * 60_000);
+      restoreSwarm(saved);
+      const evicted = structuredClone(snapshotSwarm());
+      expect(evicted?.dormantRuns).toEqual([]);
+      expect(evicted?.projectBoundRetiredConversations).toContain(conversationId);
+      vi.setSystemTime(Date.now() + 31 * 60_000);
+      expect(retiredWorkerForConversation(conversationId)).toBeNull();
+      expect(() => externalProjectForCaller({ conversationId })).toThrow('PROJECT_BINDING_INVALID');
+      expect(externalProjectForCaller({ conversationId: 'ordinary-unbound-worker' })).toBeUndefined();
+
+      resetAgentsForTests();
+      restoreSwarm(evicted);
+      expect(snapshotSwarm()?.projectBoundRetiredConversations).toContain(conversationId);
+      expect(() => externalProjectForCaller({ conversationId })).toThrow('PROJECT_BINDING_INVALID');
     } finally {
       vi.useRealTimers();
     }
