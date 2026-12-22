@@ -2560,6 +2560,44 @@ describe('locale-independent provider composer evidence', () => {
     expect(api.generating()).toBe(false);
   });
 
+  // #2631: ChatGPT's current composer, measured on a Russian page (2.1.61): the form has no
+  // `data-chatgpt-composer`, the Send button has no test id, and its label is translated.
+  const primaryComposer = (action: string) =>
+    '<form data-composer-placement="home" data-thread-find-composer="true">' +
+    '<div contenteditable="true" role="textbox" data-composer-markdown="">Привет</div>' + action + '</form>';
+  const STOP_SQUARE_PATH = 'M4.5 5.75C4.5 5.05964 5.05964 4.5 5.75 4.5H14.25C14.9404 4.5 15.5 5.05964 15.5 5.75V14.25C15.5 14.9404 14.9404 15.5 14.25 15.5H5.75C5.05964 15.5 4.5 14.9404 4.5 14.25V5.75Z';
+
+  it.each([['ru', 'Отправить'], ['de', 'Prompt senden'], ['es', 'Enviar mensaje'], ['ja', 'プロンプトを送信']])(
+    'finds the localized Send by its primary-action submit control without a label (%s)', (language, label) => {
+      document.documentElement.lang = language;
+      document.body.innerHTML = primaryComposer(
+        `<button type="submit" aria-label="${label}" data-composer-primary-action="" data-state="closed"><svg><path d="M2 2"/></svg></button>`);
+      expect(api.sendButton(), `${language} Send was not found`).toBe(document.querySelector('button[type="submit"]'));
+    });
+
+  it('does not take the voice, Stop, ambiguous, foreign or plain controls of that composer for Send', () => {
+    const voice = '<button type="button" aria-label="Голосовой ввод" data-composer-primary-action="" data-state="closed">' +
+      '<svg><path d="M1 1"/><path d="M2 2"/><path d="M3 3"/><path d="M4 4"/></svg></button>';
+    document.body.innerHTML = primaryComposer(voice);
+    expect(api.sendButton(), 'a non-submit voice control was read as Send').toBeNull();
+
+    // Even if Stop were a submit control, it must not be offered as Send, in any language.
+    document.body.innerHTML = primaryComposer(
+      `<button type="submit" aria-label="Остановить" data-composer-primary-action=""><svg><path d="${STOP_SQUARE_PATH}"/></svg></button>`);
+    expect(api.sendButton(), 'Stop was read as Send').toBeNull();
+
+    const send = '<button type="submit" aria-label="Отправить" data-composer-primary-action=""><svg><path d="M2 2"/></svg></button>';
+    document.body.innerHTML = primaryComposer(send + send);
+    expect(api.sendButton(), 'two candidates were guessed between').toBeNull();
+
+    document.body.innerHTML = primaryComposer('<button type="submit" aria-label="Отправить">x</button>');
+    expect(api.sendButton(), 'a submit control without the primary-action mark was taken').toBeNull();
+
+    document.body.innerHTML = primaryComposer('') +
+      '<form><button type="submit" aria-label="Отправить" data-composer-primary-action=""><svg><path d="M2 2"/></svg></button></form>';
+    expect(api.sendButton(), 'a control of another form was taken').toBeNull();
+  });
+
   it.each(['画像.webp', 'صورة.webp'])('recognizes the provider attachment group independently of translated removal labels (%s)', name => {
     const group = document.createElement('div'); group.setAttribute('role', 'group'); group.setAttribute('aria-label', name);
     group.innerHTML = '<div data-default-action="true"><button type="button">開く</button></div><button aria-label="削除" type="button">×</button>';
