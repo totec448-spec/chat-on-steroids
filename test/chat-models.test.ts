@@ -93,6 +93,15 @@ describe('durable observed ChatGPT model catalog', () => {
     expect(observeChatModels({ nonce, models, error: 'versions_skipped', instantFallback: true })).toBe(true);
     expect(getLog().some(entry => entry.message.includes(`id=${nonce} models=1`) && entry.message.includes('error=versions_skipped instant_fallback=true'))).toBe(true);
   });
+  // #2571: the log names which version row could not be read, and rejects anything that is not a short name.
+  it('logs sanitized skipped version names and refuses unsafe values', async () => {
+    const { getLog } = await import('../src/main/logger.js');
+    requestChatModels(); const nonce = pendingChatModelRequest()!.nonce;
+    expect(observeChatModels({ nonce, models, error: 'versions_skipped', skippedVersions: ['6.1 Sol', 'future'] })).toBe(true);
+    expect(getLog().some(entry => entry.message.includes(`id=${nonce} models=1`) && entry.message.includes('error=versions_skipped skipped_versions=6.1 Sol,future'))).toBe(true);
+    requestChatModels(); const second = pendingChatModelRequest()!.nonce;
+    expect(observeChatModels({ nonce: second, models, error: 'versions_skipped', skippedVersions: ['chat text\nsecret'] })).toBe(false);
+  });
   it('keeps usable choices through refresh and a failed refresh', () => {
     requestChatModels(); observeChatModels({ nonce: pendingChatModelRequest()!.nonce, models });
     requestChatModels();

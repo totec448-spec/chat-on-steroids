@@ -1064,6 +1064,17 @@ it('discovers the models of the readable versions and names the version it skipp
   expect(failures).toEqual(['versions_skipped']);
   expect(f.state.selectedVersionEntry.id).toBe('latest'); expect(f.state.currentBucket).toBe(2);
 });
+it('names the version row it could not read in the skipped-versions failure (#2571)', async () => {
+  vi.useFakeTimers();
+  const f = withOlderVersion(), failures: string[] = [], skipped: string[][] = [];
+  const result = f.api.inspectModelSettings(() => true, (reason: string, versions?: string[]) => {
+    failures.push(reason); if (versions) skipped.push(versions);
+  });
+  await vi.runAllTimersAsync();
+  expect(await result).toHaveLength(2);
+  expect(failures).toEqual(['versions_skipped']);
+  expect(skipped).toEqual([['6.1 Sol']]);
+});
 it('keeps the current version\'s models when every other version has no row (#2305)', async () => {
   vi.useFakeTimers();
   const f = fixture(), failures: string[] = [];
