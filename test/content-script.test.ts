@@ -3684,7 +3684,7 @@ describe('desktop input delivery and helper ownership', () => {
   // verifies that choice; a failed native confirmation must never be reported as successful.
   it.each([
     ['revive', 'gpt-5.6-sol', 'high'], ['resume', 'gpt-5.6-sol', 'high'], ['worker', 'gpt-5.6-sol', 'high'],
-    ['revive', 'gpt-6-pro', 'pro'], ['resume', 'gpt-6-pro', 'pro'], ['worker', 'gpt-6-pro', 'pro']
+    ['revive', 'gpt-6-pro', 'pro'], ['resume', 'gpt-6-pro', 'pro'], ['worker', 'gpt-6-pro', 'pro'], ['revive', 'cos-row-01234567', 'none'], ['resume', 'cos-row-01234567', 'none']
   ] as const)('reports native model confirmation failure for %s with %s/%s', async (type, model, effort) => {
     const commandId = `cmd-wake-model-${type}-${model}`;
     const diagnostic = { phase: 'select-effort', outcome: 'pending' };
@@ -3705,7 +3705,7 @@ describe('desktop input delivery and helper ownership', () => {
     expect(live.sent.find(message => message.type === 'command_step' && message.step === 'model-diagnostic')?.modelSelection).toEqual({ ...diagnostic, attempt: 1 });
     const steps = live.sent.filter(message => message.type === 'command_step' && message.step !== 'model-diagnostic').map(message => message.step);
     const modelFailure = (message: Record<string, any>) => message.type === 'ack' && String(message.error ?? '').includes('model or reasoning');
-    if (type !== 'worker') {
+    if (type !== 'worker' && !model.startsWith('cos-row-')) {
       // On past the model, typed, not refused for it (this fixture page never shows the reply).
       expect(steps.slice(0, 5)).toEqual(['composer', 'model', 'model-unconfirmed', 'composer-after-model', 'inserting']);
       expect(live.sent.find(message => message.type === 'command_step' && message.step === 'model-unconfirmed')?.modelSelection).toEqual({ ...diagnostic, attempt: 1 });
