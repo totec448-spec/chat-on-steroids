@@ -41,7 +41,7 @@ it('switches the observed Work surface to Chat once without relying on translate
   expect(await api.prepareChatModelSurface()).toBe(true); expect(click).toHaveBeenCalledTimes(1);
   expect(await api.prepareChatModelSurface()).toBe(true); expect(click).toHaveBeenCalledTimes(1);
 });
-function fixture(versionCaption = '', closeDelay: number | null = 0) {
+function fixture(versionCaption = '', closeDelay: number | null = 0, retained = false) {
   page = new JSDOM('<form><div id="prompt-textarea" contenteditable="true"></div><div data-testid="composer-trailing-actions"><button type="button" aria-haspopup="menu">Denkaufwand</button><button data-testid="send-button">Senden</button></div></form>', { url: 'https://chatgpt.com/', runScripts: 'outside-only' });
   const win = page.window, doc = win.document;
   Object.defineProperty(win.HTMLElement.prototype, 'getClientRects', { value() { return this.hidden ? [] : [{}]; } });
@@ -69,13 +69,15 @@ function fixture(versionCaption = '', closeDelay: number | null = 0) {
       for (const version of versions) {
         if (unreachable.has(version.id)) continue;
         const row = doc.createElement('div'); row.setAttribute('role', 'menuitemradio');
+        if (retained) row.setAttribute('aria-checked', String(state.selectedVersionEntry === version));
         if (disabled.has(version.id)) row.setAttribute('aria-disabled', 'true');
         const content = doc.createElement('div'), heading = doc.createElement('div'), name = doc.createElement('div');
         name.textContent = version.displayTextForIntelligence; heading.append(name); content.append(heading); row.append(content);
         if (versionCaption) { const caption = doc.createElement('div'); caption.textContent = versionCaption; content.append(caption); }
         row.addEventListener('keydown', event => { if (event.key !== 'Enter') return; actions('version'); if (frozen) return;
           state.selectedVersionEntry = version; state.bucketSelections = selections[versions.indexOf(version)]!;
-          state.currentBucket = state.bucketSelections[0]!.bucket; state.currentSelection = state.bucketSelections[0]!; render(); }); panel.append(row);
+          state.currentBucket = state.bucketSelections[0]!.bucket; state.currentSelection = state.bucketSelections[0]!; render();
+          if (retained && version !== versions[0]) (panel.querySelector('[aria-expanded]') as HTMLElement)?.click(); }); panel.append(row);
       }
     });
     panel.querySelector('[aria-keyshortcuts]')!.addEventListener('keydown', (event: any) => {
@@ -86,7 +88,10 @@ function fixture(versionCaption = '', closeDelay: number | null = 0) {
     });
   };
   trigger.addEventListener('keydown', event => {
-    if (event.key === 'Enter') render();
+    if (event.key === 'Enter') {
+      render();
+      if (retained && state.selectedVersionEntry !== versions[0]) (doc.querySelector('[aria-expanded]') as HTMLElement)?.click();
+    }
   });
   doc.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || closeDelay === null) return;
@@ -1653,4 +1658,29 @@ it('tells two pages apart in the episode id', async () => {
   };
   const a = await episode(), b = await episode();
   expect(a.split('.')[0]).not.toBe(b.split('.')[0]);
+});
+
+it('keeps Standard and explicit account rows separate when their model slug and effort are identical', async () => {
+  const f = fixture('', 0, true);
+  f.versions[0]!.displayTextForIntelligence = 'Standard';
+  f.versions[1]!.displayTextForIntelligence = 'GPT-6.2 Sol';
+  // Same execution lane in two different native rows. Disabled Pro must not leak.
+  f.selections[1] = [{...f.selections[0]![0]!}];
+  const before = f.state.currentSelection;
+  const models = await f.api.inspectModelSettings();
+  expect(models.map((x: any) => x.label)).toEqual(['Standard', 'GPT-6.2 Sol']);
+  expect(models[0].id).not.toBe(models[1].id);
+  expect(models[1].efforts).toEqual(['medium']);
+  expect(f.state.currentSelection).toBe(before);
+  const versions = () => f.actions.mock.calls.filter(([action]) => action === 'version').length;
+  const count = versions();
+  expect(await f.api.selectModelSettings(models[1].id, 'medium')).toBe(true);
+  expect(f.state.selectedVersionEntry.id).toBe('future');
+  expect(versions()).toBe(count + 1);
+  expect(await f.api.selectModelSettings(models[1].id, 'medium')).toBe(true);
+  expect(versions()).toBe(count + 1); // already there: no probing other rows
+  expect(await f.api.selectModelSettings(models[1].id, 'ultra')).toBe(false);
+  expect(f.state.selectedVersionEntry.id).toBe('future');
+  expect(await f.api.selectModelSettings(models[0].id, 'medium')).toBe(true);
+  expect(f.state.selectedVersionEntry.id).toBe('latest');
 });
