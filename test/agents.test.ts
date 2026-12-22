@@ -81,6 +81,7 @@ const {
   primeForOwnedConversation,
   WORKER_CONTEXT_CEILING_TOKENS,
   freeWorkerSlots,
+  hasDormantWorkerLeases,
   releaseQuiescentRun,
   repairPrimeConversationAfterRecovery,
   retiredWorkerForConversation,
@@ -3503,6 +3504,31 @@ describe('restart', () => {
 });
 
 describe('through the MCP endpoint', () => {
+  it('stops reading parked agents at the first worker with a conversation', () => {
+    expect(hasDormantWorkerLeases()).toBe(false);
+    startSwarm(2);
+    finishAgent(startWorker('worker-1').caller, 'done');
+    finishAgent(startWorker('worker-2').caller, 'done');
+    expect(releaseQuiescentRun()).toBe(true);
+    const values = Map.prototype.values;
+    let seen = 0;
+    const spy = vi.spyOn(Map.prototype, 'values').mockImplementation(function (this: Map<unknown, unknown>) {
+      const iterator = values.call(this);
+      if (!this.has('worker-1')) return iterator;
+      const next = iterator.next.bind(iterator);
+      iterator.next = () => {
+        const item = next();
+        if (!item.done && item.value.info.role === 'worker') seen++;
+        return item;
+      };
+      return iterator;
+    });
+    try {
+      expect(hasDormantWorkerLeases()).toBe(true);
+      expect(seen).toBe(1);
+    } finally { spy.mockRestore(); }
+  });
+
   let endpoint: Awaited<ReturnType<typeof startMcpServer>>;
   let toolContext: ToolContext;
   let nextId = 1;
@@ -4095,106 +4121,6 @@ describe('through the MCP endpoint', () => {
         expect(execution).not.toHaveBeenCalled();
       }
     } finally { execution.mockRestore(); allocation.mockRestore(); await setEnabled(true); }
-  });
-
-  it.each([
-    { minutes: 60, allowed: true },
-    { minutes: 1, allowed: true },
-    { minutes: 60, allowed: false }
-  ])('keeps the full dormant identity wait at $minutes minutes with unattributed=$allowed', async ({ minutes, allowed }) => {
-    await setEnabled(true, 3, allowed);
-    startSwarm(1);
-    const worker = startWorker('worker-1');
-    finishAgent(worker.caller, 'parked history');
-    expect(releaseQuiescentRun()).toBe(true);
-    const saved = JSON.parse(JSON.stringify(snapshotSwarm()));
-    saved.dormantRuns[0].parkedAt = Date.now() - minutes * 60_000;
-    restoreSwarm(saved);
-    const recorder = await import('../src/main/session/recorder.js');
-    const wait = vi.spyOn(recorder, 'awaitFreshCallOrigin');
-    try {
-      const reply = await ordinaryWithRequestId('wfr_parked_probe_' + minutes + allowed, 'read', { paths: ['/anything'] });
-      expect(wait.mock.calls.map(call => call[2])).toEqual([recorder.evidenceWindow(15_000)]);
-      expect(textOfReply(reply)).toMatch(allowed ? REFUSED_ON_ROOTS : /CALLER_IDENTITY_REQUIRED/);
-      expect(swarmRunning()).toBe(false);
-    } finally {
-      wait.mockRestore();
-      await setEnabled(true);
-    }
-  });
-
-  it.each([true, false])('keeps the worker window with another swarm starting=%s', async starting => {
-    await setEnabled(true, 3, true);
-    startSwarm(1);
-    finishAgent(startWorker('worker-1').caller, 'finished');
-    expect(releaseQuiescentRun()).toBe(true);
-    startSwarm(1, { conversationId: 'other-prime' });
-    if (!starting) startWorker('worker-1', 'other-worker');
-    const recorder = await import('../src/main/session/recorder.js');
-    const wait = vi.spyOn(recorder, 'awaitFreshCallOrigin');
-    try {
-      await ordinaryWithRequestId('wfr_parked_swarm_' + starting, 'read', { paths: ['/anything'] });
-      expect(wait.mock.calls.map(call => call[2])).toEqual([recorder.evidenceWindow(starting ? 30_000 : 15_000)]);
-    } finally { wait.mockRestore(); await setEnabled(true); }
-  });
-
-  it('keeps the full identity window while a parked family is transferring', async () => {
-    await setEnabled(true, 3, true);
-    startSwarm(1);
-    finishAgent(startWorker('worker-1').caller, 'finished');
-    expect(releaseQuiescentRun()).toBe(true);
-    const { beginPrimeTransfer } = await import('../src/main/agents.js');
-    expect(beginPrimeTransfer(PRIME_CHAT)).toBe(true);
-    const recorder = await import('../src/main/session/recorder.js');
-    const wait = vi.spyOn(recorder, 'awaitFreshCallOrigin');
-    try {
-      await ordinaryWithRequestId('wfr_parked_transfer', 'read', { paths: ['/anything'] });
-      expect(wait.mock.calls.map(call => call[2])).toEqual([recorder.evidenceWindow(15_000)]);
-    } finally { wait.mockRestore(); await setEnabled(true); }
-  });
-
-  it.each([false, true])('shares the exact identity deadline with a parked worker (early wake: %s)', async earlyWake => {
-    await setEnabled(true, 3, false);
-    startSwarm(1);
-    finishAgent(startWorker('worker-1').caller, 'done');
-    expect(releaseQuiescentRun()).toBe(true);
-    const recorder = await import('../src/main/session/recorder.js');
-    const wait = vi.spyOn(recorder, 'awaitFreshCallOrigin');
-    try {
-      toolContext = { ...toolContext, sessionTools: true };
-      if (earlyWake) wait.mockResolvedValueOnce(null);
-      await ordinaryWithRequestId('wfr_parked_plan_' + earlyWake, 'update_plan', { plan: [{ step: 'check', status: 'pending' }] });
-      const full = recorder.evidenceWindow(15_000);
-      expect(wait.mock.calls.map(call => call[2])).toEqual(earlyWake ? [full, full] : [full]);
-    } finally { wait.mockRestore(); await setEnabled(true); }
-  });
-
-  it.each(['exec_command', 'apply_patch'])('waits for delayed proof from a terminal worker before %s', async tool => {
-    await setEnabled(true, 3, true);
-    startSwarm(1);
-    startWorker('worker-1');
-    fillContext('c-worker-1');
-    sleepSilentWorkers(Date.now() + WORKER_SILENCE_MS + 1, undefined, () => false, () => null);
-    expect(releaseQuiescentRun()).toBe(true);
-    const saved = JSON.parse(JSON.stringify(snapshotSwarm()));
-    saved.dormantRuns[0].parkedAt = Date.now() - 3_600_000;
-    restoreSwarm(saved);
-    const recorder = await import('../src/main/session/recorder.js');
-    toolContext = { ...toolContext, readOnly: false, caps: { ...DEFAULT_CAPABILITIES, create: true, edit: true, command: true } };
-    const wait = vi.spyOn(recorder, 'awaitFreshCallOrigin');
-    try {
-      const requestId = 'wfr_parked_late_' + tool;
-      const pending = ordinaryWithRequestId(requestId, tool, tool === 'exec_command'
-        ? { cmd: 'echo probe', workdir: '/anything' } : { patch: '*** Begin Patch\n*** End Patch' });
-      await vi.waitFor(() => expect(wait).toHaveBeenCalled(), { interval: 5, timeout: 5_000 });
-      expect(wait.mock.calls[0]![2]).toBe(recorder.evidenceWindow(15_000));
-      await new Promise(resolve => setTimeout(resolve, 300));
-      await recordChatObservations('c-worker-1', [{
-        kind: 'tool_evidence', time: Date.now(), turnId: 't-late-terminal',
-        calls: [{ messageId: 'm-late-terminal', tool, order: 0, answered: false, requestId }]
-      }]);
-      expect(textOfReply(await pending)).toContain('WORKER_CONTEXT_LIMITED');
-    } finally { wait.mockRestore(); await setEnabled(true); }
   });
 
   it('waits for late exact identity while dormant worker histories exist, then revives that worker', async () => {

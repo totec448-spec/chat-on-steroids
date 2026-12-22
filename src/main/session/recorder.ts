@@ -1011,12 +1011,12 @@ export async function awaitFreshCallOrigin(
   tool: string,
   after: number,
   within: number,
-  options: { exact?: boolean; requestId?: string | null; onTimeout?: () => void } = {}
+  options: { exact?: boolean; requestId?: string | null } = {}
 ): Promise<string | null> {
   void tool;
   void after;
   void options.exact;
-  const correlation = await awaitRequestCorrelation(options.requestId ?? null, within, options.onTimeout);
+  const correlation = await awaitRequestCorrelation(options.requestId ?? null, within);
   return correlation?.conversationId ?? null;
 }
 

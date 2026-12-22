@@ -761,11 +761,10 @@ async function holdForPageEvidence(
   surface: SurfaceId,
   startedAt: number,
   windowMs: number,
-  requestId: string,
-  onTimeout?: () => void
+  requestId: string
 ): Promise<string | null> {
   const began = Date.now();
-  const conversationId = await awaitFreshCallOrigin(name, startedAt, windowMs, { requestId, onTimeout });
+  const conversationId = await awaitFreshCallOrigin(name, startedAt, windowMs, { requestId });
   const waited = Date.now() - began;
   if (waited < HOLD_LOG_MIN_MS) return conversationId;
   const head = `request attribution: held ${name} on ${surface} for page evidence (reason=${reason}, limit ${windowMs}ms); `;
@@ -843,18 +842,6 @@ async function dispatchTracked(
   const needsExactIdentity = name === 'session_finish' || stepForPerson || desktopContext || (!allowUnattributed && (
     name === 'exec' || name === 'update_plan' || (identitySensitive && swarmRunning())
   ));
-  // The recorder shares a deadline per request ID. Don't repeat a lookup that
-  // already covered the required window. Recheck leases after each await in case
-  // a worker started or parked in the meantime.
-  let covered = -1;
-  async function resolveIdentity(requestId: string, requested: number, reason: string, hint: string): Promise<void> {
-    const within = identityWindow(requested);
-    if (within <= covered) return;
-    // Refused evidence can wake a waiter without proving ownership or exhausting its deadline.
-    setCallerConversation(context, await holdForPageEvidence(
-      reason, hint, name, surface, startedAt, within, requestId, () => { covered = within; }
-    ));
-  }
   if (!context.caller.conversationId && needsExactIdentity && requestId) {
     // A step for the person keeps the ordinary identity window, also while a worker starts (CodeRabbit on #2088).
     const wait = name === 'session_finish' || (workerStarting() && !desktopContext && !stepForPerson)
@@ -864,15 +851,32 @@ async function dispatchTracked(
       : IDENTITY_EVIDENCE_MS;
     const exactReason = name === 'session_finish' ? 'session_finish' : stepForPerson ? 'step_for_person'
       : desktopContext ? 'desktop_state' : name === 'exec' || name === 'update_plan' ? `${name}_unattributed_off` : 'swarm_workspace';
-    await resolveIdentity(requestId, wait, exactReason, 'This tool needs its exact chat before it runs.');
+    setCallerConversation(
+      context,
+      await holdForPageEvidence(exactReason, 'This tool needs its exact chat before it runs.', name, surface, startedAt, identityWindow(wait), requestId)
+    );
   }
-  if (!context.caller.conversationId && requestId && hasRetiredWorkerLeases()) {
-    await resolveIdentity(requestId, IDENTITY_EVIDENCE_MS, 'retired_worker_leases',
-      'A retired worker chat still holds a lease, so each call waits for its own proof.');
+  // A run that ended leaves an explicit short-lived lease tombstone for each open worker
+  // chat. Resolve exact request identity before ordinary tools too while such leases exist;
+  // otherwise an explicit-workdir exec could keep mutating after its worker was retired.
+  if (!context.caller.conversationId && hasRetiredWorkerLeases() && requestId) {
+    setCallerConversation(
+      context,
+      await holdForPageEvidence('retired_worker_leases', 'A retired worker chat still holds a lease, so each call waits for its own proof.',
+        name, surface, startedAt, identityWindow(IDENTITY_EVIDENCE_MS), requestId)
+    );
   }
-  if (!context.caller.conversationId && requestId && hasDormantWorkerLeases()) {
-    await resolveIdentity(requestId, workerStarting() ? SPAWN_EVIDENCE_MS : IDENTITY_EVIDENCE_MS, 'dormant_worker_leases',
-      'A parked worker chat still holds a lease, so each call waits for its own proof.');
+  // Dormant histories are long-lived identity fences, not active slot claims. An old worker tab
+  // may still issue a stale server-side call after its run parked, and without exact request-id
+  // attribution an absolute read/exec would otherwise look like an unrelated ordinary chat and
+  // run successfully. Resolve the exact mate for every call while such worker conversations
+  // exist, just as we do for short-lived retired worker leases.
+  if (!context.caller.conversationId && hasDormantWorkerLeases() && requestId) {
+    setCallerConversation(
+      context,
+      await holdForPageEvidence('dormant_worker_leases', 'A parked worker chat still holds a lease, so each call waits for its own proof.',
+        name, surface, startedAt, identityWindow(workerStarting() ? SPAWN_EVIDENCE_MS : IDENTITY_EVIDENCE_MS), requestId)
+    );
   }
   // And the user's own block, which needs identity resolved to the same depth as everything
   // above and used to be the one rule here that read it without ever waiting.
