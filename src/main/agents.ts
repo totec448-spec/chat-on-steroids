@@ -2217,10 +2217,23 @@ export function externalProjectForCaller(input: Caller): ExternalProjectBinding 
   const caller = exactCaller(input);
   if (!caller.conversationId) return undefined;
   if (retiredProjectBoundWorkerConversations.has(caller.conversationId)) throw new AgentError('PROJECT_BINDING_INVALID');
-  const member = resolve({ ...caller, runId: undefined });
-  if (!member || member.info.role !== 'worker' || member.info.conversationId !== caller.conversationId ||
-      unpublishedAgents.has(member)) return undefined;
-  if (member.externalProject === null) throw new AgentError('PROJECT_BINDING_INVALID');
+  const matches = allFamilies().flatMap(owner => [...owner.agents.values()]
+    .filter(agent => agent.info.role === 'worker' && agent.info.conversationId === caller.conversationId)
+    .map(member => ({ owner, member })));
+  if (matches.length === 0) return undefined;
+  if (matches.length !== 1) throw new AgentError('PROJECT_BINDING_INVALID');
+  const { owner, member } = matches[0]!;
+  const strict = owner.externalProjectRequired === true || member.externalProject !== undefined;
+  if (!strict) return undefined;
+  // A parked family has no live workspace authority. Finding it in dormant history is
+  // still important: it must be refused, not mistaken for an unrelated legacy chat and
+  // allowed to fall through to the session project or learned cwd.
+  if (runs.get(familyKey(owner)) !== owner || unpublishedRuns.has(owner as Run) || unpublishedAgents.has(member) ||
+      !belongsToFamilyIdentity(caller, owner) || !setupProfileMatches(caller, owner) ||
+      (caller.runId !== undefined && !answersTo(owner, caller.runId)) ||
+      member.externalProject === null || member.externalProject === undefined) {
+    throw new AgentError('PROJECT_BINDING_INVALID');
+  }
   return member.externalProject;
 }
 
@@ -2378,7 +2391,7 @@ export function spawn(input: SpawnInput, options: SpawnOptions = {}): SpawnResul
     ? providerSessionOwner(input.caller.providerSessionKey)?.conversationId ?? null : null;
   const callerChat = conversationId ?? keyConversation;
   if (callerChat && (isWorkerConversation(callerChat) || retiredWorkerForConversation(callerChat) ||
-      retiredManagedWorkerConversations.has(callerChat))) {
+      retiredManagedWorkerConversations.has(callerChat) || retiredProjectBoundWorkerConversations.has(callerChat))) {
     throw new AgentError('WORKTREE_OWNER_UNAVAILABLE: retired worker conversations cannot create new prime runs or workers.');
   }
   if (input.caller.runId && !run && !dormantRunForCaller(input.caller)) throw busyFor(input.caller);

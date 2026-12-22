@@ -5,7 +5,7 @@ import { acceptAgentMutation, measureSleepingWorkers, spawnAgentWorkers } from '
 import { effectiveCapabilities, getConfig } from './config.js';
 import { RequestError } from './control-reads.js';
 import { listProjects, projectWorkspace, projectWorkspaceDigest, serverRootOf } from './projects.js';
-import { logWarn } from './logger.js';
+import { logWarn, redact } from './logger.js';
 import { redactSecretText } from './redaction.js';
 import { findSessionByConversation } from './session/store.js';
 
@@ -81,9 +81,10 @@ function normalizeWorkerError(error: unknown): Error {
       return new RequestError(409, code);
     }
   }
-  // The outer listener logs Error.message. Do not let unexpected broker/filesystem errors
-  // disclose a native path, project name or other private context in that log entry.
-  return new Error('Worker control operation failed');
+  // The outer listener logs this diagnostic through the app redactor. The HTTP layer still
+  // maps every unexpected Error to the generic `internal_error` response body.
+  const message = error instanceof Error ? error.message : String(error);
+  return new Error(redact(message) || 'Worker control operation failed');
 }
 
 async function resolveExpectedProject(expected: string, projectId?: string) {

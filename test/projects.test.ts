@@ -74,7 +74,7 @@ it('does not replace valid projects after a transient catalog read error', async
   const saved = await fs.readFile(file, 'utf8');
   const read = vi.spyOn(fs, 'readFile').mockRejectedValueOnce(Object.assign(new Error('read failed'), { code: 'EIO' }));
   try {
-    await expect(addProject(path.join(approved, 'second'))).rejects.toThrow('Project catalog is invalid');
+    await expect(addProject(path.join(approved, 'second'))).rejects.toThrow('Project catalog is temporarily unavailable');
   } finally { read.mockRestore(); }
   await flushDurable();
   expect(await fs.readFile(file, 'utf8')).toBe(saved);
@@ -100,7 +100,7 @@ it.each(['invalid row', 'duplicate ID', 'unreadable JSON'])(
       await expect(listProjects()).rejects.toThrow('Project catalog is invalid');
       // The unreadable file is also named once by the state store, with its cause and nothing from the file (#2308).
       expect(warnings.filter(message => message.startsWith('projects:'))).toEqual([reason === 'unreadable JSON'
-        ? 'projects: refused to read or change the catalog because its saved state is unreadable'
+        ? 'projects: refused to read or change the catalog because its saved state is damaged'
         : 'projects: refused to read or change the catalog because its saved rows are invalid or duplicated']);
       expect(warnings.join('\n')).not.toContain('catalog-content-marker');
       expect(warnings.filter(message => message.startsWith('could not read projects state'))).toHaveLength(reason === 'unreadable JSON' ? 1 : 0);

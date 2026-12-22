@@ -3,7 +3,8 @@ import { promises as fs } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 const project = vi.hoisted(() => vi.fn());
 vi.mock('../src/main/projects.js', () => ({ getSessionProject: project }));
-const swarm = vi.hoisted(() => ({ running: false, managed: false, orphanedWorker: false, projectBoundRetired: false, members: null as Set<string> | null }));
+const swarm = vi.hoisted(() => ({ running: false, managed: false, orphanedWorker: false, projectBoundRetired: false,
+  projectBoundDormant: false, members: null as Set<string> | null }));
 const leaseLookup = vi.hoisted(() => vi.fn());
 const leaseValidate = vi.hoisted(() => vi.fn());
 vi.mock('../src/main/worktrees/index.js', () => ({ lookupWorkerWorkspace: leaseLookup, validateWorkerWorkspaceLease: leaseValidate }));
@@ -12,7 +13,10 @@ vi.mock('../src/main/agents.js', async (original) => ({
   swarmRunning: () => swarm.running,
   // The run a chat belongs to: every chat while `members` is unset, else only those listed.
   currentRunId: (conversationId?: string) => swarm.running && (!swarm.members || (conversationId && swarm.members.has(conversationId))) ? 'run-1' : null,
-  externalProjectForCaller: () => { if (swarm.projectBoundRetired) throw new Error('PROJECT_BINDING_INVALID'); return undefined; },
+  externalProjectForCaller: () => {
+    if (swarm.projectBoundRetired || swarm.projectBoundDormant) throw new Error('PROJECT_BINDING_INVALID');
+    return undefined;
+  },
   managedWorkerWorktreeRequired: () => swarm.managed,
   managedWorkerIsolationRequired: () => swarm.managed || swarm.orphanedWorker,
   managedWorkerAllocationIdentity: () => swarm.managed ? { runId: 'owner-allocation', agentId: 'worker-1' } : null
@@ -28,7 +32,8 @@ afterAll(async () => { await removeTempDir(base); });
 beforeEach(() => {
   resetWorkspaces(); project.mockReset(); leaseLookup.mockReset(); leaseValidate.mockReset();
   leaseValidate.mockImplementation(async lease => lease);
-  swarm.running = false; swarm.managed = false; swarm.orphanedWorker = false; swarm.projectBoundRetired = false; swarm.members = null;
+  swarm.running = false; swarm.managed = false; swarm.orphanedWorker = false;
+  swarm.projectBoundRetired = false; swarm.projectBoundDormant = false; swarm.members = null;
 });
 function run<T>(id: string, fn: () => T): T {
   const context: CallContext = { startedAt: Date.now(), transportKey: null, agent: 'prime', caller: { transportKey: null, requestId: null, conversationId: `chat-${id}`, sessionId: id }, outcome: null, evidence: emptyEvidence() };
@@ -58,6 +63,13 @@ it('refuses a retired strict project-bound worker before session or learned cwd 
   project.mockResolvedValue({ virtual: '/work/a', real: path.join(base, 'a') });
   setWorkspaceFor('chat:chat-bound', { virtual: '/work/b', real: path.join(base, 'b') });
   await expect(workerRun('bound', () => resolveIn(roots(), 'file.txt'))).rejects.toThrow('PROJECT_BINDING_INVALID');
+  expect(project).not.toHaveBeenCalled();
+});
+it('refuses a parked strict project-bound worker before session or learned cwd fallback', async () => {
+  swarm.projectBoundDormant = true;
+  project.mockResolvedValue({ virtual: '/work/a', real: path.join(base, 'a') });
+  setWorkspaceFor('chat:chat-parked', { virtual: '/work/b', real: path.join(base, 'b') });
+  await expect(workerRun('parked', () => resolveIn(roots(), 'file.txt'))).rejects.toThrow('PROJECT_BINDING_INVALID');
   expect(project).not.toHaveBeenCalled();
 });
 it('retains the selected project after an absolute path learns a different directory', async () => {

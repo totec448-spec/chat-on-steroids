@@ -532,11 +532,11 @@ it('logs a path-free reason when a strict project family refuses an unbound exte
   }
 });
 
-it('returns a path-free 500 when strict worker admission persistence rejects', async () => {
+it('returns a path-free 500 and logs the redacted failure when strict worker admission persistence rejects', async () => {
   const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'rejected-persistence-project-')));
   await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
   await addProject(selected);
-  const privateFailure = '/private/durable/state/swarm.json: injected write failure';
+  const privateFailure = '/private/durable/state/swarm.json: injected write failure sk-1234567890abcdefghijklmnop';
   let rejected = false;
   broker.onSwarmPersistNow(async snapshot => {
     if (!rejected) {
@@ -558,7 +558,8 @@ it('returns a path-free 500 when strict worker admission persistence rejects', a
     expect(JSON.stringify(result.body)).not.toContain(selected);
     expect(JSON.stringify(result.body)).not.toContain(privateFailure);
     expect(JSON.stringify(observed)).not.toContain(selected);
-    expect(JSON.stringify(observed)).not.toContain(privateFailure);
+    expect(JSON.stringify(observed)).toContain('/private/durable/state/swarm.json: injected write failure sk-***');
+    expect(JSON.stringify(observed)).not.toContain('sk-1234567890abcdefghijklmnop');
     expect((await worker('status', { ownerId })).body.workers).toEqual([]);
   } finally {
     unsubscribe();

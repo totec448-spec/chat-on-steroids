@@ -3253,8 +3253,11 @@ describe('restart', () => {
     staged.commit();
     const conversationId = 'evicted-project-bound-worker';
     expect(bindConversation('worker-1', conversationId, staged.runId)).toBe(true);
+    expect(externalProjectForCaller({ conversationId })).toEqual(binding);
     sleepWorker('worker-1', 'finished', staged.runId);
     expect(releaseQuiescentRun()).toBe(true);
+    // A parked strict family is still identifiable, but it has no live workspace authority.
+    expect(() => externalProjectForCaller({ conversationId })).toThrow('PROJECT_BINDING_INVALID');
     const saved = structuredClone(snapshotSwarm());
     expect(saved?.dormantRuns?.[0]?.externalProjectRequired).toBe(true);
     const workerRow = saved?.dormantRuns?.[0]?.agents.find(row => row.info.id === 'worker-1');
@@ -3271,6 +3274,8 @@ describe('restart', () => {
       vi.setSystemTime(Date.now() + 31 * 60_000);
       expect(retiredWorkerForConversation(conversationId)).toBeNull();
       expect(() => externalProjectForCaller({ conversationId })).toThrow('PROJECT_BINDING_INVALID');
+      expect(() => stageSpawn({ caller: { conversationId }, workers: [{ task: 'A retired strict worker cannot become a prime.' }] }))
+        .toThrow('WORKTREE_OWNER_UNAVAILABLE');
       expect(externalProjectForCaller({ conversationId: 'ordinary-unbound-worker' })).toBeUndefined();
 
       resetAgentsForTests();

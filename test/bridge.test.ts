@@ -133,6 +133,7 @@ const {
   workerBriefForTests, forgetPickupWatchesForTests, commandExpiryReasonForTests, expediteCompactionPickupForTests,
   markRetryingOpeningForTests, retryingOpeningCountForTests } = await import('../src/main/bridge.js');
 const { flushDurable, initDurableStore, readDurable, writeDurableNow, writeDurableSoon } = await import('../src/main/durable.js');
+const durableModule = await import('../src/main/durable.js');
 const { setStuckNotifier } = await import('../src/main/stuck-notice.js');
 const {
   GOAL_OBJECTIVES_STATE,
@@ -7812,6 +7813,8 @@ describe('delivering a bootstrap', () => {
       expect(stale.body.command).toBeUndefined();
       expect(asked).toHaveLength(1);
       expect(asked[0]!.text).toContain('/project/bound-root-rename');
+      expect(JSON.stringify(getLog())).toContain('approved project workspace changed; retrying redemption');
+      expect(JSON.stringify(getLog())).not.toContain(sourcePath);
 
       const command = await redeem(id, 'tab-1');
       expect(command.text).toContain('/renamed/bound-root-rename');
@@ -7822,6 +7825,82 @@ describe('delivering a bootstrap', () => {
     } finally {
       release();
       await new Promise(resolve => server.close(resolve));
+    }
+  });
+
+  it('refuses a bound worker bootstrap terminally when its project is gone', async () => {
+    const fs = await import('node:fs/promises');
+    const path = await import('node:path');
+    const { addProject, projectWorkspaceDigest } = await import('../src/main/projects.js');
+    const sourcePath = path.join(dir, 'bound-project-removed');
+    await fs.mkdir(sourcePath, { recursive: true });
+    await saveConfig({ ...suiteConfig, roots: [{ name: 'project', path: dir }] });
+    const project = await addProject(sourcePath);
+    const binding = { projectId: project.id, workspaceSha256: projectWorkspaceDigest(sourcePath) };
+    await pair();
+    const staged = stageSpawn({ caller: { localOwnerId: '11111111-1111-4111-8111-111111111111' },
+      externalProject: binding, workers: [{ task: 'Use the admitted project only.' }] });
+    staged.prepareDurability();
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    staged.commit();
+    expect(requestWorkerBootstraps(['worker-1'], staged.runId)).toBe(1);
+    await waitForOpened(1, 5_000);
+    const id = new URL(opened[0]!).searchParams.get('clf')!;
+    await writeDurableNow('projects', []);
+
+    const refused = await request('POST', '/commands/redeem', { body: { id, client: 'tab-1' } });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toEqual({ error: 'worker_identity_changed' });
+    expect(refused.body.command).toBeUndefined();
+    expect(JSON.stringify(refused.body)).not.toContain(sourcePath);
+    expect(JSON.stringify(getLog())).toContain('refused an unavailable external worker project binding');
+    expect(JSON.stringify(getLog())).not.toContain(sourcePath);
+  });
+
+  it('defers a bound worker bootstrap when the project catalog has a transient read failure', async () => {
+    const fs = await import('node:fs/promises');
+    const path = await import('node:path');
+    const { addProject, projectWorkspaceDigest } = await import('../src/main/projects.js');
+    const sourcePath = path.join(dir, 'bound-project-temporary-read');
+    await fs.mkdir(sourcePath, { recursive: true });
+    await saveConfig({ ...suiteConfig, roots: [{ name: 'project', path: dir }] });
+    const project = await addProject(sourcePath);
+    const binding = { projectId: project.id, workspaceSha256: projectWorkspaceDigest(sourcePath) };
+    await pair();
+    const staged = stageSpawn({ caller: { localOwnerId: '11111111-1111-4111-8111-111111111111' },
+      externalProject: binding, workers: [{ task: 'Retry the project catalog lookup safely.' }] });
+    staged.prepareDurability();
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    staged.commit();
+    expect(requestWorkerBootstraps(['worker-1'], staged.runId)).toBe(1);
+    await waitForOpened(1, 5_000);
+    const id = new URL(opened[0]!).searchParams.get('clf')!;
+    const originalReadDurable = durableModule.readDurable;
+    let failOnce = true;
+    const readSpy = vi.spyOn(durableModule, 'readDurable').mockImplementation(async <T>(name: string, options?: { strict?: boolean }) => {
+      if (name === 'projects' && failOnce) {
+        failOnce = false;
+        const error = new Error('Injected transient project catalog read failure') as Error & { code?: string };
+        error.code = 'EIO';
+        throw error;
+      }
+      return originalReadDurable<T>(name, options);
+    });
+    try {
+      const deferred = await request('POST', '/commands/redeem', { body: { id, client: 'tab-1' } });
+      expect(deferred.status).toBe(503);
+      expect(deferred.body).toEqual({ error: 'worker_project_catalog_unavailable', retryable: true });
+      expect(deferred.body.command).toBeUndefined();
+      expect(JSON.stringify(deferred.body)).not.toContain(sourcePath);
+      expect(JSON.stringify(getLog())).toContain('temporarily unavailable');
+      expect(JSON.stringify(getLog())).not.toContain(sourcePath);
+      expect(JSON.stringify(getLog())).not.toContain('Injected transient project catalog read failure');
+
+      const command = await redeem(id, 'tab-1');
+      expect(command.text).toContain('/project/bound-project-temporary-read');
+      expect(failOnce).toBe(false);
+    } finally {
+      readSpy.mockRestore();
     }
   });
 

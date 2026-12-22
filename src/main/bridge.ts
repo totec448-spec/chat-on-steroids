@@ -126,6 +126,7 @@ import {
   onGoalChange
 } from './goal.js';
 import { logInfo, logWarn } from './logger.js';
+import { AgentError } from './agent-errors.js';
 import { userRequestFound } from './user-request-files.js';
 import type { UserRequestView } from '../shared/user-requests.js';
 import { markStartup } from './startup-timing.js';
@@ -6344,7 +6345,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           boundProjectWorkspace = await boundLocalProjectWorkspace(binding);
           workingDirectory = boundProjectWorkspace.virtual;
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof AgentError && error.message.startsWith('PROJECT_CATALOG_UNAVAILABLE:')) {
+          logWarn('bridge: deferred worker bootstrap because the local project catalog is temporarily unavailable');
+          return json(res, 503, { error: 'worker_project_catalog_unavailable', retryable: true }, origin);
+        }
         logWarn('bridge: refused worker bootstrap with unavailable identity or project binding');
         return json(res, 409, { error: 'worker_identity_changed' }, origin);
       }
@@ -6412,6 +6417,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (boundProjectBinding && boundProjectWorkspace &&
         (describedSpec.type === 'worker' || describedSpec.type === 'revive')) {
       let bindingUnavailable = false;
+      let catalogUnavailable = false;
       let workspaceChanged = false;
       try {
         const currentBinding = externalProjectForBootstrap(describedSpec.runId, describedSpec.agent);
@@ -6428,18 +6434,29 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             currentWorkspace.real !== boundProjectWorkspace.real ||
             currentWorkspace.virtual !== boundProjectWorkspace.virtual;
         }
-      } catch {
-        bindingUnavailable = true;
+      } catch (error) {
+        if (error instanceof AgentError && error.message.startsWith('PROJECT_CATALOG_UNAVAILABLE:')) catalogUnavailable = true;
+        else bindingUnavailable = true;
       }
       // The project lookup is asynchronous. Do not let a replaced command inherit the
       // identity check performed for the command that was actually redeemed.
       if (!commands.includes(command) || command.owner !== client || command.spec !== describedSpec || command.claimedAt !== describedClaimedAt)
         return json(res, 409, { error: 'command_taken' }, origin);
-      if (bindingUnavailable) return json(res, 409, { error: 'worker_identity_changed' }, origin);
+      if (catalogUnavailable) {
+        logWarn('bridge: deferred worker bootstrap because the local project catalog is temporarily unavailable');
+        return json(res, 503, { error: 'worker_project_catalog_unavailable', retryable: true }, origin);
+      }
+      if (bindingUnavailable) {
+        logWarn('bridge: refused worker bootstrap because its project binding is unavailable');
+        return json(res, 409, { error: 'worker_identity_changed' }, origin);
+      }
       // A root rename keeps the native project but changes its virtual workspace name.
       // Retry redemption so the bootstrap and any send-check approval are rebuilt against
       // the new name; never return the prompt captured before the awaited lookup.
-      if (workspaceChanged) return json(res, 503, { error: 'worker_workspace_changed', retryable: true }, origin);
+      if (workspaceChanged) {
+        logWarn('bridge: deferred worker bootstrap because the approved project workspace changed; retrying redemption');
+        return json(res, 503, { error: 'worker_workspace_changed', retryable: true }, origin);
+      }
     }
     const liveResume = command.spec.type === 'resume' ? continuationByToken(command.spec.token) : null;
     if (command.spec.type === 'resume' && (!liveResume || !sendUnattempted(liveResume.destinationSend)))
