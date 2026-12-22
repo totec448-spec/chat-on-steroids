@@ -14736,6 +14736,85 @@ describe('evidence from the page context', () => {
     expect(clicks).toBe(1);
   });
 
+  // #2364: the page presses Retry without a fresh word from the app (stale, none, or a failed pull) as a
+  // deliberate fallback; that is said once in the app log, per case, with the age of the last word.
+  describe('history Retry pressed without a fresh word from the app (#2364)', () => {
+    const notes = (page: Harness) => page.sent.filter(message => message.type === 'page_note' && message.note === 'history-retry');
+    const setup = async () => {
+      const page = await harness(undefined, { page_note: () => ({ ok: true }) });
+      let clicks = 0;
+      const retry = page.document.createElement('button');
+      retry.addEventListener('click', () => { clicks++; });
+      (page.window as any).CLF_DOM.conversationLoadFailure = () => retry;
+      const word = async (historyRetry: unknown) => {
+        page.reply.set('activity', () => historyRetry === 'fail' ? { ok: false } : ({ ok: true, data: { stream: [], entries: [], pendingTools: 0, ...(historyRetry ? { historyRetry } : {}) } }));
+        await page.hook.pullActivity();
+      };
+      return { page, word, clicks: () => clicks, start: page.window.Date.now() };
+    };
+
+    it('says nothing when the press follows a fresh positive word', async () => {
+      const { page, word, clicks, start } = await setup();
+      live = page;
+      await word({ wanted: true });
+      expect(page.hook.recoverConversationLoad(start)).toBe(false);
+      expect(page.hook.recoverConversationLoad(start + 80_000)).toBe(true);
+      expect(page.hook.recoverConversationLoad(start + 100_000)).toBe(true);
+      await settle();
+      expect(clicks()).toBe(2);
+      expect(notes(page)).toEqual([]);
+    });
+
+    it('says which case: a stale word, a failed pull, an app that has not answered, an answer with no word', async () => {
+      const { page, word, clicks, start } = await setup();
+      live = page;
+      const route = (page.window as any).CLF_DOM.conversationId();
+      await word({ wanted: true });
+      // The word is three minutes old by the time of this press.
+      expect(page.hook.recoverConversationLoad(start)).toBe(false);
+      expect(page.hook.recoverConversationLoad(start + 200_000)).toBe(true);
+      await settle();
+      expect(notes(page)).toEqual([expect.objectContaining({ type: 'page_note', note: 'history-retry', basis: 'stale', ageSec: expect.any(Number), conversationId: route })]);
+      expect(Math.abs((notes(page)[0]!.ageSec as number) - 200)).toBeLessThanOrEqual(2);
+      // The next pull fails: the case changes, so it is said again.
+      await word('fail');
+      expect(page.hook.recoverConversationLoad(start + 500_000)).toBe(true);
+      await settle();
+      expect(notes(page).map(note => note.basis)).toEqual(['stale', 'pull-failed']);
+      // An answer without any word (an older app).
+      await word(null);
+      expect(page.hook.recoverConversationLoad(start + 800_000)).toBe(true);
+      await settle();
+      expect(notes(page).map(note => note.basis)).toEqual(['stale', 'pull-failed', 'no-word']);
+      expect(clicks()).toBe(3);
+    });
+
+    it('says an app that never answered about this chat', async () => {
+      const { page, clicks, start } = await setup();
+      live = page;
+      // The tab moves to a chat whose first answer never comes.
+      page.reply.set('activity', () => new Promise(() => undefined));
+      page.dom.reconfigure({ url: 'https://chatgpt.com/c/11111111-2222-3333-4444-555555555555' });
+      expect(page.hook.recoverConversationLoad(start)).toBe(false);
+      expect(page.hook.recoverConversationLoad(start + 61_000)).toBe(true);
+      await settle();
+      expect(clicks()).toBe(1);
+      expect(notes(page).map(note => note.basis)).toEqual(['no-reply']);
+    });
+
+    it('does not repeat the line for a press loop in one case: at most once per case change or five presses', async () => {
+      const { page, word, clicks, start } = await setup();
+      live = page;
+      await word({ wanted: true });
+      expect(page.hook.recoverConversationLoad(start)).toBe(false);
+      for (let press = 1; press <= 11; press++) expect(page.hook.recoverConversationLoad(start + 200_000 + press * 300_000)).toBe(true);
+      await settle();
+      expect(clicks()).toBe(11);
+      // Presses 1, 6 and 11.
+      expect(notes(page).map(note => note.basis)).toEqual(['stale', 'stale', 'stale']);
+    });
+  });
+
   it('keeps its history Retry backoff across a reload of the same chat (#1882, 2026-11-05)', async () => {
     // Every app reload used to start a new page at the fastest step, so each quarter-hour reload of
     // a limited chat came with presses after 0, 2 and 4 minutes: 23 such rounds in 8.5 hours.

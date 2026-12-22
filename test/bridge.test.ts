@@ -15368,6 +15368,22 @@ describe('unattributed activity recovery', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  // #2364: a page pressed ChatGPT's history Retry without a fresh word from the app: one log line per call, said plainly.
+  it('logs a history Retry pressed without a fresh word, with its case and age, and refuses a made-up case', async () => {
+    await pair();
+    const lines = () => getLog().filter(entry => entry.message.includes('pressed ChatGPT\'s history Retry')).map(entry => entry.message);
+    const before = lines().length;
+    const note = (body: unknown) => request('POST', '/page-note', { body });
+    expect((await note({ note: 'history-retry', basis: 'stale', ageSec: 200, conversationId: PRIME })).body).toEqual({ ok: true });
+    expect((await note({ note: 'history-retry', basis: 'pull-failed', ageSec: 7, conversationId: PRIME })).body).toEqual({ ok: true });
+    expect(lines().slice(before)).toEqual([
+      `bridge: the page of ${PRIME} pressed ChatGPT's history Retry without a fresh word from the app: its last word on this chat is stale (200 s)`,
+      `bridge: the page of ${PRIME} pressed ChatGPT's history Retry without a fresh word from the app: the last activity pull for this chat failed (7 s)`
+    ]);
+    expect((await note({ note: 'history-retry', basis: 'made-up', ageSec: 1, conversationId: PRIME })).status).toBe(400);
+    expect((await note({ note: 'history-retry', basis: 'stale', ageSec: -1, conversationId: PRIME })).status).toBe(400);
+  });
+
   // CodeRabbit on #1947: a key logged again moves to the newest end, so a full map evicts the oldest log.
   it('keeps a page note just logged again when the full log map evicts its oldest key', async () => {
     vi.useFakeTimers();
