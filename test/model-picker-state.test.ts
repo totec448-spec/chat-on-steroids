@@ -1075,6 +1075,18 @@ it('names the version row it could not read in the skipped-versions failure (#25
   expect(failures).toEqual(['versions_skipped']);
   expect(skipped).toEqual([['6.1 Sol']]);
 });
+it('names every unreadable version once, in picker order, while keeping the current version\'s models (#2571)', async () => {
+  vi.useFakeTimers();
+  const f = withOlderVersion(); f.unreachable.add('future');
+  const failures: string[] = [], skipped: string[][] = [];
+  const result = f.api.inspectModelSettings(() => true, (reason: string, versions?: string[]) => {
+    failures.push(reason); if (versions) skipped.push(versions);
+  });
+  await vi.runAllTimersAsync();
+  expect(await result).toEqual([{ id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'] }]);
+  expect(failures).toEqual(['versions_skipped']);
+  expect(skipped).toEqual([['Neues Modell', '6.1 Sol']]);
+});
 it('keeps the current version\'s models when every other version has no row (#2305)', async () => {
   vi.useFakeTimers();
   const f = fixture(), failures: string[] = [];
