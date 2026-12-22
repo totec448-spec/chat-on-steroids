@@ -4229,7 +4229,7 @@ var CLF_DOM = (() => {
     const matches = state?.versions.filter(v => pickerRowId(v.id) === key.slice(0, 16));
     return matches?.length === 1 ? matches[0] : null;
   }
-  function rowCatalog(states, submenus) {
+  function rowCatalog(states, submenus, complete) {
     const rows = [];
     for (const state of states.values()) {
       const key = pickerRowId(state.version), row = uniqueRow(state, key);
@@ -4249,6 +4249,27 @@ var CLF_DOM = (() => {
       }
       const efforts = available.filter(c => available.filter(other => other.effort === c.effort).length === 1).map(c => c.effort);
       if (efforts.length) rows.push({...section, id: key, label: row.label, efforts, aliases: []});
+    }
+    // A previous release recorded provider slugs, not row IDs. Only recover a slug
+    // when the COMPLETE native account (even its locked lanes) gives it one owner
+    // and that slug offers every effort exposed by the destination. Never equate
+    // Standard/Instant with the explicit Sol row just because the slugs agree.
+    if (complete) {
+      const owners = new Map(), modelIds = new Set(rows.map(r => r.id));
+      for (const state of states.values()) for (const c of state.choices) {
+        if (!owners.has(c.id)) owners.set(c.id,new Set());
+        owners.get(c.id).add(state.version);
+      }
+      for (const row of rows) {
+        const owner = [...states.values()].find(s => pickerRowId(s.version) === row.id.slice(0,16));
+        if (!owner) continue;
+        const offered = owner.choices.filter(c => c.available && (row.id.length === 16 || row.id.slice(17) === c.id));
+        const ids = new Set(offered.map(c => c.id));
+        if (ids.size !== 1) continue;
+        const id = offered[0].id;
+        if (!modelIds.has(id) && owners.get(id)?.size === 1 &&
+            row.efforts.every(e => offered.filter(c => c.effort === e).length === 1)) row.aliases = [id];
+      }
     }
     return rows;
   }
@@ -4397,7 +4418,7 @@ var CLF_DOM = (() => {
     if (skipped) failure('versions_skipped');
     // The catalog is the account's own: the Instant fallback only, named so the app logs why (#2571).
     if (fallback) failure('instant_fallback');
-    return ui.hasRetainedRows() ? rowCatalog(observedRows, ui.submenus) : [...result.values()];
+    return ui.hasRetainedRows() ? rowCatalog(observedRows, ui.submenus, !skipped && observedRows.size === original.versions.length) : [...result.values()];
   }
   /**
    * Why the last model/effort selection was not confirmed, in a few words for the log and the failure

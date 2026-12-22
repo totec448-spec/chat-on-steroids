@@ -1682,6 +1682,7 @@ it('keeps Standard and explicit account rows separate when their model slug and 
   f.selections[1] = [{...f.selections[0]![0]!}];
   const before = f.state.currentSelection;
   const models = await f.api.inspectModelSettings();
+  expect(models.flatMap((m:any)=>m.aliases)).not.toContain('gpt-5-6-thinking');
   expect(models.map((x: any) => x.label)).toEqual(['Standard', 'GPT-6.2 Sol']);
   expect(models[0].id).not.toBe(models[1].id);
   expect(models[1].efforts).toEqual(['medium']);
@@ -1706,6 +1707,7 @@ it('keeps equal effort names on distinct Standard model lanes without enabling d
   const rows = await f.api.inspectModelSettings();
   const a = rows.find((r: any) => r.id.endsWith('-gpt-5-6-thinking'));
   const b = rows.find((r: any) => r.id.endsWith('-other-model'));
+  expect(a.aliases).toContain('gpt-5-6-thinking'); expect(b.aliases).toContain('other-model');
   expect(a.efforts).toEqual(['medium','high']); expect(b.efforts).toEqual(['medium']);
   expect(rows.some((r: any) => r.id.endsWith('-gpt-6-pro'))).toBe(false);
   expect(await f.api.selectModelSettings(b.id,'medium')).toBe(true);
