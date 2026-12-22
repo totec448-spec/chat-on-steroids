@@ -1626,7 +1626,7 @@ function commandReasoningEffort(value) {
  */
 function openingModelParams(model, effort) {
   if (effort) return [`reasoning_effort=${encodeURIComponent(effort)}`];
-  return model && !/^cos-row-[0-9a-f]{8}$/.test(model) ? [`model=${encodeURIComponent(model)}`] : [];
+  return model && !/^cos-row-[0-9a-f]{8}(?:-[a-zA-Z0-9._-]+)?$/.test(model) ? [`model=${encodeURIComponent(model)}`] : [];
 }
 
 function deferredRevivalId(value) {

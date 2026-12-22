@@ -41,7 +41,7 @@ it('switches the observed Work surface to Chat once without relying on translate
   expect(await api.prepareChatModelSurface()).toBe(true); expect(click).toHaveBeenCalledTimes(1);
   expect(await api.prepareChatModelSurface()).toBe(true); expect(click).toHaveBeenCalledTimes(1);
 });
-function fixture(versionCaption = '', closeDelay: number | null = 0, retained = false) {
+function fixture(versionCaption = '', closeDelay: number | null = 0, retained = false, portal = false) {
   page = new JSDOM('<form><div id="prompt-textarea" contenteditable="true"></div><div data-testid="composer-trailing-actions"><button type="button" aria-haspopup="menu">Denkaufwand</button><button data-testid="send-button">Senden</button></div></form>', { url: 'https://chatgpt.com/', runScripts: 'outside-only' });
   const win = page.window, doc = win.document;
   Object.defineProperty(win.HTMLElement.prototype, 'getClientRects', { value() { return this.hidden ? [] : [{}]; } });
@@ -63,9 +63,16 @@ function fixture(versionCaption = '', closeDelay: number | null = 0, retained = 
     let panel = doc.querySelector('[data-testid="composer-intelligence-picker-content"]') as HTMLElement;
     if (!panel) { panel = doc.createElement('div'); panel.dataset.testid = 'composer-intelligence-picker-content'; doc.body.append(panel); }
     (panel as any).__reactFiber$test = { memoizedProps: props, return: null };
+    doc.querySelector('#older-list')?.remove();
     panel.innerHTML = '<div role="menuitem" aria-expanded="false">Modell auswählen</div><div role="menuitem" aria-keyshortcuts="ArrowLeft ArrowRight" aria-label="Leistung"></div>';
     panel.querySelector('[aria-expanded]')!.addEventListener('click', () => {
       panel.innerHTML = '';
+      const older = doc.createElement('div'); older.id = 'older-list'; older.setAttribute('role','menu'); older.hidden = true;
+      if (portal) {
+        const control=doc.createElement('div'); control.setAttribute('role','menuitem');control.setAttribute('aria-haspopup','menu');control.setAttribute('aria-controls',older.id);
+        control.addEventListener('keydown', e => { if(e.key==='ArrowRight'){control.setAttribute('aria-expanded','true');older.hidden=false;} });
+        panel.append(control); panel.after(older);
+      }
       for (const version of versions) {
         if (unreachable.has(version.id)) continue;
         const row = doc.createElement('div'); row.setAttribute('role', 'menuitemradio');
@@ -77,7 +84,7 @@ function fixture(versionCaption = '', closeDelay: number | null = 0, retained = 
         row.addEventListener('keydown', event => { if (event.key !== 'Enter') return; actions('version'); if (frozen) return;
           state.selectedVersionEntry = version; state.bucketSelections = selections[versions.indexOf(version)]!;
           state.currentBucket = state.bucketSelections[0]!.bucket; state.currentSelection = state.bucketSelections[0]!; render();
-          if (retained && version !== versions[0]) (panel.querySelector('[aria-expanded]') as HTMLElement)?.click(); }); panel.append(row);
+          if (retained && version !== versions[0]) (panel.querySelector('[aria-expanded]') as HTMLElement)?.click(); }); (portal && version !== versions[0] ? older : panel).append(row);
       }
     });
     panel.querySelector('[aria-keyshortcuts]')!.addEventListener('keydown', (event: any) => {
@@ -1682,5 +1689,28 @@ it('keeps Standard and explicit account rows separate when their model slug and 
   expect(await f.api.selectModelSettings(models[1].id, 'ultra')).toBe(false);
   expect(f.state.selectedVersionEntry.id).toBe('future');
   expect(await f.api.selectModelSettings(models[0].id, 'medium')).toBe(true);
+  expect(f.state.selectedVersionEntry.id).toBe('latest');
+});
+
+it('keeps equal effort names on distinct Standard model lanes without enabling denied lanes', async () => {
+  const f = fixture('', 0, true);
+  const sol = f.selections[0]![0]!;
+  f.selections[0]!.push({...sol, bucket: 4, modelSlug: 'other-model', category: {...sol.category, shortLabel: 'Other model'}});
+  const rows = await f.api.inspectModelSettings();
+  const a = rows.find((r: any) => r.id.endsWith('-gpt-5-6-thinking'));
+  const b = rows.find((r: any) => r.id.endsWith('-other-model'));
+  expect(a.efforts).toEqual(['medium','high']); expect(b.efforts).toEqual(['medium']);
+  expect(rows.some((r: any) => r.id.endsWith('-gpt-6-pro'))).toBe(false);
+  expect(await f.api.selectModelSettings(b.id,'medium')).toBe(true);
+  expect(f.state.currentSelection.modelSlug).toBe('other-model');
+  expect(await f.api.selectModelSettings(a.id,'medium')).toBe(true);
+  expect(f.state.currentSelection.modelSlug).toBe('gpt-5-6-thinking');
+});
+
+it('reaches and restores an older row in its controlled sibling portal', async () => {
+  const f = fixture('',0,false,true);
+  expect(await f.api.selectModelSettings('future-model','ultra')).toBe(true);
+  expect(f.state.selectedVersionEntry.id).toBe('future');
+  expect(await f.api.selectModelSettings('gpt-5-6-thinking','high')).toBe(true);
   expect(f.state.selectedVersionEntry.id).toBe('latest');
 });

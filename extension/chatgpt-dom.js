@@ -4028,7 +4028,20 @@ var CLF_DOM = (() => {
       hasRetainedRows: () => retainedRows,
       async version(version, home) {
         const before = await state(); if (!before || !stillCurrent()) return null;
-        const versionRows = () => [...(picker()?.querySelectorAll('[role="menuitemradio"]') || [])].filter(shown);
+        const subToggle = () => {
+          const nodes = [...(picker()?.querySelectorAll('[role="menuitem"][aria-haspopup="menu"]') || [])].filter(shown);
+          return nodes.length === 1 && nodes[0].getAttribute('aria-disabled') !== 'true' ? nodes[0] : null;
+        };
+        // Radix portals the older-model menu beside its parent. Only follow the
+        // native controller relationship, never an unrelated open menu.
+        const submenu = () => {
+          const button = subToggle(); if (button?.getAttribute('aria-expanded') !== 'true') return null;
+          const linked = button.getAttribute('aria-controls') && document.getElementById(button.getAttribute('aria-controls'));
+          const byLabel = button.id && [...document.querySelectorAll('[role="menu"][aria-labelledby]')].filter(n => n.getAttribute('aria-labelledby') === button.id && shown(n));
+          const menu = linked || (byLabel?.length === 1 && byLabel[0]);
+          return menu && menu.getAttribute('role') === 'menu' && shown(menu) ? menu : null;
+        };
+        const versionRows = () => [...new Set([picker(), submenu()].flatMap(root => [...(root?.querySelectorAll('[role="menuitemradio"]') || [])]))].filter(shown);
         const label = before.versions.find(v => v.id === version)?.label;
         if (!label) return null;
         const rowProof = () => {
@@ -4052,6 +4065,11 @@ var CLF_DOM = (() => {
         }
         const homeLabel = home && home !== version ? before.versions.find(v => v.id === home)?.label : undefined;
         if (home && home !== version && !homeLabel) return null;
+        if (!listWasOpen && !await wait(() => versionRows().length > 0)) return null;
+        const matching = text => versionRows().filter(node => pickerVersionNamed(node, text));
+        if ((!matching(label).length || (homeLabel && !matching(homeLabel).length)) && subToggle() && !submenu()) {
+          if (!key(subToggle(), 'ArrowRight') || !await wait(submenu, 600)) return null;
+        }
         const option = await wait(() => {
           const rows = versionRows().filter(node => pickerVersionNamed(node, label) && node.getAttribute('aria-disabled') !== 'true');
           // The way back must be as usable as the way out: exactly one enabled row, as restoring requires.
@@ -4156,7 +4174,7 @@ var CLF_DOM = (() => {
     return 'cos-row-' + (n >>> 0).toString(16).padStart(8, '0');
   }
   function uniqueRow(state, key) {
-    const matches = state?.versions.filter(v => pickerRowId(v.id) === key);
+    const matches = state?.versions.filter(v => pickerRowId(v.id) === key.slice(0, 16));
     return matches?.length === 1 ? matches[0] : null;
   }
   function rowCatalog(states) {
@@ -4166,6 +4184,14 @@ var CLF_DOM = (() => {
       if (!row) continue;
       const available = state.choices.filter(c => c.available);
       // A repeated effort under the same row cannot identify a unique lane.
+      if (state.choices.some(c => state.choices.some(other => other.effort === c.effort && other.id !== c.id))) {
+        for (const id of new Set(available.map(c => c.id))) {
+          const lanes = available.filter(c => c.id === id);
+          const efforts = lanes.filter(c => lanes.filter(other => other.effort === c.effort).length === 1).map(c => c.effort);
+          if (efforts.length) if (key.length + 1 + id.length <= 80) rows.push({id: key + '-' + id, label: (row.label + ' · ' + lanes[0].familyLabel).slice(0, 80), efforts, aliases: []});
+        }
+        continue;
+      }
       const efforts = available.filter(c => available.filter(other => other.effort === c.effort).length === 1).map(c => c.effort);
       if (efforts.length) rows.push({id: key, label: row.label, efforts, aliases: []});
     }
@@ -4365,9 +4391,9 @@ var CLF_DOM = (() => {
         selectionFailed('the model or reasoning effort changed after closing the picker', 'changed');
     };
     let result = false, discovered = null;
-    const scoped = /^cos-row-[0-9a-f]{8}$/.test(model || '');
+    const scoped = /^cos-row-[0-9a-f]{8}(?:-[a-zA-Z0-9._-]+)?$/.test(model || '');
     const selectedModelMatches = (state, choice) => scoped
-      ? uniqueRow(state, model)?.id === state?.version
+      ? uniqueRow(state, model)?.id === state?.version && (!model.slice(17) || model.slice(17) === choice.id)
       : !model || choice.id === model || choice.familyId === model;
     const choose = async () => {
       if (!model && !effort) return true;
@@ -4433,7 +4459,7 @@ var CLF_DOM = (() => {
         const name = normalizeModelLabel(model);
         // Effort only keeps the current model: its efforts, never another model's (CodeRabbit on #1972).
         // An unreadable current model offers nothing, so the request stays unconfirmed.
-        const modelRank = choice => scoped ? 2 : !model ? (current?.familyId && choice.familyId === current.familyId ? 2 : 0)
+        const modelRank = choice => scoped ? (!model.slice(17) || choice.id === model.slice(17) ? 2 : 0) : !model ? (current?.familyId && choice.familyId === current.familyId ? 2 : 0)
           : choice.familyId === model || choice.id === model ? 2
           : name && normalizeModelLabel(choice.familyLabel) === name ? 1 : 0;
         // Every available choice of the requested model, read once across versions, so the effort

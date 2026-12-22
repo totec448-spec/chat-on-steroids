@@ -8493,7 +8493,7 @@ export function commandUrl(
   // A reasoning level rides alone: with a model param beside it ChatGPT reverts the level when the
   // picker closes (#2085, #2287). The page selects and verifies the model itself in the picker.
   if (reasoningEffort) params.push(`reasoning_effort=${encodeURIComponent(reasoningEffort)}`);
-  else if (model && !/^cos-row-[0-9a-f]{8}$/.test(model)) params.push(`model=${encodeURIComponent(model)}`);
+  else if (model && !/^cos-row-[0-9a-f]{8}(?:-[a-zA-Z0-9._-]+)?$/.test(model)) params.push(`model=${encodeURIComponent(model)}`);
   const base = entry ? chatUrl(entry) : 'https://chatgpt.com/';
   return `${base}?${params.join('&')}#${marker}`;
 }
