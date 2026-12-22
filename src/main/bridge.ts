@@ -6419,8 +6419,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             currentBinding.workspaceSha256 !== boundProjectBinding.workspaceSha256) {
           bindingUnavailable = true;
         } else {
+          const approvedRootsBeforeLookup = JSON.stringify(getConfig().roots
+            .filter(root => !root.remote).map(root => ({ name: root.name, path: root.path })));
           const currentWorkspace = await boundLocalProjectWorkspace(currentBinding);
-          workspaceChanged = currentWorkspace.real !== boundProjectWorkspace.real ||
+          const approvedRootsAfterLookup = JSON.stringify(getConfig().roots
+            .filter(root => !root.remote).map(root => ({ name: root.name, path: root.path })));
+          workspaceChanged = approvedRootsAfterLookup !== approvedRootsBeforeLookup ||
+            currentWorkspace.real !== boundProjectWorkspace.real ||
             currentWorkspace.virtual !== boundProjectWorkspace.virtual;
         }
       } catch {
