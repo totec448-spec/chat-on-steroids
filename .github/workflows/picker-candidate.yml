@@ -1,0 +1,26 @@
+name: Picker candidate
+on:
+  push:
+    branches: [fix/explicit-model-picker]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npx vitest run test/model-picker-state.test.ts test/model-picker-locked-instant.test.ts test/model-catalog-workflow.test.ts test/shell-compat.test.ts test/chat-models.test.ts test/renderer-chat-models.test.ts --reporter=dot
+      - run: npm run dist:dir:x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CoS-picker-Windows-x64
+          path: release/win-unpacked
+          if-no-files-found: error
+          retention-days: 7
