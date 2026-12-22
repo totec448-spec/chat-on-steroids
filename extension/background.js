@@ -4732,7 +4732,13 @@ const HANDLERS = {
         target.url !== (latest.url || latest.pendingUrl) ||
         (target.documentId !== undefined && target.documentId !== source.documentId) ||
         (target.navigationEpoch !== undefined && target.navigationEpoch !== source.navigationEpoch)) return { ok: false };
-    const body = JSON.stringify({ nonce: message.nonce, models: message.models, error: message.error, ...(message.instantFallback === true ? { instantFallback: true } : {}), ...(Array.isArray(message.skippedVersions) && message.skippedVersions.length ? { skippedVersions: message.skippedVersions } : {}) });
+    const payload = { nonce: message.nonce, models: message.models, error: message.error, ...(message.instantFallback === true ? { instantFallback: true } : {}) };
+    const names = Array.isArray(message.skippedVersions) ? message.skippedVersions : [];
+    let body = JSON.stringify(payload);
+    for (let count = Math.min(names.length, 20); count > 0; count--) {
+      const candidate = JSON.stringify({ ...payload, skippedVersions: names.slice(0, count) });
+      if (candidate.length <= 12000) { body = candidate; break; }
+    }
     if (body.length > 12000) return { ok: false };
     const result = await call('/models', { method: 'POST', body });
     return result;
