@@ -101,7 +101,9 @@ interface Pending { resolve(reply: { type: number; reader: Reader }): void; reje
 export class SftpClient {
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
-  private buffered: Buffer = Buffer.alloc(0);
+  /** Received bytes not yet consumed, kept as the chunks they arrived in; `buffered` is their total length (#2586). */
+  private chunks: Buffer[] = [];
+  private buffered = 0;
   private failure: SftpError | null = null;
   private versionWaiter: Pending | null = null;
   private extensions = new Set<string>();
@@ -145,16 +147,45 @@ export class SftpClient {
     try { this.output.end(); } catch { /* already gone */ }
   }
 
+  /** The first `count` buffered bytes, without consuming them. Copies only when they span chunks (a split packet header). */
+  private peek(count: number): Buffer {
+    const first = this.chunks[0]!;
+    if (first.length >= count) return first;
+    const out = Buffer.allocUnsafe(count);
+    let at = 0;
+    for (const part of this.chunks) { at += part.copy(out, at, 0, Math.min(part.length, count - at)); if (at >= count) break; }
+    return out;
+  }
+
+  /** Removes and returns the first `count` buffered bytes. A packet spread over several chunks is joined once, here. */
+  private take(count: number): Buffer {
+    this.buffered -= count;
+    const first = this.chunks[0]!;
+    if (first.length >= count) {
+      if (first.length === count) this.chunks.shift(); else this.chunks[0] = first.subarray(count);
+      return first.subarray(0, count);
+    }
+    const parts: Buffer[] = [];
+    let used = 0, need = count;
+    while (need > 0) {
+      const part = this.chunks[used]!;
+      if (part.length <= need) { parts.push(part); used++; need -= part.length; }
+      else { parts.push(part.subarray(0, need)); this.chunks[used] = part.subarray(need); need = 0; }
+    }
+    this.chunks.splice(0, used);
+    return Buffer.concat(parts, count);
+  }
+
   private receive(chunk: Buffer): void {
     if (this.failure) return;
-    this.buffered = this.buffered.length ? Buffer.concat([this.buffered, chunk]) : chunk;
-    while (this.buffered.length >= 5) {
-      const length = this.buffered.readUInt32BE(0);
+    if (chunk.length) { this.chunks.push(chunk); this.buffered += chunk.length; }
+    while (this.buffered >= 5) {
+      const length = this.peek(4).readUInt32BE(0);
       if (length < 1 || length > MAX_PACKET) { this.fail(new SftpError('EPROTO', 'The SSH server sent an invalid SFTP packet')); return; }
-      if (this.buffered.length < 4 + length) return;
-      const type = this.buffered[4]!;
-      const body = this.buffered.subarray(5, 4 + length);
-      this.buffered = this.buffered.subarray(4 + length);
+      if (this.buffered < 4 + length) return;
+      const frame = this.take(4 + length);
+      const type = frame[4]!;
+      const body = frame.subarray(5);
       if (type === Packet.Version) {
         const waiter = this.versionWaiter; this.versionWaiter = null;
         waiter?.resolve({ type, reader: new Reader(body) });
