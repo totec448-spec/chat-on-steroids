@@ -95,6 +95,19 @@ function composerModels() {
     .filter(model => model.efforts.length > 0);
 }
 
+// Group only verified scoped execution IDs from the SAME native picker row. Presentation
+// never becomes a send model: every slider stop carries its original id + supported effort.
+function composerGroup(id: string) { return /^(cos-row-[0-9a-f]{8})-.+$/.exec(id)?.[1] ?? id; }
+function composerStops(id: string, choices = composerModels()) {
+  const group = composerGroup(id);
+  return choices.filter(m => composerGroup(m.id) === group).flatMap(m => m.efforts.map(effort => {
+    const native = m.pickerLanes?.find(lane => lane.effort === effort);
+    const name = native?.name ?? m.label.split(' · ').slice(1).join(' · ');
+    return { id: m.id, effort, order: native?.order, text: () => group !== id && name
+      ? name.replace(/^GPT-(?=\d)/i, '') + ' ' + effortLabel(effort) : effortLabel(effort) };
+  })).sort((a,b) => (a.order ?? 128) - (b.order ?? 128));
+}
+
 function options(select: HTMLSelectElement, choices: Array<{ id: string; label: string | (() => string) }>, value: string): void {
   const option = (label: string | (() => string), id: string) => {
     const node = el('option', '', label) as HTMLOptionElement; node.value = id; return node;
@@ -205,10 +218,10 @@ function paintPair(modelId: string, effortId: string, modelValue?: string, effor
 }
 
 /** The next shortcut action is a projection of the same select Send reads. */
-function paintEffortShortcut(supported: readonly ReasoningEffort[]): void {
+function paintEffortShortcut(supported: readonly ReasoningEffort[], atStart?: boolean, startLabel?: () => string, endLabel?: () => string): void {
   const spark = document.getElementById('composerSpark') as HTMLButtonElement | null;
   if (!spark) return;
-  const minimum = supported.length > 1 && $<HTMLSelectElement>('composerReasoning').value === supported[0];
+  const minimum = atStart ?? (supported.length > 1 && $<HTMLSelectElement>('composerReasoning').value === supported[0]);
   const action = minimum ? 'max' : 'min';
   if (spark.dataset.action !== action) {
     for (const glyph of spark.querySelectorAll<HTMLElement>('.ico')) {
@@ -218,8 +231,8 @@ function paintEffortShortcut(supported: readonly ReasoningEffort[]): void {
   spark.dataset.action = action;
   spark.disabled = supported.length < 2;
   const label = () => spark.disabled ? t('Thinking effort') : minimum
-    ? t('Use maximum effort: {0}', [effortLabel(supported.at(-1)!)])
-    : t('Use minimum effort: {0}', [effortLabel(supported[0]!)]);
+    ? t('Use maximum effort: {0}', [endLabel?.() ?? effortLabel(supported.at(-1)!)])
+    : t('Use minimum effort: {0}', [startLabel?.() ?? effortLabel(supported[0]!)]);
   ui(spark, 'title', label); ui(spark, 'aria-label', label);
 }
 
@@ -240,8 +253,11 @@ function paintComposerChoices(): void {
   const signature = choicesSignature(choices);
   if (models.dataset.signature === signature) return;
   models.dataset.signature = signature;
-  const supported = choices.find(choice => choice.id === selected.value)?.efforts ?? [];
-  paintEffortShortcut(supported);
+  const stops = composerStops(selected.value, choices);
+  const supported = stops.map(s => s.effort);
+  const currentIndex = () => stops.findIndex(s => s.id === selected.value && s.effort === effort.value);
+  const repaintSpark = () => paintEffortShortcut(supported, currentIndex() === 0, stops[0]?.text, stops.at(-1)?.text);
+  repaintSpark();
   modelOptions.replaceChildren();
   powers.replaceChildren();
   const title = document.getElementById('composerPowerTitle');
@@ -283,39 +299,58 @@ function paintComposerChoices(): void {
     });
     modelOptions.append(button);
   }
+  const visited = new Set<string>();
+  const nested = new Map<string, HTMLDetailsElement>();
   for (const choice of distinctModelChoices(choices)) {
+    const group = composerGroup(choice.id);
+    if (visited.has(group)) continue;
+    visited.add(group);
+    const groupLabel = group !== choice.id ? choices.find(m => m.id === choice.id)!.label.split(' · ')[0]! : choice.label;
     const button = el('button', 'model-choice') as HTMLButtonElement;
     button.type = 'button'; button.dataset.keepMenu = 'true'; button.dataset.model = choice.id;
-    button.setAttribute('aria-pressed', String(choice.id === selected.value));
-    button.append(el('span', '', choice.label), icon('i-check'));
+    button.setAttribute('aria-pressed', String(group === composerGroup(selected.value)));
+    button.append(el('span', '', groupLabel), icon('i-check'));
     button.addEventListener('click', event => {
       // Repainting the choices detaches this button before the document listener.
       // Keep the model menu open without giving it a second selection authority.
       event.stopPropagation();
-      if (selected.value === choice.id) return;
+      if (composerGroup(selected.value) === group) return;
       const focused = document.activeElement === button;
       selected.value = choice.id;
       selected.dispatchEvent(new window.Event('change', { bubbles: true }));
       if (focused) models.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
     });
-    modelOptions.append(button);
+    const section = choices.find(m => m.id === choice.id)?.pickerSubmenu;
+    if (!section) modelOptions.append(button);
+    else {
+      let details = nested.get(section);
+      if (!details) {
+        details = document.createElement('details');
+        details.append(el('summary', 'model-choice', section)); nested.set(section, details);
+      }
+      if (group === composerGroup(selected.value)) details.open = true;
+      details.append(button);
+    }
   }
-  const current = supported.findIndex(power => power === effort.value);
+  for (const details of nested.values()) modelOptions.append(details);
+  const current = currentIndex();
   if (composerContext?.automatic) {
     if (title) ui(title, 'textContent', () => t("Automatic"));
     if (subtitle) ui(subtitle, 'textContent', () => t("Sent without choosing a model"));
     return;
   }
-  if (title) ui(title, 'textContent', () => current < 0 ? t('Previous selection unavailable') : effortLabel(effort.value));
-  const selectedLabel = distinctModelChoices(choices).find(choice => choice.id === selected.value)?.label;
+  if (title) ui(title, 'textContent', () => current < 0 ? t('Previous selection unavailable') : stops[current]!.text());
+  const selectedLabel = composerGroup(selected.value) !== selected.value ? choices.find(m => m.id === selected.value)?.label.split(' · ')[0] : distinctModelChoices(choices).find(choice => choice.id === selected.value)?.label;
   if (subtitle) ui(subtitle, 'textContent', () => typeof selectedLabel === 'function' ? selectedLabel() : selectedLabel ?? t('Select model'));
   if (!supported.length) return;
-  const choose = (power: ReasoningEffort | string): void => {
+  const choose = (index: number): void => {
+    const stop = stops[index]!;
     if (composerContext) composerContext.edited = true;
-    effort.value = power;
-    if (title) ui(title, 'textContent', () => effortLabel(power));
+    if (selected.value !== stop.id) paintPair('composerModel', 'composerReasoning', stop.id, stop.effort);
+    else effort.value = stop.effort;
+    if (title) ui(title, 'textContent', stop.text);
     paintComposerLabel();
-    paintEffortShortcut(supported);
+    repaintSpark();
     models.dataset.signature = choicesSignature(choices);
   };
   // One effort (an Instant model) is not a choice: no slider, just its name. A stale saved
@@ -325,7 +360,7 @@ function paintComposerChoices(): void {
     const only = supported[0]!;
     const use = el('button', 'btn power-single', () => t('Use effort: {0}', [effortLabel(only)])) as HTMLButtonElement;
     use.type = 'button'; use.dataset.keepMenu = 'true';
-    use.addEventListener('click', event => { event.stopPropagation(); choose(only); use.remove(); });
+    use.addEventListener('click', event => { event.stopPropagation(); choose(0); use.remove(); });
     powers.append(use);
     return;
   }
@@ -337,7 +372,7 @@ function paintComposerChoices(): void {
   ui(slider, 'aria-label', () => t('Thinking effort'));
   const nearest = (): number => Math.max(0, Math.min(last, Math.round(Number(slider.value))));
   const paintPosition = (value: number): void => { track.style.setProperty('--power-fraction', String(value / last)); };
-  const announce = (index: number): void => { ui(slider, 'aria-valuetext', () => effortLabel(supported[index]!)); };
+  const announce = (index: number): void => { ui(slider, 'aria-valuetext', stops[index]!.text); };
   for (let index = 0; index <= last; index++) {
     const stop = el('span', 'power-stop'); stop.style.setProperty('--power-stop', String(index / last)); track.append(stop);
   }
@@ -348,7 +383,7 @@ function paintComposerChoices(): void {
   else ui(slider, 'aria-valuetext', () => t('Choose an available model and effort'));
   const pick = (index: number): void => {
     announce(index);
-    if (index !== shown || effort.value !== supported[index]) { shown = index; choose(supported[index]!); }
+    if (index !== shown || index !== currentIndex()) { shown = index; choose(index); }
   };
   // Test DOMs and hidden windows may lack animation frames; settling then just lands at once.
   const frame = (callback: FrameRequestCallback): number => typeof requestAnimationFrame === 'function' ? requestAnimationFrame(callback) : (callback(performance.now() + 1000), 0);
@@ -381,7 +416,7 @@ function paintComposerChoices(): void {
   // the existing send authority, and no separate model selection state is introduced.
   track.append(slider);
   const endpoints = el('div', 'effort-endpoints');
-  endpoints.append(el('span', '', () => effortLabel(supported[0]!)), el('span', '', () => effortLabel(supported[last]!)));
+  endpoints.append(el('span', '', stops[0]!.text), el('span', '', stops[last]!.text));
   powers.append(track, endpoints);
 }
 
@@ -554,15 +589,17 @@ export function initChatModels(onPaint?: () => void): void {
   document.getElementById('composerSpark')?.addEventListener('click', event => {
     const spark = event.currentTarget as HTMLElement;
     const effort = $<HTMLSelectElement>('composerReasoning');
-    const supported = composerModels().find(model => model.id === $<HTMLSelectElement>('composerModel').value)?.efforts ?? [];
-    if (supported.length < 2) return;
-    const minimum = effort.value === supported[0];
+    const model = $<HTMLSelectElement>('composerModel');
+    const stops = composerStops(model.value);
+    if (stops.length < 2) return;
+    const minimum = model.value === stops[0]!.id && effort.value === stops[0]!.effort;
     const outgoing = spark.querySelector<HTMLElement>(minimum ? '.spark-brain' : '.spark-lightning');
     const incoming = spark.querySelector<HTMLElement>(minimum ? '.spark-lightning' : '.spark-brain');
     const glyphs = [...spark.querySelectorAll<HTMLElement>('.ico')];
     for (const glyph of glyphs) for (const animation of glyph.getAnimations()) animation.cancel();
     // Change the existing selection synchronously; animation never commits or restores it.
-    effort.value = minimum ? supported.at(-1)! : supported[0]!;
+    const stop = minimum ? stops.at(-1)! : stops[0]!;
+    paintPair('composerModel', 'composerReasoning', stop.id, stop.effort);
     effort.dispatchEvent(new window.Event('change', { bubbles: true }));
     if (!outgoing || !incoming) return;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;

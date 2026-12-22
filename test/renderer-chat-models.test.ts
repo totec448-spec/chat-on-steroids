@@ -794,3 +794,32 @@ it('offers Off, the Goal chat\'s own model and this account\'s models for the st
   expect(reviewer.selectedOptions[0]!.disabled).toBe(true);
   expect(reviewer.selectedOptions[0]!.textContent).toBe('retired-model · not verified');
 });
+
+it('groups native versions and older models without merging execution choices', async () => {
+  dom = new JSDOM(await readFile('src/renderer/index.html', 'utf8'));
+  vi.stubGlobal('window',dom.window); vi.stubGlobal('document',dom.window.document);
+  const prefix='cos-row-1234abcd-', direct='cos-row-2345bcde';
+  const models=[
+    { id:direct,label:'GPT-6.2 Sol',efforts:['none'] },
+    ...[['a','6.2 Sol',['none']],['b','6.2 Sol',['medium','high']],['c','6.3 Astra',['low','medium']]].map(([id,name,efforts])=>({
+      id:prefix+id,label:'Standard · '+name,efforts
+    })),
+    {id:'cos-row-3456cdef',label:'Old model',efforts:['none'],pickerSubmenu:'Äldre modeller'}
+  ];
+  Object.assign(dom.window,{api:{getChatModels:async()=>({ok:true,data:{state:'ready',models}})}});
+  const {initChatModels,applyChatModels,composerSendModel}=await import('../src/renderer/chat-models.js');
+  initChatModels();applyChatModels({multiAgent:{},goal:{}} as Config);await Promise.resolve();
+  const doc=dom.window.document, choices=doc.getElementById('composerModelOptions')!;
+  expect([...choices.querySelectorAll(':scope > button')].map(b=>b.textContent)).toEqual(['Automatic','GPT-6.2 Sol','Standard']);
+  expect(choices.querySelector('details > summary')?.textContent).toBe('Äldre modeller');
+  expect(choices.querySelector('details > button')?.textContent).toBe('Old model');
+  choices.querySelector<HTMLButtonElement>('[data-model="'+prefix+'a"]')!.click();
+  const slider=doc.querySelector<HTMLInputElement>('#composerPowerChoices input')!;
+  expect(slider.max).toBe('4');
+  for(const [i,[id,effort]] of [['a','none'],['b','medium'],['b','high'],['c','low'],['c','medium']].entries()){
+    slider.value=String(i);slider.dispatchEvent(new dom.window.Event('input'));
+    expect(composerSendModel()).toEqual({model:prefix+id,reasoningEffort:effort});
+  }
+  choices.querySelector<HTMLButtonElement>('[data-model="'+direct+'"]')!.click();
+  expect(composerSendModel()).toEqual({model:direct,reasoningEffort:'none'});
+});

@@ -3909,6 +3909,7 @@ var CLF_DOM = (() => {
     const picker = () => document.querySelector(PICKER);
     const trigger = modelPickerTrigger;
     let motion = null, openingRefusal = null, retainedRows = false;
+    const submenus = new Map();
     const openPicker = () => {
       const panel = picker();
       return panel && panel.closest('[role="menu"],[role="dialog"]')?.getAttribute('data-state') !== 'closed' ? panel : null;
@@ -4026,6 +4027,7 @@ var CLF_DOM = (() => {
       // `home` is the version to come back to: with no row for it in the list there is no way back, so the
       // list is not used to leave it (#2305: a version in the "Older models" submenu has no row at all).
       hasRetainedRows: () => retainedRows,
+      submenus,
       async version(version, home) {
         const before = await state(); if (!before || !stillCurrent()) return null;
         const subToggle = () => {
@@ -4076,6 +4078,14 @@ var CLF_DOM = (() => {
           const back = homeLabel ? versionRows().filter(node => pickerVersionNamed(node, homeLabel) && node.getAttribute('aria-disabled') !== 'true') : [];
           return rows.length === 1 && (!homeLabel || back.length === 1) ? rows[0] : null;
         }, listWasOpen ? 600 : 3000);
+        const nested = submenu();
+        if (nested) {
+          const caption = String(subToggle()?.getAttribute('aria-label') || subToggle()?.textContent || 'Older models').trim().slice(0, 80);
+          for (const v of before.versions) {
+            const matches = versionRows().filter(node => pickerVersionNamed(node,v.label));
+            if (matches.length === 1 && nested.contains(matches[0])) submenus.set(v.id,caption || 'Older models');
+          }
+        }
         if (!key(option, 'Enter')) return null;
         return state(next => next.version === version && rowProof());
       },
@@ -4177,23 +4187,26 @@ var CLF_DOM = (() => {
     const matches = state?.versions.filter(v => pickerRowId(v.id) === key.slice(0, 16));
     return matches?.length === 1 ? matches[0] : null;
   }
-  function rowCatalog(states) {
+  function rowCatalog(states, submenus) {
     const rows = [];
     for (const state of states.values()) {
       const key = pickerRowId(state.version), row = uniqueRow(state, key);
       if (!row) continue;
+      const parent = submenus.get(state.version);
+      const section = parent ? {pickerSubmenu: parent} : {};
       const available = state.choices.filter(c => c.available);
       // A repeated effort under the same row cannot identify a unique lane.
       if (state.choices.some(c => state.choices.some(other => other.effort === c.effort && other.id !== c.id))) {
         for (const id of new Set(available.map(c => c.id))) {
           const lanes = available.filter(c => c.id === id);
           const efforts = lanes.filter(c => lanes.filter(other => other.effort === c.effort).length === 1).map(c => c.effort);
-          if (efforts.length) if (key.length + 1 + id.length <= 80) rows.push({id: key + '-' + id, label: (row.label + ' · ' + lanes[0].familyLabel).slice(0, 80), efforts, aliases: []});
+          if (efforts.length) if (key.length + 1 + id.length <= 80) rows.push({...section, id: key + '-' + id, label: (row.label + ' · ' + lanes[0].familyLabel).slice(0, 80), efforts, aliases: [],
+            pickerLanes: lanes.filter(c => efforts.includes(c.effort)).map(c => ({effort: c.effort, name: c.label, order: state.choices.indexOf(c)}))});
         }
         continue;
       }
       const efforts = available.filter(c => available.filter(other => other.effort === c.effort).length === 1).map(c => c.effort);
-      if (efforts.length) rows.push({id: key, label: row.label, efforts, aliases: []});
+      if (efforts.length) rows.push({...section, id: key, label: row.label, efforts, aliases: []});
     }
     return rows;
   }
@@ -4340,7 +4353,7 @@ var CLF_DOM = (() => {
     if (skipped) failure('versions_skipped');
     // The catalog is the account's own: the Instant fallback only, named so the app logs why (#2571).
     if (fallback) failure('instant_fallback');
-    return ui.hasRetainedRows() ? rowCatalog(observedRows) : [...result.values()];
+    return ui.hasRetainedRows() ? rowCatalog(observedRows, ui.submenus) : [...result.values()];
   }
   /**
    * Why the last model/effort selection was not confirmed, in a few words for the log and the failure
