@@ -1,4 +1,5 @@
 import type http from 'node:http';
+import { logInfo } from './logger.js';
 import type { ControlApiEvent } from '../shared/control-api.js';
 import { eventStreamQuery, RequestError, STREAM_PAGE, streamEvents } from './control-reads.js';
 import { onSessionChange } from './session/recorder.js';
@@ -55,7 +56,8 @@ export async function serveEventStream(
 
   let from = query.from;
   let ended = false;
-  let reading = false;
+  // The initial read owns the same single-flight slot as later pages.
+  let reading = true;
   let readAgain = false;
   const timers: NodeJS.Timeout[] = [];
   let unsubscribe: (() => void) | null = null;
@@ -63,6 +65,7 @@ export async function serveEventStream(
   const end = (reason: string): void => {
     if (ended) return;
     ended = true;
+    logInfo(`control stream: stopped (${reason})`);
     for (const timer of timers) clearTimeout(timer);
     unsubscribe?.();
     streams.delete(stream);
@@ -78,15 +81,25 @@ export async function serveEventStream(
   const send = (events: ControlApiEvent[], nextFrom: number): void => {
     // A client can stop between frames. Sequence order makes Last-Event-ID safe even when
     // presentation chronology placed a revised message ahead of an earlier-sequence row.
-    for (const event of events.toSorted((left, right) => left.seq - right.seq)) res.write(frame(event));
+    // streamEvents owns this newly projected array. Stop at the first frame
+    // over budget instead of serializing the rest of a large page.
+    events.sort((left, right) => left.seq - right.seq);
+    for (const event of events) {
+      if (ended || res.destroyed || res.writableEnded) return end('client');
+      res.write(frame(event));
+      if (res.writableLength > MAX_BUFFERED_BYTES) return end('slow_consumer');
+    }
     from = Math.max(from, nextFrom);
-    if (res.writableLength > MAX_BUFFERED_BYTES) end('slow_consumer');
   };
 
   /** Reads until the stream has caught up. A notice that arrives meanwhile asks for one more pass. */
   const catchUp = async (): Promise<void> => {
     if (ended) return;
-    if (reading) { readAgain = true; return; }
+    if (reading) {
+      if (!readAgain && !res.headersSent) logInfo('control stream: change during initial read, deferring catch-up');
+      readAgain = true;
+      return;
+    }
     reading = true;
     try {
       do {
@@ -108,16 +121,28 @@ export async function serveEventStream(
     }
   };
 
+  // Subscribe before the first asynchronous read. A write in that gap
+  // schedules one catch-up, and a client leaving releases its slot immediately.
+  const closed = () => end('client');
+  res.once('close', closed);
+  if (res.destroyed || res.writableEnded) return closed();
+  unsubscribe = onSessionChange((change) => {
+    if (change.allTranscripts || change.sessionIds?.includes(sessionId)) void catchUp();
+  });
   let first;
   try {
     first = await firstRead(() => streamEvents(sessionId, from, query.kinds));
   } catch (error) {
+    if (ended) return;
+    // Leave the untouched response for the caller's JSON error.
     ended = true;
+    unsubscribe();
+    res.off('close', closed);
     streams.delete(stream);
     throw error;
   }
-  // Stopped while the first read ran: `end` already closed the connection.
   if (ended) return;
+  reading = false;
 
   res.writeHead(200, {
     'content-type': 'text/event-stream; charset=utf-8',
@@ -125,7 +150,6 @@ export async function serveEventStream(
     // Not reused after its `end` frame, so a stopping listener does not wait on it.
     connection: 'close'
   });
-  res.on('close', () => end('client'));
   // Sent at once: headers alone are not flushed, and a quiet chat would look like a dead connection
   // until the first heartbeat.
   res.write(': stream open\n\n');
@@ -133,13 +157,14 @@ export async function serveEventStream(
   if (ended) return;
 
   const every = (ms: number, run: () => void): void => { const timer = setInterval(run, ms); timer.unref(); timers.push(timer); };
-  every(timing.heartbeatMs, () => { if (!ended) res.write(': keep-alive\n\n'); });
+  every(timing.heartbeatMs, () => {
+    if (ended) return;
+    res.write(': keep-alive\n\n');
+    if (res.writableLength > MAX_BUFFERED_BYTES) end('slow_consumer');
+  });
   every(timing.pollMs, () => void catchUp());
   const life = setTimeout(() => end('max_duration'), timing.maxLifeMs);
   life.unref();
   timers.push(life);
-  unsubscribe = onSessionChange((change) => {
-    if (change.allTranscripts || change.sessionIds?.includes(sessionId)) void catchUp();
-  });
-  if (first.events.length >= STREAM_PAGE) void catchUp();
+  if (readAgain || first.events.length >= STREAM_PAGE) void catchUp();
 }
