@@ -41,7 +41,7 @@ it('switches the observed Work surface to Chat once without relying on translate
   expect(await api.prepareChatModelSurface()).toBe(true); expect(click).toHaveBeenCalledTimes(1);
   expect(await api.prepareChatModelSurface()).toBe(true); expect(click).toHaveBeenCalledTimes(1);
 });
-function fixture(versionCaption = '', closeDelay: number | null = 0, retained = false, portal = false) {
+function fixture(versionCaption = '', closeDelay: number | null = 0, retained = false, portal = false, nativeCaptions = false) {
   page = new JSDOM('<form><div id="prompt-textarea" contenteditable="true"></div><div data-testid="composer-trailing-actions"><button type="button" aria-haspopup="menu">Denkaufwand</button><button data-testid="send-button">Senden</button></div></form>', { url: 'https://chatgpt.com/', runScripts: 'outside-only' });
   const win = page.window, doc = win.document;
   Object.defineProperty(win.HTMLElement.prototype, 'getClientRects', { value() { return this.hidden ? [] : [{}]; } });
@@ -65,6 +65,13 @@ function fixture(versionCaption = '', closeDelay: number | null = 0, retained = 
     (panel as any).__reactFiber$test = { memoizedProps: props, return: null };
     doc.querySelector('#older-list')?.remove();
     panel.innerHTML = '<div role="menuitem" aria-expanded="false">Modell auswählen</div><div role="menuitem" aria-keyshortcuts="ArrowLeft ArrowRight" aria-label="Leistung"></div>';
+    if(nativeCaptions) {
+      const row = panel.querySelector('[aria-expanded]')!; row.setAttribute('aria-label','Välj modell');
+      row.textContent = 'Modell ' + state.currentBucket + ' · Nivå ' + state.currentSelection.thinkingEffort;
+      const slider=panel.querySelector('[aria-keyshortcuts]')!;
+      slider.setAttribute('data-reasoning-slider','true');
+      slider.innerHTML = '<span role="slider" aria-valuemin="0" aria-valuemax="'+(state.bucketSelections.length-1)+'" aria-valuenow="'+state.bucketSelections.findIndex(c=>c.bucket===state.currentBucket)+'"></span>';
+    }
     panel.querySelector('[aria-expanded]')!.addEventListener('click', () => {
       panel.innerHTML = '';
       const older = doc.createElement('div'); older.id = 'older-list'; older.setAttribute('role','menu'); older.hidden = true;
@@ -1726,4 +1733,15 @@ it('does not adopt a row selected as a side effect of opening an existing conver
   expect(await f.api.inspectModelSettings(()=>true,failure)).toBeNull();
   expect(f.state.currentSelection).toBe(before);
   expect(failure).toHaveBeenCalledWith('model_unconfirmed');
+});
+
+it('captures translated lane captions in verified slider order and returns to the original position',async()=>{
+  const f=fixture('',0,true,false,true);
+  const c=f.selections[0]![0]!;
+  f.selections[0]!.splice(2,1,{...c,bucket:3,modelSlug:'other-model'});
+  const rows=await f.api.inspectModelSettings();
+  const lanes=rows.flatMap((r:any)=>r.pickerLanes??[]).sort((a:any,b:any)=>a.order-b.order);
+  expect(lanes.map((c:any)=>c.caption)).toEqual(['Modell 1 · Nivå standard','Modell 2 · Nivå extended','Modell 3 · Nivå standard']);
+  expect(f.state.currentBucket).toBe(2);
+  expect(f.state.selectedVersionEntry.id).toBe('latest');
 });

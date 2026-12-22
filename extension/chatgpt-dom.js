@@ -4089,6 +4089,48 @@ var CLF_DOM = (() => {
         if (!key(option, 'Enter')) return null;
         return state(next => next.version === version && rowProof());
       },
+      // Capture the website's own translated, currently visible lane name. Never use
+      // display text as an execution identity or touch a locked/unreadable step.
+      async laneCaptions(initial) {
+        const choices = initial.choices, order = initial.lanes ?? choices.map(c => c.bucket);
+        if (!choices.some(c => choices.some(d => c.id !== d.id && c.effort === d.effort)) ||
+            order.length !== choices.length || order.length > 12 || choices.some(c => !c.available)) return;
+        const caption = bucket => {
+          const panel = picker();
+          const control = panel?.querySelector('[role="menuitem"][data-reasoning-slider] [role="slider"]');
+          if (!control || Number(control.getAttribute('aria-valuemin')) !== 0 ||
+              Number(control.getAttribute('aria-valuemax')) !== order.length - 1 ||
+              Number(control.getAttribute('aria-valuenow')) !== order.indexOf(bucket)) return '';
+          const nodes = [...panel.querySelectorAll('[role="menuitem"][aria-label]')].filter(n =>
+            shown(n) && !n.hasAttribute('data-reasoning-slider') && !n.hasAttribute('aria-keyshortcuts') && !n.hasAttribute('aria-haspopup'));
+          if (nodes.length !== 1) return '';
+          const name = String(nodes[0].innerText ?? nodes[0].textContent ?? '').replace(/\s+/g,' ').trim();
+          return name && name.length <= 80 && name !== nodes[0].getAttribute('aria-label') ? name : '';
+        };
+        if (!caption(initial.currentBucket)) return; // Different layout: use observed model name + app effort translation.
+        const captions = new Map();
+        try {
+          for (const bucket of order) {
+            if (!stillCurrent()) throw new Error('inspection interrupted');
+            const state = await this.bucket(bucket);
+            const expected = choices.find(c => c.bucket === bucket);
+            const actual = state?.choices.find(c => c.bucket === state.currentBucket);
+            if (state?.version !== initial.version || actual?.bucket !== bucket || actual.id !== expected.id ||
+                actual.effort !== expected.effort || !actual.available) throw new Error('lane changed');
+            const name = caption(bucket);
+            if (!name) break;
+            captions.set(bucket,name);
+          }
+        } finally {
+          if (!stillCurrent()) throw new Error('inspection interrupted');
+          const restored = await this.bucket(initial.currentBucket);
+          if (restored?.version !== initial.version || restored.currentBucket !== initial.currentBucket)
+            throw new Error('lane restore failed');
+        }
+        // A stale header cannot label two different stops. Fall back instead of guessing.
+        if (captions.size === order.length && new Set(captions.values()).size === captions.size)
+          for (const c of choices) c.pickerCaption = captions.get(c.bucket);
+      },
       async bucket(bucket) {
         let current = await state();
         const press = direction => {
@@ -4201,7 +4243,7 @@ var CLF_DOM = (() => {
           const lanes = available.filter(c => c.id === id);
           const efforts = lanes.filter(c => lanes.filter(other => other.effort === c.effort).length === 1).map(c => c.effort);
           if (efforts.length) if (key.length + 1 + id.length <= 80) rows.push({...section, id: key + '-' + id, label: (row.label + ' · ' + lanes[0].familyLabel).slice(0, 80), efforts, aliases: [],
-            pickerLanes: lanes.filter(c => efforts.includes(c.effort)).map(c => ({effort: c.effort, name: c.label, order: state.choices.indexOf(c)}))});
+            pickerLanes: lanes.filter(c => efforts.includes(c.effort)).map(c => ({effort: c.effort, name: c.label, ...(c.pickerCaption ? {caption: c.pickerCaption} : {}), order: (state.lanes ?? state.choices.map(x => x.bucket)).indexOf(c.bucket)}))});
         }
         continue;
       }
@@ -4298,6 +4340,7 @@ var CLF_DOM = (() => {
       // version list) is skipped and named; one such version used to fail the whole catalog.
       // The version the picker opened on is read as it stands. Leaving it needs a row to come back to: a
       // current version with none (also in the submenu) is never left, so the picker is not moved off it.
+      await ui.laneCaptions(original);
       observedRows.set(original.version, original);
       collectModelChoices(result, original);
       for (const version of original.versions) {
@@ -4307,6 +4350,7 @@ var CLF_DOM = (() => {
         if (!inspecting()) break;
         if (!state) { skipped += 1; continue; }
         inspectedPanel = document.querySelector(PICKER);
+        await ui.laneCaptions(state);
         observedRows.set(state.version, state);
         collectModelChoices(result, state);
       }
