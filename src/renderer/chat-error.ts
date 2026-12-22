@@ -6,18 +6,26 @@ import { currentLanguage, t } from './i18n.js';
 type ChatError = Extract<SessionEvent, { kind: 'chat_error' }>;
 
 /** Project legacy reload duplicates without rewriting their forensic history. */
-export function duplicateChatErrors(history: readonly SessionEvent[]): Set<number> {
+function indexChatErrors(history: readonly SessionEvent[]) {
+  const ordered = [...history].sort((a, b) => positionOf(a) - positionOf(b));
   const duplicates = new Set<number>();
   let question: number | undefined;
   const notices = new Map<string, number>();
-  for (const event of [...history].sort((a, b) => positionOf(a) - positionOf(b))) {
+  for (const event of ordered) {
     if (event.kind === 'user_message') { question = positionOf(event); notices.clear(); }
     if (event.kind !== 'chat_error' || event.recoverable !== true || question === undefined) continue;
     const key = chatErrorMessageKey(event.message.text, true);
     if (notices.has(key)) duplicates.add(event.seq);
     else notices.set(key, event.seq);
   }
-  return duplicates;
+  return { ordered, duplicates };
+}
+
+export function duplicateChatErrors(history: readonly SessionEvent[]): Set<number>;
+export function duplicateChatErrors(history: readonly SessionEvent[], mode: 'includeOrder'): ReturnType<typeof indexChatErrors>;
+export function duplicateChatErrors(history: readonly SessionEvent[], mode?: 'includeOrder') {
+  const index = indexChatErrors(history);
+  return mode ? index : index.duplicates;
 }
 
 /** The retry time as a clock time, with the day when the wait ends on another day than the notice. */
@@ -38,7 +46,8 @@ const RESOLVED_NOTICES_LIMIT = 1000;
 const noticeKey = (error: ChatError): string => `${error.seq}:${error.time}:${error.turnId ?? ''}:${error.message.text}`;
 
 /** Presentation only: never infer send/reload authority from error prose. */
-export function chatErrorPresentation(error: ChatError, history: readonly SessionEvent[] = [], chat: { proModel?: boolean } = {}) {
+export function chatErrorPresentation(error: ChatError, history: readonly SessionEvent[] = [],
+  chat: { proModel?: boolean } = {}, index?: ReturnType<typeof indexChatErrors>) {
   const text = error.message.text.trim();
   if (text === CONVERSATION_DELETED) return { title: t('Chat deleted in ChatGPT'),
     message: t('ChatGPT no longer has this chat, so nothing more can be sent to it.'),
@@ -70,7 +79,7 @@ export function chatErrorPresentation(error: ChatError, history: readonly Sessio
   let repair: Extract<SessionEvent, { kind: 'progress' }> | undefined;
   let continued = 0;
   let completed = 0;
-  const duplicates = duplicateChatErrors(history);
+  const { duplicates, ordered } = index ?? indexChatErrors(history);
   const question = history.filter(event => event.kind === 'user_message' && positionOf(event) < error.seq)
     .reduce((latest, event) => Math.max(latest, positionOf(event)), 0);
   // The error budget belongs to this question, including an earlier, different
@@ -79,7 +88,7 @@ export function chatErrorPresentation(error: ChatError, history: readonly Sessio
     event.kind === 'progress' && event.source === 'app' && event.progressId?.startsWith('browser-repair:') &&
     positionOf(event) > question && event.seq < error.seq &&
     /^(?:Reloaded|Reopened) chat to recover an interrupted response\.$/.test(event.message.text)) : undefined;
-  for (const event of [...history].sort((a, b) => positionOf(a) - positionOf(b))) {
+  for (const event of ordered) {
     if ((event.kind === 'assistant_message' ? event.seq : positionOf(event)) <= error.seq || duplicates.has(event.seq)) continue;
     if (event.kind === 'user_message' || event.kind === 'chat_error' ||
         (!question && event.kind === 'turn_start' && event.turnId !== error.turnId)) break;

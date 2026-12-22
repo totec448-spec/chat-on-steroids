@@ -171,3 +171,18 @@ it('names a conversation ChatGPT closed at its maximum length and points to a ne
     message: 'ChatGPT\u2019s own length limit for this conversation was reached, so it accepts no more messages. The context meter is only the app\u2019s estimate and can read well below that limit.',
     next: 'Start a new chat to continue. This history stays in the app. Compact & Resume, run before this point, carries the work into a fresh chat; lower \u201cCompact automatically\u201d in Settings to start it earlier.', resolved: false, reloaded: false });
 });
+
+it('uses the supplied error order without sorting the history again', () => {
+  const failed = error('Connection interrupted', { recoverable: true });
+  const history = [repair('Reloaded chat'), failed];
+  const index = duplicateChatErrors(history, 'includeOrder');
+  const expected = chatErrorPresentation(failed, history);
+  expect(expected.next).toContain('Reloaded chat');
+  const guarded = new Proxy(history, {
+    get(target, key, receiver) {
+      if (key === Symbol.iterator) throw new Error('rebuilt the error order');
+      return Reflect.get(target, key, receiver);
+    }
+  });
+  expect(chatErrorPresentation(failed, guarded, { proModel: true }, index)).toEqual(expected);
+});

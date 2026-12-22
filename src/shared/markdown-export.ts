@@ -28,28 +28,36 @@ export function transcriptEntries(events: readonly SessionEvent[]): TranscriptEn
   // stamp on a revision, such as a delivery confirmed after the answer, does not move it.
   // Revisions are collapsed first, to the latest one at the message's first position, so an older
   // final snapshot of an answer (legacy journals kept several) cannot lift it above a later message.
-  const revisions = new Map<string, Said[]>();
+  const revisions = new Map<string, { latest: Said; origin: number }>();
+  const ordered: SessionEvent[] = [];
   let anonymous = 0;
   for (const event of events) {
-    if (event.kind !== 'user_message' && event.kind !== 'assistant_message') continue;
+    if (event.kind !== 'user_message' && event.kind !== 'assistant_message') {
+      ordered.push(event);
+      continue;
+    }
     if (event.kind === 'assistant_message' && !event.final) continue;
     const id = event.messageId ? `${event.kind}\u0000${event.messageId}` : `anonymous\u0000${anonymous++}`;
-    revisions.set(id, [...(revisions.get(id) ?? []), event]);
+    const prior = revisions.get(id);
+    if (!prior) revisions.set(id, { latest: event, origin: positionOf(event) });
+    else {
+      prior.origin = Math.min(prior.origin, positionOf(event));
+      if (event.seq > prior.latest.seq) prior.latest = event;
+    }
   }
-  const collapsed = [...revisions.values()].map(list => {
-    const latest = list.reduce((newest, event) => event.seq > newest.seq ? event : newest);
-    return { latest, placed: { ...latest, origin: Math.min(...list.map(positionOf)) } as Said };
-  });
-  const place = new Map<SessionEvent, number>();
-  const others = events.filter(event => event.kind !== 'user_message' && event.kind !== 'assistant_message');
-  chronological([...others, ...collapsed.map(entry => entry.placed)]).forEach((event, index) => place.set(event, index));
-  const messages = collapsed.map(({ latest, placed }) => ({ latest, place: place.get(placed)! }));
-  return messages
-    .filter(({ latest }) => !continuationMarkerOf(latest.message.text) && spoken(latest).text.trim())
-    .sort((a, b) => a.place - b.place || a.latest.seq - b.latest.seq)
-    .map(({ latest }) => ({ role: latest.kind === 'user_message' ? 'user' as const : 'assistant' as const,
-      stored: spoken(latest), turnId: latest.turnId ?? null, messageId: latest.messageId ?? null, seq: latest.seq,
-      ...(latest.kind === 'assistant_message' && latest.renderedHtml ? { html: latest.renderedHtml } : {}) }));
+  if (!revisions.size) return [];
+  for (const { latest, origin } of revisions.values()) ordered.push({ ...latest, origin });
+  const result: TranscriptEntry[] = [];
+  for (const event of chronological(ordered)) {
+    if (event.kind !== 'user_message' && event.kind !== 'assistant_message') continue;
+    if (continuationMarkerOf(event.message.text)) continue;
+    const stored = spoken(event);
+    if (!stored.text.trim()) continue;
+    result.push({ role: event.kind === 'user_message' ? 'user' : 'assistant', stored,
+      turnId: event.turnId ?? null, messageId: event.messageId ?? null, seq: event.seq,
+      ...(event.kind === 'assistant_message' && event.renderedHtml ? { html: event.renderedHtml } : {}) });
+  }
+  return result;
 }
 
 /** Turns whose latest boundary is completed; a new start revokes that completion. */
@@ -70,27 +78,28 @@ export function turnAnswerEntries(events: readonly SessionEvent[], turnId: strin
   return transcriptEntries(events).filter(entry => entry.role === 'assistant' && entry.turnId === turnId);
 }
 
-/** For each completed turn, the sequence number of the answer message that carries the actions. */
-export function answerAnchors(events: readonly SessionEvent[]): Map<string, number> {
+/** One ordered transcript for both kinds of answer actions. A turn's own
+ * answer must never fall back to a turnless action while it is still open. */
+export function answerActionAnchors(events: readonly SessionEvent[]) {
   const done = completedTurnIds(events);
-  const anchors = new Map<string, number>();
+  const turns = new Map<string, number>();
+  const messages = new Map<string, number>();
   for (const entry of transcriptEntries(events)) {
-    if (entry.role === 'assistant' && entry.turnId && done.has(entry.turnId)) anchors.set(entry.turnId, entry.seq);
+    if (entry.role !== 'assistant') continue;
+    if (entry.turnId) {
+      if (done.has(entry.turnId)) turns.set(entry.turnId, entry.seq);
+    } else if (entry.messageId) messages.set(entry.messageId, entry.seq);
   }
-  return anchors;
+  return { turns, messages };
 }
 
-/**
- * Final answers recorded outside any turn, by message id, with the sequence number that carries
- * their actions: the history ChatGPT copied into a branch, an adopted chat's earlier answers and
- * replies to messages typed in the ChatGPT tab. A turn's answers keep their turn's actions instead.
- */
+export function answerAnchors(events: readonly SessionEvent[]): Map<string, number> {
+  return answerActionAnchors(events).turns;
+}
+
+/** Final answers recorded outside a turn, including copied branch history. */
 export function messageAnswerAnchors(events: readonly SessionEvent[]): Map<string, number> {
-  const anchors = new Map<string, number>();
-  for (const entry of transcriptEntries(events)) {
-    if (entry.role === 'assistant' && !entry.turnId && entry.messageId) anchors.set(entry.messageId, entry.seq);
-  }
-  return anchors;
+  return answerActionAnchors(events).messages;
 }
 
 /** The chat's newest answer that offers copy (`/copy`): a completed turn's, or one recorded outside any turn. */

@@ -3,7 +3,7 @@ import { Lexer } from 'marked';
 import type { SessionEvent } from '../src/shared/session.js';
 import { chronological } from '../src/shared/chronology.js';
 import {
-  answerAnchors, answerMarkdown, completedTurnIds, markdownFileName, messageAnswerAnchors, messageAnswerEntries, sessionMarkdown,
+  answerActionAnchors, answerAnchors, answerMarkdown, completedTurnIds, markdownFileName, messageAnswerAnchors, messageAnswerEntries, sessionMarkdown,
   latestAnswer, transcriptEntries, turnAnswerEntries
 } from '../src/shared/markdown-export.js';
 
@@ -203,4 +203,15 @@ it.each(['- Notes', '1. Notes', 'Notes'])('keeps the next message’s indented c
       expect(markdown).toBe(`${previous}\n\n<!-- -->\n\n${code}\n`);
     }
   }
+});
+
+it('collects completed and turnless answer actions together without adopting open turns', () => {
+  seq = 0;
+  const first = answer('done', 'a', 'earlier');
+  const final = answer('done', 'a', 'latest');
+  const loose = { ...answer('copy', 'copy-id', 'copied'), turnId: undefined } as SessionEvent;
+  const rows = [first, final, end('done'), loose, answer('open', 'b', 'pending')];
+  const anchors = answerActionAnchors(rows);
+  expect([...anchors.turns]).toEqual([['done', final.seq]]);
+  expect([...anchors.messages]).toEqual([['copy-id', loose.seq]]);
 });
