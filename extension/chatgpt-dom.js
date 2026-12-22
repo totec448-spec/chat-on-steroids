@@ -4264,10 +4264,20 @@ var CLF_DOM = (() => {
     document.addEventListener('pointerdown', interrupt, true);
     document.addEventListener('keydown', interrupt, true);
     try {
-      original = await ui.open();
+      // Opening the native picker can itself change a conversation's model.
+      // Capture the closed trigger first; never adopt that changed row as home.
+      const inExistingChat = /\/c\/[^/]+/.test(location.pathname);
+      const beforeOpen = inExistingChat ? await readPickerState() : null;
+      if (inExistingChat && !beforeOpen) { failure('picker_unavailable'); return null; }
+      original = beforeOpen;
+      previous = original?.choices.find(c => c.bucket === original.currentBucket);
+      const opened = await ui.open();
       inspectedPanel = document.querySelector(PICKER);
-      if (!original) { failure('picker_unavailable'); return null; }
-      previous = original.choices.find(c => c.bucket === original.currentBucket);
+      if (!opened) { failure('picker_unavailable'); return null; }
+      if (!original) { original = opened; previous = original.choices.find(c => c.bucket === original.currentBucket); }
+      const entered = opened.choices.find(c => c.bucket === opened.currentBucket);
+      if (opened.version !== original.version || opened.currentBucket !== original.currentBucket ||
+          entered?.id !== previous?.id || entered?.effort !== previous?.effort) { failure('model_unconfirmed'); return null; }
       if (!nativeReasoningMatches(previous, nativeOwned, onFallback)) { failure('restore_failed'); return null; }
       // One observation per version, not one mutation per effort. Computed choices
       // include account/workspace denials which the raw global preset list does not prove.

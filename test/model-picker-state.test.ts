@@ -1714,3 +1714,16 @@ it('reaches and restores an older row in its controlled sibling portal', async (
   expect(await f.api.selectModelSettings('gpt-5-6-thinking','high')).toBe(true);
   expect(f.state.selectedVersionEntry.id).toBe('latest');
 });
+
+it('does not adopt a row selected as a side effect of opening an existing conversation picker', async () => {
+  const f = fixture();
+  page.window.history.replaceState({}, '', '/c/test-existing');
+  const before = f.state.currentSelection;
+  page.window.document.querySelector('button')!.addEventListener('keydown', () => {
+    f.state.currentBucket = f.selections[0]![0]!.bucket; f.state.currentSelection = f.selections[0]![0]!;
+  }, {once:true});
+  const failure=vi.fn();
+  expect(await f.api.inspectModelSettings(()=>true,failure)).toBeNull();
+  expect(f.state.currentSelection).toBe(before);
+  expect(failure).toHaveBeenCalledWith('model_unconfirmed');
+});
