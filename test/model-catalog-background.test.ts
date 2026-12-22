@@ -63,3 +63,13 @@ it('still rejects a catalog that exceeds the body limit without optional names (
   expect(await h.modelCatalog({ type: 'model_catalog', nonce, models, error: 'versions_skipped', skippedVersions: ['6.1 Sol'] }, null, h.source)).toEqual({ ok: false });
   expect(h.call).not.toHaveBeenCalled();
 });
+it('omits optional skipped version names when no name prefix fits the remaining body limit (#2571)', async () => {
+  const h = harness();
+  const models = [{ id: 'gpt-5-6-sol', label: 'GPT-5.6 Sol', efforts: ['high'], aliases: ['d'.repeat(11830)] }];
+  const payload = { nonce, models, error: 'versions_skipped' };
+  expect(JSON.stringify(payload).length).toBeLessThanOrEqual(12000);
+  const skippedVersions = ['v'.repeat(80)];
+  expect(JSON.stringify({ ...payload, skippedVersions }).length).toBeGreaterThan(12000);
+  expect(await h.modelCatalog({ type: 'model_catalog', ...payload, skippedVersions }, null, h.source)).toEqual({ ok: true });
+  expect(h.call).toHaveBeenCalledExactlyOnceWith('/models', { method: 'POST', body: JSON.stringify(payload) });
+});

@@ -1134,6 +1134,38 @@ it('reports skipped version names even when the picker fails to close (#2571)', 
   expect(failures).toEqual(['picker_close_failed', 'versions_skipped']);
   expect(skipped).toEqual([['6.1 Sol']]);
 });
+it('uses the version id for an unsafe label and omits blank labels while still reporting versions_skipped (#2571)', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.versions.push({ id: 'old-unsafe', displayTextForIntelligence: 'Legacy\nInjected chat text', enabled: true },
+    { id: 'old-blank', displayTextForIntelligence: '   ', enabled: true },
+    { id: 'old-safe', displayTextForIntelligence: '6.1 Sol', enabled: true });
+  f.selections.push([], [], []);
+  for (const id of ['old-unsafe', 'old-blank', 'old-safe']) f.unreachable.add(id);
+  const failures: string[] = [], skipped: string[][] = [];
+  const result = f.api.inspectModelSettings(() => true, (reason: string, versions?: string[]) => {
+    failures.push(reason); if (versions) skipped.push(versions);
+  });
+  await vi.runAllTimersAsync();
+  expect(await result).toHaveLength(2);
+  expect(failures).toEqual(['versions_skipped']);
+  expect(skipped).toEqual([['old-unsafe', '6.1 Sol']]);
+});
+it('reports skipped version names when restoring the original selection fails (#2571)', async () => {
+  vi.useFakeTimers();
+  const f = withOlderVersion();
+  page.window.document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { f.state.currentBucket = 1; f.state.currentSelection = f.selections[0]![0]!; }
+  });
+  const failures: string[] = [], skipped: string[][] = [];
+  const result = f.api.inspectModelSettings(() => true, (reason: string, versions?: string[]) => {
+    failures.push(reason); if (versions) skipped.push(versions);
+  });
+  await vi.runAllTimersAsync();
+  expect(await result).toBeNull();
+  expect(failures).toEqual(['restore_failed', 'versions_skipped']);
+  expect(skipped).toEqual([['6.1 Sol']]);
+});
 it('keeps the current version\'s models when every other version has no row (#2305)', async () => {
   vi.useFakeTimers();
   const f = fixture(), failures: string[] = [];
