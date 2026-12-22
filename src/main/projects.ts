@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { rawPromises as fs } from './rawfs.js';
 import { readDurable, writeDurableNow } from './durable.js';
 import { getConfig, updateConfig } from './config.js';
-import { nativePathIdentity, resolvePath, uniqueRootName } from './sandbox.js';
+import { isTransientFilesystemError, nativePathIdentity, resolvePath, SandboxUnavailableError, uniqueRootName } from './sandbox.js';
 import { parseRemote, remoteIdentity, sftpFor } from './remote/ssh.js';
 import { SftpError, type SftpClient } from './remote/sftp.js';
 import type { RemoteFolder, Root } from '../shared/types.js';
@@ -290,6 +290,10 @@ export async function boundLocalProjectWorkspace(binding: { projectId: string; w
     if (error instanceof ProjectCatalogUnavailableError) {
       logWarn('projects: deferred external worker project binding lookup because the catalog is temporarily unavailable');
       throw new AgentError('PROJECT_CATALOG_UNAVAILABLE: the local project catalog could not be read; retry the worker bootstrap');
+    }
+    if (error instanceof SandboxUnavailableError || isTransientFilesystemError(error)) {
+      logWarn('projects: deferred external worker project binding lookup because the approved workspace could not be checked right now; retry the worker bootstrap');
+      throw new AgentError('PROJECT_WORKSPACE_UNAVAILABLE: the approved local project workspace could not be checked; retry the worker bootstrap');
     }
     logWarn('projects: refused an unavailable external worker project binding');
     throw new AgentError('PROJECT_BINDING_INVALID: the previously admitted local project no longer matches its approved binding');

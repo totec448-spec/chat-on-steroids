@@ -7904,6 +7904,40 @@ describe('delivering a bootstrap', () => {
     }
   });
 
+  it('defers a bound worker bootstrap when the approved workspace has a transient filesystem failure', async () => {
+    const fs = (await import('node:fs')).promises;
+    const path = await import('node:path');
+    const { addProject, projectWorkspaceDigest } = await import('../src/main/projects.js');
+    const sourcePath = path.join(dir, 'bound-project-temporary-workspace-read');
+    await fs.mkdir(sourcePath, { recursive: true });
+    await saveConfig({ ...suiteConfig, roots: [{ name: 'project', path: dir }] });
+    const project = await addProject(sourcePath);
+    const binding = { projectId: project.id, workspaceSha256: projectWorkspaceDigest(sourcePath) };
+    await pair();
+    const staged = stageSpawn({ caller: { localOwnerId: '11111111-1111-4111-8111-111111111111' },
+      externalProject: binding, workers: [{ task: 'Retry the approved workspace check safely.' }] });
+    staged.prepareDurability();
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    staged.commit();
+    expect(requestWorkerBootstraps(['worker-1'], staged.runId)).toBe(1);
+    await waitForOpened(1, 5_000);
+    const id = new URL(opened[0]!).searchParams.get('clf')!;
+    const stat = vi.spyOn(fs, 'stat').mockRejectedValueOnce(Object.assign(new Error(`private path ${sourcePath}`), { code: 'EIO' }));
+    try {
+      const deferred = await request('POST', '/commands/redeem', { body: { id, client: 'tab-1' } });
+      expect(deferred.status).toBe(503);
+      expect(deferred.body).toEqual({ error: 'worker_project_workspace_unavailable', retryable: true });
+      expect(deferred.body.command).toBeUndefined();
+      expect(JSON.stringify(deferred.body)).not.toContain(sourcePath);
+      expect(JSON.stringify(getLog())).toContain('approved workspace could not be checked right now');
+      expect(JSON.stringify(getLog())).not.toContain(sourcePath);
+      expect(JSON.stringify(getLog())).not.toContain('private path');
+
+      const command = await redeem(id, 'tab-1');
+      expect(command.text).toContain('/project/bound-project-temporary-workspace-read');
+    } finally { stat.mockRestore(); }
+  });
+
   it('asks a newly configured send check again for a worker start an earlier program allowed (CodeRabbit)', async () => {
     const http = await import('node:http');
     const servers: Array<import('node:http').Server> = [];

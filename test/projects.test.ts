@@ -7,7 +7,7 @@ import { bindBrowserInputProject, claimBrowserInput, enqueueInput, listInputs, p
 import { defaultConfig, initConfigPath, saveConfig } from '../src/main/config.js';
 import { flushDurable, initDurableStore, resetDurableForTests, writeDurableNow } from '../src/main/durable.js';
 import { createSession, getSession, initSessionStore, moveSessionProject, rebindSession, resetSessionStoreForTests, setSessionOrigin } from '../src/main/session/store.js';
-import { addProject, armProjectCreate, assignSessionProject, bindChatToLinkedProject, claimProjectCreate, completeProjectCreate, failProjectCreate, getProject, getSessionProject, inheritSessionProject, listProjects, markProjectGone, moveChatToProject, moveChatWithGroup, pendingProjectCreates, PROJECT_CREATE_ARMED_MS, PROJECT_CREATE_CLAIM_MS, projectWorkspace, removeProject, retryProjectCreate, sessionSecretsShieldOff, setProjectColor, setProjectSecretsShieldOff } from '../src/main/projects.js';
+import { addProject, armProjectCreate, assignSessionProject, bindChatToLinkedProject, boundLocalProjectWorkspace, claimProjectCreate, completeProjectCreate, failProjectCreate, getProject, getSessionProject, inheritSessionProject, listProjects, markProjectGone, moveChatToProject, moveChatWithGroup, pendingProjectCreates, projectWorkspaceDigest, PROJECT_CREATE_ARMED_MS, PROJECT_CREATE_CLAIM_MS, projectWorkspace, removeProject, retryProjectCreate, sessionSecretsShieldOff, setProjectColor, setProjectSecretsShieldOff } from '../src/main/projects.js';
 import { validateNewRoot } from '../src/main/sandbox.js';
 import { resetWorkspaces, setWorkspaceFor } from '../src/main/workspace.js';
 import { onLog } from '../src/main/logger.js';
@@ -79,6 +79,31 @@ it('does not replace valid projects after a transient catalog read error', async
   await flushDurable();
   expect(await fs.readFile(file, 'utf8')).toBe(saved);
   expect(await listProjects()).toEqual([project]);
+});
+
+it('keeps a transient workspace filesystem error retryable without exposing its path', async () => {
+  const project = await addProject(path.join(approved, 'first'));
+  const binding = { projectId: project.id, workspaceSha256: projectWorkspaceDigest(project.path) };
+  const stat = vi.spyOn(fs, 'stat').mockRejectedValueOnce(Object.assign(new Error(`private path ${project.path}`), { code: 'EIO' }));
+  const warnings: string[] = [];
+  const stop = onLog(entry => { if (entry.level === 'warn') warnings.push(entry.message); });
+  try {
+    await expect(boundLocalProjectWorkspace(binding)).rejects.toThrow('PROJECT_WORKSPACE_UNAVAILABLE');
+    expect(warnings).toContain('projects: deferred external worker project binding lookup because the approved workspace could not be checked right now; retry the worker bootstrap');
+    expect(warnings.join('\n')).not.toContain(project.path);
+    expect(warnings.join('\n')).not.toContain('private path');
+  } finally {
+    stat.mockRestore();
+    stop();
+  }
+  await expect(boundLocalProjectWorkspace(binding)).resolves.toMatchObject({ real: project.path, virtual: '/work/first' });
+});
+
+it('keeps a missing bound workspace terminal instead of retryable', async () => {
+  const project = await addProject(path.join(approved, 'first'));
+  const binding = { projectId: project.id, workspaceSha256: projectWorkspaceDigest(project.path) };
+  await fs.rm(project.path, { recursive: true, force: true });
+  await expect(boundLocalProjectWorkspace(binding)).rejects.toThrow('PROJECT_BINDING_INVALID');
 });
 
 it('still treats an absent catalog as a fresh installation', async () => {

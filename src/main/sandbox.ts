@@ -62,6 +62,20 @@ export const RESERVED_ROOT_NAMES = new Set(['skills']);
 
 export class SandboxError extends Error {}
 
+/** A temporary filesystem failure prevented the sandbox from checking an approved root. */
+export class SandboxUnavailableError extends SandboxError {}
+
+const TRANSIENT_FILESYSTEM_ERROR_CODES = new Set([
+  'EACCES', 'EAGAIN', 'EBUSY', 'EIO', 'EINTR', 'EMFILE', 'ENFILE', 'ENODEV', 'EPERM', 'ESTALE', 'ETIMEDOUT'
+]);
+
+/** True only for filesystem errors that may clear without changing the approved path identity. */
+export function isTransientFilesystemError(error: unknown): boolean {
+  const code = typeof error === 'object' && error !== null && 'code' in error
+    ? (error as { code?: unknown }).code : undefined;
+  return typeof code === 'string' && TRANSIENT_FILESYSTEM_ERROR_CODES.has(code);
+}
+
 export interface Resolved {
   /** Canonical absolute path on disk. */
   real: string;
@@ -245,7 +259,13 @@ async function realRoot(root: Root): Promise<string> {
       throw new SandboxError(`Root "/${root.name}" changed on disk. Remove it and approve the folder again.`);
     }
     return current;
-  } catch {
+  } catch (error) {
+    if (error instanceof SandboxError) throw error;
+    if (isTransientFilesystemError(error)) {
+      // Keep temporary I/O failures distinct from a root that is actually gone or retargeted.
+      // Callers that own a durable project binding can then retry instead of retiring it.
+      throw new SandboxUnavailableError('The approved root could not be checked right now.');
+    }
     throw new SandboxError(`Root "/${root.name}" is not available or changed on disk. Remove it and approve the folder again.`);
   }
 }
@@ -366,7 +386,10 @@ async function normaliseNativePath(roots: readonly Root[], input: string): Promi
   try {
     const { real, missing } = await realpathDeepest(native);
     canonicalNative = missing.length === 0 ? real : path.join(real, ...missing);
-  } catch {
+  } catch (error) {
+    if (isTransientFilesystemError(error)) {
+      throw new SandboxUnavailableError('The approved workspace could not be checked right now.');
+    }
     canonicalNative = native;
   }
   for (const root of roots) {
@@ -375,7 +398,8 @@ async function normaliseNativePath(roots: readonly Root[], input: string): Promi
     let rootReal: string;
     try {
       rootReal = await realRoot(root);
-    } catch {
+    } catch (error) {
+      if (error instanceof SandboxUnavailableError || isTransientFilesystemError(error)) throw error;
       continue;
     }
     if (isContained(rootReal, canonicalNative)) {

@@ -773,7 +773,7 @@ it('preserves a path-free project refusal after a managed checkout was allocated
   expect(broker.snapshotSwarm()).toBeNull();
   expect((await worker('status', { ownerId })).body.workers).toEqual([]);
   expect(bootstraps).not.toHaveBeenCalled();
-  expect(await fs.readFile(path.join(lease!.worktreePath, 'tracked.txt'), 'utf8')).toBe('committed\n');
+  expect((await fs.readFile(path.join(lease!.worktreePath, 'tracked.txt'), 'utf8')).replace(/\r\n/g, '\n')).toBe('committed\n');
   expect(JSON.stringify(getLog())).toContain('unaccepted managed worktree(s) retained for safe inspection');
 });
 

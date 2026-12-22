@@ -6,10 +6,11 @@
 import { promises as fs } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Root } from '../src/shared/types.js';
 import {
   SandboxError,
+  SandboxUnavailableError,
   isContained,
   normaliseRootName,
   resolvePath,
@@ -26,6 +27,15 @@ let base: string;
 let approved: string;
 let outside: string;
 let roots: Root[];
+
+async function failNextCanonicalRealpath(message: string) {
+  const failure = Object.assign(new Error(message), { code: 'EIO' });
+  if (IS_WINDOWS) {
+    const rawfs = await import('../src/main/rawfs.js');
+    return vi.spyOn(rawfs, 'rawRealpathNative').mockRejectedValueOnce(failure);
+  }
+  return vi.spyOn(fs, 'realpath').mockRejectedValueOnce(failure);
+}
 
 beforeAll(async () => {
   base = await makeTempDir('clf-sandbox-');
@@ -123,6 +133,20 @@ describe('resolvePath — happy path', () => {
     expect(resolved.real).toBe(path.join(approved, 'a', 'b', 'c.txt'));
     expect(resolved.virtual).toBe('/project/a/b/c.txt');
   });
+});
+
+it('preserves a transient approved-root I/O failure as retryable', async () => {
+  const realpath = await failNextCanonicalRealpath('private root');
+  try {
+    await expect(resolvePath(roots, '/project/sub/nested.txt')).rejects.toBeInstanceOf(SandboxUnavailableError);
+  } finally { realpath.mockRestore(); }
+});
+
+it('does not turn a transient I/O failure into an unapproved native-path refusal', async () => {
+  const realpath = await failNextCanonicalRealpath('private native path');
+  try {
+    await expect(resolvePath(roots, path.join(approved, 'sub', 'nested.txt'))).rejects.toBeInstanceOf(SandboxUnavailableError);
+  } finally { realpath.mockRestore(); }
 });
 
 describe('resolvePath — traversal', () => {

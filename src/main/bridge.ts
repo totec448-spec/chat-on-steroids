@@ -6346,9 +6346,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           workingDirectory = boundProjectWorkspace.virtual;
         }
       } catch (error) {
-        if (error instanceof AgentError && error.message.startsWith('PROJECT_CATALOG_UNAVAILABLE:')) {
-          logWarn('bridge: deferred worker bootstrap because the local project catalog is temporarily unavailable');
-          return json(res, 503, { error: 'worker_project_catalog_unavailable', retryable: true }, origin);
+        if (error instanceof AgentError && (error.message.startsWith('PROJECT_CATALOG_UNAVAILABLE:') ||
+            error.message.startsWith('PROJECT_WORKSPACE_UNAVAILABLE:'))) {
+          logWarn('bridge: deferred worker bootstrap because its project catalog or approved workspace could not be checked right now');
+          return json(res, 503, { error: error.message.startsWith('PROJECT_WORKSPACE_UNAVAILABLE:')
+            ? 'worker_project_workspace_unavailable' : 'worker_project_catalog_unavailable', retryable: true }, origin);
         }
         logWarn('bridge: refused worker bootstrap with unavailable identity or project binding');
         return json(res, 409, { error: 'worker_identity_changed' }, origin);
@@ -6417,7 +6419,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (boundProjectBinding && boundProjectWorkspace &&
         (describedSpec.type === 'worker' || describedSpec.type === 'revive')) {
       let bindingUnavailable = false;
-      let catalogUnavailable = false;
+      let projectUnavailable: 'catalog' | 'workspace' | null = null;
       let workspaceChanged = false;
       try {
         const currentBinding = externalProjectForBootstrap(describedSpec.runId, describedSpec.agent);
@@ -6435,16 +6437,18 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             currentWorkspace.virtual !== boundProjectWorkspace.virtual;
         }
       } catch (error) {
-        if (error instanceof AgentError && error.message.startsWith('PROJECT_CATALOG_UNAVAILABLE:')) catalogUnavailable = true;
+        if (error instanceof AgentError && error.message.startsWith('PROJECT_CATALOG_UNAVAILABLE:')) projectUnavailable = 'catalog';
+        else if (error instanceof AgentError && error.message.startsWith('PROJECT_WORKSPACE_UNAVAILABLE:')) projectUnavailable = 'workspace';
         else bindingUnavailable = true;
       }
       // The project lookup is asynchronous. Do not let a replaced command inherit the
       // identity check performed for the command that was actually redeemed.
       if (!commands.includes(command) || command.owner !== client || command.spec !== describedSpec || command.claimedAt !== describedClaimedAt)
         return json(res, 409, { error: 'command_taken' }, origin);
-      if (catalogUnavailable) {
-        logWarn('bridge: deferred worker bootstrap because the local project catalog is temporarily unavailable');
-        return json(res, 503, { error: 'worker_project_catalog_unavailable', retryable: true }, origin);
+      if (projectUnavailable) {
+        logWarn('bridge: deferred worker bootstrap because its project catalog or approved workspace could not be checked right now');
+        return json(res, 503, { error: projectUnavailable === 'workspace'
+          ? 'worker_project_workspace_unavailable' : 'worker_project_catalog_unavailable', retryable: true }, origin);
       }
       if (bindingUnavailable) {
         logWarn('bridge: refused worker bootstrap because its project binding is unavailable');
