@@ -2280,6 +2280,37 @@ it('reports app sightings for shell turns from the native mapping', async () => 
   expect(JSON.stringify(turn)).not.toContain('PRIVATE_TOOL_RESULT');
 });
 
+function sharedSightings(requests: string[]) {
+  const f = fixture();
+  const second = addExchange(f, 2, 'Second question');
+  second.entry.turn.messageIds.push('extra');
+  const row = (id: string, request_id: string) => ({ id, message: { id, author: { role: 'assistant' }, metadata: { request_id } } });
+  const mapping = {
+    [ANSWER]: row(ANSWER, OTHER), [second.answerId]: row(second.answerId, 'wfr_a'), extra: row('extra', 'wfr_b'),
+    ...Object.fromEntries(requests.map((request_id, i) => {
+      const id = 'result-' + i;
+      const invoked_resource = { app_name: 'Example', resource_uri: '/asdk_app_x' + i + '/link_x/read' };
+      return [id, { id, message: { id, author: { role: 'tool', name: 'api_tool.call_tool' }, metadata: { request_id, invoked_resource } } }];
+    }))
+  };
+  f.queries.push({ queryKey: ['chatgpt-conversation', THREAD], state: { data: { conversation_id: THREAD, mapping } } });
+  return f;
+}
+
+it('keeps mapping order for interleaved results of two requests on the second turn', async () => {
+  const f = sharedSightings(['wfr_b', OTHER, 'wfr_a', 'wfr_b']);
+  const [first, second] = (await f.ask()).turns;
+  expect(first.sightings.map((s: { appId: string }) => s.appId)).toEqual(['asdk_app_x1']);
+  expect(second.sightings.map((s: { appId: string }) => s.appId)).toEqual(['asdk_app_x0', 'asdk_app_x2', 'asdk_app_x3']);
+});
+
+it('discards the partial index when the first turn stops at 50 sightings', async () => {
+  const f = sharedSightings([...Array(51).fill(OTHER), 'wfr_a', 'wfr_b']);
+  const [first, second] = (await f.ask()).turns;
+  expect(first.sightings).toHaveLength(50);
+  expect(second.sightings.map((s: { appId: string }) => s.appId)).toEqual(['asdk_app_x51', 'asdk_app_x52']);
+});
+
 it('scans a shared mapping once per pass and keeps results with their own request', async () => {
   const f = fixture();
   const second = addExchange(f, 2, 'Second question');
