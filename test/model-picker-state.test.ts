@@ -1134,7 +1134,7 @@ it('reports skipped version names even when the picker fails to close (#2571)', 
   expect(failures).toEqual(['picker_close_failed', 'versions_skipped']);
   expect(skipped).toEqual([['6.1 Sol']]);
 });
-it('uses the version id for an unsafe label and omits blank labels while still reporting versions_skipped (#2571)', async () => {
+it('uses the version id for an unsafe label while the native fiber helper drops blank labels, still reporting versions_skipped (#2571)', async () => {
   vi.useFakeTimers();
   const f = fixture();
   f.versions.push({ id: 'old-unsafe', displayTextForIntelligence: 'Legacy\nInjected chat text', enabled: true },
@@ -1150,6 +1150,18 @@ it('uses the version id for an unsafe label and omits blank labels while still r
   expect(await result).toHaveLength(2);
   expect(failures).toEqual(['versions_skipped']);
   expect(skipped).toEqual([['old-unsafe', '6.1 Sol']]);
+});
+it('falls back to the version id when label is undefined and omits rows whose label and id are both unsafe (#2571)', () => {
+  const match = domSource.match(/const skippedVersionName = (version => \{[\s\S]*?\n    \});/);
+  expect(match).not.toBeNull();
+  const skippedVersions: string[] = [];
+  const name = new Function('skippedVersions', `return ${match![1]}`)(skippedVersions) as (version: any) => string | null;
+  expect(name({ id: 'old-7' })).toBe('old-7');
+  expect(name({ label: '   ', id: 'old-8' })).toBe('old-8');
+  expect(name({ label: 'Legacy\nInjected chat text', id: 'old/with/slash' })).toBeNull();
+  expect(name({ label: '6.1 Sol', id: 'old-9' })).toBe('6.1 Sol');
+  skippedVersions.push('6.1 Sol');
+  expect(name({ label: '6.1 Sol', id: 'old-10' })).toBeNull();
 });
 it('reports skipped version names when restoring the original selection fails (#2571)', async () => {
   vi.useFakeTimers();
