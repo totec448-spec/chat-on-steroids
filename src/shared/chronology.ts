@@ -135,6 +135,7 @@ export function effectiveFinalTurnId(turns: TimelineTurns | undefined, entry: Ch
   return resolveFinal(turns, entry, orderedTurns);
 }
 
+// The caller supplies ordered so all rows in a page can reuse one lazy sort of the turn starts.
 function resolveFinal(
   turns: TimelineTurns | undefined, entry: Chronological, ordered: typeof orderedTurns
 ): string | undefined {
@@ -266,7 +267,6 @@ export function applyTurnIdentity(identity: TurnIdentity, event: Chronological, 
   if (held && held.turnId === owner && held.origin <= origin) return;
   setRequest({ turnId: owner, conversationId, origin: Math.min(held?.origin ?? Infinity, origin) });
 }
-
 /** Derived from exact, already turn-owned MCP records. Null retains contradictory proof. */
 export type RequestTurns = Record<string, { turnId: string; conversationId: string; origin: number } | null>;
 
