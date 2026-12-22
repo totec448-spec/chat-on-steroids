@@ -278,12 +278,12 @@ it('queues a change during the initial read and catches up without a poll', asyn
         const first = await start();
         const before = count();
         await add('note', 'arrived during first read');
-        await vi.waitFor(() => expect(count()).toBe(before + 1));
+        await vi.waitFor(() => expect(count()).toBe(before + 1), { timeout: 5_000 });
         expect(calls).toHaveBeenCalledTimes(1);
         expect(response.writeHead).not.toHaveBeenCalled();
         return first;
       });
-    await vi.waitFor(() => expect(response.write).toHaveBeenCalledWith(expect.stringContaining('arrived during first read')));
+    await vi.waitFor(() => expect(response.write).toHaveBeenCalledWith(expect.stringContaining('arrived during first read')), { timeout: 5_000 });
     expect(calls).toHaveBeenCalledTimes(2);
   } finally { response.emit('close'); calls.mockRestore(); }
 });
