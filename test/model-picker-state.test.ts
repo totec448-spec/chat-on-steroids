@@ -1691,6 +1691,7 @@ it('keeps Standard and explicit account rows separate when their model slug and 
   const count = versions();
   expect(await f.api.selectModelSettings(models[1].id, 'medium')).toBe(true);
   expect(f.state.selectedVersionEntry.id).toBe('future');
+  expect(f.api.visibleModelSelection(true)).toMatchObject({model:'gpt-5-6-thinking',pickerRow:models[1].id});
   expect(versions()).toBe(count + 1);
   expect(await f.api.selectModelSettings(models[1].id, 'medium')).toBe(true);
   expect(versions()).toBe(count + 1); // already there: no probing other rows
@@ -1746,4 +1747,11 @@ it('captures translated lane captions in verified slider order and returns to th
   expect(lanes.map((c:any)=>c.caption)).toEqual(['Modell 1 · Nivå standard','Modell 2 · Nivå extended','Modell 3 · Nivå standard']);
   expect(f.state.currentBucket).toBe(2);
   expect(f.state.selectedVersionEntry.id).toBe('latest');
+});
+
+it('keeps native lane order for a row whose efforts are unique',async()=>{
+ const f=fixture('',0,true,false,true);f.selections[0]!.splice(2);
+ f.selections[0]!.reverse();
+ const rows=await f.api.inspectModelSettings();
+ expect(rows[0].pickerLanes.map((c:any)=>[c.effort,c.order])).toEqual([['high',0],['medium',1]]);
 });

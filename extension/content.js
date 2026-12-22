@@ -3080,7 +3080,7 @@
     // Re-read it so the generic local fallback can be promoted later without using title as
     // identity or guessing from DOM position.
     const pageTitle = conversationId && CLF_DOM.conversationTitle ? CLF_DOM.conversationTitle() : '';
-    const modelSelection = conversationId && CLF_DOM.visibleModelSelection?.();
+    const modelSelection = conversationId && CLF_DOM.visibleModelSelection?.(true);
     if (modelSelection && !modelCatalogBusy && !desktopInputBusy && !bootstrapModelRestoreBusy) {
       const selectionKey = JSON.stringify(modelSelection);
       if (selectionKey !== reportedModelSelection) {
@@ -12814,10 +12814,10 @@
           // ChatGPT exposes after successful selection is valid destination evidence.
           if (!(await CLF_DOM.selectModelSettings(boot.model, boot.reasoningEffort, ownsDestination))) return;
           if (!ownsDestination()) return;
-          const selected = CLF_DOM.visibleModelSelection?.();
+          const selected = CLF_DOM.visibleModelSelection?.(true);
           if (!selected) return;
           reportedModelSelection = JSON.stringify(selected);
-          emit({ kind: 'model_selection', model: selected.model,
+          emit({ kind: 'model_selection', model: selected.model, ...(selected.pickerRow ? {pickerRow:selected.pickerRow} : {}),
             ...(selected.reasoningEffort ? { reasoningEffort: selected.reasoningEffort } : {}), time: Date.now() });
         } finally {
           bootstrapModelRestoreBusy = false;

@@ -241,6 +241,13 @@ describe('capturing the brief', () => {
     expect(continuationByToken(opened.token)?.requestedModel).toEqual({ model: 'gpt-5.6-sol', reasoningEffort: 'high' });
   });
 
+  it('freezes native row instead of ambiguous execution slug across durable resume', async () => {
+    const summary=await createSession({title:'scoped source',conversationId:CHAT_A});
+    await store.observeSessionModel(summary.id,CHAT_A,'shared-slug',10,'none','cos-row-01234567');
+    const opened=await openContinuationNow(summary.id,CHAT_A);
+    const snapshot=snapshotContinuations(); resetContinuationsForTests(); await restoreContinuations(snapshot);
+    expect(continuationByToken(opened.token)?.requestedModel).toEqual({model:'cos-row-01234567',reasoningEffort:'none'});
+  });
   it('does not borrow selection from another conversation or invent missing effort', async () => {
     const summary = await createSession({ title: 'source evidence', conversationId: CHAT_A });
     await store.observeSessionModel(summary.id, CHAT_A, 'gpt-5.6-sol', 10);

@@ -4093,8 +4093,7 @@ var CLF_DOM = (() => {
       // display text as an execution identity or touch a locked/unreadable step.
       async laneCaptions(initial) {
         const choices = initial.choices, order = initial.lanes ?? choices.map(c => c.bucket);
-        if (!choices.some(c => choices.some(d => c.id !== d.id && c.effort === d.effort)) ||
-            order.length !== choices.length || order.length > 12 || choices.some(c => !c.available)) return;
+        if (order.length < 2 || order.length !== choices.length || order.length > 12 || choices.some(c => !c.available)) return;
         const caption = bucket => {
           const panel = picker();
           const control = panel?.querySelector('[role="menuitem"][data-reasoning-slider] [role="slider"]');
@@ -4171,12 +4170,12 @@ var CLF_DOM = (() => {
   }
   // The current native picker or closed trigger carries the MAIN-world snapshot.
   // The route stamp prevents a retained composer from lending another chat proof.
-  function visibleModelSelection() {
+  function visibleModelSelection(includeRow = false) {
     const node = document.querySelector(PICKER) || modelPickerTrigger();
     if (node?.getAttribute('data-clf-selected-route') !== location.pathname) return null;
     const model = node?.getAttribute('data-clf-selected-model'), reasoningEffort = node?.getAttribute('data-clf-selected-effort');
     return model && /^[a-zA-Z0-9._-]{1,80}$/.test(model) && ['none','minimal','low','medium','high','xhigh','max','ultra','pro'].includes(reasoningEffort)
-      ? { model, reasoningEffort } : null;
+      ? { model, reasoningEffort, ...(includeRow && node.getAttribute('data-clf-selected-row') ? { pickerRow: node.getAttribute('data-clf-selected-row') } : {}) } : null;
   }
   /**
    * Whether a borrowed chat can serve account model discovery. A chat still set to a model the
@@ -4237,18 +4236,19 @@ var CLF_DOM = (() => {
       const parent = submenus.get(state.version);
       const section = parent ? {pickerSubmenu: parent} : {};
       const available = state.choices.filter(c => c.available);
+      const describe = (lanes, efforts) => lanes.filter(c => efforts.includes(c.effort)).map(c => ({effort: c.effort, name: c.label, ...(c.pickerCaption ? {caption: c.pickerCaption} : {}), order: (state.lanes ?? state.choices.map(x => x.bucket)).indexOf(c.bucket)}));
       // A repeated effort under the same row cannot identify a unique lane.
       if (state.choices.some(c => state.choices.some(other => other.effort === c.effort && other.id !== c.id))) {
         for (const id of new Set(available.map(c => c.id))) {
           const lanes = available.filter(c => c.id === id);
           const efforts = lanes.filter(c => lanes.filter(other => other.effort === c.effort).length === 1).map(c => c.effort);
           if (efforts.length) if (key.length + 1 + id.length <= 80) rows.push({...section, id: key + '-' + id, label: (row.label + ' · ' + lanes[0].familyLabel).slice(0, 80), efforts, aliases: [],
-            pickerLanes: lanes.filter(c => efforts.includes(c.effort)).map(c => ({effort: c.effort, name: c.label, ...(c.pickerCaption ? {caption: c.pickerCaption} : {}), order: (state.lanes ?? state.choices.map(x => x.bucket)).indexOf(c.bucket)}))});
+            pickerLanes: describe(lanes, efforts)});
         }
         continue;
       }
       const efforts = available.filter(c => available.filter(other => other.effort === c.effort).length === 1).map(c => c.effort);
-      if (efforts.length) rows.push({...section, id: key, label: row.label, efforts, aliases: []});
+      if (efforts.length) rows.push({...section, id: key, label: row.label, efforts, aliases: [], pickerLanes: describe(available, efforts)});
     }
     // A previous release recorded provider slugs, not row IDs. Only recover a slug
     // when the COMPLETE native account (even its locked lanes) gives it one owner

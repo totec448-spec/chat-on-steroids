@@ -878,7 +878,7 @@ export async function openContinuationNow(
     const source = await getSession(sessionId);
     entry.sourceTurnId = source?.activeTurnId ?? null;
     if (source?.conversationId === fromConversationId && source.selectedModel?.conversationId === fromConversationId) {
-      entry.requestedModel = requestedModel(source.selectedModel);
+      entry.requestedModel = requestedModel({ ...source.selectedModel, model: source.selectedModel.pickerRow ?? source.selectedModel.model });
     }
     try {
       await serializeWal(async () => {
