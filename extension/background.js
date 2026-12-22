@@ -4732,7 +4732,7 @@ const HANDLERS = {
         target.url !== (latest.url || latest.pendingUrl) ||
         (target.documentId !== undefined && target.documentId !== source.documentId) ||
         (target.navigationEpoch !== undefined && target.navigationEpoch !== source.navigationEpoch)) return { ok: false };
-    const body = JSON.stringify({ nonce: message.nonce, models: message.models, error: message.error, ...(message.instantFallback === true ? { instantFallback: true } : {}) });
+    const body = JSON.stringify({ nonce: message.nonce, models: message.models, error: message.error, ...(message.instantFallback === true ? { instantFallback: true } : {}), ...(Array.isArray(message.skippedVersions) && message.skippedVersions.length ? { skippedVersions: message.skippedVersions } : {}) });
     if (body.length > 12000) return { ok: false };
     const result = await call('/models', { method: 'POST', body });
     return result;

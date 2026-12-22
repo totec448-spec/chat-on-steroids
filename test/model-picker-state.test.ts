@@ -1075,7 +1075,7 @@ it('names the version row it could not read in the skipped-versions failure (#25
   expect(failures).toEqual(['versions_skipped']);
   expect(skipped).toEqual([['6.1 Sol']]);
 });
-it('names every unreadable version once, in picker order, while keeping the current version\'s models (#2571)', async () => {
+it('names every distinct unreadable version once, in picker order, while keeping the current version\'s models (#2571)', async () => {
   vi.useFakeTimers();
   const f = withOlderVersion(); f.unreachable.add('future');
   const failures: string[] = [], skipped: string[][] = [];
@@ -1086,6 +1086,53 @@ it('names every unreadable version once, in picker order, while keeping the curr
   expect(await result).toEqual([{ id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'] }]);
   expect(failures).toEqual(['versions_skipped']);
   expect(skipped).toEqual([['Neues Modell', '6.1 Sol']]);
+});
+it('collapses duplicate skipped labels without falling back to version ids (#2571)', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.versions.push({ id: 'old-a', displayTextForIntelligence: 'Legacy', enabled: true },
+    { id: 'old-b', displayTextForIntelligence: 'Legacy', enabled: true });
+  f.selections.push([], []);
+  for (const id of ['future', 'old-a', 'old-b']) f.unreachable.add(id);
+  const failures: string[] = [], skipped: string[][] = [];
+  const result = f.api.inspectModelSettings(() => true, (reason: string, versions?: string[]) => {
+    failures.push(reason); if (versions) skipped.push(versions);
+  });
+  await vi.runAllTimersAsync();
+  expect(await result).toHaveLength(1);
+  expect(failures).toEqual(['versions_skipped']);
+  expect(skipped).toEqual([['Neues Modell', 'Legacy']]);
+});
+it('caps skipped version names at 20 while still counting every unreadable version (#2571)', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  for (let i = 0; i < 25; i++) f.versions.push({ id: `old-${i}`, displayTextForIntelligence: `Legacy ${i}`, enabled: true });
+  for (let i = 0; i < 25; i++) f.selections.push([]);
+  f.unreachable.add('future');
+  for (let i = 0; i < 25; i++) f.unreachable.add(`old-${i}`);
+  const failures: string[] = [], skipped: string[][] = [];
+  const result = f.api.inspectModelSettings(() => true, (reason: string, versions?: string[]) => {
+    failures.push(reason); if (versions) skipped.push(versions);
+  });
+  await vi.runAllTimersAsync();
+  expect(await result).toHaveLength(1);
+  expect(failures).toEqual(['versions_skipped']);
+  expect(skipped).toEqual([['Neues Modell', ...Array.from({ length: 19 }, (_, i) => `Legacy ${i}`)]]);
+  expect(skipped[0]).toHaveLength(20);
+});
+it('reports skipped version names even when the picker fails to close (#2571)', async () => {
+  vi.useFakeTimers();
+  const f = fixture('', null);
+  f.versions.push({ id: 'older', displayTextForIntelligence: '6.1 Sol', enabled: true });
+  f.selections.push([]); f.unreachable.add('older');
+  const failures: string[] = [], skipped: string[][] = [];
+  const result = f.api.inspectModelSettings(() => true, (reason: string, versions?: string[]) => {
+    failures.push(reason); if (versions) skipped.push(versions);
+  });
+  await vi.runAllTimersAsync();
+  expect(await result).toBeNull();
+  expect(failures).toEqual(['picker_close_failed', 'versions_skipped']);
+  expect(skipped).toEqual([['6.1 Sol']]);
 });
 it('keeps the current version\'s models when every other version has no row (#2305)', async () => {
   vi.useFakeTimers();

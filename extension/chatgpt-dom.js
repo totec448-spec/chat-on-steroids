@@ -4194,12 +4194,13 @@ var CLF_DOM = (() => {
     let original = null, previous = null, restored = false, closed = false, skipped = 0, fallback = false;
     const skippedVersions = [];
     const skippedVersionName = version => {
+      let name = null;
       for (const value of [version?.label, version?.id]) {
         if (typeof value !== 'string') continue;
-        const name = value.trim();
-        if (/^[\p{L}\p{N}._: -]{1,80}$/u.test(name) && !skippedVersions.includes(name)) return name;
+        const candidate = value.trim();
+        if (/^[\p{L}\p{N}._: -]{1,80}$/u.test(candidate)) { name = candidate; break; }
       }
-      return null;
+      return name && skippedVersions.length < 20 && !skippedVersions.includes(name) ? name : null;
     };
     const onFallback = () => { fallback = true; };
     document.addEventListener('pointerdown', interrupt, true);
@@ -4270,8 +4271,8 @@ var CLF_DOM = (() => {
     if (!restored) failure('restore_failed');
     if (!closed) failure('picker_close_failed');
     if (!inspecting()) { failure('inspection_failed'); return null; }
-    if (!restored || !closed || !result.size) return null;
     if (skipped) failure('versions_skipped', skippedVersions);
+    if (!restored || !closed || !result.size) return null;
     // The catalog is the account's own: the Instant fallback only, named so the app logs why (#2571).
     if (fallback) failure('instant_fallback');
     return [...result.values()];

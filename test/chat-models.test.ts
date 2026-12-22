@@ -102,6 +102,18 @@ describe('durable observed ChatGPT model catalog', () => {
     requestChatModels(); const second = pendingChatModelRequest()!.nonce;
     expect(observeChatModels({ nonce: second, models, error: 'versions_skipped', skippedVersions: ['chat text\nsecret'] })).toBe(false);
   });
+  it('accepts 20 skipped version names and refuses the 21st, an over-long name, or a control character (#2571)', () => {
+    requestChatModels(); const nonce = pendingChatModelRequest()!.nonce;
+    expect(observeChatModels({ nonce, models, error: 'versions_skipped', skippedVersions: Array.from({ length: 20 }, (_, i) => `Legacy ${i}`) })).toBe(true);
+    for (const skippedVersions of [
+      Array.from({ length: 21 }, (_, i) => `Legacy ${i}`),
+      ['a'.repeat(81)],
+      ['Legacy\x07']
+    ]) {
+      requestChatModels(); const next = pendingChatModelRequest()!.nonce;
+      expect(observeChatModels({ nonce: next, models, error: 'versions_skipped', skippedVersions })).toBe(false);
+    }
+  });
   it('keeps usable choices through refresh and a failed refresh', () => {
     requestChatModels(); observeChatModels({ nonce: pendingChatModelRequest()!.nonce, models });
     requestChatModels();
