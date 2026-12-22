@@ -267,6 +267,32 @@ it('requires the exact current run incarnation when extending a revived strict f
   expect(current.body.workers.map((row: any) => row.id)).toEqual(['worker-2']);
 });
 
+it.each([
+  ['active strict family', true],
+  ['existing unbound family', false]
+])('requires a new owner when expectedWorkspace implicitly selects an %s', async (_label, bindExisting) => {
+  const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'implicit-binding-')));
+  await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
+  await addProject(selected);
+
+  const existing = await worker('spawn', {
+    ownerId,
+    ...(bindExisting ? { expectedWorkspace: selected } : {}),
+    workers: [{ task: 'Existing family must not be implicitly extended.' }]
+  });
+  expect(existing.status).toBe(202);
+  const refused = await worker('spawn', {
+    ownerId,
+    expectedWorkspace: selected,
+    workers: [{ task: 'Implicit retained-family selection must be refused.' }]
+  });
+
+  expect(refused.status).toBe(409);
+  expect(refused.body).toEqual({ error: 'project_binding_requires_new_owner' });
+  expect(JSON.stringify(refused.body)).not.toContain(selected);
+  expect((await worker('status', { ownerId })).body.workers.map((row: any) => row.id)).toEqual(['worker-1']);
+});
+
 it('does not retrofit a strict project onto an existing legacy family', async () => {
   const selected = await fs.realpath(await fs.mkdtemp(path.join(directory, 'legacy-project-')));
   await config.saveConfig({ ...config.getConfig(), roots: [{ name: 'approved', path: directory }] });
