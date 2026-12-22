@@ -12,7 +12,7 @@ vi.mock('../src/main/codex/manager.js', () => ({ unifiedExecManager: { watchOutp
   return { history: Buffer.from('so far\n'), startedAt: 0, unsubscribe: () => { watched.unsubscribed++; } };
 } } }));
 const shieldRead = vi.hoisted(() => ({ wait: null as null | Promise<void> }));
-vi.mock('../src/main/projects.js', () => ({ sessionSecretsShieldOff: async () => { await shieldRead.wait; return false; } }));
+vi.mock('../src/main/projects.js', () => ({ sessionSecretsShieldOff: vi.fn(async () => { await shieldRead.wait; return false; }) }));
 const { getLog } = await import('../src/main/logger.js');
 const { registerAgentOutputIpc } = await import('../src/main/agent-output-ipc.js');
 
@@ -95,6 +95,26 @@ it('says in the log why it refused, without the request itself', async () => {
   const lines = refusals().slice(before);
   expect(lines).toEqual(['agent output: refused a request: it was not a valid request', 'agent output: refused to open a view: the command is no longer running']);
   expect(lines.join('\n')).not.toContain('secret-session-name');
+});
+
+it('shows a partial prompt after idle without waiting for another chunk', async () => {
+  vi.useFakeTimers();
+  try {
+    // With the shield enabled a credential prompt is intentionally held back.
+    const projects = await import('../src/main/projects.js');
+    vi.mocked(projects.sessionSecretsShieldOff).mockResolvedValueOnce(true);
+    await open(1);
+    vi.advanceTimersByTime(2000);
+    watched.chunk!(Buffer.from('Password: '));
+    vi.advanceTimersByTime(999);
+    expect(sent).toHaveLength(1);
+    vi.advanceTimersByTime(501);
+    expect(sent.slice(1)).toEqual([{ id: id(1), data: 'Password: ' }]);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    await call({ action: 'close', id: id(1) });
+    vi.useRealTimers();
+  }
 });
 
 it('releases the idle timer and both navigation listeners when a view reloads', async () => {
