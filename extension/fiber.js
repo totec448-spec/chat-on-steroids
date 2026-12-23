@@ -3473,7 +3473,19 @@
   };
   // Re-execution is a repair, not a marker check. A stale primitive marker could survive
   // while its listener did not, so keep the actual listener and always replace it.
+  // A read-only, synchronous check for the final native Send. No picker mutation or
+  // cross-world objects; acknowledge only a freshly read account-evaluated snapshot.
+  const checkPicker = event => {
+    try {
+      const state = pickerSnapshot();
+      const selected = state?.choices.find(c => c.bucket === state.currentBucket && c.available);
+      if (selected && state.choices.filter(c => c.available && c.id === selected.id && c.effort === selected.effort).length === 1)
+        event.preventDefault();
+    } catch { /* No confirmation. */ }
+  };
   const prior = window[ACTIVE_HELPER];
+  if (prior?.checkPicker) window.removeEventListener('clf-picker-check', prior.checkPicker);
+  window.addEventListener('clf-picker-check', checkPicker);
   if (prior && typeof prior.listener === 'function') {
     try {
       window.removeEventListener('message', prior.listener);
@@ -3482,5 +3494,5 @@
     }
   }
   window.addEventListener('message', listener);
-  window[ACTIVE_HELPER] = { version: VERSION, listener };
+  window[ACTIVE_HELPER] = { version: VERSION, listener, checkPicker };
 })();

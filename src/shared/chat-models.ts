@@ -11,7 +11,7 @@ export function isAstraModel(model: string | null | undefined, effort?: Reasonin
   return /^(?:astra|(?:gpt-?)?6(?:\.0)?-(?:pro|astra))$/.test(normalized) ||
     (/^(?:gpt-?)?6(?:\.0)?$/.test(normalized) && effort === 'pro');
 }
-export type ChatModelOption = { id: string; label: string; efforts: ReasoningEffort[]; aliases?: string[]; pickerSubmenu?: string; pickerLanes?: Array<{ effort: ReasoningEffort; name: string; providerModel?: string; caption?: string; order: number }> };
+export type ChatModelOption = { id: string; label: string; efforts: ReasoningEffort[]; aliases?: string[]; pickerSubmenu?: string; legacyPickerRows?: Array<{ row: string; label: string; providerModel: string; effort: ReasoningEffort }>; pickerLanes?: Array<{ effort: ReasoningEffort; name: string; providerModel?: string; caption?: string; order: number }> };
 /**
  * The ChatGPT model Goal and Loop decisions run on unless Settings chose another: the GPT-6 family.
  * With the default High effort that is its thinking lane (`gpt-6-thinking`), the lane a decision

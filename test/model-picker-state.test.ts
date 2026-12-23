@@ -41,6 +41,13 @@ it('switches the observed Work surface to Chat once without relying on translate
   expect(await api.prepareChatModelSurface()).toBe(true); expect(click).toHaveBeenCalledTimes(1);
   expect(await api.prepareChatModelSurface()).toBe(true); expect(click).toHaveBeenCalledTimes(1);
 });
+// Independent expectation for the discovered legacy row provenance.
+function nativeLanes(version: string, label: string, providerModel: string, ...efforts: string[]) {
+  let n=2166136261;
+  for (let i=0;i<version.length;i++) n=Math.imul(n^version.charCodeAt(i),16777619);
+  const row='cos-row-'+(n>>>0).toString(16).padStart(8,'0');
+  return efforts.map(effort=>({row,label,providerModel,effort}));
+}
 function fixture(versionCaption = '', closeDelay: number | null = 0, retained = false, portal = false, nativeCaptions = false) {
   page = new JSDOM('<form><div id="prompt-textarea" contenteditable="true"></div><div data-testid="composer-trailing-actions"><button type="button" aria-haspopup="menu">Denkaufwand</button><button data-testid="send-button">Senden</button></div></form>', { url: 'https://chatgpt.com/', runScripts: 'outside-only' });
   const win = page.window, doc = win.document;
@@ -132,8 +139,8 @@ it('collects the complete catalog during an already required selection without e
   expect(await f.api.selectModelSettings('future-model', 'ultra', () => true, undefined, catalog)).toBe(true);
   expect(f.actions.mock.calls).toEqual(actions);
   expect(catalog).toHaveBeenCalledExactlyOnceWith([
-    { id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'] },
-    { id: 'future-model', label: 'Neues Modell', efforts: ['low', 'ultra'], aliases: ['future-model'] }
+    { id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'], legacyPickerRows: nativeLanes('latest','Aktuell','gpt-5-6-thinking','medium','high') },
+    { id: 'future-model', label: 'Neues Modell', efforts: ['low', 'ultra'], aliases: ['future-model'], legacyPickerRows: nativeLanes('future','Neues Modell','future-model','low','ultra') }
   ]);
 });
 it('never opens the picker solely to collect a catalog for an already confirmed selection', async () => {
@@ -540,8 +547,8 @@ it('withdraws a confirmed selection if navigation invalidates its picker-close w
 it('reads localized nested models and future efforts from account state, excludes locked choices, and restores selection', async () => {
   const f = fixture();
   expect(await f.api.inspectModelSettings()).toEqual([
-    { id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'] },
-    { id: 'future-model', label: 'Neues Modell', efforts: ['low', 'ultra'], aliases: ['future-model'] }
+    { id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'], legacyPickerRows: nativeLanes('latest','Aktuell','gpt-5-6-thinking','medium','high') },
+    { id: 'future-model', label: 'Neues Modell', efforts: ['low', 'ultra'], aliases: ['future-model'], legacyPickerRows: nativeLanes('future','Neues Modell','future-model','low','ultra') }
   ]);
   expect(f.state.selectedVersionEntry.id).toBe('latest'); expect(f.state.currentBucket).toBe(2);
   // Only restore the original High once; discovery never sweeps every power level.
@@ -621,7 +628,7 @@ it('keeps catalog identity when an effort-only label replaces the category short
     choice.category.shortLabel = 'High';
     (choice as any).modelConfig = { title: 'GPT-5.6 Sol' };
   }
-  expect(await f.api.inspectModelSettings()).toContainEqual({ id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'] });
+  expect(await f.api.inspectModelSettings()).toContainEqual({ id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'], legacyPickerRows: nativeLanes('latest','Aktuell','gpt-5-6-thinking','medium','high') });
 });
 it.each([['未来模型', '另一个模型'], ['نموذج', 'مختلف']])('does not collapse distinct non-Latin names: %s', async (label, unseen) => {
   const f = fixture();
@@ -655,7 +662,7 @@ it.each(['Future Lane', '未来版本'])('keeps native group %s separate from br
   const f = fixture();
   f.props.modelsData.versions[1]!.id = group;
   for (const choice of f.selections[1]!) (choice.category as any).modelVersion = group;
-  expect(await f.api.inspectModelSettings()).toContainEqual({ id: 'future-model', label: 'Neues Modell', efforts: ['low', 'ultra'], aliases: ['future-model'] });
+  expect(await f.api.inspectModelSettings()).toContainEqual({ id: 'future-model', label: 'Neues Modell', efforts: ['low', 'ultra'], aliases: ['future-model'], legacyPickerRows: nativeLanes(group,'Neues Modell','future-model','low','ultra') });
   expect(await f.api.selectModelSettings('future-model', 'ultra')).toBe(true);
 });
 it('finds the metadata-proven picker beside an unrelated visible composer menu', async () => {
@@ -753,8 +760,8 @@ it.each([true, false])('discovers 5.6 Pro outside Latest through the content wor
   expect(ask).toHaveBeenCalledTimes(1);
   const models = (ask.mock.calls[0] as any)[0].models;
   expect(models).toContainEqual({ id: '5.6', label: 'GPT-5.6 Sol', efforts: available ? ['medium', 'high', 'pro'] : ['medium', 'high'],
-    aliases: available ? ['gpt-5-6-thinking', 'gpt-5-6-pro'] : ['gpt-5-6-thinking'] });
-  expect(models).toContainEqual({ id: 'gpt-6-pro', label: 'GPT-6 Pro', efforts: ['pro'], aliases: ['gpt-6-pro'] });
+    aliases: available ? ['gpt-5-6-thinking', 'gpt-5-6-pro'] : ['gpt-5-6-thinking'], legacyPickerRows: [...nativeLanes('latest','Aktuell','gpt-5-6-thinking','medium','high'), ...nativeLanes('5.6','GPT-5.6 Sol','gpt-5-6-thinking','medium','high'), ...(available ? nativeLanes('5.6','GPT-5.6 Sol','gpt-5-6-pro','pro') : [])] });
+  expect(models).toContainEqual({ id: 'gpt-6-pro', label: 'GPT-6 Pro', efforts: ['pro'], aliases: ['gpt-6-pro'], legacyPickerRows: nativeLanes('latest','Aktuell','gpt-6-pro','pro') });
   expect(f.state.selectedVersionEntry.id).toBe('latest');
   expect(f.state.currentBucket).toBe(2);
   expect(page.window.document.querySelector('[data-testid="composer-intelligence-picker-content"]')).toBeNull();
@@ -827,7 +834,7 @@ it('groups provider family lanes and selects Pro through the same family instead
   for (const selection of f.selections[0]!) (selection.category as any).modelVersion = '5.6';
   const pro = f.selections[0]![2]!;
   pro.modelSlug = 'gpt-5-6-pro'; pro.availability.status = 'available'; pro.category.shortLabel = '5.6 Pro';
-  expect(await f.api.inspectModelSettings()).toContainEqual({ id: '5.6', label: 'GPT-5.6 Sol', efforts: ['medium', 'high', 'pro'], aliases: ['gpt-5-6-thinking', 'gpt-5-6-pro'] });
+  expect(await f.api.inspectModelSettings()).toContainEqual({ id: '5.6', label: 'GPT-5.6 Sol', efforts: ['medium', 'high', 'pro'], aliases: ['gpt-5-6-thinking', 'gpt-5-6-pro'], legacyPickerRows: [...nativeLanes('5.6','GPT-5.6 Sol','gpt-5-6-thinking','medium','high'),...nativeLanes('5.6','GPT-5.6 Sol','gpt-5-6-pro','pro')] });
   expect(await f.api.selectModelSettings('5.6', 'pro')).toBe(true);
   expect(f.state.currentSelection.modelSlug).toBe('gpt-5-6-pro');
   // Existing stored family display slugs retain their requested Pro effort too.
@@ -890,7 +897,7 @@ it('observes direct Chrome selection with the picker closed and invalidates anot
 });
 it('keeps an explicit model denial unavailable even when the preset is visible', async () => {
   const f = fixture(); (f.props.modelSwitcherDenialsBySlug as any)['future-model'] = { reason: 'workspace_policy' };
-  expect(await f.api.inspectModelSettings()).toEqual([{ id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'] }]);
+  expect(await f.api.inspectModelSettings()).toEqual([{ id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'], legacyPickerRows: nativeLanes('latest','Aktuell','gpt-5-6-thinking','medium','high') }]);
 });
 it('observes the September closed 6 Pro selection without opening or changing a working composer', async () => {
   const f = fixture(), doc = page.window.document, trigger = doc.querySelector('button')!;
@@ -917,7 +924,7 @@ it('observes the September closed 6 Pro selection without opening or changing a 
 });
 it('recognizes the provider min effort as Low without invalidating the account catalog', async () => {
   const f = fixture(); f.selections[0]![0]!.thinkingEffort = 'min';
-  expect(await f.api.inspectModelSettings()).toContainEqual({ id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['low', 'high'], aliases: ['gpt-5-6-thinking'] });
+  expect(await f.api.inspectModelSettings()).toContainEqual({ id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['low', 'high'], aliases: ['gpt-5-6-thinking'], legacyPickerRows: nativeLanes('latest','Aktuell','gpt-5-6-thinking','low','high') });
 });
 it('does not mutate the picker after navigation ownership is lost', async () => {
   const f = fixture(); expect(await f.api.selectModelSettings('future-model', 'ultra', () => false)).toBe(false);
@@ -1077,8 +1084,8 @@ it('discovers the models of the readable versions and names the version it skipp
   const result = f.api.inspectModelSettings(() => true, (reason: string) => failures.push(reason));
   await vi.runAllTimersAsync();
   expect(await result).toEqual([
-    { id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'] },
-    { id: 'future-model', label: 'Neues Modell', efforts: ['low', 'ultra'], aliases: ['future-model'] }
+    { id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'], legacyPickerRows: nativeLanes('latest','Aktuell','gpt-5-6-thinking','medium','high') },
+    { id: 'future-model', label: 'Neues Modell', efforts: ['low', 'ultra'], aliases: ['future-model'], legacyPickerRows: nativeLanes('future','Neues Modell','future-model','low','ultra') }
   ]);
   expect(failures).toEqual(['versions_skipped']);
   expect(f.state.selectedVersionEntry.id).toBe('latest'); expect(f.state.currentBucket).toBe(2);
@@ -1089,7 +1096,7 @@ it('keeps the current version\'s models when every other version has no row (#23
   f.unreachable.add('future');
   const result = f.api.inspectModelSettings(() => true, (reason: string) => failures.push(reason));
   await vi.runAllTimersAsync();
-  expect(await result).toEqual([{ id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'] }]);
+  expect(await result).toEqual([{ id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'], legacyPickerRows: nativeLanes('latest','Aktuell','gpt-5-6-thinking','medium','high') }]);
   expect(failures).toEqual(['versions_skipped']);
 });
 it('never leaves the picker on another version when the current version has no row to return to (#2305)', async () => {
@@ -1098,7 +1105,7 @@ it('never leaves the picker on another version when the current version has no r
   f.unreachable.add('latest');
   const result = f.api.inspectModelSettings(() => true, (reason: string) => failures.push(reason));
   await vi.runAllTimersAsync();
-  expect(await result).toEqual([{ id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'] }]);
+  expect(await result).toEqual([{ id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'], legacyPickerRows: nativeLanes('latest','Aktuell','gpt-5-6-thinking','medium','high') }]);
   expect(failures).toEqual(['versions_skipped']);
   expect(f.state.selectedVersionEntry.id).toBe('latest'); expect(f.state.currentBucket).toBe(2);
 });
@@ -1108,7 +1115,7 @@ it('does not leave a current version whose only row is disabled, since that row 
   f.disabled.add('latest');
   const result = f.api.inspectModelSettings(() => true, (reason: string) => failures.push(reason));
   await vi.runAllTimersAsync();
-  expect(await result).toEqual([{ id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'] }]);
+  expect(await result).toEqual([{ id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'], legacyPickerRows: nativeLanes('latest','Aktuell','gpt-5-6-thinking','medium','high') }]);
   expect(failures).toEqual(['versions_skipped']);
   expect(f.state.selectedVersionEntry.id).toBe('latest'); expect(f.state.currentBucket).toBe(2);
 });
@@ -1701,6 +1708,22 @@ it('keeps Standard and explicit account rows separate when their model slug and 
   expect(f.state.selectedVersionEntry.id).toBe('latest');
 });
 
+it('cleans up the animation override after a retained row fails to open a slider', async () => {
+  const f = fixture('', 0, true);
+  const doc = page.window.document;
+  const styles = () => [...doc.head.querySelectorAll('style')].filter(s => s.textContent?.includes('composer-intelligence-picker-content'));
+  const observed: number[] = [];
+  doc.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target === doc.querySelector('button')) observed.push(styles().length); });
+  const rows = await f.api.inspectModelSettings();
+  const older = rows.find((r: any) => r.label === 'Neues Modell');
+  expect(older).toBeDefined();
+  observed.length = 0;
+  expect(await f.api.selectModelSettings(older.id, 'ultra')).toBe(false);
+  expect(observed.length).toBeGreaterThanOrEqual(2); // first open, then reopen for missing effort control
+  expect(observed.every(n => n === 1)).toBe(true);
+  expect(styles()).toHaveLength(0);
+});
+
 it('keeps equal effort names on distinct Standard model lanes without enabling denied lanes', async () => {
   const f = fixture('', 0, true);
   const sol = f.selections[0]![0]!;
@@ -1755,4 +1778,15 @@ it('keeps native lane order for a row whose efforts are unique',async()=>{
  f.selections[0]!.reverse();
  const rows=await f.api.inspectModelSettings();
  expect(rows[0].pickerLanes.map((c:any)=>[c.effort,c.order,c.caption])).toEqual([['high',0,'Modell 2 · Nivå extended'],['medium',1,'Modell 1 · Nivå standard']]);
+});
+
+it('refuses duplicate available buckets even if the scoped row and effort already look selected', async () => {
+  const f = fixture('',0,true);
+  const current = f.state.currentSelection;
+  f.selections[0]!.push({...current,bucket:7});
+  const traces: unknown[]=[];
+  const row=nativeLanes('latest','Aktuell',current.modelSlug,'high')[0]!.row;
+  expect(await f.api.selectModelSettings(row,'high',()=>true,(r:unknown)=>traces.push(r))).toBe(false);
+  expect(modelSelectionDiagnostic.parse(traces.at(-1))).toMatchObject({failure:'ambiguous-choice',outcome:'failed'});
+  expect(f.state.currentSelection).toBe(current);
 });

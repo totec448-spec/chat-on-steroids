@@ -14,6 +14,7 @@ import {
 } from '../src/main/session/input.js';
 import type { InputArgs, InputEntry } from '../src/main/session/input.js';
 import { editReplacement } from '../src/main/session/edits.js';
+import * as chatModels from '../src/main/chat-models.js';
 import * as logger from '../src/main/logger.js';
 import * as slots from '../src/main/chats-at-once.js';
 import * as archive from '../src/main/worker-archive.js';
@@ -3450,4 +3451,17 @@ describe('why a queued message waits', () => {
     expect(said(info, row.id)).toHaveLength(2);
     expect((await listInputs()).find(item => item.id === row.id)?.waitReason).toBe('turn-running');
   });
+});
+
+it.each([0,1,2])('uses an exact row hint for pre-send reminders only when exactly one lane matches (%i)', async count => {
+  const id='cos-row-01234567', effort='low' as const;
+  const lane={effort, name:'Astra', providerModel:'gpt-6-pro', order:0};
+  vi.spyOn(chatModels,'getChatModels').mockReturnValue({state:'ready',requestedAt:1,observedAt:2,models:[
+    {id,label:'Astra',efforts:[effort],pickerLanes:Array.from({length:count},()=>({...lane}))}
+  ]});
+  const row=await enqueueInput(input({model:id,reasoningEffort:effort}));
+  const claimed=await claimBrowserInput(row.id,'page',binding.conversationId);
+  expect(claimed).not.toBeNull();
+  expect(claimed!.deliveryText?.includes('session_finish')).toBe(count===1);
+  expect(claimed!.pickerProof).toBeUndefined();
 });

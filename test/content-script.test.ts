@@ -788,6 +788,33 @@ describe('desktop input delivery and helper ownership', () => {
   const chatB = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
   const text = 'Inspect the exact requested task';
   const claimed = (extra: Record<string, unknown> = {}) => ({ id: inputId, owner: 'input-owner', text, model: null, reasoningEffort: null, purpose: 'user', images: [], ...extra });
+  it.each(['same', 'row', 'model', 'effort', 'unreadable'])('checks the scoped picker again at native Send (%s)', async change => {
+    const row = 'cos-row-01234567', provider = 'gpt-6-2';
+    let authorized = false;
+    live = await harness(`https://chatgpt.com/c/${chatA}`, { desktop_input: message => {
+      if (message.authorize) authorized = true;
+      return {ok:true, data:message.authorize || message.ack || message.fail ? {ok:true} :
+        {input:claimed({model:row,reasoningEffort:'none',coreMention:false})}};
+    }});
+    live.window.CLF_DOM.selectModelSettings = async (_m:any,_e:any,_owns:any,report:any) => {
+      report({outcome:'confirmed',resolved:{model:provider,effort:'none'}}); return true;
+    };
+    live.window.CLF_DOM.visibleModelSelection = (_row:boolean, refresh:boolean) => {
+      if (!refresh) return null;
+      expect(authorized).toBe(true);
+      return change === 'unreadable' ? null : {model:change==='model'?'other':provider,
+        reasoningEffort:change==='effort'?'high':'none', pickerRow:change==='row'?'cos-row-87654321':row};
+    };
+    const sends = watchSend(live.document);
+    live.document.querySelector('[data-testid="send-button"]')!.addEventListener('click', () => {
+      userTurn(live!.document,'scoped-question',text,{sent:false}); live!.document.querySelector('#prompt-textarea')!.textContent='';
+    });
+    expect(await live.runtimeMessage({type:'clf-desktop-input',id:inputId,conversationId:chatA})).toEqual({ok:change==='same'});
+    expect(sends()).toBe(change==='same'?1:0);
+    if (change==='same') expect(live.sent.find(m=>m.ack)?.pickerProof).toEqual({row,model:provider,effort:'none'});
+    else { expect(live.sent.some(m=>m.ack)).toBe(false); expect(live.sent.find(m=>m.fail)?.detail).toBe('model-unconfirmed'); }
+  });
+
   it('reports native Stop for a silence pickup without claiming or interrupting the turn', async () => {
     live = await harness();
     startGenerating(live.document); live.hook.observe(); await settle();
@@ -3714,6 +3741,35 @@ describe('desktop input delivery and helper ownership', () => {
       expect(steps).toEqual(['composer', 'model']);
       expect(live.sent.some(modelFailure)).toBe(true);
     }
+  });
+
+  it.each(['worker','revive','resume'] as const)('rejects a scoped %s if its picker changed after the initial proof', async type => {
+    const id = 'cmd-scoped-' + type, token = '0123456789abcdef0123456789abcdef', model = 'cos-row-01234567';
+    let clicks = 0, checks = 0;
+    live = await harness(type === 'revive' ? `https://chatgpt.com/c/${chatA}?clf=${id}` : `https://chatgpt.com/?clf=${id}`, {
+      redeem: () => ({ok:true,command:{id,type,model,reasoningEffort:'none',agent:type==='resume'?null:'worker-1',
+        text:type==='resume'?`[[CLF-RESUME:${token}]]\n\nthe carried handoff`:'Perform task',...(type==='revive'?{conversationId:chatA}:{})}}),
+      compact: message => ({ok:true,data:message.destinationAttempt?{allowed:true}:message.destinationDispatch?{armed:true}:{released:true}}),
+      ack:()=>({ok:true})
+    }, doc => {
+      doc.addEventListener('click', event => { if ((event.target as Element)?.closest('[data-testid="send-button"]')) clicks++; });
+      let dom:any;
+      Object.defineProperty(doc.defaultView!, 'CLF_DOM', {configurable:true,get:()=>dom,set:value=>{
+        dom=value; dom.selectModelSettings=async (_m:any,_e:any,_owns:any,report:any)=>{
+          report({outcome:'confirmed',resolved:{model:'gpt-6-2',effort:'none'}}); return true;
+        };
+        dom.visibleModelSelection=(_row:boolean,fresh:boolean)=> {
+          if (fresh) checks++;
+          return {model:'gpt-6-2',reasoningEffort:'none',pickerRow:'cos-row-87654321'};
+        };
+      }});
+    });
+    await vi.waitFor(()=>expect(checks).toBe(1));
+    expect(clicks).toBe(0);
+    if(type==='resume') {
+      expect(live.sent.some(m=>m.destinationDispatch)).toBe(true);
+      await vi.waitFor(()=>expect(live!.sent.filter(m=>m.destinationLost)).toHaveLength(1));
+    } else await vi.waitFor(()=>expect(live!.sent.some(m=>m.type==='ack' && m.status==='failed')).toBe(true));
   });
 
   // CodeRabbit on #1972: text the person typed while a wake's model was being chosen stays theirs.
@@ -27597,11 +27653,11 @@ describe('edit and resubmit (#365)', () => {
   const edited = '6ad3a59b-2222-83eb-8bc4-8c84e68dd911';
   const text = 'Fix the login bug';
   const offer = () => ({ type: 'clf-desktop-input', id: inputId, conversationId: chat, edit: { messageId: question } });
-  async function editPage(options: { authorize?: boolean; failure?: string } = {}) {
+  async function editPage(options: { authorize?: boolean; failure?: string; model?: string } = {}) {
     const claims: Array<Record<string, any>> = [];
     live = await harness(`https://chatgpt.com/c/${chat}`, {
       desktop_input: message => { claims.push(message); return { ok: true, data: message.authorize ? { ok: options.authorize !== false }
-        : message.ack || message.fail ? { ok: true } : { input: { id: inputId, owner: 'input-owner', text, model: null, reasoningEffort: null, purpose: 'user', images: [] } } }; }
+        : message.ack || message.fail ? { ok: true } : { input: { id: inputId, owner: 'input-owner', text, model: options.model ?? null, reasoningEffort: options.model ? 'none' : null, purpose: 'user', images: [] } } }; }
     });
     live.hook.observe(); await settle();
     const row = (id: string, value: string) => { const node = live!.document.createElement('div'); node.textContent = value; live!.document.body.append(node); return { id, role: 'user', text: value, node }; };
@@ -27653,6 +27709,23 @@ describe('edit and resubmit (#365)', () => {
     expect(claims.some(message => message.authorize)).toBe(false);
   });
 
+  it.each([true,false])('requires current picker evidence after authorizing a scoped edit (changed=%s)', async changed => {
+    const row = 'cos-row-01234567', provider = 'gpt-6-2';
+    const { claims, editor } = await editPage({model:row});
+    live!.window.CLF_DOM.selectModelSettings = async (_m:any,_e:any,_owns:any,report:any) => {
+      report({outcome:'confirmed',resolved:{model:provider,effort:'none'}}); return true;
+    };
+    live!.window.CLF_DOM.visibleModelSelection = (_row:boolean, refresh:boolean) => {
+      if (!refresh) return null;
+      expect(claims.some(m=>m.authorize)).toBe(true);
+      return {model:provider,reasoningEffort:'none',pickerRow:changed?'cos-row-87654321':row};
+    };
+    expect(await live!.runtimeMessage(offer())).toEqual({ok:!changed});
+    expect(editor.submit).toHaveBeenCalledTimes(changed?0:1);
+    expect(editor.cancel).toHaveBeenCalledTimes(changed?1:0);
+    if(changed) { expect(claims.find(m=>m.fail)?.detail).toBe('model-unconfirmed'); expect(claims.some(m=>m.ack)).toBe(false); }
+    else expect(claims.find(m=>m.ack)?.pickerProof).toEqual({row,model:provider,effort:'none'});
+  });
   it('closes ChatGPT\'s editor, leaving the question as it was, when the app withdraws the send', async () => {
     const { claims, editor } = await editPage({ authorize: false });
     expect(await live!.runtimeMessage(offer())).toEqual({ ok: false });

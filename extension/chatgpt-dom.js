@@ -2997,7 +2997,7 @@ var CLF_DOM = (() => {
     channel.port2.postMessage(null);
   }
 
-  async function send({ acceptanceTimeoutMs = 30000, stillCurrent = () => true, stillCurrentAfterClick = null, matchesUser = null, observeEvidence = null, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null, receiptTimeoutMs = null, mention = null, explain = null, sentRequest = null, whileGenerating = false } = {}) {
+  async function send({ acceptanceTimeoutMs = 30000, stillCurrent = () => true, stillCurrentAfterClick = null, matchesUser = null, observeEvidence = null, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null, receiptTimeoutMs = null, mention = null, explain = null, sentRequest = null, whileGenerating = false, beforeClick = null } = {}) {
     // Why a Send ended without acceptance, as one short code for the caller's diagnostics (#820).
     // It names the first refusal only and never changes what Send does.
     const refused = (why) => { try { explain?.(why); } catch { /* Diagnostics never change Send. */ } return false; };
@@ -3174,6 +3174,7 @@ var CLF_DOM = (() => {
                 return;
               }
             }
+            if (beforeClick && !beforeClick()) return finish(false, 'model-unconfirmed');
             attempted = true;
             // The deadline bounds readiness, not an already-dispatched receipt.
             // Keep this same observer and exact send lifetime until the provider
@@ -3947,9 +3948,11 @@ var CLF_DOM = (() => {
         // that animation in a hidden window, retaining a closed picker and its
         // focus scope indefinitely. Suppress only this owned picker animation for
         // this operation; native state still closes/unmounts it and proves release.
-        motion = document.createElement('style');
-        motion.textContent = '[role="menu"]:has(> [data-testid="composer-intelligence-picker-content"]),[role="dialog"]:has([data-testid="composer-intelligence-picker-content"]),[role="menu"]:has([data-model-picker-view]),[role="menu"][data-model-picker-view]{animation:none!important}';
-        document.head.append(motion);
+        if (!motion?.isConnected) {
+          motion = document.createElement('style');
+          motion.textContent = '[role="menu"]:has(> [data-testid="composer-intelligence-picker-content"]),[role="dialog"]:has([data-testid="composer-intelligence-picker-content"]),[role="menu"]:has([data-model-picker-view]),[role="menu"][data-model-picker-view]{animation:none!important}';
+          document.head.append(motion);
+        }
         // The read-only helper identifies the exact native owner when another menu
         // shares the composer. Never select by translated captions or button order.
         // A cold home editor mounts before its native Chat/Work picker. Workers
@@ -4170,7 +4173,10 @@ var CLF_DOM = (() => {
   }
   // The current native picker or closed trigger carries the MAIN-world snapshot.
   // The route stamp prevents a retained composer from lending another chat proof.
-  function visibleModelSelection(includeRow = false) {
+  function visibleModelSelection(includeRow = false, refresh = false) {
+    // Don't trust an earlier passive stamp while the app was authorizing, inserting a
+    // mention, or opening an editor. The MAIN helper answers in this JS turn or fails closed.
+    if (refresh && window.dispatchEvent(new Event('clf-picker-check', { cancelable: true }))) return null;
     const node = document.querySelector(PICKER) || modelPickerTrigger();
     if (node?.getAttribute('data-clf-selected-route') !== location.pathname) return null;
     const model = node?.getAttribute('data-clf-selected-model'), reasoningEffort = node?.getAttribute('data-clf-selected-effort');
@@ -4274,10 +4280,20 @@ var CLF_DOM = (() => {
     return rows;
   }
   function collectModelChoices(result, state) {
+    // Legacy pickers still display families. Keep the specific native rows and
+    // lanes actually observed beneath them for restoring scoped selections.
+    const rows = rowCatalog(new Map([[state.version, state]]), new Map(), false);
     for (const choice of state.choices.filter(c => c.available)) {
       const entry = result.get(choice.familyId) || { id: choice.familyId, label: choice.familyLabel, efforts: [], aliases: [] };
       if (!entry.efforts.includes(choice.effort)) entry.efforts.push(choice.effort);
       if (!entry.aliases.includes(choice.id)) entry.aliases.push(choice.id);
+      for (const row of rows) {
+        if (!row.pickerLanes.some(l => l.providerModel === choice.id && l.effort === choice.effort)) continue;
+        const lanes = entry.legacyPickerRows ??= [];
+        if (lanes.length < 128 && !lanes.some(l => l.row === row.id && l.effort === choice.effort)) {
+          lanes.push({ row: row.id, label: row.label, providerModel: choice.id, effort: choice.effort });
+        }
+      }
       result.set(choice.familyId, entry);
     }
   }
@@ -4475,13 +4491,14 @@ var CLF_DOM = (() => {
       if (!stillCurrent()) return selectionFailed('the chat changed meanwhile', 'owner-lost');
       return after?.version === version && current?.available === true &&
         current.id === expected.id && current.familyId === expected.familyId &&
-        current.effort === expected.effort && nativeReasoningMatches(current, nativeOwned || nativeReasoningOwned(), onFallback) ||
+        current.effort === expected.effort && (!scoped || selectedModelMatches(after, current)) && nativeReasoningMatches(current, nativeOwned || nativeReasoningOwned(), onFallback) ||
         selectionFailed('the model or reasoning effort changed after closing the picker', 'changed');
     };
     let result = false, discovered = null;
     const scoped = /^cos-row-[0-9a-f]{8}(?:-[a-zA-Z0-9._-]+)?$/.test(model || '');
     const selectedModelMatches = (state, choice) => scoped
-      ? uniqueRow(state, model)?.id === state?.version && (!model.slice(17) || model.slice(17) === choice.id)
+      ? uniqueRow(state, model)?.id === state?.version && (!model.slice(17) || model.slice(17) === choice.id) &&
+        state.choices.filter(l => l.available && l.effort === choice.effort && (!model.slice(17) || l.id === model.slice(17))).length === 1
       : !model || choice.id === model || choice.familyId === model;
     const choose = async () => {
       if (!model && !effort) return true;

@@ -15,6 +15,11 @@ const observation = z.object({
     id: z.string().min(1).max(80).regex(/^[a-zA-Z0-9._-]+$/),
     label: z.string().trim().min(1).max(80),
     efforts: z.array(z.enum(REASONING_EFFORTS)).max(REASONING_EFFORTS.length),
+    legacyPickerRows: z.array(z.object({
+      row: z.string().max(80).regex(/^cos-row-[0-9a-f]{8}(?:-[a-zA-Z0-9._-]+)?$/),
+      label: z.string().trim().min(1).max(80), providerModel: z.string().max(80).regex(/^(?!cos-row-)[a-zA-Z0-9._-]+$/),
+      effort: z.enum(REASONING_EFFORTS)
+    }).strict()).max(128).optional(),
     pickerSubmenu: z.string().trim().min(1).max(80).optional(),
     pickerLanes: z.array(z.object({ effort: z.enum(REASONING_EFFORTS), name: z.string().trim().min(1).max(80), providerModel: z.string().max(80).regex(/^(?!cos-row-)[a-zA-Z0-9._-]+$/).optional(), caption: z.string().trim().min(1).max(80).optional(), order: z.number().int().min(0).max(127) }).strict()).max(REASONING_EFFORTS.length).optional(),
     aliases: z.array(z.string().min(1).max(80).regex(/^[a-zA-Z0-9._-]+$/)).max(20).optional()

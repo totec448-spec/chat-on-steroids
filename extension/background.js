@@ -1569,6 +1569,11 @@ async function ackDesktopInput(id, owner, conversationId, messageId, pickerProof
   if (!conversationId || typeof messageId !== 'string' || !messageId || messageId.length > 256) return { ok: false, error: 'missing_send_receipt' };
   const previous = commandAckOutbox.find(entry => entry.kind === 'input' && entry.id === id);
   if (previous && (previous.owner !== owner || previous.conversationId !== conversationId || previous.messageId !== messageId)) return { ok: false, error: 'conflicting_send_receipt' };
+  // Retries can replay the original native receipt, never replace its model
+  // evidence. A proofless legacy retry leaves the original receipt unchanged.
+  if (previous?.pickerProof && pickerProof && ['row', 'model', 'effort'].some(k => previous.pickerProof[k] !== pickerProof[k])) {
+    return { ok: false, error: 'conflicting_send_receipt' };
+  }
   if (!previous) {
     if (commandAckOutbox.length >= 200) return { ok: false, error: 'receipt_journal_full' };
     commandAckOutbox.push({ kind: 'input', id, owner, conversationId, messageId, ...(pickerProof && {pickerProof}), queuedAt: Date.now() });

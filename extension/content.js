@@ -1087,8 +1087,8 @@
   let mentionPlugins = false;
   function sendSubmittedText(stillCurrent, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null,
                              matchesUser = matchesSubmittedUser, receiptTimeoutMs = null, explain = null, mention = currentCoreMention(), sentRequest = null,
-                             whileGenerating = false, stillCurrentAfterClick = null) {
-    return CLF_DOM.send({ stillCurrent, stillCurrentAfterClick, clearAcceptedDraft, beforeSend, acceptUserReceipt, matchesUser, receiptTimeoutMs, mention, explain, sentRequest, whileGenerating,
+                             whileGenerating = false, stillCurrentAfterClick = null, beforeClick = null) {
+    return CLF_DOM.send({ stillCurrent, stillCurrentAfterClick, beforeClick, clearAcceptedDraft, beforeSend, acceptUserReceipt, matchesUser, receiptTimeoutMs, mention, explain, sentRequest, whileGenerating,
       observeEvidence: check => { pageViewChecks.add(check); return () => pageViewChecks.delete(check); } });
   }
   const GOAL_MARKER_INSTRUCTION = '\n\nFor this Goal session only: at the end of each final reply, write exactly one separate last line: [[COS_GOAL:COMPLETE]] if the entire requested task is finished, or [[COS_GOAL:CONTINUE]] if requested work remains. Do not claim completion for partial work. If user input is required, explain it and omit both markers.';
@@ -12743,9 +12743,11 @@
 
     if (boot.model || boot.reasoningEffort) step('model');
     // An announcement that opened over the picker refuses the choice; closing it earns one more try.
+    const bootstrapPicker = pickerReceipt(boot);
     const chooseModel = () => {
       const attempt = ++modelAttempt;
       return CLF_DOM.selectModelSettings(boot.model, boot.reasoningEffort, stillOnTarget, diagnostic => {
+        bootstrapPicker.accept(diagnostic);
         modelDiagnostic = { ...diagnostic, attempt };
         step('model-diagnostic', modelDiagnostic);
       });
@@ -13030,7 +13032,18 @@
                                   why => { sendRefusal = why; },
                                   currentCoreMention(), boot.type === 'resume'
                                     ? clickedAt => sentRequestSince(clickedAt, sendEpoch) : null,
-                                  false, reportingBootstrap))) {
+                                  false, reportingBootstrap, boot.model?.startsWith('cos-row-') ? bootstrapPicker.current : null))) {
+      // Only our final synchronous picker fence can produce this reason. No native click
+      // happened: retire exactly our draft, and let an armed continuation retry normally.
+      if (sendRefusal === 'model-unconfirmed') {
+        await bootstrapDraft.clear();
+        if (boot.type === 'resume') {
+          continuationJournalPending = false;
+          await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationLost: true });
+        } else await fail(t('content_bootstrap_model_unavailable',
+          'The requested model or reasoning is unavailable or could not be confirmed in ChatGPT'));
+        return;
+      }
       // Once send() was invoked, a missing/cleared draft cannot prove that no click
       // happened. Only the exact pre-click check above may release the dispatch.
       if (boot.type === 'resume') {
@@ -14050,6 +14063,12 @@
     let proof;
     return {
       get proof() { return proof; },
+      current() {
+        if (!input.model?.startsWith('cos-row-')) return true;
+        const live = CLF_DOM.visibleModelSelection?.(true, true);
+        return !!proof && live?.pickerRow === proof.row && live.model === proof.model &&
+          live.reasoningEffort === proof.effort;
+      },
       accept(trace) {
         if (input.model?.startsWith('cos-row-') && trace.outcome === 'confirmed' && trace.resolved?.model &&
             (!input.reasoningEffort || input.reasoningEffort === trace.resolved.effort))
@@ -14107,6 +14126,8 @@
       const before = new Set(CLF_DOM.messages().filter(row => row.role === 'user').map(row => row.id));
       const authorized = await ask({ type: 'desktop_input', id: input.id, owner: input.owner, conversationId: target, authorize: true });
       if (authorized?.data?.ok !== true || !idle() || !editor.current()) return false;
+      if (!receiptModel.current()) return fail(t('content_delivery_model_unconfirmed',
+        'Requested model or reasoning could not be confirmed'), 'model-unconfirmed');
       rememberUserSend(true, { text: input.text, replaces: replaced });
       sendAttempted = true;
       if (!editor.submit()) return fail('Native Send did not take the message.');
@@ -14434,7 +14455,8 @@
         if (trace.phase === 'enumerate-version') selectionCatalogStatus = 'incomplete';
         else if (trace.phase === 'open' && selectionCatalogStatus === 'passive') selectionCatalogStatus = 'picker_without_enumeration';
       };
-      if (!intoRunningTurn() && !(await (collectSelectionCatalog
+      const useRunningModel = intoRunningTurn();
+      if (!useRunningModel && !(await (collectSelectionCatalog
         ? CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, onTarget, selectionDiagnostic, collectCatalog)
         : input.model?.startsWith('cos-row-') ? CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, onTarget, receiptModel.accept) : CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, onTarget)))) {
         // A limit shown meanwhile is the reason, even when its dialog was already closed.
@@ -14540,6 +14562,16 @@
           error: 'Fresh-turn continue declined: no Send while ChatGPT works.', detail: 'no-send' }).catch(() => undefined);
         return false;
       }
+      const scoped = input.model?.startsWith('cos-row-');
+      let changedPicker = false;
+      const checkPickerBeforeClick = scoped ? () => {
+        if (useRunningModel ? !intoRunningTurn() : !receiptModel.current()) {
+          changedPicker = true;
+          return false;
+        }
+        sendAttempted = true;
+        return true;
+      } : null;
       const nativeSend = () => sendSubmittedText(sendingTarget, false, async sendCurrent => {
         // Preserve the outbox's revocable claim until the actual native Send is ready.
         if (input.recovery && !await recoveryPageUnfinished(() => sendCurrent() && onTarget() && draft.current(), withdrawWhy)) return false;
@@ -14551,7 +14583,7 @@
         if (authorized?.data?.ok !== true) noteWithdraw('app-refused');
         if (!sendCurrent() || authorized?.data?.ok !== true || !onTarget() || !draft.current()) { noteWithdraw(onTarget() ? 'lease-lost' : offTarget()); return false; }
         if (input.recovery && !await recoveryPageUnfinished(() => sendCurrent() && onTarget() && draft.current(), withdrawWhy)) return false;
-        sendAttempted = true;
+        if (!scoped) sendAttempted = true;
         return true;
       }, (user, conversation) => {
         if ((!conversation && !temporary) || (target && !onTarget())) return false;
@@ -14579,10 +14611,12 @@
           : mentionPlugins && !input.finishOwner && input.automation !== 'goal' && input.automation !== 'loop' && input.purpose !== 'rotation'
             ? currentPluginsMention() ?? (mentionCore ? currentCoreMention() : null)
             : mentionCore ? currentCoreMention() : null,
-      since => sentRequestSince(since, forEpoch), intoTurn);
+      since => sentRequestSince(since, forEpoch), intoTurn, null, checkPickerBeforeClick);
       // #744: one retry when the editor was replaced before anything asked to send it.
       if (!(await nativeSend()) &&
           !(!authorizing && !sendAttempted && !receipt && !draft.current() && draftCurrent() && await nativeSend())) {
+        if (changedPicker) return fail(t('content_delivery_model_unconfirmed',
+          'Requested model or reasoning could not be confirmed'), 'model-unconfirmed');
         // Send was clicked, but no row proved it. Say so instead of keeping the claim open: the
         // app retires it as an uncertain send, never a replay, and this document takes the next
         // input. The reason is a fixed code the app recognises (see failBrowserInput).

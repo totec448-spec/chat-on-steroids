@@ -1,6 +1,6 @@
 import { ui, uiText, t } from './i18n.js';
 import type { ChatModelCatalog } from '../shared/chat-models.js';
-import { chatModelDisplayLabel, DEFAULT_HELPER_CHAT_MODEL, resolveChatModel } from '../shared/chat-models.js';
+import { isPickerRow, chatModelDisplayLabel, DEFAULT_HELPER_CHAT_MODEL, resolveChatModel } from '../shared/chat-models.js';
 import type { Config } from '../shared/types.js';
 import type { ReasoningEffort } from '../shared/session.js';
 import { $, el, icon, run } from './dom.js';
@@ -11,7 +11,7 @@ let onComposerPaint: (() => void) | undefined;
 const catalogWaiters = new Set<() => void>();
 let discovery: Promise<void> | null = null;
 let catalogSubscribed = false;
-type ObservedSelection = { model: string; reasoningEffort?: ReasoningEffort; observedAt: number };
+type ObservedSelection = { providerModel?: string; model: string; reasoningEffort?: ReasoningEffort; observedAt: number };
 let composerContext: { scope: string | null; observation: ObservedSelection | null; edited: boolean; automatic?: boolean } | null = null;
 let ordinaryDefaults: { model: string; reasoningEffort: string } = { model: '', reasoningEffort: '' };
 /**
@@ -29,6 +29,7 @@ const AUTOMATIC: SendModel = { model: null, reasoningEffort: null };
 /** Whether this composer asks for one particular model rather than whatever ChatGPT uses. */
 function exactModelRequested(): boolean {
   if (composerContext?.automatic) return false;
+  if (!composerContext?.edited && isPickerRow(composerContext?.observation?.model)) return true;
   if (composerContext?.edited) return !!$<HTMLSelectElement>('composerModel').value;
   // A new chat asks for the configured default; an existing chat already has its own model.
   return !composerContext || composerContext.scope === null ? !!ordinaryDefaults.model : false;
@@ -53,7 +54,8 @@ const effortNames: Record<string, string> = { none: "Instant", minimal: "Minimal
 const composerEfforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'pro'] as const;
 const effortLabel = (effort: string): string => effortNames[effort] ? t(effortNames[effort]) : effort;
 function observedModel(value: string) {
-  return resolveChatModel(catalog.models, value);
+  // A scoped ID never resolves by a normalized label or execution alias.
+  return isPickerRow(value) ? catalog.models.find(m => m.id === value) : resolveChatModel(catalog.models, value);
 }
 
 /**
@@ -90,7 +92,16 @@ export function applyComposerSessionModel(scope: string | null, observation: Obs
 /** Provider order and available efforts define the slider, including newly released models. */
 function composerModels() {
   if (!catalog.models.length) return [];
-  return catalog.models
+  const models = catalog.models.slice();
+  const saved = composerContext?.observation;
+  // A family-only catalog can prove a scoped row only through independently
+  // observed native lane metadata. Keep its exact ID as the send authority.
+  if (saved && isPickerRow(saved.model) && !models.some(m => isPickerRow(m.id))) {
+    const lanes = models.flatMap(m => m.legacyPickerRows ?? []).filter(l => l.row === saved.model && l.effort === saved.reasoningEffort);
+    const lane = lanes.length === 1 ? lanes[0] : undefined;
+    if (lane && lane.providerModel === saved.providerModel) models.push({id: saved.model, label: lane.label, efforts: [lane.effort]});
+  }
+  return models
     .map(model => ({ ...model, efforts: composerEfforts.filter(effort => model.efforts.includes(effort)) }))
     .filter(model => model.efforts.length > 0);
 }
@@ -438,7 +449,7 @@ export function confirmedComposerModel(): { model: string; reasoningEffort: Reas
 function paintComposerLabel(): void {
   // Display the same admission decision as Send, including discovery and removed efforts.
   const confirmed = confirmedComposerModel();
-  const modelLabel = confirmed ? catalog.models.find(model => model.id === confirmed.model)!.label : '';
+  const modelLabel = confirmed ? composerModels().find(model => model.id === confirmed.model)!.label : '';
   const label = () => confirmed
     ? chatModelDisplayLabel(modelLabel, confirmed.reasoningEffort, effortLabel(confirmed.reasoningEffort))
     : automaticApplies() ? t("Automatic")
@@ -464,8 +475,10 @@ function paintStatus(): void {
   for (const id of ['chatModelStatus', 'composerModelStatus']) {
     const node = document.getElementById(id);
     if (node) {
-      ui(node, 'textContent', message);
-      if (id === 'composerModelStatus') node.hidden = catalog.state === 'ready' && !catalog.error;
+      const missingRow = id === 'composerModelStatus' && !composerContext?.automatic && !confirmedComposerModel() &&
+        isPickerRow($<HTMLSelectElement>('composerModel').value) && catalog.state !== 'pending';
+      ui(node, 'textContent', missingRow ? () => t('Previous selection unavailable') + '. ' + t('Choose an available model and effort') + '.' : message);
+      if (id === 'composerModelStatus') node.hidden = !missingRow && catalog.state === 'ready' && !catalog.error;
     }
   }
   for (const id of ['refreshChatModels', 'refreshComposerModels']) {

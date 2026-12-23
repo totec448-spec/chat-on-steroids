@@ -1823,6 +1823,16 @@ describe('one browser maintenance flight per desktop outbox publication', () => 
     expect(restarted.create).not.toHaveBeenCalled();
     expect(restarted.sendMessage).not.toHaveBeenCalled();
   });
+  it('retains the first native proof when two acknowledgements race for the same delivery', async () => {
+    const h = await worker([]);
+    h.fetch.mockImplementation(async () => ({ ok: false, status: 503, json: async () => ({}) } as never));
+    const args = [firstId, 'owner', 'conversation-a', 'native-a'];
+    const proofs = ['gpt-a', 'gpt-b'].map(model => ({ row: 'cos-row-01234567', effort: 'low', model }));
+    const outcomes = await Promise.all(proofs.map(proof => h.ackDesktopInput(...args, proof)));
+    expect(outcomes.filter(item => item.ok)).toHaveLength(1);
+    expect(outcomes.filter(item => item.error === 'conflicting_send_receipt')).toHaveLength(1);
+    expect(h.localSaved.commandAckOutbox).toEqual([expect.objectContaining({pickerProof: proofs[outcomes.findIndex(item => item.ok)]})]);
+  });
   it('rejects a different receipt for the same input and never acknowledges failed durable custody', async () => {
     const h = await worker([]);
     h.fetch.mockImplementation(async () => ({ ok: false, status: 503, json: async () => ({}) } as never));

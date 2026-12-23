@@ -823,3 +823,38 @@ it('groups native versions and older models without merging execution choices', 
   choices.querySelector<HTMLButtonElement>('[data-model="'+direct+'"]')!.click();
   expect(composerSendModel()).toEqual({model:direct,reasoningEffort:'none'});
 });
+
+it('sends an observed legacy row by its scoped ID only with unambiguous catalog evidence, and explains how to recover otherwise', async () => {
+  dom = new JSDOM(await readFile('src/renderer/index.html','utf8'));
+  vi.stubGlobal('window',dom.window); vi.stubGlobal('document',dom.window.document);
+  const row='cos-row-01234567', provider='gpt-test', effort='none' as const;
+  const legacy={id:provider,label:'Family',efforts:[effort]};
+  let changed!: (catalog: any)=>void;
+  Object.assign(dom.window,{api:{onChatModelsChanged:(fn:typeof changed)=>{changed=fn;},
+    getChatModels:async()=>({ok:true,data:{state:'ready',models:[legacy]}})}});
+  const {initChatModels,applyChatModels,applyComposerSessionModel,composerSendModel}=await import('../src/renderer/chat-models.js');
+  initChatModels();applyChatModels({multiAgent:{},goal:{}} as Config);await Promise.resolve();
+  applyComposerSessionModel('existing',{model:row,providerModel:provider,reasoningEffort:effort,observedAt:10});
+  const status=dom.window.document.getElementById('composerModelStatus')!;
+  expect(status.hidden).toBe(false);expect(status.textContent).toContain('Choose an available model and effort');
+  expect(composerSendModel()).toBeNull(); // Family exists but cannot stand in for the row.
+  const lane={row,label:'Actual native row',providerModel:provider,effort};
+  const publish=(models:unknown[])=>changed({state:'ready',requestedAt:1,observedAt:2,models});
+  publish([{...legacy,legacyPickerRows:[lane]}]);
+  expect(composerSendModel()).toEqual({model:row,reasoningEffort:effort});
+  expect(status.hidden).toBe(true);
+  for(const lanes of [[{...lane,providerModel:'different'}],[lane,{...lane,providerModel:'different'}],[]]){
+    publish([{...legacy,legacyPickerRows:lanes}]); expect(composerSendModel()).toBeNull();
+  }
+  publish([{id:'cos-row-aaaaaaaa',label:'One',aliases:[provider],efforts:[effort]},
+    {id:'cos-row-bbbbbbbb',label:'Two',aliases:[provider],efforts:[effort]}]);
+  applyComposerSessionModel('old-provider',{model:provider,reasoningEffort:effort,observedAt:11});
+  expect(composerSendModel()).toBeNull(); // One provider alias appears on two genuine rows.
+  applyComposerSessionModel('existing',{model:row,providerModel:provider,reasoningEffort:effort,observedAt:12});
+  publish([]); expect(composerSendModel()).toBeNull(); // No implicit Automatic.
+  publish([{...legacy,legacyPickerRows:[lane]},{id:'cos-row-ffffffff',label:'Another row',efforts:[effort]}]);
+  expect(composerSendModel()).toBeNull(); // A row-based catalog requires actual membership.
+  publish([{...legacy,id:row}]); expect(composerSendModel()).toEqual({model:row,reasoningEffort:effort});
+  publish([legacy]); dom.window.document.querySelector<HTMLButtonElement>('[data-model="gpt-test"]')!.click();
+  expect(composerSendModel()).toEqual({model:provider,reasoningEffort:effort});
+});

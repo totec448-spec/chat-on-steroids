@@ -7317,7 +7317,7 @@ function chatIsPro(sessionId: string | null): boolean {
 function composerSessionSelection(summary: SessionSummary | null | undefined) {
   if (summary?.conversationId) {
     const s = summary.selectedModel;
-    return s && { ...s, model: isPickerRow(s.pickerRow) ? s.pickerRow : s.model };
+    return s && { ...s, providerModel: s.model, model: isPickerRow(s.pickerRow) ? s.pickerRow : s.model };
   }
   const opening = pendingComposerInputs.find(row => row.opening && row.sessionId === summary?.id && ['queued', 'browser'].includes(row.state));
   return opening?.model ? { model: opening.model, reasoningEffort: opening.reasoningEffort ?? undefined, observedAt: opening.createdAt } : null;

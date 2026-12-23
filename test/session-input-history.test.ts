@@ -9,7 +9,8 @@ import type { InputEntry } from '../src/main/session/input.js';
 import { chronological } from '../src/shared/chronology.js';
 import * as store from '../src/main/session/store.js';
 import { initDurableStore, readDurable, writeDurableNow, flushDurable } from '../src/main/durable.js';
-import { configureInputDelivery, listInputs, resetInputForTests, claimBrowserInput } from '../src/main/session/input.js';
+import * as chatModels from '../src/main/chat-models.js';
+import { acknowledgeBrowserInput, configureInputDelivery, listInputs, resetInputForTests, claimBrowserInput } from '../src/main/session/input.js';
 
 let directory: string;
 beforeEach(async () => { directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cos-input-history-')); initSessionStore(directory); });
@@ -307,6 +308,7 @@ it('keeps native provider and row distinct and does not invent a model on a proo
   const model='cos-row-01234567', entry={id:'receipt',sessionId:session.id,state:'sent',text:'Hi',messageId:'native-id',deliveredAt:100,model,reasoningEffort:'low',conversationId:'native-conversation'} as InputEntry;
   await recordDeliveredInput(entry);
   expect((await getSession(session.id))?.selectedModel).toBeUndefined();
+  expect((await readEvents(session.id)).find(e=>e.kind==='user_message')?.model).toBeUndefined();
   await recordDeliveredInput({...entry,pickerProof:{row:model,model:'gpt-6-pro',effort:'low'}});
   expect((await getSession(session.id))?.selectedModel).toMatchObject({model:'gpt-6-pro',pickerRow:model,reasoningEffort:'low'});
   expect((await readEvents(session.id)).find(e=>e.kind==='user_message')).toMatchObject({model:'gpt-6-pro'});
@@ -321,4 +323,24 @@ it('drops damaged row metadata but preserves the execution model across restart'
   await fs.writeFile(file,JSON.stringify(data)); initSessionStore(directory);
   const selected=(await getSession(session.id))?.selectedModel;
   expect(selected?.model).toBe('gpt-6-pro'); expect(selected?.pickerRow).toBeUndefined();
+});
+
+it.each([0,1,2])('keeps %i catalog hints out of actual native ACK history without current picker proof',async count=>{
+  initDurableStore(directory);
+  const conversationId='hint-receipt-conversation', row='cos-row-01234567', effort='low' as const;
+  const session=await createSession({conversationId,title:'Offline receipt fixture'});
+  const lane={effort,name:'Astra',providerModel:'gpt-6-pro',order:0};
+  vi.spyOn(chatModels,'getChatModels').mockReturnValue({state:'ready',requestedAt:1,observedAt:2,models:[
+    {id:row,label:'Astra',efforts:[effort],pickerLanes:Array.from({length:count},()=>({...lane}))}
+  ]});
+  const entry:InputEntry={id:'20000000-0000-4000-8000-000000000022',sessionId:session.id,text:'Offline test',mode:'auto',
+    dueAt:0,createdAt:100,state:'queued',owner:null,model:row,reasoningEffort:effort,conversationId};
+  await writeDurableNow('session-input',[entry]);
+  configureInputDelivery({recordDelivered:recordDeliveredInput,changed:()=>{},applyAutomation:async()=>{}});
+  expect(await claimBrowserInput(entry.id,'page',conversationId)).toMatchObject({model:row,reasoningEffort:effort});
+  expect(await acknowledgeBrowserInput(entry.id,'page',conversationId,'native-message')).toBe(true);
+  const message=(await readEvents(session.id)).find(e=>e.kind==='user_message');
+  expect(message).toMatchObject({messageId:'native-message'});
+  expect(message?.model).toBeUndefined();
+  expect((await getSession(session.id))?.selectedModel).toBeUndefined();
 });
