@@ -103,7 +103,7 @@ function composerStops(id: string, choices = composerModels()) {
   return choices.filter(m => composerGroup(m.id) === group).flatMap(m => m.efforts.map(effort => {
     const native = m.pickerLanes?.find(lane => lane.effort === effort);
     const name = native?.name ?? m.label.split(' · ').slice(1).join(' · ');
-    return { id: m.id, effort, order: native?.order, text: () => native?.caption ?? (group !== id && name
+    return { id: m.id, effort, order: native?.order, text: () => native?.caption ?? ((native || group !== id) && name
       ? name.replace(/^GPT-(?=\d)/i, '') + ' ' + effortLabel(effort) : effortLabel(effort)) };
   })).sort((a,b) => (a.order ?? 128) - (b.order ?? 128));
 }

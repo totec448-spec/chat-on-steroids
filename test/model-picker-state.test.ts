@@ -1744,7 +1744,7 @@ it('captures translated lane captions in verified slider order and returns to th
   f.selections[0]!.splice(2,1,{...c,bucket:3,modelSlug:'other-model'});
   const rows=await f.api.inspectModelSettings();
   const lanes=rows.filter((r:any)=>r.label.startsWith('Aktuell · ')).flatMap((r:any)=>r.pickerLanes??[]).sort((a:any,b:any)=>a.order-b.order);
-  expect(rows.find((r:any)=>r.label==='Neues Modell').pickerLanes.map((c:any)=>c.caption)).toEqual(['Modell 10 · Nivå low','Modell 11 · Nivå ultra']);
+  expect(rows.find((r:any)=>r.label==='Neues Modell').pickerLanes.map((c:any)=>[c.effort,c.order,c.caption])).toEqual([['low',0,undefined],['ultra',1,undefined]]); // retained model list exposes no slider caption
   expect(lanes.map((c:any)=>c.caption)).toEqual(['Modell 1 · Nivå standard','Modell 2 · Nivå extended','Modell 3 · Nivå standard']);
   expect(f.state.currentBucket).toBe(2);
   expect(f.state.selectedVersionEntry.id).toBe('latest');
@@ -1754,5 +1754,5 @@ it('keeps native lane order for a row whose efforts are unique',async()=>{
  const f=fixture('',0,true,false,true);f.selections[0]!.splice(2);
  f.selections[0]!.reverse();
  const rows=await f.api.inspectModelSettings();
- expect(rows[0].pickerLanes.map((c:any)=>[c.effort,c.order])).toEqual([['high',0],['medium',1]]);
+ expect(rows[0].pickerLanes.map((c:any)=>[c.effort,c.order,c.caption])).toEqual([['high',0,'Modell 2 · Nivå extended'],['medium',1,'Modell 1 · Nivå standard']]);
 });
