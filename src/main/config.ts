@@ -181,7 +181,7 @@ const DEFAULT_MULTI_AGENT: MultiAgentSettings = {
   maxWorkers: 2,
   // Preserve the historical behavior unless the user explicitly opts into a cap shared by
   // independent prime families. Existing per-family maxWorkers remains authoritative too.
-  globalMaxWorkers: 4,
+  globalMaxWorkers: 0,
   // Off: automatic sends go out as soon as their chat is ready, however many chats work (#1694).
   chatsAtOnce: 0,
   allowUnattributedCalls: false,
@@ -214,6 +214,9 @@ const ALL_FIRST_LAUNCH_CAPABILITIES: Capabilities = Object.fromEntries(
 // absent when that config was written.
 const FIRST_LAUNCH_MULTI_AGENT: MultiAgentSettings = {
   ...DEFAULT_MULTI_AGENT,
+  // TaskOps integration: cap total concurrent workers across prime families at four.
+  // Keep the legacy migration default above at zero so existing configs are not widened.
+  globalMaxWorkers: 4,
   enabled: true,
   allowUnattributedCalls: true
 };
