@@ -209,6 +209,10 @@ let closing = false;
  * body unchanged; durability is a transport concern, not a protocol fork.
  */
 let commandAckOutbox = [];
+// These receipts already reached the desktop; only optional model attribution remains.
+// Bound their storage independently. Eviction can lose historic attribution, never delivery.
+const LEGACY_PROOF_LIMIT = 200;
+let legacyProofOutbox = [];
 let ackingCommands = false;
 
 /**
@@ -354,7 +358,7 @@ function load() {
 }
 
 async function loadOnce() {
-  const stored = await chrome.storage.local.get(['port', 'token', 'disconnected', 'deferredRevivals', 'commandAckOutbox', 'inputOpenings', 'desktopInputTabs', 'stopOpenings', 'browserId', 'connectorNames', 'ownCoreApp', 'connectorApps', 'backgroundPlacement']);
+  const stored = await chrome.storage.local.get(['port', 'token', 'disconnected', 'deferredRevivals', 'commandAckOutbox', 'legacyProofOutbox', 'inputOpenings', 'desktopInputTabs', 'stopOpenings', 'browserId', 'connectorNames', 'ownCoreApp', 'connectorApps', 'backgroundPlacement']);
   port = typeof stored.port === 'number' ? stored.port : null;
   connectorNames = cleanConnectorNames(stored.connectorNames);
   setBackgroundPlacement(stored.backgroundPlacement);
@@ -435,6 +439,20 @@ async function loadOnce() {
     : Array.isArray(live.commandAckOutbox)
       ? live.commandAckOutbox.slice(-200)
       : [];
+  const legacy = entry => entry?.kind === 'input' && Number.isFinite(entry.proofRetryAfter);
+  const migrated = commandAckOutbox.filter(legacy);
+  commandAckOutbox = commandAckOutbox.filter(entry => !legacy(entry));
+  const seen = new Set(commandAckOutbox.filter(entry => entry?.kind === 'input').map(entry => entry.id));
+  // Local storage is authoritative. Never replay a second proof for a delivery ID,
+  // or let malformed old sidecar data hide a valid migrated receipt with that ID.
+  legacyProofOutbox = [...(Array.isArray(stored.legacyProofOutbox) ? stored.legacyProofOutbox : []), ...migrated]
+    .filter(entry => {
+      if (!legacy(entry) || ![entry.id, entry.owner, entry.conversationId, entry.messageId,
+        entry.pickerProof?.row, entry.pickerProof?.model, entry.pickerProof?.effort].every(v => typeof v === 'string' && v.trim()) ||
+        seen.has(entry.id)) return false;
+      seen.add(entry.id);
+      return true;
+    }).slice(-LEGACY_PROOF_LIMIT);
   recoveryMonitoring = live.recoveryMonitoring === true;
   const savedDiscardProtection =
     live.discardProtectedTabs && typeof live.discardProtectedTabs === 'object' && !Array.isArray(live.discardProtectedTabs)
@@ -479,6 +497,7 @@ function persistLive() {
       // revival text is duplicated into extension storage.
       chrome.storage.local.set({
         commandAckOutbox: commandAckOutbox.slice(-200),
+        legacyProofOutbox,
         inputOpenings,
         stopOpenings,
         deferredRevivals: deferredRevivals.slice(-100)
@@ -1068,7 +1087,7 @@ function retryWanted() {
     !disconnected ||
     journal.length > 0 ||
     closeOutbox.length > 0 ||
-    commandAckOutbox.length > 0 ||
+    commandAckOutbox.length > 0 || legacyProofOutbox.length > 0 ||
     deferredRevivals.length > 0 ||
     Object.keys(tabConversations).length > 0 ||
     Object.keys(discardProtectedTabs).length > 0 ||
@@ -1456,14 +1475,16 @@ function commandAckPayload(id, status, error, conversationId, agent, client, tur
  */
 async function drainCommandAcks(targetId = null) {
   await load();
-  if (ackingCommands || commandAckOutbox.length === 0 || !token) {
+  if (ackingCommands || (!commandAckOutbox.length && !legacyProofOutbox.length) || !token) {
     return { ok: true, pending: commandAckOutbox.length, queued: commandAckOutbox.length > 0 };
   }
   ackingCommands = true;
   let targetResult = null;
   let changed = false;
   try {
-    for (const entry of [...commandAckOutbox]) {
+    // Serve live traffic first; retry at most one delivered legacy proof per background drain.
+    const replay = !targetId && legacyProofOutbox.find(entry => entry.proofRetryAfter <= Date.now());
+    for (const entry of [...commandAckOutbox, ...(replay ? [replay] : [])]) {
       if (!entry || typeof entry.id !== 'string' || !entry.id) {
         commandAckOutbox = commandAckOutbox.filter((candidate) => candidate !== entry);
         changed = true;
@@ -1490,6 +1511,13 @@ async function drainCommandAcks(targetId = null) {
       if (inputReceipt && entry.pickerProof && result.ok && result.data?.ok === true &&
           typeof result.data.pickerProofStored !== 'boolean') {
         entry.proofRetryAfter = Date.now() + 5 * 60_000;
+        commandAckOutbox = commandAckOutbox.filter(candidate => candidate !== entry);
+        legacyProofOutbox = [...legacyProofOutbox.filter(candidate => candidate.id !== entry.id), entry].slice(-LEGACY_PROOF_LIMIT);
+        changed = true;
+        continue;
+      }
+      if (entry === replay && (result.ok || (result.status >= 400 && result.status < 500 && ![401,408,426,429].includes(result.status)))) {
+        legacyProofOutbox = legacyProofOutbox.filter(candidate => candidate !== entry);
         changed = true;
         continue;
       }
@@ -1515,11 +1543,17 @@ async function drainCommandAcks(targetId = null) {
         changed = true;
         continue;
       }
+      if (entry === replay) {
+        // A temporary failure for one historic receipt must not monopolize every retry.
+        entry.proofRetryAfter = Date.now() + 5 * 60_000;
+        legacyProofOutbox = [...legacyProofOutbox.filter(candidate => candidate !== entry), entry];
+        changed = true;
+      }
       scheduleRetry();
       break;
     }
     if (changed) await persistLive();
-    if (commandAckOutbox.length > 0) scheduleRetry();
+    if (commandAckOutbox.length > 0 || legacyProofOutbox.length > 0) scheduleRetry();
     else clearRetryIfIdle();
     if (targetResult) return { ...targetResult, pending: commandAckOutbox.length };
     return { ok: true, pending: commandAckOutbox.length, queued: commandAckOutbox.length > 0 };
@@ -1578,7 +1612,7 @@ async function retireFailedCommandTab(entry) {
 async function ackDesktopInput(id, owner, conversationId, messageId, pickerProof) {
   await load();
   if (!conversationId || typeof messageId !== 'string' || !messageId || messageId.length > 256) return { ok: false, error: 'missing_send_receipt' };
-  const previous = commandAckOutbox.find(entry => entry.kind === 'input' && entry.id === id);
+  const previous = commandAckOutbox.find(entry => entry.kind === 'input' && entry.id === id) || legacyProofOutbox.find(entry => entry.id === id);
   if (previous && (previous.owner !== owner || previous.conversationId !== conversationId || previous.messageId !== messageId)) return { ok: false, error: 'conflicting_send_receipt' };
   // Retries can replay the original native receipt, never replace its model
   // evidence. A proofless legacy retry leaves the original receipt unchanged.

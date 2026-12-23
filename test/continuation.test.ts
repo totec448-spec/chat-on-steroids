@@ -248,7 +248,7 @@ describe('capturing the brief', () => {
     const snapshot=snapshotContinuations(); resetContinuationsForTests(); await restoreContinuations(snapshot);
     expect(continuationByToken(opened.token)?.requestedModel).toEqual({model:'cos-row-01234567',providerModel:'shared-slug',reasoningEffort:'none'});
   });
-  it('rejects scoped completion after rollback without dispatch evidence and preserves confirmed dispatch across restart', async () => {
+  it('rejects scoped completion without dispatch evidence and preserves confirmed dispatch across restart', async () => {
     const summary=await createSession({title:'scoped source',conversationId:CHAT_A});
     const row='cos-row-01234567', provider='shared-slug';
     await store.observeSessionModel(summary.id,CHAT_A,provider,10,'none',row);
@@ -262,6 +262,25 @@ describe('capturing the brief', () => {
     expect(await bindContinuationDestinationMessageNow(token,CHAT_B,'native-message')).toBe(true);
     expect((await commitContinuationResult(token,CHAT_B)).status).toBe('committed');
   });
+
+  it.each([{providerModel:undefined,reasoningEffort:'none'}, {providerModel:'shared-slug',reasoningEffort:null},
+    {providerModel:'shared-slug',reasoningEffort:'obsolete'}])(
+    'does not treat incomplete restored native intent as a wildcard (%j)', async fields => {
+      const {token}=await readyContinuation(), row='cos-row-01234567';
+      const snapshot=snapshotContinuations();
+      Object.assign(snapshot.entries[0]!, {requestedModel:{model:row,...fields}});
+      resetContinuationsForTests(); await restoreContinuations(snapshot);
+      await claimContinuationNow(token,'test-page');
+      expect((await beginContinuationDestinationSendNow(token))?.allowed).toBe(true);
+      expect(await dispatchContinuationDestinationSendNow(token,{row,model:'shared-slug',effort:'none'})).toBe(false);
+      expect(continuationByToken(token)?.destinationSend.state).toBe('attempted-unresolved');
+      // Previously written checkpoints could already contain a wildcard dispatch.
+      const old=snapshotContinuations();
+      Object.assign(old.entries[0]!.destinationSend!, {state:'dispatched-unresolved',exactPickerDispatch:true});
+      resetContinuationsForTests(); await restoreContinuations(old);
+      expect((await commitContinuationResult(token,CHAT_B)).status).toBe('rejected');
+    }
+  );
 
   it('does not borrow selection from another conversation or invent missing effort', async () => {
     const summary = await createSession({ title: 'source evidence', conversationId: CHAT_A });

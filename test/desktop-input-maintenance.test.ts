@@ -1832,17 +1832,59 @@ describe('one browser maintenance flight per desktop outbox publication', () => 
     h.fetch.mockImplementation(async (url, init) => new URL(url).pathname === '/input/ack'
       ? {ok:true,status:200,json:async()=>({ok:true})} as never : base(url,init));
     const proof = { row:'cos-row-01234567',model:'gpt-6-pro',effort:'low' };
-    expect(await h.ackDesktopInput(firstId,'owner','conversation-a','native-a',proof)).toMatchObject({ok:true,queued:true});
+    expect(await h.ackDesktopInput(firstId,'owner','conversation-a','native-a',proof)).toMatchObject({ok:true,queued:false});
     await h.ackDesktopInput(secondId,'owner','conversation-a','native-b');
-    expect(h.localSaved.commandAckOutbox).toEqual([expect.objectContaining({id:firstId,pickerProof:proof})]);
-    const saved=JSON.parse(JSON.stringify(h.localSaved)); saved.commandAckOutbox[0].proofRetryAfter=Date.now()-1;
+    expect(h.localSaved.commandAckOutbox).toEqual([]);
+    expect(h.localSaved.legacyProofOutbox).toEqual([expect.objectContaining({id:firstId,pickerProof:proof})]);
+    const saved=JSON.parse(JSON.stringify(h.localSaved)); saved.legacyProofOutbox[0].proofRetryAfter=Date.now()-1;
     const updated=await worker([],undefined,saved);
     const fresh=updated.fetch.getMockImplementation()!;
     updated.fetch.mockImplementation(async (url,init)=>new URL(url).pathname==='/input/ack'
       ? {ok:true,status:200,json:async()=>({ok:true,pickerProofStored:true})} as never : fresh(url,init));
     await updated.drainCommandAcks();
     expect(updated.localSaved.commandAckOutbox).toEqual([]);
+    expect(updated.localSaved.legacyProofOutbox).toEqual([]);
     expect(updated.sendMessage).not.toHaveBeenCalled();
+  });
+  it('frees delivery capacity on upgrade from 200 already accepted legacy proofs', async () => {
+    const seed=await worker([]);
+    const proof={row:'cos-row-01234567',model:'gpt-6-pro',effort:'low'};
+    const delivered=Array.from({length:200},(_,i)=>({id:'old-'+i,kind:'input',owner:'old',messageId:'native-'+i,
+      conversationId:firstId,pickerProof:proof,proofRetryAfter:Date.now()+60_000}));
+    const h=await worker([],undefined,{...seed.localSaved,commandAckOutbox:delivered});
+    h.tabs.push({id:7,url:`https://chatgpt.com/c/${firstId}`});
+    const sender={tab:{id:7},documentId:'document-a',frameId:0,url:h.tabs[0]!.url};
+    const source=await h.authorizeDocument(sender,{navigationEpoch:1});
+    const receipt={id:secondId,owner:'7:document-a:0',conversationId:firstId,messageId:'new-native',pickerProof:proof,ack:true};
+    const base=h.fetch.getMockImplementation()!;
+    h.fetch.mockImplementation(async (url,init)=>new URL(url).pathname==='/input/ack'
+      ? {ok:true,status:200,json:async()=>({ok:true})} as never : base(url,init));
+    await expect(h.desktopInput(receipt,sender,source)).resolves.toMatchObject({ok:true});
+    expect(h.localSaved.commandAckOutbox).toEqual([]);
+    expect(h.localSaved.legacyProofOutbox).toHaveLength(200);
+    const retained = h.localSaved.legacyProofOutbox as Array<{id:string}>;
+    expect(retained.at(-1)).toMatchObject({id:secondId,pickerProof:proof});
+    expect(retained.some(entry => entry.id === 'old-0')).toBe(false);
+    expect(h.fetch.mock.calls.filter(([url])=>new URL(url).pathname==='/input/ack')).toHaveLength(1);
+    expect(h.create).not.toHaveBeenCalled();
+  });
+  it('skips malformed and duplicate legacy receipts and fairly retries the others after restart', async () => {
+    const proof={row:'cos-row-01234567',model:'gpt-6-pro',effort:'low'};
+    const a={kind:'input',id:firstId,owner:'owner',conversationId:firstId,messageId:'a',pickerProof:proof,proofRetryAfter:0};
+    const b={...a,id:secondId,messageId:'b'};
+    const h=await worker([],undefined,{commandAckOutbox:[a,b],legacyProofOutbox:[null,{...b,pickerProof:{}},a]},
+      {commandAckOutbox:[{...b,id:'stale-session'}]});
+    const seen:string[]=[];
+    const base=h.fetch.getMockImplementation()!;
+    h.fetch.mockImplementation(async (url,init)=>{
+      if(new URL(url).pathname!=='/input/ack')return base(url,init);
+      const id=JSON.parse(String(init?.body)).id; seen.push(id);
+      return {ok:id!==firstId,status:id===firstId?503:200,json:async()=>({ok:true,pickerProofStored:true})} as never;
+    });
+    await h.drainCommandAcks(); await h.drainCommandAcks(); await h.drainCommandAcks();
+    expect(seen).toEqual([firstId,secondId]);
+    expect(h.localSaved.legacyProofOutbox).toEqual([expect.objectContaining({id:firstId,proofRetryAfter:expect.any(Number)})]);
+    expect(h.sendMessage).not.toHaveBeenCalled();
   });
   it('retains the first native proof when two acknowledgements race for the same delivery', async () => {
     const h = await worker([]);

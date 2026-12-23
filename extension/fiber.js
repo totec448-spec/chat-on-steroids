@@ -3484,7 +3484,9 @@
     } catch { /* No confirmation. */ }
   };
   const prior = window[ACTIVE_HELPER];
-  if (prior?.checkPicker) window.removeEventListener('clf-picker-check', prior.checkPicker);
+  try {
+    if (typeof prior?.checkPicker === 'function') window.removeEventListener('clf-picker-check', prior.checkPicker);
+  } catch { /* A damaged prior helper must not prevent installing its replacement. */ }
   window.addEventListener('clf-picker-check', checkPicker);
   if (prior && typeof prior.listener === 'function') {
     try {

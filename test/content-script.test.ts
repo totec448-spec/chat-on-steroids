@@ -3754,7 +3754,7 @@ describe('desktop input delivery and helper ownership', () => {
     }
   });
 
-  it.each(['worker','revive','resume'] as const)('rejects a scoped %s if its picker changed after the initial proof', async type => {
+  it.each([['worker',0],['revive',0],['resume',0],['resume',1]] as const)('rejects a scoped %s after %s fresh checks if its picker changes', async (type,goodChecks) => {
     const id = 'cmd-scoped-' + type, token = '0123456789abcdef0123456789abcdef', model = 'cos-row-01234567';
     let clicks = 0, checks = 0;
     live = await harness(type === 'revive' ? `https://chatgpt.com/c/${chatA}?clf=${id}` : `https://chatgpt.com/?clf=${id}`, {
@@ -3771,14 +3771,14 @@ describe('desktop input delivery and helper ownership', () => {
         };
         dom.visibleModelSelection=(_row:boolean,fresh:boolean)=> {
           if (fresh) checks++;
-          return {model:'gpt-6-2',reasoningEffort:'none',pickerRow:'cos-row-87654321'};
+          return {model:'gpt-6-2',reasoningEffort:'none',pickerRow:checks <= goodChecks ? model : 'cos-row-87654321'};
         };
       }});
     });
-    await vi.waitFor(()=>expect(checks).toBe(1), { timeout: 5000 });
+    await vi.waitFor(()=>expect(checks).toBe(goodChecks+1), { timeout: 5000 });
     expect(clicks).toBe(0);
     if(type==='resume') {
-      expect(live.sent.some(m=>m.destinationDispatch)).toBe(true);
+      expect(live.sent.some(m=>m.destinationDispatch)).toBe(goodChecks===1);
       await vi.waitFor(()=>expect(live!.sent.filter(m=>m.destinationLost)).toHaveLength(1), { timeout: 5000 });
     } else await vi.waitFor(()=>expect(live!.sent.some(m=>m.type==='ack' && m.status==='failed')).toBe(true), { timeout: 5000 });
   });

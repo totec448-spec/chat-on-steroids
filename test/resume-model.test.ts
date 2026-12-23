@@ -127,7 +127,7 @@ it('gives a worker wake its own model and effort, or what the account offers of 
 });
 
 it.each(['ready','unavailable','pending'])('never downgrades missing scoped rows or their effort (%s)', status=>{
- state.catalogState=status; state.models=[];
+ state.catalogState=status; state.models=status==='ready'?[{id:'other-model',label:'Other',efforts:['low']}]:[];
  const pair={model:'cos-row-01234567',reasoningEffort:'high' as const};
  expect(resumeModelSelection(pair)).toEqual(pair); expect(wakeModelSelection(pair)).toEqual(pair);
 });

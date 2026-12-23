@@ -12985,6 +12985,14 @@
         await bootstrapDraft.clear();
         return;
       }
+      // Do not turn stale selection evidence into a durable, ambiguous send on restart.
+      // Keep the separate synchronous check at the actual click: arming itself awaits IPC.
+      if (!bootstrapPicker.current()) {
+        await bootstrapDraft.clear();
+        continuationJournalPending = false;
+        await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationLost: true });
+        return;
+      }
       // As on the source side: the claim above promises nothing was submitted, and this second
       // write is the exclusive cut taken immediately before the click.
       const armed = await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationDispatch: true, ...(bootstrapPicker.proof && {pickerProof:bootstrapPicker.proof}) });

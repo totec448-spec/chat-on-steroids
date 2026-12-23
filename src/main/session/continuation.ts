@@ -213,7 +213,7 @@ function requestedModel(value: unknown): RequestedModel | null {
   if (!value || typeof value !== 'object') return null;
   const { model, reasoningEffort, providerModel } = value as Record<string, unknown>;
   if (typeof model !== 'string' || !/^[a-zA-Z0-9 ._-]{1,80}$/.test(model) ||
-      (reasoningEffort != null && !isReasoningEffort(reasoningEffort))) return null;
+      (!isPickerRow(model) && reasoningEffort != null && !isReasoningEffort(reasoningEffort))) return null;
   return { model, ...(isPickerRow(model) && isProviderSlug(providerModel) ? {providerModel} : {}), reasoningEffort: isReasoningEffort(reasoningEffort) ? reasoningEffort : null };
 }
 
@@ -1116,7 +1116,7 @@ export async function dispatchContinuationDestinationSendNow(token: string, pick
     if (scoped) {
       const proof = pickerProof as { row?: unknown; model?: unknown; effort?: unknown } | null;
       if (proof?.row !== wanted.model || !isProviderSlug(proof.model) || !isReasoningEffort(proof.effort) ||
-          (wanted.providerModel && proof.model !== wanted.providerModel) || (wanted.reasoningEffort && proof.effort !== wanted.reasoningEffort)) return false;
+          proof.model !== wanted.providerModel || proof.effort !== wanted.reasoningEffort) return false;
     }
     await transitionNow(entry, (current) => ({
       ...current,
@@ -1701,7 +1701,9 @@ async function commitContinuationUnlocked(
     }
     return { status: 'already-committed', conversationId: committedTo };
   }
-  if (isPickerRow(entry.requestedModel?.model) && !entry.destinationSend.exactPickerDispatch)
+  if (entry.requestedModel && isPickerRow(entry.requestedModel.model) &&
+      (!entry.destinationSend.exactPickerDispatch || !isProviderSlug(entry.requestedModel.providerModel) ||
+       !isReasoningEffort(entry.requestedModel.reasoningEffort)))
     return { status: 'rejected', reason: 'the companion did not confirm the requested picker row for this handoff' };
   if (entry.state === 'committing') {
     if (entry.to !== toConversationId) {

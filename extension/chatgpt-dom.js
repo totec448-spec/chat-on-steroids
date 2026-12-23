@@ -4089,8 +4089,18 @@ var CLF_DOM = (() => {
             if (matches.length === 1 && nested.contains(matches[0])) submenus.set(v.id,caption || 'Older models');
           }
         }
+        // Some native row lists switch to the reasoning slider even for an
+        // explicit row. Remember row identity only when the checked source and
+        // the selected destination are both proven; a bare legacy list is not proof.
+        const checkedBefore = versionRows().filter(n => n.getAttribute('aria-checked') === 'true');
+        const originLabel = before.versions.find(v => v.id === before.version)?.label;
+        const identifiedList = originLabel && checkedBefore.length === 1 &&
+          checkedBefore[0].getAttribute('aria-disabled') !== 'true' && pickerVersionNamed(checkedBefore[0], originLabel);
         if (!key(option, 'Enter')) return null;
-        return state(next => next.version === version && rowProof());
+        const selected = await state(next => next.version === version && rowProof());
+        if (selected && identifiedList && shown(picker()?.querySelector('[data-reasoning-slider] [role="slider"]')?.parentElement))
+          retainedRows = true;
+        return selected;
       },
       // Capture the website's own translated, currently visible lane name. Never use
       // display text as an execution identity or touch a locked/unreadable step.

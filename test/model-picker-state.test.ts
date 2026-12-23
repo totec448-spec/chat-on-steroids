@@ -48,7 +48,7 @@ function nativeLanes(version: string, label: string, providerModel: string, ...e
   const row='cos-row-'+(n>>>0).toString(16).padStart(8,'0');
   return efforts.map(effort=>({row,label,providerModel,effort}));
 }
-function fixture(versionCaption = '', closeDelay: number | null = 0, retained = false, portal = false, nativeCaptions = false) {
+function fixture(versionCaption = '', closeDelay: number | null = 0, retained = false, portal = false, nativeCaptions = false, checkedSlider = false) {
   page = new JSDOM('<form><div id="prompt-textarea" contenteditable="true"></div><div data-testid="composer-trailing-actions"><button type="button" aria-haspopup="menu">Denkaufwand</button><button data-testid="send-button">Senden</button></div></form>', { url: 'https://chatgpt.com/', runScripts: 'outside-only' });
   const win = page.window, doc = win.document;
   Object.defineProperty(win.HTMLElement.prototype, 'getClientRects', { value() { return this.hidden ? [] : [{}]; } });
@@ -90,7 +90,7 @@ function fixture(versionCaption = '', closeDelay: number | null = 0, retained = 
       for (const version of versions) {
         if (unreachable.has(version.id)) continue;
         const row = doc.createElement('div'); row.setAttribute('role', 'menuitemradio');
-        if (retained) row.setAttribute('aria-checked', String(state.selectedVersionEntry === version));
+        if (retained || checkedSlider) row.setAttribute('aria-checked', String(state.selectedVersionEntry === version));
         if (disabled.has(version.id)) row.setAttribute('aria-disabled', 'true');
         const content = doc.createElement('div'), heading = doc.createElement('div'), name = doc.createElement('div');
         name.textContent = version.displayTextForIntelligence; heading.append(name); content.append(heading); row.append(content);
@@ -713,18 +713,28 @@ it('never treats a reported reasoning anchor inside quoted messages as the nativ
   expect(await f.api.inspectModelSettings()).toHaveLength(2); expect(touched).not.toHaveBeenCalled();
   expect(fake.hasAttribute('data-clf-picker-route')).toBe(false);
 });
+it.each([false,true])('keeps checked row identity when native list becomes slider, but not bare family rows (%s)', async checked => {
+  const f = fixture('',0,false,false,true,checked);
+  const rows = await f.api.inspectModelSettings();
+  expect(rows.length).toBeGreaterThan(1);
+  expect(rows.every((r:any) => r.id.startsWith('cos-row-'))).toBe(checked);
+  expect(rows.some((r:any) => r.id === 'future-model')).toBe(!checked);
+  expect(f.state.selectedVersionEntry.id).toBe('latest');
+});
 it('retires an older MAIN helper so its v1 picker reply cannot win after an extension update', async () => {
   const f = fixture(), win = page.window;
   const installed = (win as any).__clfFiberHelper;
   win.removeEventListener('message', installed.listener);
+  win.removeEventListener('clf-picker-check', installed.checkPicker);
   const stale = vi.fn((event: MessageEvent) => {
     if (event.data?.source === 'clf-picker-ask') win.postMessage({ source: 'clf-picker-reply', nonce: event.data.nonce, v: 1, picker: null }, win.location.origin);
   });
   win.addEventListener('message', stale as any);
-  (win as any).__clfFiberHelper = { version: 13, listener: stale };
+  (win as any).__clfFiberHelper = { version: 13, listener: stale, checkPicker: 'invalid' };
   win.eval(fiberSource);
   expect(await f.api.inspectModelSettings()).toHaveLength(2);
   expect(stale).not.toHaveBeenCalled();
+  expect(win.dispatchEvent(new win.Event('clf-picker-check', { cancelable: true }))).toBe(false);
 });
 it('does not select a different model whose subtitle contains the requested model name', async () => {
   const f = fixture('Neues Modell'), doc = page.window.document;
