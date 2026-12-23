@@ -122,12 +122,23 @@ export function continuedRequestTurn(
   return responseTurnId(turns, later);
 }
 
+function orderedTurns(turns: TimelineTurns) {
+  return Object.entries(turns).sort(([, a], [, b]) => a.origin - b.origin);
+}
+
 /**
  * The turn a consolidated assistant message belongs to when a steered continuation
  * reused the same message id (#1301). Both a settled final and an unfinished message
  * whose content sequence advances past a `continued` end move into that continuation.
  */
 export function effectiveFinalTurnId(turns: TimelineTurns | undefined, entry: Chronological): string | undefined {
+  return resolveFinal(turns, entry, orderedTurns);
+}
+
+// The caller supplies ordered so all rows in a page can reuse one lazy sort of the turn starts.
+function resolveFinal(
+  turns: TimelineTurns | undefined, entry: Chronological, ordered: typeof orderedTurns
+): string | undefined {
   if (!entry.turnId || !turns) return entry.turnId ?? undefined;
   let currentId = responseTurnId(turns, entry.turnId);
   let candidate = turns[currentId];
@@ -135,11 +146,23 @@ export function effectiveFinalTurnId(turns: TimelineTurns | undefined, entry: Ch
     const isFinal = entry.final === true || entry.state === 'final';
     if (!isFinal && entry.contentSeq === 0) return entry.turnId;
     const finalAt = isFinal ? (settledPositionOf(entry) ?? authoredContentSeq(entry)) : authoredContentSeq(entry);
-    const ordered = Object.entries(turns).sort(([, a], [, b]) => a.origin - b.origin);
+    if (finalAt <= (candidate.endOrigin ?? candidate.origin)) return entry.turnId;
+    const starts = ordered(turns);
+    let low = 0;
     while (candidate?.continued === true && finalAt > (candidate.endOrigin ?? candidate.origin)) {
-      const next = ordered.find(([, s]) => s.origin > candidate!.origin && s.origin >= (candidate!.endOrigin ?? candidate!.origin));
-      if (!next || next[1].origin === candidate.origin || next[1].origin > finalAt) break;
+      // Origins strictly increase across continuations. Preserve the first
+      // eligible start at a tied origin, even across a chain of steers.
+      let high = starts.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        const origin = starts[mid]![1].origin;
+        if (origin <= candidate.origin || origin < (candidate.endOrigin ?? candidate.origin)) low = mid + 1;
+        else high = mid;
+      }
+      const next = starts[low];
+      if (!next || next[1].origin > finalAt) break;
       [currentId, candidate] = next;
+      low++;
     }
     if (currentId !== responseTurnId(turns, entry.turnId)) return responseTurnId(turns, currentId);
   }
@@ -284,23 +307,30 @@ export function projectTimeline<T extends Chronological>(
   entries: readonly T[], turns: TimelineTurns = {}, requests: RequestTurns = {},
   messages: Iterable<Chronological> = entries
 ): T[] {
-  const starts = Object.values(turns).sort((a, b) => a.origin - b.origin);
+  if (entries.length === 0) return [];
+  // A page of already-owned rows needs no turn sort. Share one lazy order
+  // across all continuation and placement lookups in this projection only.
+  let sorted: ReturnType<typeof orderedTurns> | undefined;
+  const order = () => sorted ??= orderedTurns(turns);
   // Reload can lose the document-local owner of later public prose. An earlier
   // canonical message of that exact native response still proves its display group.
   // Resolve from all canonical messages, including anchors/conflicts outside this
   // page. This neither coalesces sibling messages nor grants a lifecycle turnId.
   const responses = new Map<string, TimelineTurns[string] | null>();
-  for (const message of messages) {
-    if (!message.turnId) continue;
-    const key = assistantResponseKey(message);
-    if (!key) continue;
-    const resolved = message.kind === 'assistant_message' ? effectiveFinalTurnId(turns, message) : message.turnId;
-    const boundary = resolved ? turns[responseTurnId(turns, resolved)] ?? null : null;
-    if (!responses.has(key)) responses.set(key, boundary);
-    else if (!boundary || responses.get(key)?.origin !== boundary.origin) responses.set(key, null);
+  // Only an unowned assistant paragraph can consume this index. Tool-only pages need no history walk.
+  if (entries.some(entry => !entry.turnId && assistantResponseKey(entry))) {
+    for (const message of messages) {
+      if (!message.turnId) continue;
+      const key = assistantResponseKey(message);
+      if (!key) continue;
+      const resolved = resolveFinal(turns, message, order);
+      const boundary = resolved ? turns[responseTurnId(turns, resolved)] ?? null : null;
+      if (!responses.has(key)) responses.set(key, boundary);
+      else if (!boundary || responses.get(key)?.origin !== boundary.origin) responses.set(key, null);
+    }
   }
   return entries.map(entry => {
-    const resolvedTurnId = entry.kind === 'assistant_message' ? effectiveFinalTurnId(turns, entry) : entry.turnId;
+    const resolvedTurnId = entry.kind === 'assistant_message' ? resolveFinal(turns, entry, order) : entry.turnId;
     let boundary = resolvedTurnId ? turns[responseTurnId(turns, resolvedTurnId)] : undefined;
     if (!entry.turnId) {
       const response = assistantResponseKey(entry);
@@ -315,17 +345,18 @@ export function projectTimeline<T extends Chronological>(
     // late in one run) was positioned at that late write and drawn below the newer turn's work. Its
     // provider timestamp names the turn it was written in.
     const written = !boundary && !entry.turnId && entry.kind === 'assistant_message' ? authoredTimeOf(entry) : undefined;
-    if (written !== undefined && starts.some(start => start.time > written && start.origin < positionOf(entry))) {
+    if (written !== undefined && order().some(([, start]) => start.time > written && start.origin < positionOf(entry))) {
       const owner = turnOpenAt(turns, written);
       if (owner) boundary = turns[owner];
     }
     if (!boundary && requestOwner === undefined && !entry.turnId && entry.kind !== 'user_message' && entry.kind !== 'assistant_message' && entry.kind !== 'native_image') {
+      const starts = order();
       let low = 0, high = starts.length;
       while (low < high) {
         const mid = (low + high) >>> 1;
-        if (starts[mid]!.origin < positionOf(entry)) low = mid + 1; else high = mid;
+        if (starts[mid]![1].origin < positionOf(entry)) low = mid + 1; else high = mid;
       }
-      const candidate = starts[low - 1];
+      const candidate = starts[low - 1]?.[1];
       if (candidate && (candidate.endTime === undefined || entry.time <= candidate.endTime)) boundary = candidate;
     }
     const authoredAt = authoredTimeOf(entry);
