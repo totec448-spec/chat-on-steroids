@@ -181,7 +181,7 @@ const DEFAULT_MULTI_AGENT: MultiAgentSettings = {
   maxWorkers: 2,
   // Preserve the historical behavior unless the user explicitly opts into a cap shared by
   // independent prime families. Existing per-family maxWorkers remains authoritative too.
-  globalMaxWorkers: 0,
+  globalMaxWorkers: 4,
   // Off: automatic sends go out as soon as their chat is ready, however many chats work (#1694).
   chatsAtOnce: 0,
   allowUnattributedCalls: false,
