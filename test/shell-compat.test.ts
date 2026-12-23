@@ -2164,7 +2164,14 @@ it('joins one model\'s Instant and thinking lanes into one family, and selects e
     { model: 'gpt-6-thinking', modelLabel: 'GPT-6', reasoningEffort: 'high', powerSettingIndex: 2 });
   f.props.selectedLabelCandidate = f.selections[0]![1];
   const models = await f.api.inspectModelSettings();
-  expect(models.find((m: any) => m.id === 'gpt-6')).toEqual({ id: 'gpt-6', label: 'GPT-6', efforts: ['none', 'medium', 'high'], aliases: ['gpt-6', 'gpt-6-thinking'] });
+  const row = { row: 'cos-row-c1e33084', label: 'GPT-5.6 Sol' }; // The fixture's unchanged native version row.
+  expect(models.find((m: any) => m.id === 'gpt-6')).toEqual({
+    id: 'gpt-6', label: 'GPT-6', efforts: ['none', 'medium', 'high'], aliases: ['gpt-6', 'gpt-6-thinking'],
+    legacyPickerRows: [
+      {...row, effort: 'none', providerModel: 'gpt-6'}, {...row, effort: 'medium', providerModel: 'gpt-6-thinking'},
+      {...row, effort: 'high', providerModel: 'gpt-6-thinking'}
+    ]
+  });
   // Each effort still selects its own lane, by the family or by the lane's exact id.
   expect(await f.api.selectModelSettings('gpt-6', 'none')).toBe(true);
   expect(f.api.visibleModelSelection()).toEqual({ model: 'gpt-6', reasoningEffort: 'none' });
