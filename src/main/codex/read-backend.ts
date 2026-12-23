@@ -148,7 +148,8 @@ export async function statInfo(
   return info;
 }
 
-/** `listDirectory` for one level, over `fs/readDirectory` plus one `fs/getMetadata` per file. */
+/** Limit outstanding metadata reads even on large directories. SFTP may already have the sizes. */
+const DIRECTORY_METADATA_CONCURRENCY = 8;
 export async function listDirectoryLevel(
   realDir: string,
   virtualDir: string,
@@ -156,7 +157,7 @@ export async function listDirectoryLevel(
   includeFileSizes = true,
   fs: ProjectFs = localFs
 ): Promise<{ entries: DirEntry[]; truncated: boolean }> {
-  const raw = await fs.readDirectory(realDir);
+  const raw = await fs.readDirectory(realDir, includeFileSizes);
   // Directories first, then names, which is the order `read` has always printed.
   raw.sort((left, right) => {
     const leftDir = left.isDirectory ? 0 : 1;
@@ -166,22 +167,23 @@ export async function listDirectoryLevel(
 
   const selected = raw.slice(0, Math.max(0, maxEntries));
   const truncated = raw.length > selected.length;
-  const entries: DirEntry[] = [];
-  for (const entry of selected) {
-    let bytes: number | null = null;
-    if (includeFileSizes && entry.isFile) {
-      try {
-        bytes = (await fs.getMetadata(fs.path.join(realDir, entry.fileName))).size;
-      } catch {
-        bytes = null;
+  const entries: DirEntry[] = selected.map(entry => ({
+    name: entry.fileName,
+    virtualPath: `${virtualDir}/${entry.fileName}`,
+    type: entry.isDirectory ? 'directory' : entry.isFile ? 'file' : 'other',
+    bytes: includeFileSizes && entry.isFile ? entry.size ?? null : null
+  }));
+  if (includeFileSizes) {
+    let next = 0;
+    const fillSizes = async () => {
+      while (next < entries.length) {
+        const entry = entries[next++]!;
+        if (entry.type !== 'file' || entry.bytes !== null) continue;
+        try { entry.bytes = (await fs.getMetadata(fs.path.join(realDir, entry.name))).size; }
+        catch { /* A missing size does not invalidate the directory listing. */ }
       }
-    }
-    entries.push({
-      name: entry.fileName,
-      virtualPath: `${virtualDir}/${entry.fileName}`,
-      type: entry.isDirectory ? 'directory' : entry.isFile ? 'file' : 'other',
-      bytes
-    });
+    };
+    await Promise.all(Array.from({ length: Math.min(entries.length, DIRECTORY_METADATA_CONCURRENCY) }, fillSizes));
   }
   return { entries, truncated };
 }

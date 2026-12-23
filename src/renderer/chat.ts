@@ -14,7 +14,8 @@ import { initChatCycle } from './chat-cycle.js';
 import { createWorkspaceTerminal } from './workspace-terminal.js';
 import { sendTerminalSelection } from './terminal-selection.js';
 import { createWorkspaceDocks } from './workspace-docks.js';
-import { currentLanguage, ui, t, tn } from './i18n.js';
+import { currentLanguage, neutralMarkup, ui, t, tn } from './i18n.js';
+import { isAppNoteKey } from '../shared/app-notes.js';
 import { APP_COMMANDS, initSkills } from './skills.js';
 import { imageStorageButton } from './image-storage.js';
 import { applyChatModels, applyComposerSessionModel, initChatModels, confirmedComposerModel, composerSendModel, ensureComposerModel, chatModelName } from './chat-models.js';
@@ -54,13 +55,14 @@ import { communicationTitle, foldAgentCommunication, participatingWorkers, worke
 import { structureTimeline, type RoundPart } from './timeline-rounds.js';
 import type { TurnTrace } from '../shared/turn-trace.js';
 import { initContextMeter, paintContextMeter } from './context-meter.js';
+import { initUsageChip } from './usage-chip.js';
 import { installComposerDockMotion, installComposerHeightMotion } from './composer-motion.js';
 import { sanitizeHtmlTree } from './sanitize-html.js';
 import { drawMath, mathExtensions, separateDisplayMath, type MathSlots } from './math.js';
 import { installFormulaMenu } from './formula-menu.js';
-import { DEFAULT_HELPER_CHAT_MODEL, isAstraModel } from '../shared/chat-models.js';
+import { chatUsesProModel, DEFAULT_HELPER_CHAT_MODEL, isAstraModel } from '../shared/chat-models.js';
 import { supportsFinishAutomation } from '../shared/finish.js';
-import { answerAnchors, messageAnswerAnchors } from '../shared/markdown-export.js';
+import { answerActionAnchors } from '../shared/markdown-export.js';
 import type { InputImage, InputAttachment, InputAutomation } from '../shared/input.js';
 import { authoredTextOf, injectableAttachments, queuedFollowup, MAX_INPUT_IMAGES } from '../shared/input.js';
 import type { InputArgs, InputEntry } from '../main/session/input.js';
@@ -114,17 +116,17 @@ import {
   DEFAULT_GOAL_SYSTEM_PROMPT,
   MAX_GOAL_SYSTEM_PROMPT_CHARS
 } from '../shared/goal.js';
-import { DEFAULT_HANDOFF_LENGTH, DEFAULT_HANDOFF_PROMPT, HANDOFF_LENGTHS, MAX_HANDOFF_PROMPT_CHARS, type HandoffLength } from '../shared/handoff.js';
+import { DEFAULT_HANDOFF_LENGTH, DEFAULT_HANDOFF_PROMPT, HANDOFF_LENGTHS, MAX_COMPACT_FOCUS_CHARS, MAX_HANDOFF_PROMPT_CHARS, type HandoffLength } from '../shared/handoff.js';
 import { browserExtensionRequired, type AppState, type Config } from '../shared/types.js';
 import { $, ago, clockTime, compactAgeText, compactNumber, disclosureChevron, el, elapsedDurationText, icon, rowTime, run, setIcon, toast } from './dom.js';
-import { APPROVAL_ANSWERED_TEXT, APPROVAL_PROGRESS_PREFIX, APPROVAL_REPAIR_DEFERRED_TEXT, APPROVAL_WAITING_TEXT, type ApprovalCardView } from '../shared/approval-wait.js';
+import { APPROVAL_ANSWERED_TEXT, APPROVAL_PROGRESS_PREFIX, APPROVAL_REPAIR_DEFERRED_TEXT, APPROVAL_SCOPE_IDLE_MS, APPROVAL_SCOPE_MAX_USES, APPROVAL_WAITING_TEXT, type ApprovalCardView } from '../shared/approval-wait.js';
 import { STRICT_REFUSAL_PROGRESS_PREFIX, UNPROVEN_WORKER_NOTICE, UNTRUSTED_NOTICE, UNTRUSTED_WORKER_NOTICE } from '../shared/trust-notices.js';
 import { closeRowMenu, onRowMenuChange, openRowMenu, rowMenuOpenFor, refreshRowMenu, toggleRowMenu, type RowMenuItem, type RowMenuOptions } from './row-menu.js';
 import { createSearchPopup } from './search-popup.js';
 import { holdToTalkShortcut, holdToTalkSupported, primaryShortcut } from './shortcuts.js';
 import { initSshProjectDialog } from './ssh-project-dialog.js';
 import { keyBelongsElsewhere, nextOwnMessage } from './message-jumps.js';
-import { firstTurnStart, renderTurnChanges, turnEditCount, turnFinished, turnFrom } from './turn-changes.js';
+import { loadedTurnChanges, renderTurnChanges } from './turn-changes.js';
 import { initSharePage } from './share-page.js';
 import { initFeedbackDialog } from './feedback-dialog.js';
 import { createChatgptProjectPicker } from './chatgpt-project-picker.js';
@@ -1246,9 +1248,29 @@ function removeSessionTooltip(): void {
 /** Unsent text waits in this chat's composer. The open chat shows its draft itself, so it never counts. */
 function draftedChat(summary: SessionSummary): boolean { return summary.id !== selectedId && inputDrafts.has(summary.id); }
 
+/**
+ * Chats a browser that is still polling has open (#1975), as the app's main process last reported them. A row marks
+ * its chat with it, and the row's Open in browser item then says it shows that tab: the item already focuses an
+ * open tab and opens the chat otherwise. Display only; an older main process sends none and nothing is marked.
+ */
+let chatsOpenInBrowser: ReadonlySet<string> = new Set();
+function openInTab(summary: SessionSummary): boolean {
+  return !!summary.conversationId && chatsOpenInBrowser.has(summary.conversationId);
+}
+/**
+ * Whether the row's Open in browser item can promise to show the tab. The report merges every browser, but the
+ * action follows the selected one: with the CoS browser it opens the chat there, so a tab only another browser
+ * holds would not be shown. The mark still says the chat is open somewhere; the item keeps its generic text.
+ * An unset choice is Chrome, as in the main process.
+ */
+function showsOpenTab(summary: SessionSummary): boolean {
+  return openInTab(summary) && (deps.state()?.config.ui.chatBrowser ?? 'chrome') !== 'cos';
+}
+
 /** A row's tooltip: its name, then `state` when a card says more than its badges, then the badges and its age. */
 function sessionRowTitle(summary: SessionSummary, pinned: boolean, badges: Badge[], state: string[] = []): string {
   return [shownSessionTitle(summary), ...state, ...(pinned ? [t("Pinned")] : []), ...(draftedChat(summary) ? [t('Draft')] : []),
+    ...(openInTab(summary) ? [t('Open in a browser tab')] : []),
     ...badges.map((badge) => t(badge.text)), ago(summary.updatedAt)].join(' · ');
 }
 
@@ -1283,6 +1305,13 @@ function sessionRow(summary: SessionSummary): HTMLElement {
     const mark = icon('i-pencil', 'ico sess-draft-mark');
     mark.removeAttribute('aria-hidden'); mark.setAttribute('role', 'img');
     ui(mark, 'aria-label', () => t('Draft'));
+    top.append(mark);
+  }
+  if (openInTab(summary)) {
+    // Like the draft mark: the row's tooltip says it to a pointer; the mark says it to a screen reader.
+    const mark = icon('i-globe', 'ico sess-tab-mark');
+    mark.removeAttribute('aria-hidden'); mark.setAttribute('role', 'img');
+    ui(mark, 'aria-label', () => t('Open in a browser tab'));
     top.append(mark);
   }
   ui(row, 'title', () => sessionRowTitle(summary, pinned, badges));
@@ -1386,7 +1415,8 @@ function sessionRow(summary: SessionSummary): HTMLElement {
       { action: 'rename', icon: 'i-pencil', label: () => t('Rename'), title: () => deps.state()?.config.sessions.renameWebChatTitles
         ? t('When you rename a personal chat here, also rename it in its open ChatGPT tab if the previous title still matches.')
         : t("Rename this chat in the app. Its title in ChatGPT stays the same."), run: () => startRename(summary) },
-      { action: 'open', icon: 'i-out', label: () => t('Open in browser'), title: () => t("Open this chat in your browser"), run: () => void run(api.openSessionChat(summary.id)) },
+      { action: 'open', icon: 'i-out', label: () => showsOpenTab(summary) ? t('Show browser tab') : t('Open in browser'),
+        title: () => showsOpenTab(summary) ? t("Show this chat's browser tab") : t("Open this chat in your browser"), run: () => void run(api.openSessionChat(summary.id)) },
       // ChatGPT opens /c/<id> wherever the chat lives, a project included (#1107).
       { action: 'copy-link', icon: 'i-copy', label: () => t('Copy link'), title: () => t("Copy this chat's ChatGPT link"),
         run: async () => { if (await run(api.writeClipboard(`https://chatgpt.com/c/${summary.conversationId}`))) toast(t('Link copied')); } },
@@ -1498,6 +1528,19 @@ const MODE_COMMANDS = new Set(['plan', 'goal', 'loop']);
 /** The draft a typed /image is being sent from (#1701): that one message asks for a picture. */
 let pictureRequestFor: string | null = null;
 
+async function triggerCompaction(focus?: string): Promise<boolean> {
+  const id = selectedId; if (!id) return false;
+  const button = $<HTMLButtonElement>('compactSession');
+  if (button.disabled) return false;
+  button.disabled = true;
+  try {
+    const result = await run(api.compactSession(id, focus));
+    return result !== null;
+  } finally {
+    if (selectedId === id) { button.disabled = false; void refreshSessionControls(); }
+  }
+}
+
 /** What a slash command does, picked from the composer menu or typed at the start of a message. */
 function runComposerCommand(name: string): void {
   if (name === 'plan') { $('createPlan').click(); return; }
@@ -1541,6 +1584,33 @@ async function sendTypedCommand(controlAction: boolean, delivery?: 'auto' | 'aft
     void sendComposer(delivery, undefined, undefined, controlAction);
     return;
   }
+  if (name === 'compact') {
+    const focus = rest.trim();
+    if (focus.length > MAX_COMPACT_FOCUS_CHARS) {
+      input.value = draft;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      toast(t('Compaction focus can be at most {0} characters.', [String(MAX_COMPACT_FOCUS_CHARS)]));
+      return;
+    }
+    if (focus) {
+      const button = $<HTMLButtonElement>('compactSession');
+      if (!selectedId || button.disabled) {
+        input.value = draft;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return;
+      }
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      const accepted = await triggerCompaction(focus);
+      if (!accepted && selection === selectionGeneration && input.value === '') {
+        input.value = draft;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return;
+    }
+    runComposerCommand(name);
+    return;
+  }
   if (name !== 'plan' || !taskPlans.has(draftKey())) runComposerCommand(name);
   if (!MODE_COMMANDS.has(name) || !rest.trim()) return;
   // Cmd/Ctrl+Shift+Enter's other way reaches the rest too; a typed /plan drafts the plan as Enter does.
@@ -1564,9 +1634,14 @@ let feedbackDialog: ReturnType<typeof initFeedbackDialog> | null = null;
 export function openFeedback(): void {
   (feedbackDialog ??= initFeedbackDialog(api, { update: () => deps.state()?.update ?? null, openActivity: () => openSettingsTab('activity') })).open();
 }
+let usageChip: ReturnType<typeof initUsageChip> | null = null;
 function openSettingsTab(tab: string): void {
   $('workspaceSettings').click();
-  document.querySelector<HTMLElement>(`[data-tab="${tab}"]`)?.click();
+  const button = document.querySelector<HTMLElement>(`[data-tab="${tab}"]`);
+  button?.click();
+  // The control that opened this sat in the Chat panel, which is hidden now: without this the focus
+  // is lost to the page, and a keyboard user starts again from the top.
+  button?.focus();
 }
 /** Codex's slash commands: each opens what the app already has, or prepares a request to send. */
 function runSlashCommand(name: string): void {
@@ -3287,7 +3362,7 @@ function cancelGoalRequest(): void {
   if (requestId) void api.cancelTaskRequest?.(requestId);
   paintGoalProgress();
 }
-type GoalDraftPresentation = { stage: string; model: string; text: string; error: string | null };
+type GoalDraftPresentation = { stage: string; model: string; text: string; error: string | null; userAction?: string };
 let goalDraftView: GoalDraftPresentation | null = null;
 let goalWaitView: import('../shared/goal.js').GoalWait | null = null;
 let finishGoalDraftView: GoalDraftPresentation | null = null;
@@ -3324,7 +3399,7 @@ function paintGoalProgress(): void {
     preparing: t("Preparing the opening message…"), generating: t("Generating the opening message…"), ready: t("Message ready · awaiting ChatGPT delivery"),
     sending: t("Preparing a continuation…"), answering: t("Generating a continuation…"), queued: t("Opening message queued"),
     browser: t("Sending opening message to ChatGPT…"), sent: t("Opening message sent"), tool: t('Opening message delivered to the active turn'),
-    failed: t("Task could not continue"), cancelled: t("Opening message cancelled"), paused: t("Automation paused · task text preserved"), 'no-reply': t("Goal reached") };
+    failed: t("Task could not continue"), cancelled: t("Opening message cancelled"), paused: t("Automation paused · task text preserved"), 'no-reply': goalNeedsUserAction() !== null ? t("Goal needs your action") : t("Goal reached") };
   if (phase === 'retrying') { text = ''; error = undefined; }
   labels.retrying = t("Provider busy · retry {0}{1}", [progress?.attempt ?? '', progress?.retryAt ? t(' at {0}', [new Date(progress.retryAt).toLocaleTimeString(currentLanguage())]) : '']);
   const mode = $<HTMLSelectElement>('chatAutomation').value === 'loop' ? t('Loop') : t('Goal');
@@ -3461,17 +3536,36 @@ function goalReachedShown(): boolean {
   return controlledSessionId === selectedId && controlledSelection === selectionGeneration && goalDraftView?.stage === 'no-reply' &&
     !finishGoalDraftView;
 }
+/** The action a Goal stopped on because only the user can take it (possibly an empty line), or null for any other state (#2387). */
+function goalNeedsUserAction(): string | null {
+  return goalReachedShown() ? goalDraftView?.userAction ?? null : null;
+}
+/** What the stable live region last announced, so a repaint of the same decision is not read out again. */
+let goalActionAnnounced = '';
+function announceGoalAction(needsUser: string | null): void {
+  const live = document.getElementById('goalActionLive');
+  if (!live) return;
+  const key = needsUser === null ? '' : `${selectedId}\n${needsUser}`;
+  if (key === goalActionAnnounced) return;
+  goalActionAnnounced = key;
+  live.textContent = needsUser === null ? '' : `${t("Goal needs your action")}${needsUser ? ': ' + needsUser : ''}`;
+}
 function paintActiveGoal(): void {
   const row = $('activeGoalRow');
   const mode = $<HTMLSelectElement>('chatAutomation').value;
   row.hidden = mode === 'off';
-  if (row.hidden) { row.replaceChildren(); return; }
+  if (row.hidden) { row.replaceChildren(); announceGoalAction(null); return; }
   const objective = $<HTMLTextAreaElement>('sessionObjective').value.trim();
   // A run whose helper decided the goal is met has ended; the objective stays for a later message.
   const reached = mode === 'goal' && goalReachedShown();
-  const label = el('span', 'queue-label', () => `${mode === 'loop' ? t("Loop") : reached ? t("Goal reached") : t("Pursuing goal")}${objective ? ' · ' + objective : ''}`);
-  label.title = objective;
-  row.replaceChildren(icon(reached ? 'i-check' : 'i-pulse'), label,
+  const needsUser = mode === 'goal' ? goalNeedsUserAction() : null;
+  // The row itself is not a live region (it is rebuilt on every paint); this stable one carries the news.
+  announceGoalAction(needsUser);
+  const label = el('span', 'queue-label', () => `${mode === 'loop' ? t("Loop") : needsUser !== null ? t("Goal needs your action") : reached ? t("Goal reached") : t("Pursuing goal")}${needsUser !== null ? (needsUser ? ' · ' + needsUser : '') : objective ? ' · ' + objective : ''}`);
+  // The action is the point of this row: it wraps in a narrow dock instead of being clipped to one line.
+  label.classList.toggle('goal-action-label', needsUser !== null);
+  label.title = needsUser ? `${needsUser}\n\n${objective}`.trim() : objective;
+  row.replaceChildren(icon(needsUser !== null ? 'i-warning' : reached ? 'i-check' : 'i-pulse'), label,
     dockAction(() => t("Pause automation"), 'i-power', () => { const select = $<HTMLSelectElement>('chatAutomation'); select.value = 'off'; select.dispatchEvent(new Event('change')); }),
     dockAction(() => t("Edit task"), 'i-pencil', event => {
       // This opener is outside the menu; its click must not immediately dismiss it.
@@ -5225,6 +5319,10 @@ export function renderedMessage(html: StoredText | null | undefined, fallback: s
       const value = pre.textContent ?? '';
       const language = languages.get(pre);
       const panel = el('div', 'markdown-code');
+      // A long line scrolls sideways; a focusable region lets the keyboard reach the rest, as for tables.
+      pre.tabIndex = 0;
+      pre.setAttribute('role', 'region');
+      ui(pre, 'aria-label', () => language ?? t('Code'));
       const header = el('div', 'tool-output-header');
       header.append(icon('i-terminal', 'ico'), el('strong', '', language ?? (() => t('Code'))));
       const copy = el('button', 'tool-copy', () => t('Copy')) as HTMLButtonElement;
@@ -5255,6 +5353,10 @@ export function renderedMessage(html: StoredText | null | undefined, fallback: s
   return box;
 }
 
+async function refreshApprovalScopeStrips(): Promise<void> {
+  await Promise.all([...approvalScopeStrips].map(refresh => refresh()));
+}
+
 /**
  * ChatGPT's tool approval card, answered in the app (2.1.38, the maintainer's request).
  *
@@ -5273,9 +5375,15 @@ function approvalCardPanel(sessionId: string): HTMLElement {
   status.hidden = true;
   const deny = el('button', 'btn btn-solid', () => t('Deny')) as HTMLButtonElement;
   const allow = el('button', 'btn btn-solid is-primary', () => t('Allow once')) as HTMLButtonElement;
-  deny.type = allow.type = 'button';
+  // #2393: one more explicit choice. It answers Allow once for this card and for an identical card
+  // in this chat later; the hint says exactly what that covers, and the strip below revokes it.
+  const scope = el('button', 'btn btn-solid', () => t('Allow in this chat')) as HTMLButtonElement;
+  const scopeHint = el('p', 'approval-card-status', () => t('Also answers Allow once for a later card with exactly these words in this chat, up to {0} times. It ends when you revoke it, after {1} idle minutes, or when the app closes.', [String(APPROVAL_SCOPE_MAX_USES), String(APPROVAL_SCOPE_IDLE_MS / 60_000)]));
+  const scopeNo = el('p', 'approval-card-status', () => t('Allow in this chat is not offered here: this card hides part of its request or is too long to be read in full.'));
+  deny.type = allow.type = scope.type = 'button';
+  scopeHint.hidden = scopeNo.hidden = true;
   actions.append(deny, allow);
-  panel.append(words, actions, status);
+  panel.append(words, actions, scopeHint, scopeNo, status);
   let card: ApprovalCardView | null = null;
   const say = (text: () => string): void => { status.hidden = false; ui(status, 'textContent', text); };
   const show = (next: ApprovalCardView | null): void => {
@@ -5286,6 +5394,11 @@ function approvalCardPanel(sessionId: string): HTMLElement {
     const pending = next.answer !== null && next.answer.outcome === null;
     deny.disabled = pending;
     allow.disabled = pending || !next.allow;
+    // Offered only for a card whose whole request the app shows; otherwise the button is not there at all.
+    if (next.scopeOffer) actions.append(scope); else scope.remove();
+    scopeHint.hidden = !next.scopeOffer;
+    scope.disabled = pending;
+    scopeNo.hidden = next.scopeOffer || !next.allow;
     const outcome = next.answer?.outcome;
     if (pending) say(() => t('Sending your answer to ChatGPT…'));
     else if (outcome === 'card_changed') say(() => t('ChatGPT showed a different card by then. Nothing was pressed; answer the new one.'));
@@ -5300,10 +5413,10 @@ function approvalCardPanel(sessionId: string): HTMLElement {
     if (panel.isConnected || next) show(next);
     return next;
   };
-  const answer = async (choice: 'allow' | 'deny'): Promise<void> => {
+  const answer = async (choice: 'allow' | 'deny', wide = false): Promise<void> => {
     if (!card) return;
-    deny.disabled = allow.disabled = true;
-    const reply = await api.answerApproval(sessionId, card.id, choice);
+    deny.disabled = allow.disabled = scope.disabled = true;
+    const reply = await api.answerApproval(sessionId, card.id, choice, wide ? 'chat' : undefined);
     if (!reply.ok || !reply.data.ok) {
       await refresh();
       if (!card || (reply.ok && !reply.data.ok && reply.data.error === 'card_changed'))
@@ -5311,6 +5424,7 @@ function approvalCardPanel(sessionId: string): HTMLElement {
       return;
     }
     say(() => t('Sending your answer to ChatGPT…'));
+    if (wide) void refreshApprovalScopeStrips();
     // The page takes the answer on its next poll (every 2 s while the card stands).
     for (let attempt = 0; attempt < 40 && panel.isConnected; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 1000));
@@ -5320,8 +5434,76 @@ function approvalCardPanel(sessionId: string): HTMLElement {
   };
   deny.addEventListener('click', () => void answer('deny'));
   allow.addEventListener('click', () => void answer('allow'));
+  scope.addEventListener('click', () => void answer('allow', true));
   void refresh();
   return panel;
+}
+
+/** Where focus goes when a strip that held it hides: an approval action still on screen, else the composer. */
+function approvalFocusTarget(strip: HTMLElement): HTMLElement | null {
+  const action = [...(strip.closest('.approval-wait-box') ?? document).querySelectorAll<HTMLButtonElement>('.approval-card button')]
+    .find(button => !button.disabled && !button.hidden && !button.closest('[hidden]'));
+  if (action) return action;
+  const composer = document.getElementById('chatInput');
+  return composer && !composer.closest('[hidden]') ? composer : null;
+}
+
+/** Strips on screen, so a grant or a revoke refreshes every one without waiting for the timer. */
+const approvalScopeStrips = new Set<() => Promise<void>>();
+/** How often a strip on screen asks again, so uses and an idle end show without a redraw. */
+const APPROVAL_SCOPE_REFRESH_MS = 5_000;
+
+/**
+ * The chat's standing "Allow in this chat" choice with the one click that ends it (#2393). Hidden
+ * while the chat has none. Asked when its row is drawn, after a grant or a revoke, and every few
+ * seconds while it is on screen (uses count up and an idle scope ends without any row changing).
+ */
+function approvalScopeStrip(sessionId: string): HTMLElement {
+  const strip = el('p', 'approval-card-status approval-scope');
+  strip.hidden = true;
+  const text = el('span', '');
+  const revoke = el('button', 'btn', () => t('Revoke')) as HTMLButtonElement;
+  revoke.type = 'button';
+  strip.append(text, revoke);
+  // A keyboard user who pressed Revoke (or whose strip ends by idle time while focused) must not lose
+  // their place when the strip hides: focus goes to a remaining approval action or the composer.
+  let revoking = false;
+  const refresh = async (): Promise<void> => {
+    const generation = selectionGeneration;
+    const reply = await api.approvalScope(sessionId);
+    const scope = reply.ok ? reply.data : null;
+    // Read at the moment the strip hides: focus the user has since moved elsewhere stays there. After
+    // Revoke the disabled button may have dropped focus to the page, which still counts as theirs.
+    const active = document.activeElement;
+    const held = !strip.hidden && (strip.contains(active) || (revoking && (!active || active === document.body)));
+    // The marker outlives reads that still show the scope (the revoke may be in flight); it ends when
+    // the strip hides, or when focus has gone to some other control.
+    if (!scope || (active && active !== document.body && !strip.contains(active))) revoking = false;
+    strip.hidden = !scope;
+    if (scope) ui(text, 'textContent', () => t('Allow in this chat is on: cards with exactly the words you allowed are answered for you ({0} of {1} used).', [String(scope.uses), String(scope.max)]));
+    else if (held) {
+      // Only for the chat still on screen; another chat's strip must not pull focus away.
+      if (sessionId === selectedId && generation === selectionGeneration) approvalFocusTarget(strip)?.focus();
+    }
+  };
+  revoke.addEventListener('click', () => void (async () => {
+    revoking = strip.contains(document.activeElement);
+    revoke.disabled = true;
+    await api.revokeApprovalScope(sessionId);
+    revoke.disabled = false;
+    await refreshApprovalScopeStrips();
+    revoking = false;
+  })());
+  const current = (): Promise<void> => strip.isConnected ? refresh() : Promise.resolve();
+  approvalScopeStrips.add(current);
+  const tick = (): void => {
+    // A strip the timeline redrew away stops asking.
+    if (!strip.isConnected) { approvalScopeStrips.delete(current); return; }
+    void refresh().finally(() => setTimeout(tick, APPROVAL_SCOPE_REFRESH_MS));
+  };
+  setTimeout(tick, APPROVAL_SCOPE_REFRESH_MS);
+  void refresh();
+  return strip;
 }
 
 /**
@@ -5942,7 +6124,9 @@ function trustNoticeText(text: string): string {
   return text;
 }
 
-function eventBody(event: SessionEvent, context?: { id: string; current: () => boolean; history: readonly SessionEvent[] }): HTMLElement {
+type ErrorIndex = Parameters<typeof chatErrorPresentation>[3];
+function eventBody(event: SessionEvent, context?: { id: string; current: () => boolean; history: readonly SessionEvent[] },
+  errors?: ErrorIndex): HTMLElement {
   switch (event.kind) {
     case 'session_start':
       return el('p', 'meta', () => t("Session started — {0}", [event.title]));
@@ -6072,8 +6256,9 @@ function eventBody(event: SessionEvent, context?: { id: string; current: () => b
       // A later episode's row takes over: an app restart or a lost page starts a new one while the
       // earlier row still says waiting (VM, 2026-10-20: three live cards for one). That row was never
       // answered here, so it reads as past, without buttons.
-      const later = event.message.text === APPROVAL_WAITING_TEXT && (context?.history ?? events).some(other =>
+      const newer = (context?.history ?? events).some(other =>
         other.kind === 'progress' && other.seq > event.seq && other.progressId !== event.progressId && !!other.progressId?.startsWith(APPROVAL_PROGRESS_PREFIX));
+      const later = event.message.text === APPROVAL_WAITING_TEXT && newer;
       const waiting = event.message.text === APPROVAL_WAITING_TEXT && !later;
       const line = el('p', `meta is-progress thinking-line approval-wait${waiting ? ' is-waiting' : ''}`);
       line.append(icon(waiting || later ? 'i-lock' : 'i-check-circle', 'ico thinking-ico'),
@@ -6086,7 +6271,13 @@ function eventBody(event: SessionEvent, context?: { id: string; current: () => b
         open.addEventListener('click', () => void run(api.openSessionChat(owner)));
         line.append(open);
         const box = el('div', 'approval-wait-box');
-        box.append(line, approvalCardPanel(owner));
+        box.append(line, approvalCardPanel(owner), approvalScopeStrip(owner));
+        return box;
+      }
+      // The standing choice belongs to the chat, so only the latest approval row, answered or not, shows it.
+      if (owner && !newer) {
+        const box = el('div', 'approval-wait-box');
+        box.append(line, approvalScopeStrip(owner));
         return box;
       }
       return line;
@@ -6115,19 +6306,22 @@ function eventBody(event: SessionEvent, context?: { id: string; current: () => b
     case 'chat_error': {
       const notice = el('div', 'chat-error-notice');
       notice.setAttribute('role', 'status');
-      const presentation = () => chatErrorPresentation(event, context?.history ?? events);
+      const presentation = () => chatErrorPresentation(event, context?.history ?? events, { proModel: chatIsPro(context?.id ?? selectedId) }, errors);
       // The timeline signature includes this projection, so later completion/work repaints it.
       notice.classList.toggle('is-resolved', presentation().resolved);
       notice.classList.toggle('is-reloaded', presentation().reloaded);
       const title = el('strong', '', () => presentation().title);
       notice.append(title, textBlock('msg', presentation().message, event.message.truncated, event.message.chars),
         el('p', 'chat-error-next', () => presentation().next));
+      // Localized callbacks outlive this paint and must use the current history.
+      errors = undefined;
       return notice;
     }
     case 'tool_call':
       return toolBody(event, context);
     case 'note':
-      return el('p', 'meta', event.message.text);
+      // The recorded sentence is English; a note that names one the app can translate is shown in the person's language.
+      return el('p', 'meta', () => noteText(event));
     /**
      * Rendered rather than left to fall through to "Unknown event".
      *
@@ -6267,7 +6461,7 @@ function stoppedTurnEnd(event: SessionEvent, history: readonly SessionEvent[]): 
 /** How far apart seen and written must be before a row shows when its message was written. */
 const AUTHORED_TIME_GAP_MS = 5 * 60_000;
 
-function eventRow(event: SessionEvent): HTMLElement {
+function eventRow(event: SessionEvent, errors?: ErrorIndex): HTMLElement {
   const row = el('div', `ev ev-${event.kind}`);
   // A note the app filed about its own work (a recovery reload), not ChatGPT's phase caption.
   if (event.kind === 'progress' && event.source === 'app') row.dataset.appNote = '';
@@ -6283,7 +6477,7 @@ function eventRow(event: SessionEvent): HTMLElement {
   if (event.agent && event.agent !== 'prime' && !(currentWorker?.kind === 'worker' && currentWorker.agentId === event.agent)) {
     body.append(el('span', 'chip', event.agent));
   }
-  body.append(eventBody(event));
+  body.append(eventBody(event, undefined, event.kind === 'chat_error' ? errors : undefined));
   // A refused call from a chat Compact & Resume already replaced is not a placement failure:
   // its request id proved exactly which chat it came from, and that chat's stopped turn simply
   // kept calling from OpenAI's side. Say so beside the row, or a full Unattributed bucket of
@@ -6891,11 +7085,13 @@ function enter(node: HTMLElement): void {
 /**
  * Each answer block's markup as it was drawn. Blocks are compared by it, not by what is on screen
  * now: an opened source card, a Copied label or a fade would make a kept block differ forever.
+ * The markup leaves out the labels a language change rewrites in place, so a block drawn before
+ * the change still equals the same block drawn after it, and a focused one is not replaced.
  */
 const drawnBlocks = new WeakMap<Node, string>();
 function drawBlocks(row: Element): void {
   for (const node of row.querySelector('.said > .msg.rich')?.childNodes ?? []) {
-    drawnBlocks.set(node, node instanceof Element ? node.outerHTML : node.nodeValue ?? '');
+    drawnBlocks.set(node, neutralMarkup(node));
   }
 }
 
@@ -7113,6 +7309,11 @@ function groupImageRows(rows: HTMLElement[]): HTMLElement[] {
   return result;
 }
 
+/** Whether this chat's selected model is Pro: automatic compaction never starts for it (store.ts). */
+function chatIsPro(sessionId: string | null): boolean {
+  return chatUsesProModel(sessions.find(entry => entry.id === sessionId));
+}
+
 function composerSessionSelection(summary: SessionSummary | null | undefined) {
   if (summary?.conversationId) return summary.selectedModel;
   const opening = pendingComposerInputs.find(row => row.opening && row.sessionId === summary?.id && ['queued', 'browser'].includes(row.state));
@@ -7157,7 +7358,9 @@ function paintDetail(followBottom = historyBefore === null): void {
   const project = selectedLocalProject();
   $('chatProjectContext').hidden = !project;
   $('chatProjectName').textContent = project?.name ?? '';
-  ui($('chatTitle'), 'textContent', () => summary ? shownSessionTitle(summary) : t("New chat"));
+  const chatTitle = () => summary ? shownSessionTitle(summary) : t("New chat");
+  ui($('chatTitle'), 'textContent', chatTitle);
+  ui($('chatTitle'), 'title', chatTitle);
 
   paintDeliveryControls();
   paintAgentFilter();
@@ -7212,10 +7415,10 @@ function paintDetail(followBottom = historyBefore === null): void {
       timelineRows.push(row);
     }
   };
-  const duplicateErrors = duplicateChatErrors(events);
+  const errors = shown.some(event => event.kind === 'chat_error') ? duplicateChatErrors(events, 'includeOrder') : undefined;
   // Completed turns and the answer message that carries their copy/export actions.
-  const anchors = answerAnchors(events);
-  const looseAnchors = messageAnswerAnchors(events);
+  const { turns: anchors, messages: looseAnchors } = answerActionAnchors(events);
+  const changes = anchors.size ? loadedTurnChanges(events) : null;
   const steeredAsks = steeredUserMessages(events);
   const workedSegments = exchangeSegments(events, steeredAsks);
   const workers = sessions.filter(entry => entry.origin?.kind === 'worker' && entry.origin.fromSessionId === selectedId && selectedId !== null);
@@ -7225,7 +7428,7 @@ function paintDetail(followBottom = historyBefore === null): void {
   heldAtPaint = writing?.seq ?? null;
   const laterMessages = laterMessageCounts(items);
   for (const item of items) {
-    if (item.kind === 'event' && duplicateErrors.has(item.event.seq)) continue;
+    if (item.kind === 'event' && errors?.duplicates.has(item.event.seq)) continue;
     appendRetiredInputs(item.kind === 'event' ? item.event.time : item.kind === 'earlier' ? item.fold.time : item.block.time);
     if (!deps.state()?.config.ui.developerMode && item.kind === 'event' && item.event.source === 'app' && item.event.kind === 'progress' && item.event.progressId?.startsWith('browser-repair:')) continue;
     if (!deps.state()?.config.ui.developerMode && item.kind === 'event' && ['session_start', 'session_end', 'turn_start', 'turn_end', 'note'].includes(item.event.kind) &&
@@ -7239,9 +7442,9 @@ function paintDetail(followBottom = historyBefore === null): void {
     // #1827: what a finished answer changed, once its turn is over, so the card never changes under the reader.
     // A long turn's early edits can be outside the loaded page: an answer whose turn start is not
     // loaded asks too, and its card stays hidden when the turn edited nothing. A new edit refreshes it.
-    const loadedEdits = answerTurn ? turnEditCount(events, answerTurn) : 0;
-    const changedFiles = !!answerTurn && item.kind === 'event' && turnFinished(events, answerTurn, item.event.seq) &&
-      (loadedEdits > 0 || !firstTurnStart(events, answerTurn));
+    const change = answerTurn ? changes?.get(answerTurn) : undefined;
+    const loadedEdits = change?.edits ?? 0;
+    const changedFiles = !!answerTurn && (loadedEdits > 0 || change?.from === undefined);
     const held = item.kind === 'event' && item.event.kind === 'assistant_message' && writing && item.event.seq === writing.seq
       ? { ...item.event, message: { ...item.event.message, text: writing.shown, chars: writing.shown.length } } : null;
     // A held message is drawn again only when a block finishes or its sources change: each chunk
@@ -7250,7 +7453,7 @@ function paintDetail(followBottom = historyBefore === null): void {
     // Its final text is not held. The shown text itself is compared: a revision can rewrite it to the same length.
     const sig = (held ? `${itemSignature({ kind: 'event', event: { ...held, seq: 0, time: 0, renderedHtml: undefined } })}\u0000held${JSON.stringify(held.references ?? [])}\u0000${held.message.text}`
       : itemSignature(item)) + (item.kind === 'event' && item.event.kind === 'chat_error'
-      ? JSON.stringify(chatErrorPresentation(item.event, events)) : '') + (answerTurn || looseAnswer ? '\u0000answer' : '') + (changedFiles ? `\u0000changes:${loadedEdits}:${project?.id ?? ''}` : '') +
+      ? JSON.stringify(chatErrorPresentation(item.event, events, { proModel: chatIsPro(selectedId) }, errors)) : '') + (answerTurn || looseAnswer ? '\u0000answer' : '') + (changedFiles ? `\u0000changes:${loadedEdits}:${change?.from ?? 0}:${project?.id ?? ''}` : '') +
       (item.kind === 'event' && stoppedTurnEnd(item.event, events) ? '\u0000stopped' : '') +
       (item.kind === 'compaction' && item !== latestCompaction ? '\u0000superseded' : '') +
       (item.kind === 'event' && editableQuestion(item.event, events) ? `\u0000edit:${laterMessages.get(item.event.seq) ?? 0}` : '');
@@ -7270,13 +7473,13 @@ function paintDetail(followBottom = historyBefore === null): void {
       continue;
     }
     const built = item.kind === 'compaction' ? compactionRow(item.block, cached?.row, item === latestCompaction)
-      : item.kind === 'earlier' ? earlierVersionsRow(item.fold, key) : eventRow(held ?? item.event);
+      : item.kind === 'earlier' ? earlierVersionsRow(item.fold, key) : eventRow(held ?? item.event, errors);
     if (answerTurn || looseAnswer) built.querySelector('.said')?.append(answerActions(answerTurn,
       item.kind === 'event' && item.event.kind === 'assistant_message' ? item.event.messageId : undefined,
       item.kind === 'event' && item.event.kind === 'assistant_message' ? { text: item.event.message.text, time: item.event.time } : undefined));
     if (changedFiles && answerTurn && selectedId) {
       const sessionId = selectedId;
-      const from = turnFrom(events, answerTurn);
+      const from = change?.from ?? 0;
       built.querySelector('.said')?.append(renderTurnChanges({ sessionId, turnId: answerTurn, from,
         current: () => selectedId === sessionId,
         openReview: project ? () => void reviewPanel?.show() : null,
@@ -7403,6 +7606,8 @@ const expandedRecoveryEpisodes = new Set<string>();
 function episodeItemText(item: EpisodeItem): string {
   if (item.kind === 'continue') return item.text === 'fresh-turn' ? t('Fresh turn started') : t('Automatic Continue sent');
   if (item.kind === 'turn') return t('The turn failed');
+  // A note is translated by its key; one recorded without a key (an older build) stays as recorded, as in the banner.
+  if (item.kind === 'note') return isAppNoteKey(item.noteKey) ? t(item.noteKey, item.noteArgs ?? []) : item.text;
   return item.kind === 'reload' ? repairRowText(t(item.text)) : t(item.text);
 }
 
@@ -7575,6 +7780,10 @@ function paintRecoveryRows(): boolean {
  * note) stays here until a newer question or turn supersedes it, or it is dismissed.
  */
 /** Per shown stop note: how long the chat's newest answer was when the note first showed. */
+/** A note's sentence: in the person's language when it names one the app can translate, as recorded otherwise (#2343). */
+function noteText(event: Extract<SessionEvent, { kind: 'note' }>): string {
+  return isAppNoteKey(event.key) ? t(event.key, event.args ?? []) : event.message.text;
+}
 const verdictAnswerChars = new Map<string, number>();
 function paintRecoveryVerdict(host: HTMLElement, sessionId: string | null): boolean {
   const verdict = detailFor === selectedId ? [...events].reverse().find(event => event.source === 'app' && event.kind === 'note' && !event.continuation) : undefined;
@@ -7594,7 +7803,7 @@ function paintRecoveryVerdict(host: HTMLElement, sessionId: string | null): bool
       (event.kind === 'assistant_message' && event.source === 'extension')));
   if (superseded || grew || (!!sessionId && dismissedRecoveryNotices.get(sessionId) === revision)) return false;
   const row = el('div', 'recovery-notice');
-  row.append(icon('i-pulse'), el('span', 'queue-label', verdict.message.text),
+  row.append(icon('i-pulse'), el('span', 'queue-label', () => noteText(verdict)),
     dockAction(() => t('Dismiss recovery notice'), 'i-x', () => {
       if (sessionId) dismissedRecoveryNotices.set(sessionId, revision);
       host.hidden = true; host.replaceChildren();
@@ -8532,7 +8741,9 @@ function paintSwarm(state: SwarmState): void {
           top.append(clear);
         }
         const sub = el('div', 'model-sub');
-        ui(sub, 'textContent', () => [tn("{0} pending", "{0} pending", agent.pending), tn("{0} delivered", "{0} delivered", agent.delivered)].join(' · '));
+        const pendingText = () => [tn("{0} pending", "{0} pending", agent.pending), tn("{0} delivered", "{0} delivered", agent.delivered)].join(' · ');
+        ui(sub, 'textContent', pendingText);
+        ui(sub, 'title', pendingText);
         row.append(top, sub);
         if (agent.task) row.append(el('p', 'hint', agent.task));
         // Why it failed, not just that it did. A worker only reaches this state when its
@@ -9123,7 +9334,7 @@ const CHAT_INPUTS = [
   'chatBrowser', 'cosBrowserMinimize', 'browserBridgePort',
   'goalIncludeToolCalls',
   'planBackend',
-  'finishTool', 'finishHoldOnStop', 'finishLeadMinutes', 'rotateTurnMinutes', 'rotateStopFallback', 'localAppUsage', 'defaultChatModel', 'defaultChatReasoning', 'workerModel', 'workerReasoning', 'autoSelectSkills', 'backgroundChats', 'backgroundPlacement', 'browserOnly', 'autoRefreshPlugins',
+  'finishTool', 'finishHoldOnStop', 'finishLeadMinutes', 'rotateTurnMinutes', 'rotateStopFallback', 'idlePageCloseMinutes', 'localAppUsage', 'composerUsageChip', 'defaultChatModel', 'defaultChatReasoning', 'workerModel', 'workerReasoning', 'autoSelectSkills', 'backgroundChats', 'backgroundPlacement', 'browserOnly', 'autoRefreshPlugins',
   'goalBackend',
   'loopBackend',
   'helperModel', 'helperReasoning',
@@ -9194,6 +9405,25 @@ function heldBySendCheck(entry: InputEntry): boolean {
   return entry.state === 'queued' && !!entry.sendCheck && sendCheckConfigured && entry.sendCheck.nextAt > Date.now();
 }
 
+/**
+ * Why the app itself holds a queued message back, in words (the outbox names it; session/input.ts
+ * decides). Shown only where no more specific line above applies.
+ */
+function queueGateText(reason: NonNullable<InputEntry['waitReason']>): string {
+  switch (reason) {
+    case 'earlier-message': return t("Waiting for an earlier message of this chat to go first");
+    case 'turn-running': return t("Waiting for ChatGPT's current turn to end");
+    case 'tool-result': return t("Waiting for the next tool call");
+    case 'recovery': return t("Waiting for the automatic Continue of this chat to be ready");
+    case 'busy-retry': return t("ChatGPT's page was busy · trying this message again shortly");
+    case 'chat-unresolved': return t("Waiting for this chat to be linked to a ChatGPT conversation");
+    case 'tab-closed': return t("Waiting: this chat's browser tab was closed");
+    case 'chat-blocked': return t("Waiting: this chat is blocked");
+    case 'chat-restoring': return t("Waiting for this chat to be restored from ChatGPT's archive");
+    default: return t("Queued");
+  }
+}
+
 function queuedWaitReason(entry: InputEntry): 'send-check' | 'extension' | 'tool-call' | 'chatgpt-answering' | 'chatgpt-turn' | 'chatgpt-project' | 'chatgpt-project-failed' | 'project-removed' | 'slots' | 'paused' | null {
   if (entry.state !== 'queued' || entry.error || entry.dueAt > Date.now() || entry.delivery === 'tool') return null;
   if (heldBySendCheck(entry)) return 'send-check';
@@ -9215,6 +9445,13 @@ export function chatApply(state: AppState, previous?: Config): void {
   if (previous && JSON.stringify(previous.roots) !== JSON.stringify(config.roots)) reviewPanel?.invalidateChatEdits();
   applyRouteSettling(state.status.routeSettlingUntil ?? 0);
   if (bridgePresent !== bridge.present) { bridgePresent = bridge.present; paintPendingInputs(); }
+  const openChats = bridge.openChats ?? [];
+  if (openChats.length !== chatsOpenInBrowser.size || openChats.some(id => !chatsOpenInBrowser.has(id))) {
+    chatsOpenInBrowser = new Set(openChats);
+    paintSessions();
+    // An open row menu says what its Open in browser item does now (no-op when none is open).
+    refreshRowMenu();
+  }
   selectedTabFollow?.observe(sessions.find(row => row.id === selectedId));
   if (sendCheckConfigured !== !!config.ui.sendCheckUrl) { sendCheckConfigured = !!config.ui.sendCheckUrl; paintPendingInputs(); }
   if (visible && selectedId) void refreshSessionControls();
@@ -9222,6 +9459,7 @@ export function chatApply(state: AppState, previous?: Config): void {
   // After the picker took this state: the meter's Pro rule reads the picker, and before it could
   // still describe the previous model and fill a Pro chat toward a compaction point it never uses.
   paintContextMeter(sessions.find(session => session.id === selectedId) ?? null, config, confirmedComposerModel());
+  usageChip?.setEnabled(config.ui.composerUsageChip === true);
 
   applyChatChecked($<HTMLInputElement>('autoCompact'), config.compaction.auto, previous?.compaction.auto);
   applyChatValue(
@@ -9456,14 +9694,29 @@ function inputMessageRow(entry: InputEntry, notice: boolean): HTMLElement {
   row.classList.toggle('is-delivery-error', !!entry.error || entry.state === 'failed');
   const held = routeHeld(entry);
   row.classList.toggle('is-route-held', held);
+  // #2437: a message ChatGPT has not taken must not read as part of the conversation: its own row says so.
+  // A receipt (deliveredAt) is proof of delivery, even on a row that was cancelled before it arrived.
+  const undelivered = ['queued', 'browser', 'failed', 'cancelled'].includes(entry.state) && entry.deliveredAt === undefined;
+  // One flag drives the badge word and every red part of the look, so they cannot disagree.
+  const notTaken = entry.state === 'failed' || entry.state === 'cancelled';
+  row.classList.toggle('is-undelivered', undelivered);
+  row.classList.toggle('is-not-taken', undelivered && notTaken);
   const waiting = queuedWaitReason(entry);
-  row.classList.toggle('is-waiting', !!waiting && !held);
+  // The app's own gates (an earlier message, a running turn, a closed tab) when no line above says why.
+  const gate = !waiting && !held && entry.state === 'queued' && !entry.error ? entry.waitReason : undefined;
+  row.classList.toggle('is-waiting', (!!waiting || !!gate) && !held);
   row.dataset.inputId = entry.id;
   row.dataset.timelineKey = `input:${entry.id}`;
   if (!visibleInputIds.has(entry.id)) row.classList.add('is-entering');
   visibleInputIds.add(entry.id);
   if (visibleInputIds.size > 100) visibleInputIds.delete(visibleInputIds.values().next().value!);
-  const status = () => entry.error ? t(entry.error) : held ? t("Sending in a moment…") : waiting === 'send-check' ? sendCheckHold(entry)! : waiting === 'slots' ? t("Waiting for a free slot (Chats working at once)") : waiting === 'paused' ? t("ChatGPT asked to slow down · waits until it says") : waiting === 'extension' ? t("Waiting for the browser extension to connect") : waiting === 'tool-call' ? t("Waiting for the running tool call to finish") : waiting === 'chatgpt-answering' ? t("Waiting for ChatGPT to finish its answer") : waiting === 'chatgpt-turn' ? t("Waiting for ChatGPT's page to end its turn") : waiting === 'chatgpt-project' ? t("Creating this project in ChatGPT…") : waiting === 'chatgpt-project-failed' ? t("This project's ChatGPT Project isn't available. Retry it from the project's menu.") : waiting === 'project-removed' ? t("This chat's project was removed from the sidebar. Add its folder again to send this message, or cancel it.") : (entry.state === 'failed' ? t("Delivery not confirmed") : entry.state === 'decision' ? t("Preparing follow-up") : entry.state === 'browser' ? t("Delivery confirmation pending") : entry.state === 'tool' ? t("Sent to the active turn · awaiting receipt") : entry.dueAt > Date.now() ? t("Scheduled {0}", [new Date(entry.dueAt).toLocaleString(currentLanguage())]) : entry.delivery === 'tool' ? t("Waiting for the next tool call") : t("Queued"));
+  const status = () => entry.error ? t(entry.error) : held ? t("Sending in a moment…") : waiting === 'send-check' ? sendCheckHold(entry)! : waiting === 'slots' ? t("Waiting for a free slot (Chats working at once)") : waiting === 'paused' ? t("ChatGPT asked to slow down · waits until it says") : waiting === 'extension' ? t("Waiting for the browser extension to connect") : waiting === 'tool-call' ? t("Waiting for the running tool call to finish") : waiting === 'chatgpt-answering' ? t("Waiting for ChatGPT to finish its answer") : waiting === 'chatgpt-turn' ? t("Waiting for ChatGPT's page to end its turn") : waiting === 'chatgpt-project' ? t("Creating this project in ChatGPT…") : waiting === 'chatgpt-project-failed' ? t("This project's ChatGPT Project isn't available. Retry it from the project's menu.") : waiting === 'project-removed' ? t("This chat's project was removed from the sidebar. Add its folder again to send this message, or cancel it.") : gate ? queueGateText(gate) : (entry.state === 'failed' ? t("Delivery not confirmed") : entry.state === 'decision' ? t("Preparing follow-up") : entry.state === 'browser' ? t("Delivery confirmation pending") : entry.state === 'tool' ? t("Sent to the active turn · awaiting receipt") : entry.dueAt > Date.now() ? t("Scheduled {0}", [new Date(entry.dueAt).toLocaleString(currentLanguage())]) : entry.delivery === 'tool' ? t("Waiting for the next tool call") : t("Queued"));
+  if (undelivered) {
+    // role="status" on the badge only: a queued row turning failed is announced, the rest of the chat is not.
+    const badge = el('div', 'pending-message-badge', () => notTaken ? t('Failed') : entry.state === 'browser' ? t("Delivery confirmation pending") : t('Queued'));
+    badge.setAttribute('role', 'status');
+    row.append(badge);
+  }
   const files = el('div', 'message-attachments');
   if (entry.attachments?.length) files.append(...entry.attachments.map(file => attachmentCard(file)));
   for (const image of entry.images ?? []) { const preview = document.createElement('img'); preview.src = image.dataUrl; preview.alt = image.name; files.append(preview); }
@@ -9479,7 +9732,7 @@ function inputMessageRow(entry: InputEntry, notice: boolean): HTMLElement {
   }
   const receipt = el('span', 'pending-message-status');
   ui(receipt, 'title', status); ui(receipt, 'aria-label', status);
-  if (entry.error || entry.state === 'failed' || held || waiting) {
+  if (entry.error || entry.state === 'failed' || held || waiting || gate) {
     ui(receipt, 'textContent', status);
   }
   else receipt.append(icon(['sent', 'tool'].includes(entry.state) ? 'i-check' : 'i-clock'));
@@ -9674,7 +9927,7 @@ function paintPendingInputs(): void {
   const focused = active ? { id: active.closest<HTMLElement>('.pending-message')?.dataset.inputId, label: active.getAttribute('aria-label'), cls: active.className } : null;
   const previous = new Map([...host.querySelectorAll<HTMLElement>(':scope > .pending-message')].map(row => [row.dataset.inputId, row]));
   const next = rows.filter(entry => !historicalAutomaticInput(entry)).map(entry => {
-    const sig = JSON.stringify([entry.text, entry.state, entry.error, entry.dueAt, entry.scheduled, notice(entry), routeHeld(entry), queuedWaitReason(entry), entry.sendCheck, entry.stagesApplied,
+    const sig = JSON.stringify([entry.text, entry.state, entry.error, entry.dueAt, entry.scheduled, notice(entry), routeHeld(entry), queuedWaitReason(entry), entry.waitReason, entry.sendCheck, entry.stagesApplied,
       entry.stages, entry.attachments?.map(file => file.id), entry.images?.map(image => [image.name, image.dataUrl.length]),
       hasLaterModelActivity(entry.deliveredAt ?? entry.offeredAt ?? entry.createdAt)]);
     const old = previous.get(entry.id);
@@ -10548,9 +10801,10 @@ export function initChat(next: Deps): void {
   });
   for (const [buttonId, cancel] of [['compactSession', false], ['cancelCompaction', true]] as const) {
     $(buttonId).addEventListener('click', async () => {
+      if (!cancel) { await triggerCompaction(); return; }
       const id = selectedId; if (!id) return;
       const button = $<HTMLButtonElement>(buttonId); button.disabled = true;
-      try { await run(cancel ? api.cancelSessionCompaction(id) : api.compactSession(id)); }
+      try { await run(api.cancelSessionCompaction(id)); }
       finally { button.disabled = false; if (selectedId === id) void refreshSessionControls(); }
     });
   }
@@ -10815,6 +11069,7 @@ export function initChat(next: Deps): void {
     }
   });
   initContextMeter();
+  usageChip = initUsageChip(() => openSettingsTab('usage'));
   {
     // Only the reader's own scrolling releases the send hold: the wheel, touch, scrolling keys and
     // the scrollbar itself. Clicking content (a tool group, a call's details, a link) never does,

@@ -6,6 +6,7 @@ import {
   DEFAULT_GOAL_MODEL,
   defaultConfig,
   initConfigPath,
+  getDesktopPermissionEpoch,
   loadConfig,
   saveConfig,
   settingsRecovered,
@@ -23,6 +24,37 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await removeTempDir(dir);
+});
+
+describe('Desktop permission epochs', () => {
+  it.each(['screen', 'control', 'clipboardWrite'] as const)('advances %s on committed revocation and stays advanced after re-enabling', async capability => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const config = defaultConfig();
+      await saveConfig({ ...config, capabilities: { ...config.capabilities, [capability]: true } });
+      const before = getDesktopPermissionEpoch(capability);
+      await updateConfig(latest => ({ ...latest, capabilities: { ...latest.capabilities, [capability]: false } }));
+      expect(getDesktopPermissionEpoch(capability)).toBe(before + 1);
+      await updateConfig(latest => ({ ...latest, capabilities: { ...latest.capabilities, [capability]: true } }));
+      expect(getDesktopPermissionEpoch(capability)).toBe(before + 1);
+      await updateConfig(latest => ({ ...latest, ui: { ...latest.ui, announceTurns: !latest.ui.announceTurns } }));
+      expect(getDesktopPermissionEpoch(capability)).toBe(before + 1);
+    } finally { Object.defineProperty(process, 'platform', platform); }
+  });
+  it('fences write permissions when Read-only is enabled then disabled', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const config = defaultConfig();
+      await saveConfig({ ...config, capabilities: { ...config.capabilities, screen: true, control: true, clipboardWrite: true } });
+      const before = (['screen', 'control', 'clipboardWrite'] as const).map(getDesktopPermissionEpoch);
+      await updateConfig(latest => ({ ...latest, readOnly: true }));
+      await updateConfig(latest => ({ ...latest, readOnly: false }));
+      expect((['screen', 'control', 'clipboardWrite'] as const).map(getDesktopPermissionEpoch))
+        .toEqual([before[0], before[1]! + 1, before[2]! + 1]);
+    } finally { Object.defineProperty(process, 'platform', platform); }
+  });
 });
 
 describe('browser bridge port config', () => {
@@ -44,6 +76,19 @@ describe('browser bridge port config', () => {
 });
 
 describe('settings migration', () => {
+  it('defaults browser MCP tools to on for missing and damaged settings and persists explicit choices', async () => {
+    const fresh = defaultConfig();
+    expect(fresh.mcp.browserToolsEnabled).toBe(true);
+    const { browserToolsEnabled: _, ...legacyMcp } = fresh.mcp;
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...fresh, mcp: legacyMcp }), 'utf8');
+    expect((await loadConfig()).mcp.browserToolsEnabled).toBe(true);
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...fresh, mcp: { ...fresh.mcp, browserToolsEnabled: 'no' } }), 'utf8');
+    expect((await loadConfig()).mcp.browserToolsEnabled).toBe(true);
+    for (const browserToolsEnabled of [false, true]) {
+      await saveConfig({ ...fresh, mcp: { ...fresh.mcp, browserToolsEnabled } });
+      expect((await loadConfig()).mcp.browserToolsEnabled).toBe(browserToolsEnabled);
+    }
+  });
   it('defaults unattributed notice suppression to off and preserves an explicit choice', async () => {
     const fresh = defaultConfig();
     expect(fresh.mcp.suppressUnattributedNotices).toBe(false);
@@ -293,6 +338,16 @@ describe('settings migration', () => {
     await saveConfig({ ...defaultConfig(), ui: { ...defaultConfig().ui, localAppUsage: false } });
     expect((await loadConfig()).ui.localAppUsage).toBe(false);
   });
+  it('keeps the composer usage chip off for fresh, legacy and damaged settings until it is switched on', async () => {
+    expect(defaultConfig().ui.composerUsageChip).toBe(false);
+    const legacy = defaultConfig(); delete legacy.ui.composerUsageChip;
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify(legacy), 'utf8');
+    expect((await loadConfig()).ui.composerUsageChip).toBe(false);
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...defaultConfig(), ui: { ...defaultConfig().ui, composerUsageChip: 'yes' } }), 'utf8');
+    expect((await loadConfig()).ui.composerUsageChip).toBe(false);
+    await saveConfig({ ...defaultConfig(), ui: { ...defaultConfig().ui, composerUsageChip: true } });
+    expect((await loadConfig()).ui.composerUsageChip).toBe(true);
+  });
   it('keeps Code checkpoints off for fresh, legacy and malformed configs while preserving explicit opt-in', async () => {
     expect(defaultConfig().projects).toEqual({ codeCheckpoints: false });
     const load = async (projects: unknown) => {
@@ -432,6 +487,7 @@ describe('settings migration', () => {
     // an upgrade never moves a running Goal loop onto an endpoint nobody chose.
     expect(loaded.goal.provider).toEqual({ kind: 'openrouter', baseUrl: '' });
     expect(loaded.ui.autoConnect).toBe(true);
+    expect(loaded.ui.showTrayIcon).toBe(true);
     expect(loaded.ui.privacyScreenshots).toBe(false);
     // #1797: a config from before the secrets shield has it on.
     expect(loaded.ui.secretsShield).toBe(true);
@@ -1439,3 +1495,46 @@ it('defaults native Web renaming off for new, old and damaged settings', async (
   expect((await loadConfig()).sessions.renameWebChatTitles).toBe(true);
 });
 
+it('keeps the idle page closer off for new, old and damaged settings, and keeps a chosen time (#2303)', async () => {
+  const fresh = defaultConfig();
+  expect(fresh.ui.idlePageCloseMinutes).toBe(0);
+  const { idlePageCloseMinutes: _setting, ...legacy } = fresh.ui;
+  for (const ui of [legacy, { ...legacy, idlePageCloseMinutes: '30' }, { ...legacy, idlePageCloseMinutes: -3 }, { ...legacy, idlePageCloseMinutes: 99999 }, { ...legacy, idlePageCloseMinutes: 2.5 }]) {
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...fresh, ui }), 'utf8');
+    expect((await loadConfig()).ui.idlePageCloseMinutes).toBe(0);
+  }
+  await saveConfig({ ...fresh, ui: { ...fresh.ui, idlePageCloseMinutes: 120 } });
+  expect((await loadConfig()).ui.idlePageCloseMinutes).toBe(120);
+});
+
+it('says in the log when a damaged idle page closer time loads as off, and stays silent for a missing or valid one (#2303)', async () => {
+  const logger = await import('../src/main/logger.js');
+  const warn = vi.spyOn(logger, 'logWarn');
+  const lines = () => warn.mock.calls.map(call => String(call[0])).filter(line => line.includes('idlePageCloseMinutes'));
+  const fresh = defaultConfig();
+  const { idlePageCloseMinutes: _setting, ...legacy } = fresh.ui;
+  for (const ui of [legacy, { ...legacy, idlePageCloseMinutes: 0 }, { ...legacy, idlePageCloseMinutes: 60 }]) {
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...fresh, ui }), 'utf8');
+    warn.mockClear();
+    await loadConfig();
+    expect(lines()).toEqual([]);
+  }
+  for (const damaged of ['30', -3, 99999, 2.5, null]) {
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...fresh, ui: { ...legacy, idlePageCloseMinutes: damaged } }), 'utf8');
+    warn.mockClear();
+    expect((await loadConfig()).ui.idlePageCloseMinutes).toBe(0);
+    expect(lines().length, String(damaged)).toBeGreaterThan(0);
+  }
+  warn.mockRestore();
+});
+
+it('loads showTrayIcon as on by default and falls back to true when damaged', async () => {
+  for (const [saved, loadedAs] of [[true, true], [false, false], [undefined, true]]) {
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...defaultConfig(), ui: { ...defaultConfig().ui, showTrayIcon: saved } }), 'utf8');
+    expect((await loadConfig()).ui.showTrayIcon).toBe(loadedAs);
+  }
+  for (const damaged of ['yes', 1, null, { on: true }]) {
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...defaultConfig(), ui: { ...defaultConfig().ui, showTrayIcon: damaged } }), 'utf8');
+    expect((await loadConfig()).ui.showTrayIcon).toBe(true);
+  }
+});

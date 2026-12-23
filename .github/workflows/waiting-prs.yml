@@ -2,8 +2,10 @@ name: PRs waiting on their author
 
 # Once a day: a contributor PR that has waited 3 quiet days on an answer or a fix gets one friendly
 # reminder, and is closed 3 days later if still nothing happens. Any push or reply resets the clock,
-# and a closed PR can be reopened at any time. Bots, maintainers' own PRs and drafts are never touched,
-# except a draft the PR-not-ready check made from a red PR (label not-ready).
+# and a closed PR can be reopened at any time. Bots and maintainers' own PRs are never touched. A draft the
+# PR-not-ready check made from a red PR (label not-ready) follows the rule above. Any other contributor draft
+# is nobody's to answer, so only its author's own activity counts: 14 quiet days earn one reminder, 7 more
+# days close it.
 on:
   schedule:
     - cron: '41 5 * * *'

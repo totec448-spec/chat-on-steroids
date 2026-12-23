@@ -1974,9 +1974,41 @@
     }
     return [];
   }
+  // Several mounted turns can share a mapping. Index only request ids and row
+  // references for this synchronous scan. A turn still gets only its own requests
+  // in mapping order, and stopping at 50 sightings never publishes a partial index.
+  function* shellRequestRows(mapping, requests, scanRows) {
+    const indexed = scanRows.get(mapping);
+    if (indexed) {
+      const rows = [];
+      for (const id of requests) {
+        const matches = indexed.get(id);
+        if (matches) rows.push(...matches);
+      }
+      if (requests.size > 1) rows.sort((a, b) => a.order - b.order);
+      for (const row of rows) yield row.message;
+      return;
+    }
+    const byRequest = new Map();
+    let visited = 0;
+    for (const key in mapping) {
+      if (++visited > 5000) break;
+      if (!own.call(mapping, key)) continue;
+      const message = Object.getOwnPropertyDescriptor(mapping, key)?.value?.message;
+      const id = str(message?.metadata?.request_id);
+      if (!id) continue;
+      const row = { message, order: visited };
+      const held = byRequest.get(id);
+      if (held) held.push(row);
+      else byRequest.set(id, [row]);
+      if (requests.has(id)) yield message;
+    }
+    scanRows.set(mapping, byRequest);
+  }
+
   /** #318 identified the history cache. Both sources project only explicitly named
    * messages. Typed public items own presentation; cache text cannot supply a final. */
-  function shellRequestMetadata(fiber, queries, shell, conversation, sightings = []) {
+  function shellRequestMetadata(fiber, queries, shell, conversation, sightings, scanRows) {
     if (conversation.conflict) return [];
     const entry = shell.entry;
     const ids = entry.turn.messageIds;
@@ -2046,7 +2078,10 @@
       // The stripped entries below carry no app identity; read it here, ids only (sightingsOf).
       for (const sighting of sightingsOf([message])) if (sightings.length < 50 && !sightings.some(prior => prior.requestId === sighting.requestId && prior.appId === sighting.appId)) sightings.push(sighting);
       const request = str(message.metadata?.request_id), cached = data?.mapping?.[id]?.message;
-      if (live && cached?.id === id && request && cached.metadata?.request_id && cached.metadata.request_id !== request) return [];
+      if (live && cached?.id === id && request && cached.metadata?.request_id && cached.metadata.request_id !== request) {
+        sightings.length = 0;
+        return [];
+      }
       const publicMessage = selected.has(id) && message.author?.role === 'assistant' && !hiddenMessage(message) &&
         message.metadata?.is_visually_hidden_reasoning_group !== true && message.metadata?.summary_type !== 'raw_cot';
       const thought = publicMessage && thoughtMessage(message) && Array.isArray(message.content.thoughts)
@@ -2065,16 +2100,12 @@
     for (const entry of out) if (entry.metadata.request_id) turnRequests.add(entry.metadata.request_id);
     if (turnRequests.size && sightings.length < 50) {
       const known = new Set(sightings.map(sighting => `${sighting.requestId} ${sighting.appId}`));
-      let visited = 0;
-      for (const key in mapping) {
-        if (++visited > 5000 || sightings.length >= 50) break;
-        if (!own.call(mapping, key)) continue;
-        const message = Object.getOwnPropertyDescriptor(mapping, key)?.value?.message;
-        if (!message || !turnRequests.has(str(message.metadata?.request_id))) continue;
+      for (const message of shellRequestRows(mapping, turnRequests, scanRows)) {
         for (const sighting of sightingsOf([message])) {
           const seen = `${sighting.requestId} ${sighting.appId}`;
           if (!known.has(seen)) { known.add(seen); sightings.push(sighting); }
         }
+        if (sightings.length >= 50) break;
       }
     }
     return out;
@@ -2548,6 +2579,7 @@
       }
     }
     for (let at = groups.length - 1; at >= 0 && selected.size < MAX_TURNS; at--) selected.add(at);
+    const scanRows = new WeakMap();
     const responseBudget = { remaining: MAX_RESPONSE_TEXT };
     for (const at of [...selected].sort((a, b) => a - b)) {
       const group = groups[at];
@@ -2570,7 +2602,7 @@
         const queries = shell ? shellQueries(fiber) : [];
         const conversation = shell ? shellConversation(queries, shell.entry.conversationId, conversationEvidenceOf(fiber)) : conversationEvidenceOf(fiber);
         const shellSightings = [];
-        const metadata = shell ? shellRequestMetadata(fiber, queries, shell, conversation, shellSightings) : messages;
+        const metadata = shell ? shellRequestMetadata(fiber, queries, shell, conversation, shellSightings, scanRows) : messages;
         const requests = requestIdsOf(metadata);
         if (shell) for (const call of calls) {
           const invocation = metadata.find(message => message.id === call.messageId);
@@ -2864,7 +2896,7 @@
 
   /** Picker data is account-evaluated state, never a scraped English announcement.
    * Copy only selection metadata; no conversation, account object or callbacks cross worlds. */
-  function pickerSnapshot() {
+  function pickerSnapshot(why) {
     // The closed native trigger retains the same picker owner. Passive recording
     // must not depend on discovery opening its portal first.
     const form = document.querySelector('#prompt-textarea, form[data-chatgpt-composer] [contenteditable="true"][role="textbox"]')?.closest('form');
@@ -2885,7 +2917,9 @@
     const fallback = native.length === 1 ? native[0] : triggers.length === 1 ? triggers[0] : null;
     const node = document.querySelector('[data-testid="composer-intelligence-picker-content"], [data-model-picker-view]') || identified?.node || fallback;
     let state = null;
-    try { state = identified?.picker || readPickerSnapshot(node); } catch { /* Unknown state invalidates prior proof. */ }
+    try { state = identified?.picker || readPickerSnapshot(node, why); } catch { if (why) why.reason = 'no-owner'; /* Unknown state invalidates prior proof. */ }
+    // No picker button and no mounted picker: a Free account, the Work surface or a page still mounting, not a changed shape.
+    if (!state && why && !triggers.length && !node) why.reason = 'no-trigger';
     const selected = state ? state.choices.find(choice => choice.bucket === state.currentBucket && choice.available)
       : (node && node === fallback ? closedPickerSelection(node) : null);
     const provenTrigger = identified?.node || (selected && node === fallback ? fallback : null);
@@ -2946,7 +2980,12 @@
   const PICKER_MAX_VERSIONS = 48, PICKER_MAX_CHOICES = 48;
   /** The slider's own lane order, unreadable lanes included (#1905): each one still takes an arrow key. */
   const nativeLanes = lanes => lanes.length <= PICKER_MAX_CHOICES && lanes.every(Number.isInteger) && new Set(lanes).size === lanes.length ? { lanes } : {};
-  function readPickerSnapshot(node) {
+  /** Why a picker read came back empty: a closed set, never a label or a value from the page (the drift canary). */
+  const PICKER_REASONS = ['no-trigger', 'no-owner', 'no-models-data', 'over-bounds', 'no-version', 'no-choice', 'no-current', 'selection-mismatch'];
+  function readPickerSnapshot(node, why) {
+    // `why` is optional: callers that only test for null keep working unchanged.
+    const miss = reason => { if (why) why.reason = reason; return null; };
+    let sawState = false;
     let fiber = node && fiberOf(node);
     for (let up = 0; fiber && up < MAX_CLIMB; up++, fiber = fiber.return) {
       // The September composer retains the unmounted menu as dropdownContent.
@@ -2954,8 +2993,8 @@
       const owner = fiber.memoizedProps;
       const props = owner?.composerIntelligencePickerState ? owner : owner?.dropdownContent?.props;
       const state = props?.composerIntelligencePickerState, data = props?.modelsData;
-      if (!state || !Array.isArray(data?.versions)) continue;
-      if (data.versions.length > PICKER_MAX_VERSIONS || !Array.isArray(state.bucketSelections) || state.bucketSelections.length > PICKER_MAX_CHOICES) return null;
+      if (!state || !Array.isArray(data?.versions)) { if (state) sawState = true; continue; }
+      if (data.versions.length > PICKER_MAX_VERSIONS || !Array.isArray(state.bucketSelections) || state.bucketSelections.length > PICKER_MAX_CHOICES) return miss('over-bounds');
       const id = value => typeof value === 'string' && /^[a-zA-Z0-9._-]{1,80}$/.test(value) ? value : null;
       // Native version groups may have spaces; execution slugs retain their strict contract.
       const groupId = value => typeof value === 'string' && value.length <= 80 && /^[\p{L}\p{N}._: -]+$/u.test(value) && value.trim() === value && value.trim() ? value : null;
@@ -2980,16 +3019,16 @@
         .filter(v => v.id && v.label);
       const readable = choices.filter(c => Number.isInteger(c.bucket) && c.id && c.label && c.effort);
       choices.splice(0, choices.length, ...readable);
-      if (!versions.length || !choices.length ||
-          new Set(versions.map(v => v.id)).size !== versions.length || new Set(choices.map(c => c.bucket)).size !== choices.length) return null;
+      if (!versions.length || new Set(versions.map(v => v.id)).size !== versions.length) return miss('no-version');
+      if (!choices.length || new Set(choices.map(c => c.bucket)).size !== choices.length) return miss('no-choice');
       const version = groupId(state.selectedVersionEntry?.id), currentBucket = state.currentBucket;
-      if (!versions.some(v => v.id === version) || !choices.some(c => c.bucket === currentBucket)) return null;
+      if (!versions.some(v => v.id === version) || !choices.some(c => c.bucket === currentBucket)) return miss('no-current');
       const selected = state.currentSelection;
       const chosen = choices.find(c => c.bucket === currentBucket);
-      if (selected?.modelSlug !== chosen.id || effortOf(selected) !== chosen.effort) return null;
+      if (selected?.modelSlug !== chosen.id || effortOf(selected) !== chosen.effort) return miss('selection-mismatch');
       return { version, currentBucket, versions, choices, ...lanes };
     }
-    return null;
+    return miss(sawState ? 'no-models-data' : 'no-owner');
   }
 
   /** @ehkogh/#318: the shell's evaluated powers normalize into the existing picker
@@ -3063,13 +3102,25 @@
    * projected JSON at 300,000 characters.
    */
   const PLUGIN_SCHEMA_READ_BYTES = 900000;
+  // A dense numeric array can fit the 250,000-byte publication limit with
+  // many more than 20,000 nodes. Only external Plugins get this read budget;
+  // the downstream 300,000-character and 257-tool limits remain unchanged.
+  const pluginSchemaBudget = externalPlugins => ({
+    bytes: PLUGIN_SCHEMA_READ_BYTES,
+    nodes: externalPlugins ? 150000 : 20000,
+    externalPlugins
+  });
 
   function copySchema(value, budget, depth = 0) {
     if (depth > 32 || --budget.nodes < 0) throw new Error('schema_bound');
     const spend = bytes => { budget.bytes -= bytes; if (budget.bytes < 0) throw new Error('schema_bound'); };
     if (value === null) { spend(4); return null; }
     if (typeof value === 'string') { spend(value.length * 3 + 2); return value; }
-    if (typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) { spend(32); return value; }
+    if (typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) {
+      // Only a finite number or boolean reaches this branch. Its primitive
+      // string length is its JSON length, without serializing a page object.
+      spend(budget.externalPlugins ? String(value).length : 32); return value;
+    }
     if (!value || typeof value !== 'object') throw new Error('schema_shape');
     if (Array.isArray(value)) {
       if (value.length > budget.nodes) throw new Error('schema_bound');
@@ -3085,6 +3136,16 @@
       result[key] = copySchema(descriptor.value, budget, depth + 1);
     }
     return result;
+  }
+
+  // A management card can reuse its connected DOM buttons while moving or
+  // removing the native Refresh action. The mark belongs to this observation,
+  // not to a previous role of the same element.
+  function markPluginRefreshControl(appId, control) {
+    for (const marked of document.querySelectorAll('[data-clf-plugin-refresh]')) {
+      if (marked !== control) marked.removeAttribute('data-clf-plugin-refresh');
+    }
+    if (control && control.getAttribute('data-clf-plugin-refresh') !== appId) control.setAttribute('data-clf-plugin-refresh', appId);
   }
 
   /**
@@ -3130,13 +3191,13 @@
     // (Windows Desktop 24 in 2.1.44, which the old bound of 16 refused, #1763); Plugins holds every
     // enabled external plugin's tools. A test keeps 64 above what Core and Desktop declare.
     if ((!connector.actions.length && !externalPlugins) || connector.actions.length > (externalPlugins ? 257 : 64)) return null;
-    const budget = { bytes: PLUGIN_SCHEMA_READ_BYTES, nodes: 20000 };
+    const budget = pluginSchemaBudget(externalPlugins);
     // Measured 2026-09-27: this page sends `description_model: ""` rather than null, so `??`
     // read every declaration as empty and no refresh could ever match the published schema.
     const tools = connector.actions.map(action => ({ name: action.name, description: copySchema(action.description_model || action.description, budget), inputSchema: copySchema(action.params, budget) }));
     if (tools.some(tool => !NAME.test(tool.name) || typeof tool.description !== 'string' || !tool.inputSchema || tool.inputSchema.type !== 'object') ||
         new Set(tools.map(tool => tool.name)).size !== tools.length) return null;
-    if (control && control.getAttribute('data-clf-plugin-refresh') !== appId) control.setAttribute('data-clf-plugin-refresh', appId);
+    markPluginRefreshControl(appId, control);
     // `settled`: the actions arrive in the same response as the connector itself, so an empty
     // list here is the installed state (a stale Plugins connector), not a list still loading.
     const tunnelId = typeof connector.tunnel_id === 'string' && /^tunnel_[a-zA-Z0-9]{8,80}$/.test(connector.tunnel_id) ? connector.tunnel_id : null;
@@ -3176,7 +3237,7 @@
         observedActions = props.actions;
         const externalPlugins = pluginsConnectorApp(props.connector.name, props.connector.id);
         if ((!props.actions.length && !externalPlugins) || props.actions.length > (externalPlugins ? 257 : 64) || typeof props.connector.name !== 'string') return null;
-        const budget = { bytes: PLUGIN_SCHEMA_READ_BYTES, nodes: 20000 };
+        const budget = pluginSchemaBudget(externalPlugins);
         const tools = props.actions.map(action => ({ name: action.name, description: copySchema(action.description_model ?? action.description, budget), inputSchema: copySchema(action.params, budget) }));
         if (tools.some(tool => !NAME.test(tool.name) || typeof tool.description !== 'string' || !tool.inputSchema || tool.inputSchema.type !== 'object') ||
             new Set(tools.map(tool => tool.name)).size !== tools.length) return null;
@@ -3187,7 +3248,7 @@
     if (!result || !observedCard) return null;
     // Stamp only the native button wired to this connector's header action. Never
     // invoke page callbacks; the isolated world still owns the durable claim and click.
-    if (control && control.getAttribute('data-clf-plugin-refresh') !== route[1]) control.setAttribute('data-clf-plugin-refresh', route[1]);
+    markPluginRefreshControl(route[1], control);
     return { ...result, refreshAvailable: !!control };
   }
 
@@ -3375,15 +3436,19 @@
       return;
     }
     if (data.source === 'clf-plugin-ask') {
-      let plugin = null;
-      try { plugin = pluginSnapshot(data.refresh); } catch { /* Unrecognized installed settings. */ }
-      post({ source: 'clf-plugin-reply', nonce, v: 1, plugin }, location.origin);
+      let plugin = null, diagnostic = null;
+      try { plugin = pluginSnapshot(data.refresh); } catch (error) {
+        if (['schema_bound', 'schema_shape', 'schema_accessor'].includes(error?.message)) diagnostic = error.message;
+      }
+      post({ source: 'clf-plugin-reply', nonce, v: 1, plugin, ...(diagnostic ? { diagnostic } : {}) }, location.origin);
       return;
     }
     if (data.source === 'clf-picker-ask') {
       let picker = null;
-      try { picker = pickerSnapshot(); } catch { /* Unknown provider shape fails closed. */ }
-      post({ source: 'clf-picker-reply', nonce, v: 1, picker }, location.origin);
+      const why = {};
+      try { picker = pickerSnapshot(why); } catch { /* Unknown provider shape fails closed. */ }
+      // The reason is one word of a closed set and travels only when the read came back empty.
+      post({ source: 'clf-picker-reply', nonce, v: 1, picker, ...(!picker && PICKER_REASONS.includes(why.reason) ? { reason: why.reason } : {}) }, location.origin);
       return;
     }
     try {

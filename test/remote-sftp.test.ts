@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SftpClient, SftpError } from '../src/main/remote/sftp.js';
 import { makeTempDir, removeTempDir } from './helpers.js';
 
@@ -120,6 +120,75 @@ describe('SFTP protocol guards', () => {
     const header = Buffer.alloc(5); header.writeUInt32BE(64 * 1024 * 1024, 0); header[4] = 2;
     fromServer.write(header);
     await expect(started).rejects.toMatchObject({ code: 'EPROTO' });
+  });
+});
+
+// #2586: a packet that arrives in many chunks must not be copied again for every chunk.
+describe('SFTP receive path buffering (#2586)', () => {
+  const u32 = (value: number) => { const part = Buffer.alloc(4); part.writeUInt32BE(value); return part; };
+  const packet = (type: number, ...parts: Buffer[]) => { const body = Buffer.concat([Buffer.from([type]), ...parts]); return Buffer.concat([u32(body.length), body]); };
+  const versionPacket = () => packet(2, u32(3));
+  /** A NAME reply to request `id` holding one file name: what realpath() returns. */
+  const nameReply = (id: number, name: string) => packet(104, u32(id), u32(1), u32(Buffer.byteLength(name)), Buffer.from(name));
+  const chunksOf = (data: Buffer, size: number) => { const out: Buffer[] = []; for (let at = 0; at < data.length; at += size) out.push(data.subarray(at, at + size)); return out; };
+
+  async function open(): Promise<{ sftp: SftpClient; fromServer: PassThrough; push(chunk: Buffer): void }> {
+    const fromServer = new PassThrough(), toServer = new PassThrough();
+    toServer.resume();
+    const started = SftpClient.start(fromServer, toServer, { handshakeMs: 5000 });
+    // The stream is flowing, so a 'data' event is delivered synchronously from emit: bypass stream buffering.
+    const push = (chunk: Buffer) => { fromServer.emit('data', chunk); };
+    push(versionPacket());
+    return { sftp: await started, fromServer, push };
+  }
+
+  it('copies the bytes of a packet delivered in many chunks only about once', async () => {
+    const { sftp, push } = await open();
+    const name = 'n'.repeat(3 * 1024 * 1024);
+    const reply = nameReply(1, name);
+    const pendingPath = sftp.realpath('/x');
+    const concat = vi.spyOn(Buffer, 'concat');
+    try {
+      for (const chunk of chunksOf(reply, 16 * 1024)) push(chunk);
+      expect(await pendingPath).toHaveLength(name.length);
+      const copied = concat.mock.results.reduce((sum, call) => sum + (call.value as Buffer).length, 0);
+      // The old code copied the whole growing buffer for every chunk (hundreds of MiB for this packet).
+      expect(copied).toBeLessThanOrEqual(2 * reply.length);
+    } finally { concat.mockRestore(); sftp.close(); }
+  });
+
+  it('parses packets split at every possible boundary', async () => {
+    const first = nameReply(1, 'first-answer');
+    const second = nameReply(2, 'second-answer');
+    const both = Buffer.concat([first, second]);
+    for (let cut = 0; cut <= both.length; cut++) {
+      const { sftp, push } = await open();
+      const one = sftp.realpath('/a'), two = sftp.realpath('/b');
+      push(both.subarray(0, cut)); push(both.subarray(cut));
+      expect(await Promise.all([one, two])).toEqual(['first-answer', 'second-answer']);
+      sftp.close();
+    }
+  });
+
+  it('parses packets delivered one byte at a time and packets that share a chunk', async () => {
+    const { sftp, push } = await open();
+    const one = sftp.realpath('/a'), two = sftp.realpath('/b'), three = sftp.realpath('/c');
+    const stream = Buffer.concat([nameReply(1, 'one'), nameReply(2, 'two'), nameReply(3, 'three')]);
+    // First packet byte by byte, then the other two glued together in one chunk.
+    const firstLength = nameReply(1, 'one').length;
+    for (const byte of chunksOf(stream.subarray(0, firstLength), 1)) push(byte);
+    push(stream.subarray(firstLength));
+    expect(await Promise.all([one, two, three])).toEqual(['one', 'two', 'three']);
+    sftp.close();
+  });
+
+  it('still refuses an oversized length that arrives split across chunks', async () => {
+    const { sftp, push } = await open();
+    const pendingPath = sftp.realpath('/x');
+    const header = Buffer.alloc(5); header.writeUInt32BE(4 * 1024 * 1024 + 1, 0); header[4] = 104;
+    push(header.subarray(0, 2)); push(header.subarray(2));
+    await expect(pendingPath).rejects.toMatchObject({ code: 'EPROTO' });
+    expect(sftp.closed).toBe(true);
   });
 });
 

@@ -75,6 +75,7 @@ import {
   WRITE_CAPABILITIES
 } from '../shared/types.js';
 import type { SwarmState } from '../shared/session.js';
+import { factRow } from './fact-row.js';
 import { $, ago, disclosureChevron, el, elapsedDurationText, icon, paintWhenShown, run, shortAgo, toast } from './dom.js';
 import { chatApply, chatSettingsPatch, chatVisible, initChat, openChatSearch, openChatView, openFeedback, openScheduledChat } from './chat.js';
 import { publishStopNoticeTexts } from './stop-notices.js';
@@ -606,6 +607,26 @@ function desktopUnattributedRow(): HTMLElement {
   return row;
 }
 
+function browserMcpToolsRow(): HTMLElement {
+  const row = el('label', 'tool');
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.id = 'browserMcpTools';
+  input.addEventListener('change', async () => {
+    const edit = ++browserMcpEditSequence;
+    const chosen = input.checked;
+    if (await save({ browserMcpEdit: edit })) return;
+    if (edit === browserMcpEditSequence && input.checked === chosen) {
+      input.checked = requestedSettings?.mcp?.browserToolsEnabled ?? state?.config.mcp?.browserToolsEnabled ?? true;
+    }
+  });
+  const body = el('span');
+  body.append(el('strong', '', () => t('Enable browser MCP tools')),
+    el('em', '', () => t('Turn off to use another browser MCP integration. Native Desktop access and the browser extension are unchanged.')));
+  row.append(input, body);
+  return row;
+}
+
 function linuxDesktopRow(): HTMLElement {
   const row = el('label', 'tool linux-desktop-row');
   const input = document.createElement('input');
@@ -693,6 +714,7 @@ function buildGroups(): void {
     box.type = 'checkbox';
     box.className = 'group-box';
     ui(box, 'title', () => t("Turn everything in \"{0}\" on or off", [t(group.title)]));
+    ui(box, 'aria-label', () => t("Turn everything in \"{0}\" on or off", [t(group.title)]));
     box.addEventListener('change', () => {
       for (const cap of group.caps) {
         const input = capInput(cap);
@@ -713,7 +735,7 @@ function buildGroups(): void {
       body.append(el('strong', '', () => t(CAPABILITY_LABELS[cap])), el('em', '', () => t(CAPABILITY_DETAILS[cap])));
       label.append(input, body);
       tools.append(label);
-      if (cap === 'control') tools.append(desktopAskRow(), desktopUnattributedRow());
+      if (cap === 'control') tools.append(desktopAskRow(), desktopUnattributedRow(), browserMcpToolsRow());
       if (cap === 'screen') tools.append(linuxDesktopRow(), linuxScreenshotConsentRow());
     }
     tools.append(toolNames([]));
@@ -727,6 +749,7 @@ function buildGroups(): void {
   enabled.type = 'checkbox';
   enabled.id = 'homeMaEnabled';
   ui(enabled, 'title', () => t("Expose or hide the sub-agent tools in ChatGPT"));
+  ui(enabled, 'aria-label', () => t("Expose or hide the sub-agent tools in ChatGPT"));
   // The only multi-agent exposure control there is. Chat settings used to carry a second
   // checkbox for the same flag, which this one had to mirror by hand.
   enabled.addEventListener('change', () => void save());
@@ -767,7 +790,9 @@ function paintGroups(): void {
     root.hidden = false;
     root.classList.toggle('is-open', openGroup === group.id);
 
-    const names = [...new Set(group.caps.flatMap((cap) => capabilityTools(cap, state!.platform?.family)))];
+    const names = [...new Set(group.caps.flatMap((cap) => capabilityTools(cap, state!.platform?.family)))].filter(name =>
+      group.id !== 'desktop' || state!.config.mcp?.browserToolsEnabled !== false || !name.startsWith('browser_'));
+    if (group.id === 'desktop' && state.platform?.family === 'linux' && state.config.ui.linuxDesktopEnabled === true) names.push('linux_observe', 'linux_act');
     if (group.id === 'desktop' && names.length > 0) names.push('exec');
     const namesRow = root.querySelector<HTMLElement>('.tool-names')!;
     if (Array.from(namesRow.children, child => child.textContent).join('\n') !== names.join('\n')) {
@@ -875,9 +900,13 @@ function toolsOn(next: AppState): number {
 // cannot repaint a control before the later save has captured what the user changed there.
 let settingsSaveQueue: Promise<void> = Promise.resolve();
 let requestedSettings: SettingsPatch | null = null;
+// Repeated choices are distinct edits: an older refusal must not undo the newest toggle.
+let browserMcpEditSequence = 0;
+// A locally refused edit never supersedes a pending save for rollback purposes.
+let browserMcpQueuedEditSequence = 0;
 
 /** Resolves true once main saved the form, false when nothing was saved (an invalid field, a refusal). */
-function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: AppearanceSettings } = {}): Promise<boolean> {
+function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: AppearanceSettings; browserMcpEdit?: number } = {}): Promise<boolean> {
   if (applying || !state) return Promise.resolve(false);
 
   const previous: AppState['config'] = requestedSettings
@@ -926,6 +955,7 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
       planBackend: $<HTMLSelectElement>('planBackend').value as 'chatgpt' | 'api',
       finishLeadMinutes: Number($<HTMLSelectElement>('finishLeadMinutes').value),
       rotateTurnMinutes: Number($<HTMLSelectElement>('rotateTurnMinutes').value),
+      idlePageCloseMinutes: Number($<HTMLSelectElement>('idlePageCloseMinutes').value) || 0,
       rotateStopFallback: $<HTMLInputElement>('rotateStopFallback').checked,
       backgroundChats: $<HTMLInputElement>('backgroundChats').checked,
       backgroundPlacement: $<HTMLSelectElement>('backgroundPlacement').value === 'group' ? 'group' : 'window',
@@ -941,9 +971,11 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
       turnNotifications: $<HTMLInputElement>('turnNotifications').checked,
       sounds: $<HTMLInputElement>('soundCues').checked,
       localAppUsage: $<HTMLInputElement>('localAppUsage').checked,
+      composerUsageChip: $<HTMLInputElement>('composerUsageChip').checked,
       keepAwake: $<HTMLSelectElement>('keepAwake').value !== 'off',
       keepScreenAwake: $<HTMLSelectElement>('keepAwake').value === 'screen',
       minimizeToTray: $<HTMLInputElement>('minimizeToTray').checked,
+      showTrayIcon: $<HTMLInputElement>('showTrayIcon').checked,
       developerMode: $<HTMLInputElement>('developerMode').checked,
       playfulStatus: $<HTMLInputElement>('playfulStatus').checked,
       playfulContinue: $<HTMLInputElement>('playfulContinue').checked,
@@ -969,14 +1001,17 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
     mcp: {
       instructions: previous.mcp?.instructions ?? '',
       persistentUrls: $<HTMLInputElement>('mcpPersistentUrls').checked,
-      suppressUnattributedNotices: $<HTMLInputElement>('mcpSuppressUnattributedNotices').checked
+      suppressUnattributedNotices: $<HTMLInputElement>('mcpSuppressUnattributedNotices').checked,
+      browserToolsEnabled: $<HTMLInputElement>('browserMcpTools').checked
     }
   };
   requestedSettings = patch;
+  if (over.browserMcpEdit !== undefined) browserMcpQueuedEditSequence = over.browserMcpEdit;
+  const browserMcpEdit = browserMcpQueuedEditSequence;
 
   const work = settingsSaveQueue.then(
-    () => saveSnapshot(patch, previous),
-    () => saveSnapshot(patch, previous)
+    () => saveSnapshot(patch, previous, browserMcpEdit),
+    () => saveSnapshot(patch, previous, browserMcpEdit)
   );
   settingsSaveQueue = work.then(
     () => undefined,
@@ -985,9 +1020,10 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
   return work;
 }
 
-async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']): Promise<boolean> {
+async function saveSnapshot(patch: SettingsPatch, previous: AppState['config'], browserMcpEdit: number): Promise<boolean> {
   const toolSurfaceChanged =
     previous.multiAgent.enabled !== patch.multiAgent.enabled ||
+    (previous.mcp?.browserToolsEnabled !== false) !== (patch.mcp?.browserToolsEnabled !== false) ||
     (Object.keys(patch.capabilities) as Capability[]).some((cap) => {
       const before = previous.capabilities[cap] && !(previous.readOnly && WRITE_CAPABILITIES.includes(cap));
       const after = patch.capabilities[cap] && !(patch.readOnly && WRITE_CAPABILITIES.includes(cap));
@@ -1050,6 +1086,15 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']):
     if (state && (!requestedSettings || requestedSettings.ui.linuxDesktopEnabled === patch.ui.linuxDesktopEnabled)) {
       $<HTMLInputElement>('linuxDesktopEnabled').checked = state.config.ui.linuxDesktopEnabled === true;
     }
+    // A focused checkbox must roll back too, unless a newer save still owns the choice.
+    if (state && !requestedSettings) {
+      $<HTMLInputElement>('showTrayIcon').checked = state.config.ui.showTrayIcon !== false;
+    }
+    // And the usage chip: a keyboard user's ticked box stays focused through the refresh, and left on it would show a
+    // chip that is off and be sent again by the next unrelated save.
+    if (state && (!requestedSettings || requestedSettings.ui.composerUsageChip === patch.ui.composerUsageChip)) {
+      $<HTMLInputElement>('composerUsageChip').checked = state.config.ui.composerUsageChip === true;
+    }
     // And message times: a switch left on after a failed save would show what the setting hides.
     if (state && (!requestedSettings || requestedSettings.ui.showMessageTimes === patch.ui.showMessageTimes)) {
       $<HTMLInputElement>('showMessageTimes').checked = state.config.ui.showMessageTimes === true;
@@ -1059,6 +1104,13 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']):
     }
     if (state && (!requestedSettings || requestedSettings.mcp?.suppressUnattributedNotices === patch.mcp?.suppressUnattributedNotices)) {
       $<HTMLInputElement>('mcpSuppressUnattributedNotices').checked = state.config.mcp?.suppressUnattributedNotices === true;
+    }
+    if (state && browserMcpEdit === browserMcpQueuedEditSequence) {
+      $<HTMLInputElement>('browserMcpTools').checked = state.config.mcp?.browserToolsEnabled !== false;
+    }
+    // And the idle page closer: a select left on Off after a failed save would show Off while pages still close.
+    if (state && (!requestedSettings || requestedSettings.ui.idlePageCloseMinutes === patch.ui.idlePageCloseMinutes)) {
+      $<HTMLSelectElement>('idlePageCloseMinutes').value = String(state.config.ui.idlePageCloseMinutes ?? 0);
     }
     // And the secrets shield: an unticked switch left by a refused save must not turn it off later.
     if (state && (!requestedSettings || requestedSettings.ui.secretsShield === patch.ui.secretsShield)) {
@@ -1934,6 +1986,18 @@ function apply(next: AppState): void {
     rotate.add(option);
   }
   applyValue(rotate, rotateMinutes, previousState ? String(previousState.config.ui.rotateTurnMinutes ?? 30) : undefined);
+  // Same rule as above: a configured value the list does not offer keeps its own option, so a save of any other setting never turns the closer Off.
+  const idleClose = $<HTMLSelectElement>('idlePageCloseMinutes');
+  const idleCloseMinutes = String(config.ui.idlePageCloseMinutes ?? 0);
+  if (![...idleClose.options].some(option => option.value === idleCloseMinutes)) {
+    idleClose.querySelector('option[data-configured]')?.remove();
+    const option = document.createElement('option');
+    option.value = idleCloseMinutes; option.textContent = t("{0} min", [idleCloseMinutes]); option.dataset.configured = '';
+    idleClose.add(option);
+  }
+  // While a save is pending, the person's newest choice owns the select: an older save coming back must not repaint over it.
+  if (requestedSettings) idleClose.value = String(requestedSettings.ui.idlePageCloseMinutes ?? 0);
+  else applyValue(idleClose, idleCloseMinutes, previousState ? String(previousState.config.ui.idlePageCloseMinutes ?? 0) : undefined);
   applyChecked($<HTMLInputElement>('rotateStopFallback'), config.ui.rotateStopFallback !== false, previousState?.config.ui.rotateStopFallback);
   $<HTMLInputElement>('rotateStopFallback').disabled = (config.ui.rotateTurnMinutes ?? 30) === 0;
   applyChecked($<HTMLInputElement>('backgroundChats'), config.ui.backgroundChats === true, previousState?.config.ui.backgroundChats);
@@ -1955,6 +2019,10 @@ function apply(next: AppState): void {
   applyChecked($<HTMLInputElement>('startAtLogin'), config.ui.startAtLogin === true, previousState?.config.ui.startAtLogin);
   applyChecked($<HTMLInputElement>('turnNotifications'), config.ui.turnNotifications !== false, previousState ? previousState.config.ui.turnNotifications !== false : undefined);
   applyChecked($<HTMLInputElement>('soundCues'), config.ui.sounds === true, previousState?.config.ui.sounds);
+  // While a save is queued the box shows the newest choice, not the older save's answer: a box turned on and
+  // off again before the first reply must not flip back on when that reply lands.
+  if (requestedSettings) $<HTMLInputElement>('composerUsageChip').checked = requestedSettings.ui.composerUsageChip === true;
+  else applyChecked($<HTMLInputElement>('composerUsageChip'), config.ui.composerUsageChip === true, previousState ? previousState.config.ui.composerUsageChip === true : undefined);
   applyChecked($<HTMLInputElement>('localAppUsage'), config.ui.localAppUsage !== false, previousState ? previousState.config.ui.localAppUsage !== false : undefined);
   // The saved switch, not the click, decides what the main process reads.
   if (previousState && (previousState.config.ui.localAppUsage !== false) !== (config.ui.localAppUsage !== false)) void refreshOtherApps(true);
@@ -1994,6 +2062,7 @@ function apply(next: AppState): void {
   // saveSnapshot restores the persisted value explicitly if a save is refused.
   if (!requestedSettings) {
     applyChecked($<HTMLInputElement>('mcpSuppressUnattributedNotices'), config.mcp?.suppressUnattributedNotices === true, previousState?.config.mcp?.suppressUnattributedNotices);
+    applyChecked($<HTMLInputElement>('browserMcpTools'), config.mcp?.browserToolsEnabled !== false, previousState ? previousState.config.mcp?.browserToolsEnabled !== false : undefined);
   }
   // Stable URLs live only in the OS-backed secret store; without it they keep rotating.
   $<HTMLInputElement>('mcpPersistentUrls').disabled = next.secureStorage?.available === false && config.mcp?.persistentUrls !== true;
@@ -2011,6 +2080,11 @@ function apply(next: AppState): void {
     config.ui.minimizeToTray,
     previousState?.config.ui.minimizeToTray
   );
+  // A second click can return to the last saved value; an older reply must not repaint it.
+  if (!requestedSettings) {
+    applyChecked($<HTMLInputElement>('showTrayIcon'), config.ui.showTrayIcon !== false,
+      previousState ? previousState.config.ui.showTrayIcon !== false : undefined);
+  }
   applyChecked(
     $<HTMLInputElement>('privacyScreenshots'),
     config.ui.privacyScreenshots,
@@ -2026,9 +2100,11 @@ function apply(next: AppState): void {
   // Only macOS screenshots can show the whole screen; on Windows every capture is one window
   // already, so the switch would change nothing there.
   $('privacyScreenshotsSetting').hidden = !(next.platform?.desktopAutomation ?? true) || next.platform?.family !== 'macos';
+  $('showTrayIconRow').hidden = next.platform?.family !== 'macos';
   if (next.platform?.family === 'macos') {
     ui($('backgroundRunningCopy'), 'textContent', () => t("Leave it running while you use its plugins in ChatGPT. It stays available from the menu bar and Dock when you close the window."));
     ui($('minimizeToTrayCopy'), 'textContent', () => t("Hide the window to the menu bar when closed"));
+    ui($('showTrayIconCopy'), 'textContent', () => t("Show icon in the menu bar"));
     ui($('cosBrowserMinimizeTaskbar'), 'textContent', () => t("Dock"));
     ui($('cosBrowserMinimizeTray'), 'textContent', () => t("Menu bar"));
   } else {
@@ -2397,14 +2473,7 @@ function facts(next: AppState): HTMLElement[] {
     () => t(config.roots.length === 1 ? '{0} total · {1} folder' : '{0} total · {1} folders', [toolsOn(next), config.roots.length])
   ]);
 
-  return rows.map(([label, value, bad]) => {
-    const row = el('div', 'fact');
-    const code = el('code', bad ? 'is-bad' : '', value);
-    // The row is cut to fit, so the full value has to stay reachable somehow.
-    ui(code, 'title', value);
-    row.append(el('span', '', () => t(label)), code);
-    return row;
-  });
+  return rows.map(([label, value, bad]) => factRow(label, value, bad));
 }
 
 /**
@@ -3115,6 +3184,7 @@ for (const id of [
   'startAtLogin',
   'keepAwake',
   'minimizeToTray',
+  'showTrayIcon',
   'developerMode',
   'playfulStatus',
   'playfulContinue',

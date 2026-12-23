@@ -2,9 +2,9 @@
 
 `sources.json` maps each archive to its URL, version, applicable OS and SHA-256. Verify
 `SHA256SUMS.txt` before extracting. Keep embedded subprojects and notices. Source retains
-its original licenses. The application consumes the published sharp 0.35.4/@img binaries
+its original licenses. The application consumes the published sharp 0.35.6/@img binaries
 without modifying their machine code. Windows and Unix use different dependency versions
-even though both report libvips 8.18.6. The inventory retains earlier source versions
+even though both report libvips 8.18.8. The inventory retains earlier source versions
 as an inclusive set; use the current build revisions below and each target's versions.json.
 
 ## Source preparation
@@ -28,7 +28,7 @@ endpoint returned HTTP 406. Its archive bytes, size and SHA-256 are unchanged; a
 
 ## macOS and Linux
 
-Use sharp-libvips commit `6e5971d333377743163edc3ad9e5d0b897abcbc9` (v1.3.3).
+Use sharp-libvips commit `2f980c03e4bdb18da89c4761bfd9828d6b4dd158` (v1.3.5).
 Its `build.sh`, `build/posix.sh`, `versions.properties` and `platforms/` directories
 describe configuration and installation. The entry points are:
 
@@ -45,27 +45,27 @@ instead of resolving moving tags again. Four external patches are included; the 
 PR patch is pinned to its byte-identical commit patch. Preserve all inline `sed` edits,
 generated `vips.map`, static inner libraries, SONAME changes and linker flags in `posix.sh`.
 
-The release logs record Rust `1.100.0-nightly (787af2b8c 2026-08-25)` and cargo-c
-`0.10.25+cargo-0.99.0`. Use the 2026-08-26 Rust toolchain rather than today's floating
-nightly. Original librsvg 2.62.91 Cargo.lock and source-local workspace are in
+The release logs record Rust `1.102.0-nightly (c82ce1563 2026-11-27)` and cargo-c
+`0.10.28+cargo-0.101.0`. Use the 2026-11-28 Rust toolchain rather than today's floating
+nightly. Original librsvg 2.63.4 Cargo.lock and source-local workspace are in
 its archive. The published build records `Locking 0 packages` after the recipe's edits.
 Retained crates include that lock's dependency sources, checked against Cargo.lock hashes.
 Retain the lock for `cargo vendor` / `--locked`; do not run an unrestricted update.
 GVDB and libnsgif sources are embedded in their parent archives.
 
-Original release logs: https://github.com/lovell/sharp-libvips/actions/runs/32944388037
+Original release logs: https://github.com/lovell/sharp-libvips/actions/runs/46152652527
 
 ## Windows
 
-Use build-win64-mxe commit `09cfccf20b91b441fbe97fa7a7ed8a597e55e830` (v8.18.6) and
-MXE base `d973945bb92c7783d5afa41bb2b8d2e1a04eaba3` (`llvm-mingw-20260605`), both included.
+Use build-win64-mxe commit `0b873b8e526fafc41840a4007c123213febf04ea` (v8.18.8) and
+MXE base `ed10e008aa5926ab4aa9fb1226aee9e889f1aa1f` (`llvm-mingw-20261105`), both included.
 The `container/` Dockerfiles, `build/`, `build.sh` and MXE settings define the Linux
 cross-compilation environment. Sharp's `build/win.sh` selects the `web` variant,
-`vips-dev-{ARCH}-web-8.18.6-static.zip`, without `-ffi`. The main libvips and C++ wrapper
+`vips-dev-{ARCH}-web-8.18.8-static.zip`, without `-ffi`. The main libvips and C++ wrapper
 remain DLLs; “static” describes their dependencies.
 
-The pinned MXE recipes identify Rust nightly 2026-06-05 (`e7815e522`), LLVM 22.1.7,
-and MinGW-w64 commit `b536c4fdb038a9c59a7e5fb36e7d1293c4dc61d6`. Their runtime sources
+The pinned MXE recipes identify Rust nightly 2026-11-05 (`2d20b42b8`), LLVM 23.1.5,
+and MinGW-w64 commit `ee9bd87644156c41072a11ad957d1e11831a72df`. Their runtime sources
 and the Rust standard-library lock's crate sources are included. The full LLVM source
 archive is an inclusive delivery choice; use its compiler-rt, libc++, libc++abi and
 libunwind recipes for the relevant runtimes. This does not assert that the whole compiler
@@ -93,7 +93,7 @@ Close the app and work on a copy. Build for the same OS, CPU and Sharp/libvips A
 retaining exported interfaces and library names. Under application resources:
 
 - Windows: `app.asar.unpacked/node_modules/@img/sharp-win32-{x64|arm64}/lib/`, with
-  `libvips-42.dll` and `libvips-cpp-8.18.6.dll`.
+  `libvips-42.dll` and `libvips-cpp-8.18.8.dll`.
 - Linux: `app.asar.unpacked/node_modules/@img/sharp-libvips-linux-{x64|arm64}/lib/`.
 - macOS: `app.asar.unpacked/node_modules/@img/sharp-libvips-darwin-{x64|arm64}/lib/`
   under `Chat On Steroids.app/Contents/Resources`.

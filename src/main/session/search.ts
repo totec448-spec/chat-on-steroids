@@ -17,6 +17,7 @@ import { indexedSessions, readEvents, readOverflowText, sessionSearchIndexPath }
 import { providerEntitiesAsMarkdown } from '../../shared/content-reference.js';
 import { markdownVisibleText } from '../../shared/markdown-text.js';
 import { foldCase } from '../../shared/fold-case.js';
+import { conversationIdFromChatUrl } from '../../shared/chat-url.js';
 
 export { foldCase };
 import { logWarn } from '../logger.js';
@@ -61,6 +62,11 @@ function searchable(summary: SessionSummary): boolean {
   return summary.origin?.kind !== 'helper';
 }
 
+/** #1985: a prime chat is one the person started; workers and sub-agents belong to a run. */
+function primeChat(summary: SessionSummary): boolean {
+  return summary.origin?.kind !== 'worker';
+}
+
 /** The chat's words, one message per paragraph, from the recording. */
 async function* transcriptText(id: string): AsyncGenerator<string> {
   const events = await readEvents(id, { kinds: ['user_message', 'assistant_message'] });
@@ -79,7 +85,8 @@ async function storedIndex(id: string, stamp: string, visit?: (text: string) => 
   const header = `${stamp}\n`;
   let prefix = '', checked = false;
   try {
-    for await (const chunk of createReadStream(sessionSearchIndexPath(id), { encoding: 'utf8', highWaterMark: INDEX_READ_BYTES })) {
+    const end = visit ? undefined : Buffer.byteLength(header) - 1;
+    for await (const chunk of createReadStream(sessionSearchIndexPath(id), { encoding: 'utf8', highWaterMark: INDEX_READ_BYTES, end })) {
       let text = chunk as string;
       if (!checked) {
         prefix += text;
@@ -112,13 +119,25 @@ async function indexOne(summary: SessionSummary): Promise<void> {
     // leaving another full-transcript temporary behind under a different process id.
     const temporary = `${file}.tmp`;
     try {
-      await fs.writeFile(temporary, `${stamp}\n`, 'utf8');
-      const handle = await fs.open(temporary, 'a');
+      const handle = await fs.open(temporary, 'w');
       try {
+        // Batch short paragraphs without assembling an entire transcript.
+        // Write a large overflow message directly, without copying it to add a newline.
+        let pending = `${stamp}\n`;
         for await (const text of transcriptText(summary.id)) {
-          await handle.writeFile(text, 'utf8');
-          await handle.writeFile('\n', 'utf8');
+          if (text.length >= INDEX_READ_BYTES) {
+            if (pending) await fs.writeFile(handle, pending, 'utf8');
+            await fs.writeFile(handle, text, 'utf8');
+            pending = '\n';
+          } else {
+            pending += text + '\n';
+            if (pending.length >= INDEX_READ_BYTES) {
+              await fs.writeFile(handle, pending, 'utf8');
+              pending = '';
+            }
+          }
         }
+        if (pending) await fs.writeFile(handle, pending, 'utf8');
       } finally { await handle.close(); }
       await fs.rename(temporary, file);
     } catch (error) {
@@ -250,13 +269,23 @@ async function matchIndex(id: string, stamp: string, title: string, terms: strin
 /**
  * Chats matching every word of the query: by title first, then by what was said, newest first.
  * Starts (or continues) indexing in the background; until it is done, text matches cover only the
- * chats indexed so far, and the reply says how far that is.
+ * chats indexed so far, and the reply says how far that is. `primeOnly` leaves worker and sub-agent chats out.
  */
-export async function searchSessions(query: string, limit = MAX_SEARCH_RESULTS): Promise<SessionSearchReply> {
+export async function searchSessions(query: string, limit = MAX_SEARCH_RESULTS, options: { primeOnly?: boolean } = {}): Promise<SessionSearchReply> {
   const terms = queryTerms(query);
-  const summaries = (await indexedSessions()).filter(searchable).sort((a, b) => b.updatedAt - a.updatedAt);
+  // With `primeOnly` the worker chats are neither matched nor counted, so the "n of m chats" progress
+  // is about the chats this search covers. Indexing itself still covers every chat (below).
+  const summaries = (await indexedSessions()).filter(searchable).filter(summary => !options.primeOnly || primeChat(summary))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
   startIndexing();
   const indexed = summaries.filter(summary => current.get(summary.id) === stampOf(summary)).length;
+  // #1989: a pasted ChatGPT address names one chat. Find it by its conversation id, today's or an earlier one of the
+  // same session, instead of searching the address as words. An address of a chat never recorded finds nothing.
+  const addressed = conversationIdFromChatUrl(query);
+  if (addressed) {
+    const named = summaries.filter(summary => (typeof summary.conversationId === 'string' && summary.conversationId.toLowerCase() === addressed) || summary.chatIds.some(id => id.toLowerCase() === addressed));
+    return { results: named.slice(0, limit).map(summary => ({ id: summary.id, title: summary.title, projectId: summary.projectId ?? null })), indexed, total: summaries.length };
+  }
   if (!terms.length) return { results: [], indexed, total: summaries.length };
   const results: SessionSearchResult[] = [];
   const textCandidates: Array<{ summary: SessionSummary; title: string }> = [];

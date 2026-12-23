@@ -35,6 +35,17 @@ public class SemanticOnlyButtonPeer : ButtonAutomationPeer {
   protected override Rect GetBoundingRectangleCore() { return new Rect(0, 0, 0, 0); }
   protected override bool IsOffscreenCore() { return true; }
 }
+public class NoBoundsText : TextBlock {
+  protected override AutomationPeer OnCreateAutomationPeer() { return new NoBoundsTextPeer(this); }
+}
+public class NoBoundsTextPeer : TextBlockAutomationPeer {
+  public NoBoundsTextPeer(NoBoundsText owner) : base(owner) { }
+  protected override Rect GetBoundingRectangleCore() { return new Rect(0, 0, 0, 0); }
+  protected override bool IsOffscreenCore() { return true; }
+  protected override bool IsKeyboardFocusableCore() { return false; }
+  protected override bool IsControlElementCore() { return true; }
+  public override object GetPattern(PatternInterface patternInterface) { return null; }
+}
 public static class AccessibilityFixture {
   [STAThread] public static void Main() {
     var application = new Application();
@@ -57,6 +68,8 @@ public static class AccessibilityFixture {
     AutomationProperties.SetAutomationId(document, "document"); panel.Children.Add(document);
     var semantic = new SemanticOnlyButton { Content = "Semantic only", Height = 20 };
     AutomationProperties.SetAutomationId(semantic, "semantic-only"); semantic.Click += delegate { invoked++; }; panel.Children.Add(semantic);
+    var hidden = new NoBoundsText { Text = "Excluded fixture", Height = 20 };
+    AutomationProperties.SetAutomationId(hidden, "excluded-no-bounds"); panel.Children.Add(hidden);
     for (int index = 0; index < 110; index++) panel.Children.Add(new Button { Content = "Filler " + index, Height = 1 });
     var deep = new Button { Content = "Deep needle", Height = 20 };
     AutomationProperties.SetAutomationId(deep, "deep-needle"); panel.Children.Add(deep);
@@ -199,6 +212,18 @@ try {
   $row = $semantic.elements[0]
   $invoked = Handle-Request @{ op = 'act'; targetWindow = $id; actions = @(@{ type = 'ui_action'; window = $id; snapshotId = $semantic.snapshotId; runtimeKey = $row.runtimeKey; action = 'invoke' }) }
   if (-not $invoked.ok -or $invoked.routes[0] -ne 'uia' -or [int](Read-State)[3] -ne ($beforeInvoke + 1)) { throw 'zero-bounds semantic invocation failed' }
+  $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'excluded-no-bounds')
+  $rawExcluded = (Get-UiRoot $id).FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+  if ($null -eq $rawExcluded) { throw 'excluded fixture is not exposed by UIA' }
+  $excludedRead = Handle-Request @{ op = 'snapshot'; id = $id; includeUi = $true; query = 'excluded-no-bounds' }
+  if ($excludedRead.elements.Count -ne 0) { throw 'excluded fixture unexpectedly returned in ordinary observation' }
+  $nextId = $script:NextUiSnapshotId
+  $excludedProbe = Handle-Request @{ op = 'snapshot'; id = $id; includeUi = $true; expectedApp = $semantic.window.app; query = 'excluded-no-bounds'; probeOnly = $true; waitEvidence = $true }
+  if ($excludedProbe.uiUnavailable -or $excludedProbe.matched -or -not $excludedProbe.scanComplete -or $script:NextUiSnapshotId -ne $nextId) { throw 'probe counted an excluded fixture or retained refs' }
+  $includedProbe = Handle-Request @{ op = 'snapshot'; id = $id; includeUi = $true; expectedApp = $semantic.window.app; query = 'semantic-only'; probeOnly = $true; waitEvidence = $true }
+  if (-not $includedProbe.matched -or $script:NextUiSnapshotId -ne $nextId) { throw 'semantic-only control was not matched by probe' }
+  $rejected = Handle-Request @{ op = 'snapshot'; id = $id; includeUi = $true; expectedApp = $semantic.window.app; query = 'semantic-only'; confirmUntil = 'ui_disappears'; waitEvidence = $true }
+  if (-not $rejected.matched -or $rejected.snapshotId -or $script:NextUiSnapshotId -ne $nextId) { throw 'failed confirmation retained a native snapshot' }
   $deep = Handle-Request @{ op = 'snapshot'; id = $id; includeScreenshot = $false; includeUi = $true; query = 'deep-needle'; role = 'button'; maxResults = 5 }
   if ($deep.elements.Count -ne 1 -or $deep.elements[0].automationId -ne 'deep-needle' -or $deep.visited -le 100) { throw 'filtered traversal stopped at the first 100 controls' }
   Write-Output 'WINDOWS_ACCESSIBILITY_PROBE_OK'

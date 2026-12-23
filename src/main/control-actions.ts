@@ -10,7 +10,7 @@ import type { SessionControlsView } from './bridge.js';
 import { getConfig } from './config.js';
 import { projectInput, projectLive, RequestError } from './control-reads.js';
 import { logInfo } from './logger.js';
-import { deliveryProof, listInputs, sessionInputPolicy } from './session/input.js';
+import { deliveryProof, dismissUnconfirmedInput, listInputs, sessionInputPolicy } from './session/input.js';
 import type { InputArgs, InputEntry } from './session/input.js';
 import { getProject } from './projects.js';
 import { readSession } from './session/read-model.js';
@@ -63,7 +63,7 @@ const sendBody = z
   .refine((body) => body.sessionId === undefined || body.projectId === undefined, { path: ['projectId'], message: 'a project belongs to a new chat' })
   .refine((body) => (body.model === undefined) === (body.reasoningEffort === undefined), { path: ['reasoningEffort'], message: 'model and reasoningEffort go together' });
 
-const cancelBody = z.object({}).strict();
+const cancelBody = z.object({ dismissUnconfirmed: z.boolean().optional() }).strict();
 
 // Stop names the exact answer it ends (`live.activeTurnId`), so a late request never stops a newer one.
 const stopBody = z.object({ turnId: z.string().min(1).max(256) }).strict();
@@ -215,8 +215,22 @@ const notCancellable = (row: InputEntry, detail?: string): ActionReply => ({
   body: { error: 'not_cancellable', ...(detail ? { detail } : {}), input: projectInput(row) }
 });
 
+/** #2440: the caller says it looked at the chat and the message did not arrive; the record is retired, not claimed unsent. */
+async function dismissUnconfirmed(row: InputEntry): Promise<ActionReply> {
+  const outcome = await dismissUnconfirmedInput(row.id);
+  const after = outcome === 'dismissed' ? await find(row.id) : undefined;
+  if (outcome === 'dismissed' && after?.state === 'cancelled') {
+    logInfo('control API: unconfirmed message ' + row.id + ' dismissed by the caller; it will not be resent');
+    const done: ControlApiCancelResult = { input: projectInput(after), cancelled: false, dismissed: true };
+    return { status: 200, body: done };
+  }
+  if (outcome === 'not_found') throw new RequestError(409, 'not_cancellable', 'the message left the outbox while it was being dismissed');
+  logInfo('control API: unconfirmed message ' + row.id + ' not dismissed: a tool call of its chat is running, or it is paired with another message');
+  return notCancellable(after ?? row, 'it may still be on its way: a tool call of this chat is running, or it is paired with another message');
+}
+
 async function cancel(id: string, rawBody: unknown): Promise<ActionReply> {
-  parse(cancelBody, rawBody);
+  const body = parse(cancelBody, rawBody);
   const row = await find(id);
   if (!row || row.purpose === 'decision') throw new RequestError(404, 'input_not_found');
   await controllable(row.sessionId);
@@ -225,9 +239,10 @@ async function cancel(id: string, rawBody: unknown): Promise<ActionReply> {
   // are: a message whose Send was authorized may already be in ChatGPT, and withdrawing it here
   // would free its chat for a second copy. Nothing is reported as cancelled unless the row is
   // provably not sent afterwards.
+  if (row.state === 'tool' && body.dismissUnconfirmed === true) return dismissUnconfirmed(row);
   if (row.state === 'sent' || row.state === 'tool') return notCancellable(row, 'already handed to ChatGPT');
   if (row.state === 'cancelled' || row.state === 'failed') {
-    const already: ControlApiCancelResult = { input: projectInput(row), cancelled: false };
+    const already: ControlApiCancelResult = { input: projectInput(row), cancelled: false, ...(body.dismissUnconfirmed === true ? { dismissed: false } : {}) };
     return { status: 200, body: already };
   }
   if (deliveryProof(row) !== 'pending') return notCancellable(row, 'Send was authorized; it may already be in ChatGPT');

@@ -457,14 +457,20 @@ class UnifiedExecProcess {
   }
 
   /** Read-only viewers of this output (#1920); they see each chunk and take nothing from the agent's reads. */
-  private readonly watchers = new Set<(chunk: Buffer) => void>();
-  watch(listener: (chunk: Buffer) => void): () => void { this.watchers.add(listener); return () => { this.watchers.delete(listener); }; }
+  // Keep the exit handler removable too. Attaching one Promise reaction on
+  // every open retained all closed viewers until a long-running process exited.
+  private readonly watchers = new Map<(chunk: Buffer) => void, (result: ProcessCompletion) => Promise<void>>();
+  watch(listener: (chunk: Buffer) => void, finish: (result: ProcessCompletion) => Promise<void>): () => void {
+    this.watchers.set(listener, finish);
+    if (this.exited) void this.completion.then(finish);
+    return () => { this.watchers.delete(listener); };
+  }
   /** The output so far, as retained for completed results (head and tail, with a marker where bytes were left out). */
   historyBytes(): Buffer { return this.history.toBytesWithOmissionMarker(); }
 
   private pushChunk(chunk: Buffer): void {
     if (chunk.length === 0) return;
-    for (const watcher of this.watchers) { try { watcher(chunk); } catch { /* a viewer never breaks the command */ } }
+    for (const watcher of this.watchers.keys()) { try { watcher(chunk); } catch { /* a viewer never breaks the command */ } }
     this.history.pushChunk(chunk);
     this.buffer.pushChunk(chunk);
     if (this.batchDisplay) this.displayBuffer!.pushChunk(this.batchDisplay.push(chunk));
@@ -490,6 +496,7 @@ class UnifiedExecProcess {
       this.exit = exitCode;
       const completedAt = Date.now();
       this.resolveCompletion({ exitCode, completedAt, durationMs: Math.max(0, completedAt - this.startedAt) });
+      for (const finish of this.watchers.values()) void this.completion.then(finish);
     }
     if (!this.cancelled) {
       this.cancelled = true;
@@ -655,6 +662,10 @@ export function truncatedOutput(output: ExecCommandToolOutput, maxTokens: number
 
 /** `ExecCommandToolOutput::response_text` — exactly what the model is handed. */
 export function execCommandResponseText(output: ExecCommandToolOutput): string {
+  return responseText(output, truncatedOutput(output, modelOutputMaxTokens(output)));
+}
+
+function responseText(output: ExecCommandToolOutput, visible: string): string {
   const sections: string[] = [];
   if (output.chunkId !== '') sections.push(`Chunk ID: ${output.chunkId}`);
   sections.push(`Wall time: ${(output.wallTimeMs / 1000).toFixed(4)} seconds`);
@@ -665,12 +676,18 @@ export function execCommandResponseText(output: ExecCommandToolOutput): string {
   if (output.benignExit) sections.push('This non-zero exit is an expected command result, not a failure.');
   if (output.originalTokenCount !== null) sections.push(`Original token count: ${output.originalTokenCount}`);
   sections.push('Output:');
-  sections.push(truncatedOutput(output, modelOutputMaxTokens(output)));
+  sections.push(visible);
   return sections.join('\n');
 }
 
+/** Both MCP representations use the same decoded, bounded process output. */
+export function execCommandResult(output: ExecCommandToolOutput) {
+  const structuredContent = execCommandStructuredOutput(output);
+  return { text: responseText(output, structuredContent.output), structuredContent };
+}
+
 /** `ExecCommandToolOutput::code_mode_result`, which is also the tool's declared output schema. */
-export function execCommandStructuredOutput(output: ExecCommandToolOutput): Record<string, unknown> {
+export function execCommandStructuredOutput(output: ExecCommandToolOutput) {
   return {
     ...(output.chunkId === '' ? {} : { chunk_id: output.chunkId }),
     wall_time_seconds: output.wallTimeMs / 1000,
@@ -1081,8 +1098,9 @@ export class UnifiedExecProcessManager {
     let watching = true;
     let lastChunkAt = 0;
     const process = entry.process;
-    const stop = process.watch(chunk => { lastChunkAt = Date.now(); onChunk(chunk); });
-    void process.completion.then(async completion => {
+    const history = process.historyBytes();
+    const stop = process.watch(chunk => { lastChunkAt = Date.now(); onChunk(chunk); }, async completion => {
+      if (!watching) return;
       // A pipe's streams can still be draining when it exits: the same bounded wait as a completed read.
       if (!process.outputClosed) {
         const closed = process.outputClosedNotify.notified();
@@ -1096,9 +1114,13 @@ export class UnifiedExecProcessManager {
           await new Promise(resolve => setTimeout(resolve, WATCH_EXIT_QUIET_MS - quietFor));
         }
       }
-      if (watching) onExit(completion);
+      if (watching) {
+        watching = false;
+        stop();
+        onExit(completion);
+      }
     });
-    return { history: entry.process.historyBytes(), startedAt: entry.startedAt, unsubscribe: () => { watching = false; stop(); } };
+    return { history, startedAt: entry.startedAt, unsubscribe: () => { watching = false; stop(); } };
   }
 
   listProcesses(): BackgroundTerminalInfo[] {

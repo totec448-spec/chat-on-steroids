@@ -20,6 +20,8 @@ import { userPromptText } from '../src/shared/user-prompt.js';
 import { currentCoreInstructions } from '../src/main/mcp/instructions.js';
 import { browserControl } from '../src/main/browser-control.js';
 import { cosSignInTransfer } from '../src/main/cos-browser/sign-in-transfer.js';
+import { APP_NOTES } from '../src/shared/app-notes.js';
+import { mintWorkerInstance, resetWorkerInstances } from '../src/main/cos-browser/worker-instance.js';
 import { foldProgress, type SessionEvent } from '../src/shared/session.js';
 import type { ContinuationSnapshot } from '../src/main/session/continuation.js';
 import type { SwarmSnapshot } from '../src/main/agents.js';
@@ -28,11 +30,19 @@ import type { Config } from '../src/shared/types.js';
 const recoveryBrowserWake = vi.hoisted(() => vi.fn(async (_url: string, _retry?: boolean, _background?: boolean,
   _authority?: { current(): boolean | Promise<boolean> }) => {}));
 vi.mock('../src/main/browser-startup.js', () => ({ wakeBrowserUrl: recoveryBrowserWake }));
+const pausedQueueRead = vi.hoisted(() => ({ hold: null as Promise<void> | null, entered: null as (() => void) | null }));
 // Makes the app withhold one queued input from the page, with a reason (2026-10-31).
 const withheldInput = vi.hoisted(() => ({ id: null as string | null, reason: '' }));
 vi.mock('../src/main/session/input.js', async original => {
   const real = await original<typeof import('../src/main/session/input.js')>();
-  return { ...real, queuedInputOfferBlocker: async (id: string) => id === withheldInput.id ? withheldInput.reason : real.queuedInputOfferBlocker(id) };
+  return { ...real, queuedInputOfferWait: async (id: string) => id === withheldInput.id ? { reason: 'earlier-message' as const, text: withheldInput.reason } : real.queuedInputOfferWait(id),
+    // Holds the next read of the queue open, as a slow disk does while the browser policy is being decided (#2303).
+    listInputs: async () => {
+      const rows = await real.listInputs();
+      const hold = pausedQueueRead.hold;
+      if (hold) { pausedQueueRead.hold = null; pausedQueueRead.entered?.(); await hold; }
+      return rows;
+    } };
 });
 // Holds one chat's observation write open, as a busy multi-agent run does (#1922).
 const heldRecording = vi.hoisted(() => ({ conversationId: null as string | null, release: null as (() => void) | null }));
@@ -63,19 +73,21 @@ vi.mock('electron', () => ({
 }));
 const { safeStorage } = await import('electron');
 
-const { defaultConfig, getConfig, initConfigPath, saveConfig } = await import('../src/main/config.js');
+const { defaultConfig, getConfig, initConfigPath, loadConfig, saveConfig } = await import('../src/main/config.js');
 const { cancelStepReview, startStepReview } = await import('../src/main/goal-reviewer.js');
 const { queueWorkerArchives, resetWorkerArchiveForTests } = await import('../src/main/worker-archive.js');
 const { initSecretsPath, resetSecretsCacheForTests, setSecret } = await import('../src/main/secrets.js');
 const {
   bridgePort,
   bridgeStatus,
+  COMPANION_DIAGNOSTICS_WAIT_MS,
   companionDiagnostics,
   browserPickupContext,
   recoveryStoppedChats,
   sessionControlsFor,
   cancelAssistantRecovery,
   onBridgeChange,
+  announceOpenChats,
   compactSession,
   resumeFromSavedSummary,
   setSessionAutomation,
@@ -118,7 +130,8 @@ const {
   pickupNow,
   noteRecoverySweepTick,
   unpair,
-  workerBriefForTests, forgetPickupWatchesForTests, commandExpiryReasonForTests, expediteCompactionPickupForTests } = await import('../src/main/bridge.js');
+  workerBriefForTests, forgetPickupWatchesForTests, commandExpiryReasonForTests, expediteCompactionPickupForTests,
+  markRetryingOpeningForTests, retryingOpeningCountForTests } = await import('../src/main/bridge.js');
 const { flushDurable, initDurableStore, readDurable, writeDurableNow, writeDurableSoon } = await import('../src/main/durable.js');
 const { setStuckNotifier } = await import('../src/main/stuck-notice.js');
 const {
@@ -151,7 +164,10 @@ const {
   abortContinuation,
   attachSummary,
   beginContinuationDestinationSendNow,
+  beginContinuationSourceSendNow,
+  abortContinuationNow,
   claimContinuationNow,
+  dispatchContinuationSourceSendNow,
   commitContinuation,
   continuationByToken,
   continuationForSession,
@@ -292,7 +308,7 @@ interface Reply {
 function request(
   method: string,
   path: string,
-  options: { body?: unknown; origin?: string | null; auth?: string | null; raw?: string; extensionVersion?: string; protocol?: number; extensionBuild?: string; browser?: string; host?: string; engine?: string; userAgent?: string } = {}
+  options: { body?: unknown; origin?: string | null; auth?: string | null; raw?: string; extensionVersion?: string; protocol?: number; extensionBuild?: string; browser?: string; host?: string; instance?: string; engine?: string; userAgent?: string } = {}
 ): Promise<Reply> {
   const url = new URL(path, base);
   const payload = options.raw ?? (options.body === undefined ? null : JSON.stringify(options.body));
@@ -305,6 +321,7 @@ function request(
   if (options.extensionBuild) headers['x-extension-build'] = options.extensionBuild;
   if (options.browser) headers['x-extension-browser'] = options.browser;
   if (options.host) headers['x-extension-host'] = options.host;
+  if (options.instance) headers['x-extension-instance'] = options.instance;
   if (options.engine) headers['x-extension-engine'] = options.engine;
   if (options.userAgent) headers['user-agent'] = options.userAgent;
   if (payload !== null) {
@@ -756,6 +773,36 @@ describe('direct browser control over the paired bridge', () => {
       expect(Object.fromEntries(browserControl.browsers().map(b => [b.id, b.host]))).toEqual({ [built]: 'cos', [ordinary]: 'browser', [old]: 'unknown' });
     } finally { browserControl.reset(); }
   });
+  // #2356: only a poll carrying the proof the app minted for its own browser's worker is verified. The host header any
+  // local process can send never is.
+  it('verifies a poll only when it carries a live worker proof from the built-in browser', async () => {
+    browserControl.reset(); await pair();
+    const proof = mintWorkerInstance();
+    const [verified, noProof, forged, wrongHost, released] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const poll = (browserId: string, options: { host: string; instance?: string }) =>
+      request('POST', '/browser-control', { ...options, body: { action: 'poll', browserId, name: 'Fixture', enabled: true } });
+    try {
+      for (const [id, options] of [[verified, { host: 'cos', instance: proof }], [noProof, { host: 'cos' }],
+        [forged, { host: 'cos', instance: randomUUID() }], [wrongHost, { host: 'browser', instance: proof }]] as const)
+        expect((await poll(id, options)).status).toBe(200);
+      const binding = Object.fromEntries(browserControl.browsers().map(b => [b.id, b.binding.verified]));
+      expect(binding).toEqual({ [verified]: true, [noProof]: false, [forged]: false, [wrongHost]: false });
+      // A verified browser's id polled without its proof: no work, no change, and one log line a minute that never holds the proof.
+      const refusal = () => getLog().filter(entry => entry.message.includes(`verified built-in browser ${verified} carried no valid worker proof`));
+      for (const options of [{ host: 'cos' }, { host: 'cos', instance: randomUUID() }]) {
+        const refused = await poll(verified, options);
+        expect(refused.status).toBe(200);
+        expect(refused.body).not.toHaveProperty('unproven');
+        expect(refused.body.requests).toEqual([]);
+      }
+      expect(refusal()).toHaveLength(1);
+      expect(refusal()[0]!.message).not.toContain(proof);
+      expect(browserControl.browsers().find(b => b.id === verified)!.binding.verified).toBe(true);
+      resetWorkerInstances();
+      expect((await poll(released, { host: 'cos', instance: proof })).status).toBe(200);
+      expect(browserControl.browsers().find(b => b.id === released)!.binding.verified).toBe(false);
+    } finally { browserControl.reset(); resetWorkerInstances(); }
+  });
   it('requires extension authentication and transfers each exact command once', async () => {
     browserControl.reset();
     const browserId = randomUUID();
@@ -977,6 +1024,237 @@ describe('who is allowed to talk to it', () => {
     expect(browserPickupContext()).toMatch(/^wake channel (not )?connected; no tab report from the browser yet$/);
   });
 
+  // #2592: the report showed the idle external Chrome's snapshot while the built-in browser was chosen.
+  describe('which browser the diagnostics report describes (#2592)', () => {
+    const snapshot = (name: string, open: number) => ({ capturedAt: Date.now(), status: { connected: true, paired: true },
+      preferences: { overwrite: true, durations: false }, tab: null, environment: { browser: { name, version: '154.0.7400.12' },
+        tabs: { open, discarded: 0, frozen: 0, loading: 0, grouped: 0, inBackgroundWindow: 0 },
+        page: { composer: true, sendArea: true, modelMenu: true, plusMenu: true, language: 'en' } } });
+    const cos = (open = 3) => request('POST', '/diagnostics', { host: 'cos', browser: 'cosbrowser1234567890', body: snapshot('CoS browser', open) });
+    const external = (open = 1) => request('POST', '/diagnostics', { host: 'browser', browser: 'chromebrowser1234567', body: snapshot('Google Chrome', open) });
+    it('reports the built-in browser when it is chosen, even when an idle Chrome answers last', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await request('GET', '/cos-browser/sign-in', { host: 'cos', browser: 'cosbrowser1234567890' })).status).toBe(200);
+      const pending = companionDiagnostics();
+      expect((await external()).status).toBe(200);
+      expect((await cos()).status).toBe(200);
+      expect((await external(2)).status).toBe(200);
+      expect((await pending)?.environment?.browser?.name).toBe('CoS browser');
+      expect(browserPickupContext()).toContain('ChatGPT tabs 3 open');
+    });
+    it('reports Chrome when Chrome is chosen, even when the built-in browser answers last', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'chrome' } });
+      const pending = companionDiagnostics();
+      expect((await cos()).status).toBe(200);
+      expect((await external()).status).toBe(200);
+      expect((await pending)?.environment?.browser?.name).toBe('Google Chrome');
+    });
+    it('waits for the chosen browser instead of settling for the first one that answers', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await cos(3)).status).toBe(200);
+      let settled = false;
+      const pending = companionDiagnostics().then(value => { settled = true; return value; });
+      expect((await external()).status).toBe(200);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(settled).toBe(false);
+      expect((await cos(4)).status).toBe(200);
+      expect((await pending)?.environment?.tabs?.open).toBe(4);
+    });
+    it('falls back to the other browser when the chosen one never answers, and says so', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      // The built-in browser is there (its extension polls) but has sent no snapshot.
+      expect((await request('GET', '/cos-browser/sign-in', { host: 'cos', browser: 'cosbrowser1234567890' })).status).toBe(200);
+      const logger = await import('../src/main/logger.js');
+      const info = vi.spyOn(logger, 'logInfo');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const pending = companionDiagnostics();
+        expect((await external()).status).toBe(200);
+        await vi.advanceTimersByTimeAsync(COMPANION_DIAGNOSTICS_WAIT_MS);
+        expect((await pending)?.environment?.browser?.name).toBe('Google Chrome');
+      } finally { vi.useRealTimers(); }
+      expect(info.mock.calls.map(call => String(call[0])).filter(line => line.includes('sent no new snapshot')))
+        .toEqual(["bridge: the diagnostics report describes the external browser: the built-in one sent no new snapshot within 10 s"]);
+      info.mockRestore();
+    });
+    it('prefers a newer snapshot of the other browser over an older one of the chosen browser when the wait times out', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await cos(3)).status).toBe(200);
+      expect((await external(7)).status).toBe(200);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const pending = companionDiagnostics();
+        await vi.advanceTimersByTimeAsync(COMPANION_DIAGNOSTICS_WAIT_MS);
+        expect((await pending)?.environment?.tabs?.open).toBe(7);
+      } finally { vi.useRealTimers(); }
+      // A report that was not waiting still describes the chosen browser, and so does the pickup line.
+      expect(browserPickupContext()).toContain('ChatGPT tabs 3 open');
+    });
+    it('settles a wait with nothing when the bridge is reset, but ignores an ordinary reply of the other browser', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await request('GET', '/cos-browser/sign-in', { host: 'cos', browser: 'cosbrowser1234567890' })).status).toBe(200);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        let settled = false;
+        const pending = companionDiagnostics().then(value => { settled = true; return value; });
+        expect((await external()).status).toBe(200);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(false);
+        resetBridgeForTests();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
+        expect(await pending).toBeNull();
+      } finally { vi.useRealTimers(); }
+    });
+    it('reports the browser the wait began with when the selection changes during the wait', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'chrome' } });
+      expect((await cos(3)).status).toBe(200);
+      const logger = await import('../src/main/logger.js');
+      const info = vi.spyOn(logger, 'logInfo');
+      const pending = companionDiagnostics();
+      // The person switches to the built-in browser, whose older snapshot is still stored, before Chrome replies.
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await external(7)).status).toBe(200);
+      const report = await pending;
+      expect(report?.environment?.browser?.name).toBe('Google Chrome');
+      expect(report?.environment?.tabs?.open).toBe(7);
+      expect(info.mock.calls.map(call => String(call[0])).filter(line => line.includes('just sent')))
+        .toEqual(['bridge: the diagnostics report uses the snapshot the external browser just sent']);
+      info.mockRestore();
+    });
+    it('does not wait for the deadline when the built-in browser is chosen but absent', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        let settled = false;
+        const pending = companionDiagnostics().then(value => { settled = true; return value; });
+        expect((await external(5)).status).toBe(200);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
+        expect((await pending)?.environment?.tabs?.open).toBe(5);
+      } finally { vi.useRealTimers(); }
+    });
+    it('keeps one snapshot per host for extensions that send no browser id', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await request('POST', '/diagnostics', { host: 'cos', body: snapshot('CoS browser', 3) })).status).toBe(200);
+      expect((await request('POST', '/diagnostics', { host: 'browser', body: snapshot('Google Chrome', 1) })).status).toBe(200);
+      expect(browserPickupContext()).toContain('ChatGPT tabs 3 open');
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'chrome' } });
+      expect(browserPickupContext()).toContain('ChatGPT tabs 1 open');
+    });
+    it('says in one line each what a report waits for, what it skips and when nothing is present', async () => {
+      const logger = await import('../src/main/logger.js');
+      const info = vi.spyOn(logger, 'logInfo');
+      const lines = () => info.mock.calls.map(call => String(call[0])).filter(line => line.includes('diagnostics report'));
+      resetBridgeForTests();
+      await companionDiagnostics();
+      expect(lines()).toEqual(['bridge: the diagnostics report was asked for with no browser present; it uses the newest stored snapshot (none)']);
+      info.mockClear();
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await request('GET', '/cos-browser/sign-in', { host: 'cos', browser: 'cosbrowser1234567890' })).status).toBe(200);
+      const pending = companionDiagnostics();
+      expect((await external()).status).toBe(200);
+      expect((await cos()).status).toBe(200);
+      await pending;
+      expect(lines()).toEqual([
+        'bridge: the diagnostics report waits for a snapshot of the built-in browser',
+        'bridge: the diagnostics report skipped a snapshot of the external browser while it waits for the built-in one',
+        'bridge: the diagnostics report uses the snapshot the built-in browser just sent']);
+      info.mockRestore();
+    });
+  });
+
+  // The page re-reads a missing model picker after five seconds before it calls it changed, so the report must
+  // wait for that answer instead of saving the older snapshot at 2.5 s (the report of the picker's own state).
+  it('keeps waiting for the extension snapshot past 2.5 seconds, and ends as soon as it arrives', async () => {
+    await pair();
+    // Fake timers only while the wait is armed: the app's own timer is the one under test, the HTTP request after it is real.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let settled = false;
+    let pending: ReturnType<typeof companionDiagnostics>;
+    try {
+      pending = companionDiagnostics().then(value => { settled = true; return value; });
+      // The page's worst case on a cache miss: a read (1.5 s limit), the 5.1 s delay, a second read (1.5 s limit).
+      await vi.advanceTimersByTimeAsync(1500 + 5100 + 1500);
+      // The old limits (2.5 s, then 7 s) are long past and nothing came back, so the report is still waiting.
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(COMPANION_DIAGNOSTICS_WAIT_MS - (1500 + 5100 + 1500) - 1);
+      expect(settled).toBe(false);
+    } finally { vi.useRealTimers(); }
+    expect((await request('POST', '/diagnostics', { body: { capturedAt: Date.now(), status: { connected: true, paired: true },
+      preferences: { overwrite: true, durations: false }, tab: null, environment: {
+        browser: { name: 'Google Chrome', version: '154.0.7400.12' },
+        tabs: { open: 1, discarded: 0, frozen: 0, loading: 0, grouped: 0, inBackgroundWindow: 0 },
+        page: { composer: true, sendArea: true, modelMenu: true, plusMenu: true, language: 'en', modelPicker: 'drift:no-owner' } } } })).status).toBe(200);
+    expect((await pending)?.environment?.page?.modelPicker).toBe('drift:no-owner');
+  });
+
+  it('gives up waiting for the extension snapshot once the report-side limit has passed', async () => {
+    await pair();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pending = companionDiagnostics();
+      await vi.advanceTimersByTimeAsync(COMPANION_DIAGNOSTICS_WAIT_MS);
+      expect(await pending).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  // The drift canary (#2241, #2287): one closed word from the extension, one log line per drift episode.
+  it('logs a suspected model picker change once per episode and keeps only the closed picker words', async () => {
+    await pair();
+    const send = async (modelPicker: unknown, modelPickerEpisode?: unknown) => {
+      const pending = companionDiagnostics();
+      expect((await request('POST', '/diagnostics', { body: { capturedAt: Date.now(), status: { connected: true, paired: true },
+        preferences: { overwrite: true, durations: false }, tab: null, environment: {
+          browser: { name: 'Google Chrome', version: '154.0.7400.12' },
+          tabs: { open: 1, discarded: 0, frozen: 0, loading: 0, grouped: 0, inBackgroundWindow: 0 },
+          page: { composer: true, sendArea: true, modelMenu: true, plusMenu: true, language: 'en', modelPicker,
+            ...(modelPickerEpisode === undefined ? {} : { modelPickerEpisode }) } } } })).status).toBe(200);
+      return (await pending)?.environment?.page as { modelPicker?: string; modelPickerEpisode?: string } | undefined;
+    };
+    const drift = () => getLog().filter(entry => entry.message.includes('model picker drift suspected'));
+    const before = drift().length;
+    expect((await send('drift:no-owner', 'a1b2c3d4.1'))).toMatchObject({ modelPicker: 'drift:no-owner', modelPickerEpisode: 'a1b2c3d4.1' });
+    expect(drift()).toHaveLength(before + 1);
+    expect(drift().at(-1)!.message).toContain('(no-owner)');
+    // What the person can expect (AGENTS.md, #2241): a send that names a model fails as model-unconfirmed; only a
+    // worker wake or a resume goes on with the current model. The line must not claim a send "goes out without" it.
+    expect(drift().at(-1)!.message).toContain('may fail as model-unconfirmed');
+    expect(drift().at(-1)!.message).not.toContain('go out without');
+    // The same episode reported again says nothing new.
+    await send('drift:no-owner', 'a1b2c3d4.1');
+    expect(drift()).toHaveLength(before + 1);
+    // Another tab reads fine, and the first tab's unchanged drift is still the same episode (CodeRabbit on #2499).
+    await send('ok');
+    await send('drift:no-owner', 'a1b2c3d4.1');
+    expect(drift()).toHaveLength(before + 1);
+    // The page recovered through an ordinary read nobody reported, and the drift came back: a new episode logs again.
+    await send('drift:no-owner', 'a1b2c3d4.2');
+    expect(drift()).toHaveLength(before + 2);
+    // Another page with the same count is another episode.
+    await send('drift:no-owner', 'e5f6a7b8.2');
+    expect(drift()).toHaveLength(before + 3);
+    // Without an episode (nothing sends that today) the reason itself is the key: a different reason is a change.
+    await send('drift:no-choice');
+    expect(drift()).toHaveLength(before + 4);
+    await send('drift:no-choice');
+    expect(drift()).toHaveLength(before + 4);
+    // Anything outside the closed set is dropped and never reaches the log.
+    expect(await send('drift:Neues Modell Pro', 'Neues Modell')).not.toHaveProperty('modelPicker');
+    expect(await send('hydrating', 'Neues Modell')).not.toHaveProperty('modelPickerEpisode');
+    expect(drift()).toHaveLength(before + 4);
+  });
+
   it('keeps the extension preferences it stored and hands them and the app language back in /status', async () => {
     await pair();
     const diagnostics = (preferences: { overwrite: boolean; durations: boolean }, stored: boolean) => ({ capturedAt: Date.now(),
@@ -1141,6 +1419,222 @@ describe('who is allowed to talk to it', () => {
       expect((await bridgeStatus()).externalExtension).toEqual({ present: false, version: '0.0.1', lastSeenAt: null, signedIn: null, proof: null });
       expect(changed).toHaveBeenCalled();
     } finally { unsubscribe(); }
+  });
+
+  // #1975: the app already learns which chats each browser has open on every maintenance pass; the chat list
+  // can show it. Only a browser that keeps polling holds a chat, and the app is told only when the set changes.
+  it('reports the chats the polling browsers hold, tells the app when that set changes, and lets go of a quiet browser', async () => {
+    await pair();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const changed = vi.fn(); const unsubscribe = onBridgeChange(changed);
+    const chrome = 'c'.repeat(32), firefox = 'd'.repeat(32);
+    const one = randomUUID(), two = randomUUID(), three = randomUUID();
+    const ask = (browser: string, openConversations: string[]) =>
+      request('POST', '/status', { host: 'browser', browser, extensionVersion: APP_VERSION, body: { openConversations } });
+    try {
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      // What an unchanged report costs on its own (presence and the like), to tell it from a changed set.
+      await ask(chrome, []);
+      const beforeIdle = changed.mock.calls.length;
+      await ask(chrome, []);
+      const idle = changed.mock.calls.length - beforeIdle;
+      const calls = async (run: () => Promise<unknown>) => { const before = changed.mock.calls.length; await run(); return changed.mock.calls.length - before; };
+      expect(await calls(() => ask(chrome, [one, two]))).toBeGreaterThan(idle);
+      expect([...(await bridgeStatus()).openChats!].sort()).toEqual([one, two].sort());
+      // The same report again (in another order) changes nothing, so it must not push the state for it.
+      expect(await calls(() => ask(chrome, [two, one]))).toBe(idle);
+      // A second browser adds its own chats; a chat both hold is listed once.
+      expect(await calls(() => ask(firefox, [two, three]))).toBeGreaterThan(idle);
+      expect([...(await bridgeStatus()).openChats!].sort()).toEqual([one, two, three].sort());
+      // A closed tab leaves the next report, and the app hears of it.
+      expect(await calls(() => ask(chrome, []))).toBeGreaterThan(idle);
+      expect([...(await bridgeStatus()).openChats!].sort()).toEqual([two, three].sort());
+      // A browser that stops polling is not holding anything any more, with nobody asking again.
+      expect(await calls(() => vi.advanceTimersByTimeAsync(61_000))).toBeGreaterThan(0);
+      expect((await bridgeStatus()).openChats).toEqual([]);
+    } finally { unsubscribe(); vi.useRealTimers(); }
+  });
+
+  // Review of #2511: the window of one browser can end between the membership read and the deadline read. Both now
+  // use one clock sample, so the browser whose window is about to end still gets its expiry check.
+  it('keeps an expiry check for a browser whose window ends right after the clock was sampled', async () => {
+    await pair();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const logger = await import('../src/main/logger.js');
+    const info = vi.spyOn(logger, 'logInfo');
+    const browser = 'a1'.repeat(16), chat = randomUUID();
+    const base = Date.now();
+    let reads = 0;
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(base);
+      await request('POST', '/status', { host: 'browser', browser, extensionVersion: APP_VERSION, body: { openConversations: [chat] } });
+      expect((await bridgeStatus()).openChats).toEqual([chat]);
+      const said = () => info.mock.calls.filter(call => /open in a browser tab/.test(String(call[0]))).length;
+      const before = said();
+      // The first sample is 50 ms inside the window; any later one is 50 ms past it.
+      clock.mockImplementation(() => base + (reads++ === 0 ? 59_950 : 60_050));
+      announceOpenChats();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(said()).toBe(before + 1);
+      expect((await bridgeStatus()).openChats).toEqual([]);
+    } finally { clock.mockRestore(); info.mockRestore(); vi.useRealTimers(); }
+  });
+
+  // Review of #2511: a report still arriving when the bridge stops must not put its inventory back after the stop cleared it.
+  it('drops an open-chat report that was still arriving when the bridge stopped', async () => {
+    await pair();
+    const logger = await import('../src/main/logger.js');
+    const info = vi.spyOn(logger, 'logInfo');
+    const chat = randomUUID(), browser = 'e5'.repeat(16);
+    const payload = JSON.stringify({ openConversations: [chat] });
+    const half = Math.floor(payload.length / 2);
+    // Server side: readBody starts by listening for the request's 'data'. Seeing that listener on this browser's
+    // request proves the handler is inside readBody and waiting for the rest of the body.
+    let reading!: () => void;
+    const started = new Promise<void>(resolve => { reading = resolve; });
+    const real = http.IncomingMessage.prototype.on;
+    const listen = vi.spyOn(http.IncomingMessage.prototype, 'on').mockImplementation(function (this: http.IncomingMessage, event: string, handler: never) {
+      if (event === 'data' && this.headers['x-extension-browser'] === browser && this.method === 'POST') reading();
+      return real.call(this, event, handler);
+    } as never);
+    try {
+      const url = new URL('/status', base);
+      let req!: http.ClientRequest;
+      const reply = new Promise<{ status: number }>((resolve, reject) => {
+        req = http.request({ hostname: url.hostname, port: url.port, path: url.pathname, method: 'POST', headers: {
+          'x-extension-version': APP_VERSION, 'x-extension-protocol': String(BRIDGE_PROTOCOL), 'x-extension-host': 'browser',
+          'x-extension-browser': browser, origin: EXTENSION_ORIGIN, authorization: `Bearer ${token}`,
+          'content-type': 'application/json', 'content-length': String(Buffer.byteLength(payload)) } },
+        res => { res.resume(); res.on('end', () => resolve({ status: res.statusCode ?? 0 })); });
+        req.on('error', reject);
+      });
+      req.write(payload.slice(0, half));
+      await started;
+      const stopping = stopBridge();
+      req.end(payload.slice(half));
+      expect((await reply).status).toBe(200);
+      await stopping;
+      expect(info.mock.calls.some(call => /dropped a browser report of open chats/.test(String(call[0])))).toBe(true);
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      await startBridge();
+      base = `http://127.0.0.1:${bridgePort()}`;
+      expect((await bridgeStatus()).openChats).toEqual([]);
+    } finally { listen.mockRestore(); info.mockRestore(); }
+  });
+
+  // Review of #2511: the stop can also arrive while the request is still being authenticated, before its body is read.
+  it('drops an open-chat report whose authentication was still pending when the bridge stopped', async () => {
+    await pair();
+    const logger = await import('../src/main/logger.js');
+    const secrets = await import('../src/main/secrets.js');
+    const info = vi.spyOn(logger, 'logInfo');
+    const original = secrets.getSecret;
+    let release!: () => void, reached!: () => void, armed = false, held = false;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const inHandler = new Promise<void>(resolve => { reached = resolve; });
+    // The first token read after arming is the handler's own authentication; holding it proves the handler started.
+    const spy = vi.spyOn(secrets, 'getSecret').mockImplementation((async (...args: Parameters<typeof original>) => {
+      if (armed && !held && args[0] === 'bridgeToken') { held = true; reached(); await gate; }
+      return original(...args);
+    }) as typeof original);
+    try {
+      const chat = randomUUID();
+      armed = true;
+      const reply = request('POST', '/status', { host: 'browser', browser: 'a7'.repeat(16), body: { openConversations: [chat] } });
+      await inHandler;
+      const stopping = stopBridge();
+      release();
+      await reply.catch(() => undefined);
+      await stopping;
+      expect(info.mock.calls.some(call => /dropped a browser report of open chats/.test(String(call[0])))).toBe(true);
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      await startBridge();
+      base = `http://127.0.0.1:${bridgePort()}`;
+      expect((await bridgeStatus()).openChats).toEqual([]);
+    } finally { release(); spy.mockRestore(); info.mockRestore(); }
+  });
+
+  // Review of #2511: only an inventory report keeps a browser's chats counted. A later GET /status (a repair receipt)
+  // renews the browser's presence, but must not bring back chats whose inventory had expired, with no timer to end them.
+  it('does not restore expired open chats when the same browser only polls with a GET afterwards', async () => {
+    await pair();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const logger = await import('../src/main/logger.js');
+    const info = vi.spyOn(logger, 'logInfo');
+    const browser = 'f6'.repeat(16), chat = randomUUID();
+    const said = () => info.mock.calls.filter(call => /open in a browser tab/.test(String(call[0]))).length;
+    try {
+      await request('POST', '/status', { host: 'browser', browser, extensionVersion: APP_VERSION, body: { openConversations: [chat] } });
+      expect((await bridgeStatus()).openChats).toEqual([chat]);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      const before = said();
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect((await request('GET', '/status', { host: 'browser', browser, extensionVersion: APP_VERSION })).status).toBe(200);
+      // The GET renewed the browser's presence, not its inventory: nothing comes back, and nothing is left unannounced.
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      expect(said()).toBe(before);
+    } finally { info.mockRestore(); vi.useRealTimers(); }
+  });
+
+  // Review of #2511: what is published is sorted and capped, whatever the browser reported.
+  it('publishes at most 2,000 chats, the first 2,000 in sorted order', async () => {
+    await pair();
+    const ids = Array.from({ length: 2_300 }, () => randomUUID());
+    await request('POST', '/status', { host: 'browser', browser: 'b2'.repeat(16), extensionVersion: APP_VERSION, body: { openConversations: ids } });
+    const published = (await bridgeStatus()).openChats!;
+    expect(published).toHaveLength(2_000);
+    expect(published).toEqual([...ids].sort().slice(0, 2_000));
+  });
+
+  // Review of #2511: a bridge restart forgets what browsers reported; nothing stale comes back, and the app is told.
+  it('forgets the open chats when the bridge restarts, and a stale report does not return', async () => {
+    await pair();
+    const changed = vi.fn(); const unsubscribe = onBridgeChange(changed);
+    const chat = randomUUID();
+    try {
+      await request('POST', '/status', { host: 'browser', browser: 'c3'.repeat(16), extensionVersion: APP_VERSION, body: { openConversations: [chat] } });
+      expect((await bridgeStatus()).openChats).toEqual([chat]);
+      const before = changed.mock.calls.length;
+      await stopBridge(); await startBridge();
+      base = `http://127.0.0.1:${bridgePort()}`;
+      expect((await bridgeStatus()).openChats).toEqual([]);
+      expect(changed.mock.calls.length).toBeGreaterThan(before);
+      await pair();
+      // Another browser reporting nothing does not bring the old inventory back.
+      await request('POST', '/status', { host: 'browser', browser: 'd4'.repeat(16), extensionVersion: APP_VERSION, body: { openConversations: [] } });
+      expect((await bridgeStatus()).openChats).toEqual([]);
+    } finally { unsubscribe(); }
+  });
+
+  // Review of #2511: an unchanged report from browser B must not push back when browser A's chats expire.
+  it('lets browser A\'s chats go when A goes quiet, although browser B kept reporting the same chats', async () => {
+    await pair();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const unsubscribe = onBridgeChange(() => undefined);
+    const logger = await import('../src/main/logger.js');
+    const info = vi.spyOn(logger, 'logInfo');
+    const a = 'e'.repeat(32), b = 'f'.repeat(32);
+    const mine = randomUUID(), theirs = randomUUID();
+    const ask = (browser: string, openConversations: string[]) =>
+      request('POST', '/status', { host: 'browser', browser, extensionVersion: APP_VERSION, body: { openConversations } });
+    try {
+      await ask(a, [mine]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await ask(b, [theirs]);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await ask(b, [theirs]);
+      expect([...(await bridgeStatus()).openChats!].sort()).toEqual([mine, theirs].sort());
+      // 61 s after A's only report, with B still polling: A's chat is gone and the app was told, with nobody asking.
+      const said = () => info.mock.calls.filter(call => /open in a browser tab/.test(String(call[0]))).length;
+      const before = said();
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect((await bridgeStatus()).openChats).toEqual([theirs]);
+      expect(said()).toBe(before + 1);
+    } finally { unsubscribe(); info.mockRestore(); vi.useRealTimers(); }
   });
 
   // 2.1.41 bug hunt: with Chrome current and Firefox still on the add-on it had not updated yet, the one
@@ -1877,6 +2371,24 @@ describe('observations', () => {
     }
   });
 
+  // #2461: ChatGPT can end a turn with only its annotation marker. The turn is kept as ChatGPT ended it; the log says so once.
+  it('keeps a final answer that is only the annotation marker as it came, and logs it once without its text', async () => {
+    await pair();
+    const conversationId = 'f0f00004-1111-4111-8111-111111111111';
+    const post = (text: string, messageId: string, state: 'final' | 'streaming' = 'final') => request('POST', '/events', { body: { conversationId, events: [
+      { kind: 'assistant_message', time: Date.now(), turnId: 'turn-1', text, renderedHtml: `<p>${text}</p>`, messageId, state, final: state === 'final' }
+    ] } });
+    const lines = () => getLog().filter(entry => entry.message.includes(`${conversationId} is only ChatGPT's annotation marker`));
+    const first = await post(':codex-annotation', 'marker-1');
+    expect(first.status).toBe(200);
+    await post(':codex-annotation', 'marker-1');
+    await post('A real answer', 'answer-1');
+    await post(':codex-annotation', 'marker-2', 'streaming');
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]!.message).not.toContain(':codex-annotation');
+    const events = await readEvents(first.body.sessionId);
+    expect(events.some(event => event.kind === 'assistant_message' && event.message.text === ':codex-annotation')).toBe(true);
+  });
   it('stores what the page reported and skips what it does not recognise', async () => {
     await pair();
     const conversationId = 'f0f00003-1111-4111-8111-111111111111';
@@ -2066,6 +2578,60 @@ describe('observations', () => {
     const reply = await request('POST', '/events', { raw: 'x'.repeat(3 * 1024 * 1024) });
     expect(reply.status).toBe(413);
     expect(reply.body.error).toBe('body_too_large');
+  });
+
+  it('retries a parked Plugins inspection only for the matching shipped extension build over paired HTTP', async () => {
+    const refresh = await import('../src/main/plugin-refresh.js');
+    const prior = await readDurable('plugin-refresh');
+    const oldBuild = '111111111111', newBuild = '222222222222';
+    refresh.resetPluginRefreshForTests();
+    refresh.setPluginRefreshTunnelGraceForTests(0);
+    try {
+      await writeDurableNow('plugin-refresh', []);
+      await pair();
+      setShippedExtensionBuildForTest(oldBuild);
+      const connectorName = 'Chat On Steroids Plugins', appId = 'asdk_app_retry_fixture';
+      const tools = [{ name: 'fixture_read', description: 'Current', inputSchema: { type: 'object' as const } }];
+      const stale = [{ ...tools[0]!, description: 'Old' }];
+      refresh.publishPluginSurface('plugins', connectorName, APP_VERSION, '', tools);
+      const pending = (extensionBuild?: string, auth?: string | null) =>
+        request('POST', '/plugin-refresh', { body: { action: 'pending' }, extensionBuild, auth });
+      const diagnostics = () => getLog().filter(entry => entry.message.includes('plugin refresh surface=plugins: schema read refused (schema_bound)')).length;
+      const diagnosticBefore = diagnostics();
+      const first = (await pending(oldBuild)).body.requests[0];
+      expect(first).toBeDefined();
+      const fail = (id: string, extensionBuild: string) =>
+        request('POST', '/plugin-refresh', { body: { action: 'fail', id, error: 'Inspection failed', diagnostic: 'schema_bound' }, extensionBuild });
+      for (let i = 0; i < refresh.PLUGIN_REFRESH_FAILURE_LIMIT; i++) expect((await fail(first.id, oldBuild)).status).toBe(200);
+      expect(diagnostics()).toBe(diagnosticBefore + refresh.PLUGIN_REFRESH_FAILURE_LIMIT);
+      expect((await pending(oldBuild)).body.requests).toEqual([]);
+      expect((await pending(newBuild)).body.requests).toEqual([]);
+      setShippedExtensionBuildForTest(newBuild);
+      expect((await pending(newBuild, null)).status).toBe(401);
+      expect((await pending(oldBuild)).body.requests).toEqual([]);
+      expect((await pending()).body.requests).toEqual([]);
+      const next = (await pending(newBuild)).body.requests[0];
+      expect(next).toMatchObject({ schemaId: first.schemaId });
+      expect(next.id).not.toBe(first.id);
+      const claim = { action: 'claim', id: first.id, appId, connectorName, tools: stale };
+      expect((await request('POST', '/plugin-refresh', { body: claim, extensionBuild: newBuild })).status).toBe(409);
+      expect((await fail(first.id, oldBuild)).status).toBe(409);
+      expect(diagnostics()).toBe(diagnosticBefore + refresh.PLUGIN_REFRESH_FAILURE_LIMIT);
+      // Even a late old companion inspecting the new round cannot restore its retry budget.
+      for (let i = 0; i < refresh.PLUGIN_REFRESH_FAILURE_LIMIT; i++) expect((await fail(next.id, oldBuild)).status).toBe(200);
+      expect((await pending(newBuild)).body.requests).toEqual([]);
+      expect((await readDurable('plugin-refresh') as any[])[0]).toMatchObject({ parked: true, parkedByBuild: newBuild });
+      expect(await refresh.rearmPluginRefresh('plugins')).toBe(true);
+      const retry = (await pending(newBuild)).body.requests[0];
+      expect((await request('POST', '/plugin-refresh', { body: { ...claim, id: retry.id }, extensionBuild: newBuild })).status).toBe(200);
+      expect((await request('POST', '/plugin-refresh', { body: { action: 'complete', id: retry.id, appId, tools }, extensionBuild: newBuild })).status).toBe(200);
+      expect((await pending(newBuild)).body.requests).toEqual([]);
+    } finally {
+      setShippedExtensionBuildForTest();
+      refresh.resetPluginRefreshForTests();
+      refresh.setPluginRefreshTunnelGraceForTests(refresh.PLUGIN_REFRESH_TUNNEL_GRACE_MS);
+      await writeDurableNow('plugin-refresh', prior ?? []);
+    }
   });
 
   // CodeRabbit on #2327: a route that reads its body without its own handler answered an over-sized one with 500.
@@ -4331,7 +4897,7 @@ describe('automatic compaction', () => {
     try {
       await pair();
       const conversationId = `a1a1a1a1-0000-4000-8000-00000000${outcome === 'stalled' ? 'de01' : 'de02'}`;
-      await request('POST', '/events', { body: { conversationId, events: [
+      const opened = await request('POST', '/events', { body: { conversationId, events: [
         { kind: 'user_message', time: Date.now(), text: 'audit the homelab', messageId: `m-${outcome}` },
         { kind: 'turn_start', time: Date.now(), turnId: `turn-${outcome}` }
       ] } });
@@ -4353,6 +4919,10 @@ describe('automatic compaction', () => {
       // of a turn that simply never spoke.
       expect(told.find(item => item.title === 'A chat stopped')!.body)
         .toContain(outcome === 'stalled' ? 'produced nothing' : 'failed');
+      // #2343: the timeline note carries the key of its wording, so it shows in the person's language.
+      const notes = (await readEvents(opened.body.sessionId)).filter(event => event.kind === 'note');
+      expect(notes.map(note => note.kind === 'note' ? note.key : undefined))
+        .toEqual([outcome === 'stalled' ? APP_NOTES.chatStoppedStalled : APP_NOTES.chatStoppedTransport]);
     } finally {
       setStuckNotifier(null);
       vi.useRealTimers();
@@ -5489,6 +6059,31 @@ describe('releasing a handoff click ChatGPT never received', () => {
     }
   });
 
+  it('keeps both acknowledged source dispatches in the shared WAL across restart', async () => {
+    await pair();
+    const sources = [randomUUID(), randomUUID()];
+    const tickets = await Promise.all(sources.map(async conversationId => {
+      await request('POST', '/events', { body: { conversationId, events: [{ kind: 'user_message', time: Date.now(), text: 'continue work', messageId: `m-${conversationId}` }] } });
+      const filed = await request('POST', '/compact', { body: { conversationId, ticket: true, automatic: true } });
+      return { conversationId, token: filed.body.token as string };
+    }));
+    await Promise.all(tickets.map(async ticket => {
+      expect((await request('POST', '/compact', { body: { ...ticket, sourceAttempt: true } })).body.allowed).toBe(true);
+    }));
+    await Promise.all(tickets.map(async ticket => {
+      expect((await request('POST', '/compact', { body: { ...ticket, sourceDispatch: true, before: `m-${ticket.conversationId}` } })).body.armed).toBe(true);
+    }));
+    const snapshot = await readDurable<ContinuationSnapshot>(CONTINUATIONS_STATE);
+    expect(snapshot?.entries).toEqual(expect.arrayContaining(tickets.map(ticket => expect.objectContaining({ token: ticket.token, from: ticket.conversationId, askedAt: expect.any(Number), sourceSend: expect.objectContaining({ state: 'dispatched-unresolved' }) }))));
+    resetBridgeForTests();
+    await pair();
+    await restoreContinuations(snapshot!);
+    for (const ticket of tickets) {
+      expect(continuationByToken(ticket.token)?.sourceSend.state).toBe('dispatched-unresolved');
+      expect((await request('POST', '/compact', { body: { ...ticket, sourceDispatch: true } })).status).toBe(409);
+    }
+  });
+
   it('keeps a click armed without a recorded pre-click message (older pages) armed', async () => {
     vi.useFakeTimers();
     try {
@@ -5497,6 +6092,56 @@ describe('releasing a handoff click ChatGPT never received', () => {
       await vi.advanceTimersByTimeAsync(20_000);
       expect((await undelivered(conversationId, token, 'm-before', Date.now())).status).toBe(409);
       expect(continuationByToken(token)?.sourceSend.state).toBe('dispatched-unresolved');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('does not release an armed Send when the recorder already has its exact handoff marker', async () => {
+    vi.useFakeTimers();
+    try {
+      const conversationId = 'a1a1a1a1-0000-4000-8000-00000000ad04';
+      const token = await armed(conversationId, 'm-before');
+      const dispatchedAt = continuationByToken(token)!.sourceSend.dispatchedAt!;
+      // The independent journal arrived, but the separate source-message checkpoint did not.
+      const recorded = await request('POST', '/events', { body: { conversationId, events: [
+        { kind: 'user_message', time: Date.now(), text: `[[CLF-HANDOFF:${token}]]\n\nwrite the brief`, messageId: 'accepted-handoff' }
+      ] } });
+      expect(recorded.status).toBe(200);
+      expect(continuationByToken(token)?.sourceSend).toMatchObject({ state: 'sent', messageId: 'accepted-handoff' });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect((await undelivered(conversationId, token, 'm-before', dispatchedAt + 10_000)).status).toBe(409);
+      expect(continuationByToken(token)?.sourceSend.state).toBe('sent');
+      expect((await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: 'accepted-handoff' } })).status).toBe(200);
+      expect(continuationByToken(token)?.sourceSend).toMatchObject({ state: 'sent', messageId: 'accepted-handoff' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses a replacement Send when the receipt arrives after release, and accepts the late checkpoint', async () => {
+    vi.useFakeTimers();
+    try {
+      const conversationId = 'a1a1a1a1-0000-4000-8000-00000000ad05';
+      const token = await armed(conversationId, 'm-before');
+      const dispatchedAt = continuationByToken(token)!.sourceSend.dispatchedAt!;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect((await undelivered(conversationId, token, 'm-before', dispatchedAt + 10_000)).status).toBe(200);
+      const premature = await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: 'late-handoff' } });
+      expect(premature.status).toBe(409);
+      expect(premature.body.error).toBe('source_receipt_unconfirmed');
+      // A draft encountered on the replacement attempt cannot prove that the
+      // earlier armed click never landed. Keep its token for the late receipt.
+      const lost = await request('POST', '/compact', { body: { conversationId, token, sourceLost: true, sourceError: 'Existing draft' } });
+      expect(lost.status).toBe(409);
+      expect(continuationByToken(token)).toMatchObject({ state: 'awaiting-summary', askedAt: dispatchedAt });
+      expect((await request('POST', '/events', { body: { conversationId, events: [
+        { kind: 'user_message', time: Date.now(), text: `[[CLF-HANDOFF:${token}]]\n\nwrite the brief`, messageId: 'late-handoff' }
+      ] } })).status).toBe(200);
+      expect(continuationByToken(token)?.sourceSend).toMatchObject({ state: 'sent', messageId: 'late-handoff' });
+      expect((await request('POST', '/compact', { body: { conversationId, token, sourceDispatch: true, before: 'm-before' } })).status).toBe(409);
+      expect((await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: 'invented-receipt' } })).status).toBe(409);
+      expect((await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: 'late-handoff' } })).status).toBe(200);
+      expect(continuationByToken(token)?.sourceSend).toMatchObject({ state: 'sent', messageId: 'late-handoff' });
     } finally {
       vi.useRealTimers();
     }
@@ -5532,6 +6177,157 @@ describe('capturing a sent handoff from the recorder', () => {
     { kind: 'assistant_message', time: Date.now(), turnId, messageId: finalId, text, state: 'final', final: true },
     { kind: 'turn_end', time: Date.now(), turnId, outcome: 'completed' }
   ];
+
+  it.each([true, false])('captures the completed journal handoff without a second page checkpoint (initial page checkpoint=%s)', async bound => {
+    await pair();
+    const conversationId = randomUUID();
+    const { token, sessionId, anchor } = await sentHandoff(conversationId);
+    const compact = (body: Record<string, unknown>) => request('POST', '/compact', { body: { conversationId, token, ...body } });
+    if (bound) expect((await compact({ sourceMessageId: anchor })).body).toMatchObject({ bound: true });
+    const observations = generation('handoff-turn', 'assistant-final', SAMPLE_BRIEF);
+    // The journal and lifecycle may land in different requests.
+    expect((await request('POST', '/events', { body: { conversationId, events: observations.slice(0, -1) } })).status).toBe(200);
+    expect(continuationByToken(token)?.state).toBe('awaiting-summary');
+    expect((await request('POST', '/events', { body: { conversationId, events: observations.slice(-1) } })).status).toBe(200);
+    const captured = continuationByToken(token);
+    expect(captured).toMatchObject({ state: 'awaiting-chat', sourceSend: { state: 'sent', messageId: anchor } });
+    expect(captured?.handoffId).toBeTruthy();
+    expect((await sessionStoreModule.readHandoff(sessionId, captured!.handoffId!))?.text).toContain(SAMPLE_BRIEF);
+    expect((await compact({ sourceMessageId: anchor })).body).toMatchObject({ bound: true, stored: true, handoffId: captured!.handoffId });
+    expect((await request('POST', '/events', { body: { conversationId, events: observations } })).status).toBe(200);
+    expect(continuationByToken(token)?.handoffId).toBe(captured!.handoffId);
+    expect(pendingCommands().filter(entry => entry.what === `resume:${sessionId}`)).toHaveLength(1);
+  });
+
+  it('keeps the native placement for a source checkpoint after a terminal journal arrives first', async () => {
+    await pair();
+    const conversationId = randomUUID();
+    const { token, anchor } = await sentHandoff(conversationId);
+    expect((await request('POST', '/events', { body: { conversationId,
+      events: generation('handoff-turn', 'assistant-final', SAMPLE_BRIEF) } })).status).toBe(200);
+    expect(opened).toEqual([]);
+    const receipt = await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: anchor } });
+    expect(receipt.body).toMatchObject({ stored: true, placement: { homeConversationId: conversationId } });
+    expect(opened).toEqual([]);
+  });
+
+  it('does not hand the same journal placement to a later checkpoint after maintenance collected it', async () => {
+    await pair();
+    const conversationId = randomUUID();
+    const browser = 'a'.repeat(32);
+    const { token, anchor } = await sentHandoff(conversationId);
+    await request('POST', '/status', { browser, body: { openConversations: [conversationId] } });
+    expect((await request('POST', '/events', { browser, body: { conversationId,
+      events: generation('handoff-turn', 'assistant-final', SAMPLE_BRIEF) } })).status).toBe(200);
+    const maintenance = await request('POST', '/status', { browser, body: { openConversations: [conversationId] } });
+    expect(maintenance.body.placement).toMatchObject({ homeConversationId: conversationId });
+    const receipt = await request('POST', '/compact', { browser, body: { conversationId, token, sourceMessageId: anchor } });
+    expect(receipt.body).toMatchObject({ stored: true, placement: null });
+    expect(opened).toEqual([]);
+  });
+
+  it.each(['newer question', 'cancel', 'progress', 'block'] as const)('revalidates a journal brief after a competing %s', async action => {
+    await pair();
+    const conversationId = randomUUID();
+    const { token, sessionId, anchor } = await sentHandoff(conversationId);
+    const gate = faultGate();
+    const save = sessionStoreModule.saveHandoff;
+    const held = vi.spyOn(sessionStoreModule, 'saveHandoff').mockImplementationOnce(async handoff => {
+      await gate.hold();
+      await save(handoff);
+    });
+    const capture = request('POST', '/events', { body: { conversationId, events: generation('handoff-turn', 'assistant-final', SAMPLE_BRIEF) } });
+    const checkpoint = (body: Record<string, unknown>) => request('POST', '/compact', { body: { conversationId, token, ...body } });
+    try {
+      expect(await Promise.race([gate.entered.then(() => 'preparing'), capture.then(() => 'returned')])).toBe('preparing');
+      if (action === 'cancel') expect((await checkpoint({ cancel: true })).status).toBe(200);
+      else if (action === 'progress') expect(await recordProgress(sessionId, 'handoff-proof-race', 'Local progress.')).not.toBeNull();
+      else if (action === 'block') setChatBlocked(conversationId, true);
+      else expect((await request('POST', '/events', { body: { conversationId, events: [
+        { kind: 'user_message', time: Date.now(), messageId: 'new-question', text: 'Do a different task now.' }
+      ] } })).status).toBe(200);
+    } finally {
+      gate.release();
+      await capture;
+      held.mockRestore();
+      if (action === 'block') setChatBlocked(conversationId, false);
+    }
+    expect(continuationByToken(token)).toMatchObject({
+      state: action === 'cancel' ? 'aborted' : 'awaiting-summary', handoffId: null
+    });
+    expect((await getSession(sessionId))?.lastHandoffId).toBeFalsy();
+    expect(pendingCommands().some(entry => entry.what === `resume:${sessionId}`)).toBe(false);
+    if (action === 'block') {
+      expect(getLog().some(entry => entry.message.includes('journal handoff postponed at commit: chat is blocked'))).toBe(true);
+    }
+    if (action === 'progress') {
+      expect((await checkpoint({ sourceMessageId: anchor })).body).toMatchObject({ bound: true, stored: true });
+      expect(continuationByToken(token)).toMatchObject({ state: 'awaiting-chat', handoffId: expect.any(String) });
+      expect(pendingCommands().filter(entry => entry.what === `resume:${sessionId}`)).toHaveLength(1);
+    }
+  });
+
+  it.each(['pending', 'ambiguous', 'short', 'blocked', 'running tool'] as const)(
+    'retains the source ticket when its recorded brief is %s', async scenario => {
+      await pair();
+      const conversationId = randomUUID();
+      const { token, sessionId, anchor } = await sentHandoff(conversationId);
+      const events = generation('handoff-turn', 'assistant-final', scenario === 'short' ? 'Too short.' : SAMPLE_BRIEF);
+      if (scenario === 'pending') events.pop();
+      if (scenario === 'ambiguous') events.push(...generation('second-turn', 'second-final', SAMPLE_BRIEF));
+      const report = async () => expect((await request('POST', '/events', { body: { conversationId, events } })).status).toBe(200);
+      if (scenario === 'running tool') {
+        const { emptyEvidence, trackInFlight } = await import('../src/main/mcp/call-context.js');
+        await trackInFlight({ startedAt: Date.now(), transportKey: null, agent: null, outcome: null, evidence: emptyEvidence(),
+          caller: { conversationId, sessionId, requestId: null, transportKey: null } }, report);
+      } else {
+        if (scenario === 'blocked') setChatBlocked(conversationId, true);
+        try { await report(); }
+        finally { if (scenario === 'blocked') setChatBlocked(conversationId, false); }
+      }
+      expect(continuationByToken(token)).toMatchObject({ state: 'awaiting-summary', handoffId: null,
+        sourceSend: { state: 'sent', messageId: anchor } });
+      expect(pendingCommands().some(entry => entry.what === 'resume:' + sessionId)).toBe(false);
+    });
+
+  it('does not give two successive handoff tokens the same generation', async () => {
+    await pair();
+    const conversationId = randomUUID();
+    const { token: oldToken, sessionId, anchor: oldAnchor } = await sentHandoff(conversationId);
+    const compact = (body: Record<string, unknown>) => request('POST', '/compact', { body: { conversationId, ...body } });
+    expect((await compact({ cancel: true })).status).toBe(200);
+    const next = await compact({ ticket: true });
+    const token = next.body.token as string;
+    expect(token).not.toBe(oldToken);
+    expect((await compact({ token, sourceAttempt: true })).body.allowed).toBe(true);
+    expect((await compact({ token, sourceDispatch: true })).body.armed).toBe(true);
+    // The previous generation's start precedes the new marker, but its final
+    // arrives after it. The UI chronology used to group the final before it.
+    const events = generation('old-generation', 'old-final', SAMPLE_BRIEF);
+    await request('POST', '/events', { body: { conversationId, events: [events[0],
+      { kind: 'user_message', time: Date.now(), messageId: 'new-anchor', text: `[[CLF-HANDOFF:${token}]]\n\nwrite the brief` }, ...events.slice(1)] } });
+    expect((await sessionStoreModule.readHandoffResponse(sessionId, conversationId, oldAnchor, oldToken)).status).not.toBe('complete');
+    expect((await sessionStoreModule.readHandoffResponse(sessionId, conversationId, 'new-anchor', token)).status).not.toBe('complete');
+    expect(continuationByToken(token)).toMatchObject({ state: 'awaiting-summary', handoffId: null });
+    expect(continuationByToken(oldToken)?.state).toBe('aborted');
+    expect(pendingCommands().some(entry => entry.what === `resume:${sessionId}`)).toBe(false);
+  });
+
+  it('does not recover a cancelled token or compact after a newer native question', async () => {
+    await pair();
+    const conversationId = randomUUID();
+    const { token, sessionId, anchor } = await sentHandoff(conversationId);
+    await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: anchor } });
+    await request('POST', '/events', { body: { conversationId, events: [
+      ...generation('handoff-turn', 'assistant-final', SAMPLE_BRIEF),
+      { kind: 'user_message', time: Date.now(), messageId: 'new-question', text: 'Please do another task first.' }
+    ] } });
+    expect(continuationByToken(token)?.state).toBe('awaiting-summary');
+    await request('POST', '/compact', { body: { conversationId, cancel: true } });
+    await request('POST', '/events', { body: { conversationId, events: generation('late-generation', 'late-final', SAMPLE_BRIEF) } });
+    expect(continuationByToken(token)?.state).toBe('aborted');
+    expect(pendingCommands().some(entry => entry.what === `resume:${sessionId}`)).toBe(false);
+  });
 
   it('captures a completed handoff whose streaming and final assistant ids differ after remount', async () => {
     await pair();
@@ -5624,6 +6420,36 @@ ${SAMPLE_BRIEF}`)
     const bound = await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: anchor } });
     expect(bound.status).toBe(200);
     expect(bound.body).toMatchObject({ bound: true, stored: true });
+  });
+
+  it('queues one replacement when the previous question reports a late final during the handoff', async () => {
+    await pair();
+    const conversationId = randomUUID();
+    const post = (events: unknown[]) => request('POST', '/events', { body: { conversationId, events } });
+    await post([
+      { kind: 'user_message', time: Date.now(), messageId: 'old-question', text: 'Original task' },
+      { kind: 'turn_start', time: Date.now(), turnId: 'old-turn' }
+    ]);
+    const { token, sessionId, anchor } = await sentHandoff(conversationId);
+    const observations = generation('handoff-turn', 'assistant-final', SAMPLE_BRIEF);
+    expect((await post([
+      { kind: 'turn_end', time: Date.now(), turnId: 'old-turn', outcome: 'completed', continued: true },
+      observations[0],
+      { kind: 'assistant_message', time: Date.now(), turnId: 'old-turn', messageId: 'old-final',
+        text: 'Final answer to the original task.', state: 'final', final: true },
+      ...observations.slice(1)
+    ])).status).toBe(200);
+    // Upstream binds the authored source anchor through this native receipt.
+    // Recording the message alone is not authorization to capture the brief.
+    const bound = await request('POST', '/compact', { body: { conversationId, token, sourceMessageId: anchor } });
+    expect(bound.status).toBe(200);
+    expect(bound.body).toMatchObject({ bound: true, stored: true });
+    const captured = continuationByToken(token);
+    expect(captured).toMatchObject({ state: 'awaiting-chat', sourceSend: { state: 'sent', messageId: anchor } });
+    expect(captured?.handoffId).toBeTruthy();
+    expect((await sessionStoreModule.readHandoff(sessionId, captured!.handoffId!))?.text).toBe(SAMPLE_BRIEF);
+    expect(pendingCommands().filter(entry => entry.what === `resume:${sessionId}`)).toHaveLength(1);
+    expect(getLog().filter(entry => entry.message.includes('compaction ' + token.slice(0, 8) + ' ignored 1 assistant message(s): exact earlier question and response ownership'))).toHaveLength(1);
   });
 
   it('refuses a later Retry final that reused the same handoff user message', async () => {
@@ -5869,6 +6695,307 @@ describe('delivering a bootstrap', () => {
       expect(expired.closableConversations).toEqual([settled]);
       expect(expired.retiredConversations).toEqual([]);
     } finally { clock.mockRestore(); }
+  });
+
+  describe('opt-in idle page closer (#2303)', () => {
+    const turn = async (id: string, open = false) => {
+      await request('POST', '/events', { body: { conversationId: id, events: [
+        { kind: 'turn_start', time: Date.now(), turnId: `turn-${id}` },
+        ...(open ? [] : [{ kind: 'turn_end', time: Date.now(), turnId: `turn-${id}`, outcome: 'completed' }])
+      ] } });
+    };
+    const withSetting = async (minutes: number, work: () => Promise<void>) => {
+      const previous = getConfig();
+      await saveConfig({ ...previous, ui: { ...previous.ui, idlePageCloseMinutes: minutes } });
+      try { await work(); } finally { await saveConfig(previous); }
+    };
+    const open = async (ids: string[]) => (await request('POST', '/status', { body: { openConversations: ids } })).body;
+    const chat = (n: number) => `bbbbbbbb-2303-4222-8333-${String(n).padStart(12, '0')}`;
+
+    it('is off by default: an hour-idle chat of the user keeps its page', async () => {
+      await pair();
+      const id = chat(1);
+      await turn(id);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3_600_000);
+      try {
+        const status = await open([id]);
+        expect(status.closableConversations).not.toContain(id);
+        expect(status.userIdleConversations).toEqual([]);
+        expect(status.userIdleCloseAfterMs).toBe(0);
+      } finally { clock.mockRestore(); }
+    });
+
+    it('grants a quiet chat only after the chosen time, and a chat the user resumed into too', async () => {
+      await pair();
+      const quiet = chat(2);
+      const resumed = chat(3);
+      await turn(quiet);
+      const session = await createSession({ conversationId: resumed, title: 'Long project' });
+      const { setSessionOrigin } = await import('../src/main/session/store.js');
+      await setSessionOrigin(session.id, { kind: 'resume', fromSessionId: session.id, agentId: null, task: '' }, 'Resumed: Long project');
+      await turn(resumed);
+      await withSetting(30, async () => {
+        const now = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 29 * 60_000);
+        try {
+          const early = await open([quiet, resumed]);
+          expect(early.closableConversations).toEqual([]);
+          clock.mockReturnValue(now + 31 * 60_000);
+          const late = await open([quiet, resumed]);
+          expect(late.userIdleCloseAfterMs).toBe(30 * 60_000);
+          expect(late.userIdleConversations).toEqual([quiet, resumed].sort());
+          expect(late.closableConversations).toEqual([quiet, resumed].sort());
+          expect(late.managedConversations).not.toContain(quiet);
+          // A chat no browser shows, and one the app never recorded, are not this feature's business.
+          expect((await open([chat(99)])).closableConversations).toEqual([]);
+        } finally { clock.mockRestore(); }
+      });
+    });
+
+    it('keeps the page of a chat that finished a turn while the policy was still reading the queue', async () => {
+      await pair();
+      const id = chat(11);
+      await turn(id);
+      await withSetting(30, async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 3_600_000);
+        const gate = faultGate();
+        let status: ReturnType<typeof open> | null = null;
+        try {
+          pausedQueueRead.hold = gate.hold();
+          const reached = new Promise<void>(resolve => { pausedQueueRead.entered = resolve; });
+          status = open([id]);
+          await reached;
+          // The chat is idle in the snapshot the policy already took; a turn now completes.
+          await request('POST', '/events', { body: { conversationId: id, events: [
+            { kind: 'turn_start', time: Date.now(), turnId: 'turn-while-paused' },
+            { kind: 'turn_end', time: Date.now(), turnId: 'turn-while-paused', outcome: 'completed' }
+          ] } });
+          gate.release();
+          const reply = await status;
+          expect(reply.userIdleConversations).not.toContain(id);
+          expect(reply.closableConversations).not.toContain(id);
+        } finally {
+          // Whatever failed above, the held queue read must be let go and the started request settled before shared state is restored.
+          gate.release();
+          await status?.catch(() => undefined);
+          clock.mockRestore();
+          pausedQueueRead.hold = null;
+          pausedQueueRead.entered = null;
+        }
+      });
+    });
+
+    it('does not count the creation of a session as work: a recorded chat with no turn, tool call or message is kept', async () => {
+      await pair();
+      const id = chat(12);
+      expect((await request('POST', '/events', { body: { conversationId: id, events: [] } })).body.sessionId).toBeTruthy();
+      await withSetting(30, async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 3_600_000);
+        try {
+          const status = await open([id]);
+          expect(status.userIdleConversations).not.toContain(id);
+          expect(status.closableConversations).not.toContain(id);
+          expect(getLog().map(entry => entry.message).find(message => message.startsWith('idle pages:') && message.includes(id)))
+            .toMatch(/no recorded work/);
+        } finally { clock.mockRestore(); }
+      });
+    });
+
+    describe('Compact & Resume (#1012)', () => {
+      const brief = 'TASK\n\nKeep auditing the fleet manager and fix what the audit finds.\n'.repeat(4);
+      const lines = () => getLog().map(entry => entry.message).filter(message => message.startsWith('idle pages:'));
+      const later = async (work: () => Promise<void>) => withSetting(30, async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 3_600_000);
+        try { await work(); } finally { clock.mockRestore(); }
+      });
+      /** The chat a resume opens, as the recorder stamps it before the move is committed. */
+      const shadowIn = async (conversationId: string, fromSessionId: string) => {
+        const { setSessionOrigin } = await import('../src/main/session/store.js');
+        const shadow = await createSession({ conversationId, title: 'Resumed' });
+        await setSessionOrigin(shadow.id, { kind: 'resume', fromSessionId, agentId: null, task: '' }, 'Resumed');
+        await turn(conversationId);
+      };
+
+      it('keeps the page of the new chat while its Compact & Resume is open, and releases it once the ticket is finished', async () => {
+        await pair();
+        const from = chat(21);
+        const to = chat(22);
+        const { sessionId, token: ticket } = await automaticCompactedSession(from, brief);
+        expect(await claimContinuationNow(ticket, 'page-b')).not.toBeNull();
+        await shadowIn(to, sessionId);
+        try {
+          await later(async () => {
+            const held = await open([from, to]);
+            expect(held.userIdleConversations).not.toContain(to);
+            expect(held.closableConversations).not.toContain(to);
+            // The source chat is read by the same ticket and stays held too.
+            expect(held.userIdleConversations).not.toContain(from);
+            expect(lines().find(line => line.includes(to))).toMatch(/Compact & Resume/);
+            expect(await abortContinuationNow(ticket, 'test: the ticket is finished')).toBe(true);
+            const finished = await open([from, to]);
+            expect(finished.userIdleConversations).toContain(to);
+          });
+        } finally { await abortContinuationNow(ticket, 'test cleanup'); }
+      });
+
+      it('keeps the page of the chat that already holds the marked brief, before the move is committed', async () => {
+        await pair();
+        const from = chat(23);
+        const to = chat(24);
+        const { beginContinuationDestinationSendNow, dispatchContinuationDestinationSendNow, bindContinuationDestinationMessageNow } =
+          await import('../src/main/session/continuation.js');
+        // B is a chat the app recorded on its own, with no resume stamp at all.
+        await turn(to);
+        const { token: ticket } = await automaticCompactedSession(from, brief);
+        expect(await claimContinuationNow(ticket, 'page-b')).not.toBeNull();
+        expect((await beginContinuationDestinationSendNow(ticket))?.allowed).toBe(true);
+        expect(await dispatchContinuationDestinationSendNow(ticket)).toBe(true);
+        expect(await bindContinuationDestinationMessageNow(ticket, to, 'm-resume-bootstrap')).toBe(true);
+
+        try {
+          await later(async () => {
+            expect((await open([from, to])).userIdleConversations).not.toContain(to);
+            expect(lines().find(line => line.includes(to))).toMatch(/Compact & Resume/);
+          });
+        } finally { await abortContinuationNow(ticket, 'test cleanup'); }
+      });
+
+      it('after an aborted attempt and a retry from the same session, protects only the current destination', async () => {
+        await pair();
+        const from = chat(27);
+        const old = chat(28);
+        const current = chat(29);
+        const { sessionId, token: first } = await automaticCompactedSession(from, brief);
+        expect(await claimContinuationNow(first, 'page-b')).not.toBeNull();
+        await shadowIn(old, sessionId);
+        expect(await abortContinuationNow(first, 'test: the first attempt is given up')).toBe(true);
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5_000);
+        let second = '';
+        try {
+          second = (await openContinuationNow(sessionId, from, true)).token;
+          expect(await attachSummary(second, `${brief}\n\n${SAMPLE_BRIEF}`)).not.toBeNull();
+          expect(await claimContinuationNow(second, 'page-c')).not.toBeNull();
+          await shadowIn(current, sessionId);
+        } finally { clock.mockRestore(); }
+        try {
+          await later(async () => {
+            const status = await open([from, old, current]);
+            expect(status.userIdleConversations).toContain(old);
+            expect(status.userIdleConversations).not.toContain(current);
+            expect(status.userIdleConversations).not.toContain(from);
+          });
+        } finally { await abortContinuationNow(second, 'test cleanup'); }
+      });
+
+      it('after a restart in the middle, still protects the new chat, and releases it when the ticket is finished', async () => {
+        await pair();
+        const from = chat(30);
+        const to = chat(31);
+        const { sessionId, token: ticket } = await automaticCompactedSession(from, brief);
+        expect(await claimContinuationNow(ticket, 'page-b')).not.toBeNull();
+        await shadowIn(to, sessionId);
+        const snapshot = await readDurable<ContinuationSnapshot>(CONTINUATIONS_STATE);
+        expect(snapshot?.entries.some(entry => entry.token === ticket)).toBe(true);
+        await withSetting(30, async () => {
+          resetBridgeForTests();
+          await pair();
+          await restoreContinuations(snapshot!);
+          await loadConfig();
+          expect(getConfig().ui.idlePageCloseMinutes).toBe(30);
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 3_600_000);
+          try {
+            const restored = await open([from, to]);
+            expect(restored.closableConversations).not.toContain(to);
+            expect(restored.closableConversations).not.toContain(from);
+            expect(await abortContinuationNow(ticket, 'test: the ticket is finished')).toBe(true);
+            expect((await open([from, to])).closableConversations).toContain(to);
+          } finally { clock.mockRestore(); await abortContinuationNow(ticket, 'test cleanup'); }
+        });
+      });
+
+      it('treats the new chat like the user\'s other chats once the move is committed', async () => {
+        await pair();
+        const from = chat(25);
+        const to = chat(26);
+        const { token: ticket } = await automaticCompactedSession(from, brief);
+        expect(await claimContinuationNow(ticket, 'page-b')).not.toBeNull();
+        expect(await commitContinuation(ticket, to)).toBe(true);
+        await turn(to);
+        await later(async () => {
+          const status = await open([from, to]);
+          expect(status.userIdleConversations).toContain(to);
+          expect(status.userIdleConversations).not.toContain(from);
+        });
+      });
+    });
+
+    it('keeps the page of a chat whose turn is still open, however long ago it started', async () => {
+      await pair();
+      const running = chat(4);
+      await turn(running, true);
+      await withSetting(30, async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * 3_600_000);
+        try {
+          const status = await open([running]);
+          expect(status.closableConversations).not.toContain(running);
+          expect(status.userIdleConversations).not.toContain(running);
+        } finally { clock.mockRestore(); }
+      });
+    });
+
+    it('keeps the page of a chat with a queued message, and grants it again once the queue is empty', async () => {
+      await pair();
+      const input = await import('../src/main/session/input.js');
+      input.resetInputForTests();
+      await writeDurableNow('session-input', []);
+      const id = chat(5);
+      await turn(id);
+      const session = (await findSessionByConversation(id))!;
+      try {
+        await input.enqueueInput({ id: randomUUID(), sessionId: session.id, text: 'Next step', mode: 'after-turn',
+          dueAt: Date.now() + 3_600_000, model: null, reasoningEffort: null });
+        await withSetting(30, async () => {
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 3_600_000);
+          try {
+            expect((await open([id])).userIdleConversations).not.toContain(id);
+            input.resetInputForTests();
+            await writeDurableNow('session-input', []);
+            expect((await open([id])).userIdleConversations).toContain(id);
+          } finally { clock.mockRestore(); }
+        });
+      } finally { input.resetInputForTests(); await writeDurableNow('session-input', []); }
+    });
+
+    it("keeps the page that shows ChatGPT's approval card", async () => {
+      await pair();
+      const id = chat(6);
+      await turn(id);
+      await withSetting(30, async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 3_600_000);
+        try {
+          expect((await request('GET', `/activity?conversationId=${id}&generating=0&approval=1`)).status).toBe(200);
+          expect((await open([id])).userIdleConversations).not.toContain(id);
+        } finally { clock.mockRestore(); }
+      });
+    });
+
+    it('says once in the log why an idle page stays open and once that it may close', async () => {
+      await pair();
+      const closing = chat(7);
+      const kept = chat(8);
+      await turn(closing);
+      await turn(kept, true);
+      await withSetting(30, async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 3_600_000);
+        try {
+          for (let poll = 0; poll < 3; poll++) await open([closing, kept]);
+          const lines = getLog().map(entry => entry.message).filter(message => message.startsWith('idle pages:'));
+          expect(lines.filter(line => line.includes(closing))).toHaveLength(1);
+          expect(lines.filter(line => line.includes(kept))).toHaveLength(1);
+          expect(lines.find(line => line.includes(kept))).toMatch(/turn of it is still open/);
+        } finally { clock.mockRestore(); }
+      });
+    });
   });
 
   it('projects the proven worker opening even beyond the activity cursor, never a later visible question', async () => {
@@ -10357,6 +11484,192 @@ describe('targeted open', () => {
     expect((await redeem(second.id, 'tab-2')).text).toContain('the kept brief');
   });
 
+  // After a failed Project entry the kept brief waits 15 minutes (then an hour) for the next opening pickup.
+  // The page was told 'opening' for all of it, which read as a spinner that never ends.
+  it('tells the page a kept automatic Compact & Resume is retrying, with its next try, until the next pickup', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    const { sessionId, token } = await automaticCompactedSession('68888888-7777-8888-9999-abcdef0aaaa1', 'the retry brief');
+    const first = queueResume(sessionId, token)!;
+    await waitForOpened(1, 10_000);
+    await redeem(first.id, 'tab-1');
+    expect(resumeJobFor(sessionId)).toMatchObject({ stage: 'opening', busy: true, nextTryAt: null });
+    const prior = new Set(getLog());
+    await request('POST', '/commands/ack', { body: { id: first.id, client: 'tab-1', status: 'failed',
+      error: 'nothing was sent', detail: 'project-entry:source-ready-timeout:last=candidate-count-0' } });
+    expect(resumeJobFor(sessionId)).toMatchObject({ stage: 'retrying', busy: true, destinationSend: { state: 'not-attempted' } });
+    expect(getLog().some(entry => !prior.has(entry) && entry.message.includes('the job is reported as retrying'))).toBe(true);
+    // The next pickup offers the same brief again: the job is opening again, not retrying.
+    const second = queueResume(sessionId, token)!;
+    expect(resumeJobFor(sessionId)).toMatchObject({ stage: expect.stringMatching(/^(opening|waiting-for-browser)$/), nextTryAt: null });
+    expect(second.id).not.toBe(first.id);
+  });
+
+  // The forecast is the next time a pickup is actually queued. After the third quick pickup the sweep queues
+  // nothing at the next quarter hour, it moves the deadline to the hourly cadence, so "15 minutes" was false.
+  it('forecasts the hourly pickup, not the quarter hour, after the last quick pickup failed', async () => {
+    vi.useFakeTimers();
+    try {
+      setBrowserOpener(async (url) => { opened.push(url); });
+      await pair();
+      const { sessionId, token } = await automaticCompactedSession('6aaaaaaa-7777-8888-9999-aaaaaaaaaaa2', 'the forecast brief');
+      const resumes = () => pendingCommands().filter(entry => entry.what.startsWith('resume:'));
+      const fail = async () => {
+        const [command] = resumes();
+        expect(command, 'a resume is offered').toBeTruthy();
+        await redeem(command!.id, `tab-${command!.id}`);
+        await request('POST', '/commands/ack', { body: { id: command!.id, client: `tab-${command!.id}`, status: 'failed',
+          error: 'nothing was sent', detail: 'project-entry:source-ready-timeout:last=candidate-count-0' } });
+      };
+      if (resumes().length) await fail();
+      await sweepStaleSwarm(Date.now());
+      const forecasts: Array<number | null> = [];
+      for (let quick = 0; quick < 3; quick++) {
+        await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000);
+        await sweepStaleSwarm(Date.now());
+        const failedAt = Date.now();
+        await fail();
+        const job = resumeJobFor(sessionId)!;
+        expect(job.stage).toBe('retrying');
+        forecasts.push(job.nextTryAt === null ? null : job.nextTryAt - failedAt);
+      }
+      // Pickups one and two: the next quick pickup is a quarter hour away.
+      expect(forecasts[0]).toBeGreaterThan(14 * 60_000);
+      expect(forecasts[0]).toBeLessThanOrEqual(15 * 60_000);
+      expect(forecasts[1]).toBeGreaterThan(14 * 60_000);
+      expect(forecasts[1]).toBeLessThanOrEqual(15 * 60_000);
+      // Pickup three was the last quick one: the next is an hour later.
+      expect(forecasts[2]).toBeGreaterThan(59 * 60_000);
+      expect(forecasts[2]).toBeLessThanOrEqual(60 * 60_000);
+      // And that is when it really happens: nothing at the quarter hour, one at the hour.
+      const forecast = resumeJobFor(sessionId)!.nextTryAt!;
+      await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000);
+      await sweepStaleSwarm(Date.now());
+      expect(resumes()).toHaveLength(0);
+      // The sweep moved the deadline to the hourly one, within a sweep of what was forecast.
+      const moved = resumeJobFor(sessionId)!.nextTryAt!;
+      expect(moved).toBeGreaterThanOrEqual(forecast);
+      expect(moved - forecast).toBeLessThanOrEqual(2 * 60_000);
+      void token;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // An automatic ticket expires six hours after its source was dispatched. A pickup forecast past that moment
+  // cannot happen: the ticket is gone by then, so the panel must not promise it.
+  it('forecasts no pickup that falls after the ticket expires', async () => {
+    vi.useFakeTimers();
+    try {
+      setBrowserOpener(async (url) => { opened.push(url); });
+      await pair();
+      const from = '6ddddddd-7777-8888-9999-aaaaaaaaaaa8';
+      const reply = await request('POST', '/events', { body: { conversationId: from,
+        events: [{ kind: 'user_message', time: Date.now(), text: 'do the work', messageId: `m-${from}` }] } });
+      const sessionId = reply.body.sessionId as string;
+      const ticket = await openContinuationNow(sessionId, from, true);
+      expect((await beginContinuationSourceSendNow(ticket.token))?.allowed).toBe(true);
+      expect(await dispatchContinuationSourceSendNow(ticket.token)).toBe(true);
+      const dispatchedAt = Date.now();
+      await vi.advanceTimersByTimeAsync(5 * 60 * 60_000);
+      expect(await attachSummary(ticket.token, `the late brief\n\n${SAMPLE_BRIEF}`)).not.toBeNull();
+      const resumes = () => pendingCommands().filter(entry => entry.what.startsWith('resume:'));
+      const fail = async () => {
+        const [command] = resumes();
+        expect(command, 'a resume is offered').toBeTruthy();
+        await redeem(command!.id, `tab-${command!.id}`);
+        await request('POST', '/commands/ack', { body: { id: command!.id, client: `tab-${command!.id}`, status: 'failed',
+          error: 'nothing was sent', detail: 'project-entry:source-ready-timeout:last=candidate-count-0' } });
+      };
+      if (resumes().length) await fail();
+      await sweepStaleSwarm(Date.now());
+      const expiresAt = dispatchedAt + 6 * 60 * 60_000;
+      const forecasts: Array<number | null> = [];
+      for (let quick = 0; quick < 3; quick++) {
+        await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000);
+        await sweepStaleSwarm(Date.now());
+        await fail();
+        const job = resumeJobFor(sessionId)!;
+        expect(job.stage).toBe('retrying');
+        forecasts.push(job.nextTryAt);
+      }
+      // The first two forecasts are quarter-hour pickups inside the ticket's life: unchanged.
+      for (const forecast of forecasts.slice(0, 2)) {
+        expect(forecast).not.toBeNull();
+        expect(forecast!).toBeLessThan(expiresAt);
+      }
+      // The third would be an hour later, after the ticket has expired: no promise.
+      expect(Date.now()).toBeLessThan(expiresAt);
+      expect(forecasts[2]).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives no forecast from a watch that belongs to an earlier phase of the ticket', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    const from = '6bbbbbbb-7777-8888-9999-aaaaaaaaaaa3';
+    const reply = await request('POST', '/events', { body: { conversationId: from,
+      events: [{ kind: 'user_message', time: Date.now(), text: 'do the work', messageId: `m-${from}` }] } });
+    const sessionId = reply.body.sessionId as string;
+    const ticket = await openContinuationNow(sessionId, from, true);
+    // This sweep files an 'asking' watch for the ticket that is still waiting for its brief.
+    await sweepStaleSwarm(Date.now());
+    expect(await attachSummary(ticket.token, `the stale watch brief\n\n${SAMPLE_BRIEF}`)).not.toBeNull();
+    const first = queueResume(sessionId, ticket.token)!;
+    await redeem(first.id, 'tab-1');
+    await request('POST', '/commands/ack', { body: { id: first.id, client: 'tab-1', status: 'failed',
+      error: 'nothing was sent', detail: 'project-entry:source-ready-timeout:last=candidate-count-0' } });
+    expect(resumeJobFor(sessionId)).toMatchObject({ stage: 'retrying', nextTryAt: null });
+  });
+
+  const failToRetrying = async (from: string, brief: string) => {
+    const made = await automaticCompactedSession(from, brief);
+    const command = queueResume(made.sessionId, made.token)!;
+    await redeem(command.id, `tab-${command.id}`);
+    await request('POST', '/commands/ack', { body: { id: command.id, client: `tab-${command.id}`, status: 'failed',
+      error: 'nothing was sent', detail: 'project-entry:source-ready-timeout:last=candidate-count-0' } });
+    expect(resumeJobFor(made.sessionId)?.stage).toBe('retrying');
+    return made;
+  };
+
+  it('keeps the retrying marker in memory only: a new process starts with none', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    await failToRetrying('6ccccccc-7777-8888-9999-aaaaaaaaaaa4', 'the marker brief');
+    expect(retryingOpeningCountForTests()).toBe(1);
+    // The reset stands in for a restart. The ticket comes back from its durable record without the marker, so
+    // its job reads 'opening' (the stage before the failure) until the next failure; nothing is persisted.
+    resetBridgeForTests();
+    expect(retryingOpeningCountForTests()).toBe(0);
+  });
+
+  it('bounds the retrying markers at 50', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    await failToRetrying('6ccccccc-7777-8888-9999-aaaaaaaaaaa6', 'the cap brief');
+    expect(retryingOpeningCountForTests()).toBe(1);
+    for (let index = 0; index < 60; index++) markRetryingOpeningForTests(`token-${index}`);
+    markRetryingOpeningForTests('token-59');
+    // The oldest marker (the real ticket's) was dropped with the rest beyond the cap.
+    expect(retryingOpeningCountForTests()).toBe(50);
+    for (let index = 10; index < 60; index++) markRetryingOpeningForTests(`token-${index}`);
+    expect(retryingOpeningCountForTests()).toBe(50);
+    resetBridgeForTests();
+    expect(retryingOpeningCountForTests()).toBe(0);
+  });
+
+  it('drops the retrying marker when the job ends', async () => {
+    setBrowserOpener(async (url) => { opened.push(url); });
+    await pair();
+    const made = await failToRetrying('6ccccccc-7777-8888-9999-aaaaaaaaaaa7', 'the cleanup brief');
+    expect(retryingOpeningCountForTests()).toBe(1);
+    await cancelResumeNow(made.sessionId);
+    expect(resumeJobFor(made.sessionId)?.stage).toBe('failed');
+    expect(retryingOpeningCountForTests()).toBe(0);
+  });
+
   // #2159 (2026-11-25, 2.1.55): a Compact & Resume failed on the Project entry and the log said only "ChatGPT
   // could not open the source Project", never which step. The page's reason was dropped when it was longer
   // than 146 characters or held a character outside the narrow set, and the reasons carry draft and chip evidence.
@@ -10389,6 +11702,7 @@ describe('targeted open', () => {
       setBrowserOpener(async (url) => { opened.push(url); });
       await pair();
       const { sessionId, token } = await automaticCompactedSession('69999999-7777-8888-9999-aaaaaaaaaaa1', 'the hourly brief');
+      const priorLog = new Set(getLog());
       const resumes = () => pendingCommands().filter(entry => entry.what.startsWith('resume:'));
       const fail = async () => {
         const [command] = resumes();
@@ -10416,9 +11730,9 @@ describe('targeted open', () => {
       expect(offeredAt.length).toBeGreaterThanOrEqual(2);
       expect(offeredAt.length).toBeLessThanOrEqual(3);
       for (let at = 1; at < offeredAt.length; at++) expect(offeredAt[at]! - offeredAt[at - 1]!).toBe(60 * 60_000);
-      expect(getLog().filter(entry => entry.message.includes('could not open its new chat after 3 pickups — trying once an hour'))).toHaveLength(1);
+      expect(getLog().filter(entry => !priorLog.has(entry) && entry.message.includes('could not open its new chat after 3 pickups — trying once an hour'))).toHaveLength(1);
       expect(continuationByToken(token)?.state).not.toBe('aborted');
-      expect(getLog().filter(entry => entry.message.includes('trying once an hour'))).toHaveLength(1);
+      expect(getLog().filter(entry => !priorLog.has(entry) && entry.message.includes('trying once an hour'))).toHaveLength(1);
       void sessionId;
     } finally {
       vi.useRealTimers();
@@ -10571,6 +11885,20 @@ describe('a command that runs out of time says how far its page got', () => {
     const lines = getLog().filter(entry => entry.message.includes(`model selection command=${bootstrap.id}`));
     expect(lines).toHaveLength(1);
     expect(lines[0]!.message).toContain('"skippedVersions":["6.1 Sol"]');
+  });
+
+  // #2571: the shown Instant fallback was accepted although the native reasoning control kept another value.
+  it('logs a confirmed model selection that accepted the locked Instant fallback', async () => {
+    await pair();
+    spawn({ workers: [{ task: 'write the audit' }], caller: { conversationId: PRIME_CHAT } });
+    const bootstrap = await redeem(); await step(bootstrap.id, 'model');
+    const fallback = { model: 'gpt-instant-fallback', effort: 'none' };
+    const confirmed = pickerTrace({ phase: 'close', outcome: 'confirmed', closed: true, lockedFallback: true,
+      selected: fallback, after: fallback, resolved: fallback });
+    expect((await request('POST', '/commands/step', { body: { id: bootstrap.id, client: 'tab-1', step: 'model-diagnostic', modelSelection: confirmed } })).body.ok).toBe(true);
+    const lines = getLog().filter(entry => entry.message.includes(`model selection command=${bootstrap.id}`));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.message).toContain('"lockedFallback":true');
   });
 
   // #1086 (2.1.41, Windows VM under load): pages reported "sending the task" and the app gave the workers
@@ -17899,6 +19227,297 @@ describe('the goal loop over the bridge', () => {
     }
   });
 
+  async function interruptedShadow(index: number, options: { enabled?: boolean; accepted?: boolean; ownTask?: boolean; live?: boolean; failedSave?: boolean } = {}) {
+    await pair();
+    const id = (offset: number) => `cafe0051-0000-4000-8000-${String(index * 2 + offset).padStart(12, '0')}`;
+    const from = id(0), to = id(1);
+    const goal = await import('../src/main/goal.js');
+    const source = await createSession({ title: 'prime before fenced resume-shadow collision', conversationId: from });
+    spawn({ workers: [{ task: 'keep reusable ownership across the broken resume' }], caller: { conversationId: from } });
+    let token: string;
+    if (options.failedSave) {
+      // Reject the final named-save switch write through the real bridge, after its text
+      // is durable. No fabricated success/fence from a successful source save.
+      await flushDurable();
+      const fs = (await import('node:fs')).promises;
+      const rename = fs.rename.bind(fs);
+      let switchWrites = 0;
+      const fault = vi.spyOn(fs, 'rename').mockImplementation(async (source, target) => {
+        if (String(target).endsWith(`${GOAL_SWITCHES_STATE}.json`) && ++switchWrites === 2) throw new Error('injected final named-save switch failure');
+        return rename(source, target);
+      });
+      try {
+        const saved = await request('POST', '/goal/objective', { body: { conversationId: from, text: 'Partially accepted source objective', mode: 'goal' } });
+        expect(saved.status).toBe(503);
+        expect(saved.body.error).toBe('goal_switch_not_durable');
+      } finally { fault.mockRestore(); }
+      token = goal.snapshotGoalSwitches().switches.find(row => row.conversationId === from)!.pendingObjective!;
+      expect(typeof token).toBe('string');
+    } else {
+      token = await goal.beginNamedGoalSave(from, 'goal');
+      await goal.setGoalObjectiveNow(from, 'Partially accepted source objective', token);
+      if (options.accepted) await goal.commitNamedGoalSave(from, token, true);
+      else if (!options.live) goal.clearAllGoalSwitches();
+    }
+    const continuation = await openContinuationNow(source.id, from);
+    const handoff = await attachSummary(continuation.token, SAMPLE_BRIEF);
+    expect(handoff).not.toBeNull();
+    await claimContinuationNow(continuation.token, 'fenced-shadow-owner');
+    await createSession({ title: 'Resumed · fenced source', conversationId: to,
+      origin: { kind: 'resume', fromSessionId: source.id, agentId: null, task: '' } });
+    await recordChatObservations(to, [{ kind: 'user_message', time: Date.now(),
+      text: resumeBootstrapText(handoff!.text), messageId: 'm-fenced-shadow-resume' }]);
+    expect(await commitContinuation(continuation.token, to)).toBe(false);
+    abortContinuation(continuation.token, 'the replacement chat already belongs to another local session');
+    await goal.setGoalSwitchNow(to, 'loop', true);
+    if (options.enabled === false) await goal.setGoalSwitchNow(to, 'loop', false);
+    if (options.ownTask) {
+      const saved = await request('POST', '/goal/objective', { body: { conversationId: to, text: 'Confirmed destination task', mode: 'loop' } });
+      expect(saved.status).toBe(200);
+    }
+    expect(goal.goalSwitchFor(to)).toMatchObject({ own: true, enabled: options.enabled !== false, mode: 'loop' });
+    setContinuationRecoveryHooks({ repairPrimeTransfer: repairPrimeConversationAfterRecovery });
+    return { from, to, goal, token };
+  }
+
+  it.each([[true, false, 51], [false, false, 52], [true, true, 53]] as const)('keeps a transferred interrupted objective Off despite a destination-owned Loop (enabled=%s, live token=%s)', async (enabled, live, index) => {
+    const { from, to, goal, token } = await interruptedShadow(index, { enabled, live });
+    const feed = await request('GET', `/activity?conversationId=${to}`);
+    expect(feed.status).toBe(200);
+    expect(snapshotSwarm()?.primeConversationId).toBe(to);
+    expect(feed.body.goal).toMatchObject({ enabled: false, objectiveSavePending: true, objective: 'Partially accepted source objective' });
+    expect(goal.goalArmedFor(to)).toBe(false);
+    expect(goal.automaticFinishEnabled(to)).toBe(false);
+    const draft = await request('POST', '/goal/draft', { body: { conversationId: to, turnId: 'fenced-resume', clientId: 'shadow-proof' } });
+    expect(draft.body.error).toBe('goal_disabled');
+    expect(goalObjectiveFor(from)).toBe('');
+    expect(goal.goalArmedFor(from)).toBe(false);
+    expect(goal.goalObjectiveSavePending(from)).toBe(true);
+    await flushDurable();
+    expect(await readDurable(GOAL_SWITCHES_STATE)).toMatchObject({ switches: expect.arrayContaining([
+      expect.objectContaining({ conversationId: from, enabled: false, pendingObjective: null }),
+      expect.objectContaining({ conversationId: to, enabled: false, pendingObjective: null })
+    ]) });
+    await expect(goal.commitNamedGoalSave(from, token, true)).rejects.toThrow('conversation_changed');
+    expect((await request('POST', '/settings', { body: { conversationId: to, loop: true } })).status).toBe(200);
+    expect(goal.goalArmedFor(to)).toBe(false);
+    const retry = await request('POST', '/goal/objective', { body: { conversationId: to, text: 'Partially accepted source objective', mode: 'goal' } });
+    expect(retry.status).toBe(200);
+    expect(goal.goalArmedFor(to)).toBe(true);
+    expect(goal.goalObjectiveSavePending(to)).toBe(false);
+  });
+
+  it('keeps a confirmed destination objective and the interrupted source text intact', async () => {
+    const { from, to, goal, token } = await interruptedShadow(54, { ownTask: true, live: true });
+    // The agents caller also invokes the same repair even when /activity already has a task.
+    const { repairPrimeFromResumeShadow } = await import('../src/main/session/continuation.js');
+    expect(await repairPrimeFromResumeShadow(to)).toBe(true);
+    const feed = await request('GET', `/activity?conversationId=${to}`);
+    expect(feed.body.goal).toMatchObject({ enabled: true, mode: 'loop', objective: 'Confirmed destination task' });
+    expect(goal.goalObjectiveSavePending(to)).toBe(false);
+    expect(goal.goalArmedFor(from)).toBe(false);
+    expect(goal.goalObjectiveFor(from)).toBe('Partially accepted source objective');
+    await expect(goal.commitNamedGoalSave(from, token, true)).rejects.toThrow('conversation_changed');
+    const switches = await readDurable<import('../src/main/goal.js').GoalSwitchesSnapshot>(GOAL_SWITCHES_STATE);
+    expect(switches?.switches).toContainEqual(expect.objectContaining({ conversationId: from, enabled: false, pendingObjective: null, resumeRetainedFor: to }));
+    goal.restoreGoalSwitches(switches);
+    expect((await request('POST', '/goal/objective', { body: { conversationId: to, text: '', mode: 'loop' } })).status).toBe(200);
+    // A later historical poll must not resurrect the retained source task after the
+    // user deliberately cleared the newer target task, including after switch restore.
+    expect((await request('GET', `/activity?conversationId=${to}`)).body.goal).toMatchObject({ objective: '', enabled: false });
+    expect(goal.goalObjectiveFor(from)).toBe('Partially accepted source objective');
+  });
+
+  it('transfers a real failed named-save objective behind a durable target Off fence', async () => {
+    const { from, to, goal, token } = await interruptedShadow(59, { failedSave: true });
+    const feed = await request('GET', `/activity?conversationId=${to}`);
+    expect(feed.body.goal).toMatchObject({ enabled: false, objectiveSavePending: true, objective: 'Partially accepted source objective' });
+    expect(goal.goalArmedFor(from)).toBe(false);
+    expect(goal.goalArmedFor(to)).toBe(false);
+    await expect(goal.commitNamedGoalSave(from, token, true)).rejects.toThrow('conversation_changed');
+    expect((await request('POST', '/goal/objective', { body: { conversationId: to, text: 'Partially accepted source objective', mode: 'goal' } })).status).toBe(200);
+    expect(goal.goalArmedFor(to)).toBe(true);
+  });
+
+  it.each([[true, 55], [false, 56]] as const)('preserves ordinary resume semantics for a confirmed source task (enabled=%s)', async (enabled, index) => {
+    const { from, to, goal } = await interruptedShadow(index, { accepted: true, enabled });
+    const feed = await request('GET', `/activity?conversationId=${to}`);
+    expect(feed.body.goal).toMatchObject({ enabled, mode: 'loop', objective: 'Partially accepted source objective' });
+    expect(goal.goalObjectiveSavePending(to)).toBe(false);
+    expect(goal.goalObjectiveFor(from)).toBe('');
+  });
+
+  it.each([[GOAL_SWITCHES_STATE, 57], [GOAL_OBJECTIVES_STATE, 58]] as const)('does not import interrupted text after a resume-shadow %s write failure', async (state, index) => {
+    const { from, to, goal } = await interruptedShadow(index);
+    await flushDurable();
+    const fs = (await import('node:fs')).promises;
+    const rename = fs.rename.bind(fs);
+    let failed = false;
+    const fault = vi.spyOn(fs, 'rename').mockImplementation(async (source, target) => {
+      if (!failed && String(target).endsWith(`${state}.json`)) { failed = true; throw new Error('injected resume transfer failure'); }
+      return rename(source, target);
+    });
+    try {
+      const feed = await request('GET', `/activity?conversationId=${to}`);
+      expect(feed.status).toBe(200);
+      expect(failed).toBe(true);
+      expect(feed.body.goal.objective).toBe('');
+      expect(goal.goalObjectiveFor(from)).toBe('Partially accepted source objective');
+      expect(goal.goalArmedFor(from)).toBe(false);
+      expect(goal.goalArmedFor(to)).toBe(state === GOAL_SWITCHES_STATE); // unchanged independent Loop, or durable Off
+      expect(await readDurable(GOAL_OBJECTIVES_STATE)).toMatchObject({ objectives: expect.arrayContaining([
+        { conversationId: from, objective: 'Partially accepted source objective' }
+      ]) });
+    } finally { fault.mockRestore(); }
+    const recovered = await request('GET', `/activity?conversationId=${to}`);
+    expect(recovered.body.goal).toMatchObject({ enabled: false, objectiveSavePending: true, objective: 'Partially accepted source objective' });
+    expect(goal.goalObjectiveFor(from)).toBe('');
+    expect(goal.goalArmedFor(to)).toBe(false);
+  });
+
+  it.each([[GOAL_SWITCHES_STATE, 60], [GOAL_OBJECTIVES_STATE, 61]] as const)('retries a normal committed resume without importing interrupted text after %s fails', async (state, index) => {
+    await pair();
+    const from = `cafe0051-0000-4000-8000-${String(index * 2).padStart(12, '0')}`;
+    const to = `cafe0051-0000-4000-8000-${String(index * 2 + 1).padStart(12, '0')}`;
+    const goal = await import('../src/main/goal.js');
+    const { commitContinuationResult, snapshotContinuations, restoreContinuations } = await import('../src/main/session/continuation.js');
+    const source = await createSession({ title: 'normal fenced resume', conversationId: from });
+    const token = await goal.beginNamedGoalSave(from, 'goal');
+    await goal.setGoalObjectiveNow(from, 'Partial task to move after retry', token);
+    const continuation = await openContinuationNow(source.id, from);
+    expect(await attachSummary(continuation.token, SAMPLE_BRIEF)).not.toBeNull();
+    await claimContinuationNow(continuation.token, 'normal-fenced-owner');
+    await goal.setGoalSwitchNow(to, 'loop', true);
+    await flushDurable();
+    const fs = (await import('node:fs')).promises;
+    const rename = fs.rename.bind(fs);
+    let failed = false;
+    const fault = vi.spyOn(fs, 'rename').mockImplementation(async (source, target) => {
+      if (!failed && String(target).endsWith(`${state}.json`)) { failed = true; throw new Error('injected normal resume transfer failure'); }
+      return rename(source, target);
+    });
+    try {
+      expect(await commitContinuationResult(continuation.token, to)).toMatchObject({ status: 'retryable' });
+      expect(failed).toBe(true);
+      expect((await getSession(source.id))?.conversationId).toBe(to);
+      expect(goal.goalObjectiveFor(from)).toBe('Partial task to move after retry');
+      expect(goal.goalObjectiveFor(to)).toBe('');
+      expect(goal.goalArmedFor(from)).toBe(false);
+      expect((await request('POST', '/goal/objective', { body: { conversationId: from, text: 'old chat cannot save again', mode: 'goal' } })).body.error).toBe('conversation_superseded');
+    } finally { fault.mockRestore(); }
+    // The session has already moved. Even a manual WAL older than the waiting
+    // retention deadline must repair the interrupted Goal instead of losing its token.
+    const saved = snapshotContinuations();
+    const staleAt = Date.now() - 60 * 60_000;
+    await restoreContinuations({ ...saved, entries: saved.entries.map(entry => entry.token === continuation.token
+      ? { ...entry, openedAt: staleAt, touchedAt: staleAt } : entry) });
+    expect((await commitContinuationResult(continuation.token, to)).status).toBe('already-committed');
+    expect((await getSession(source.id))?.conversationId).toBe(to);
+    const feed = await request('GET', `/activity?conversationId=${to}`);
+    expect(feed.body.goal).toMatchObject({ enabled: false, objectiveSavePending: true, objective: 'Partial task to move after retry' });
+    expect(goal.goalObjectiveFor(from)).toBe('');
+    expect(goal.goalArmedFor(to)).toBe(false);
+    await flushDurable();
+    goal.restoreGoalSwitches(await readDurable<import('../src/main/goal.js').GoalSwitchesSnapshot>(GOAL_SWITCHES_STATE));
+    goal.restoreGoalObjectives(await readDurable<import('../src/main/goal.js').GoalObjectivesSnapshot>(GOAL_OBJECTIVES_STATE));
+    expect(goal.goalArmedFor(to)).toBe(false);
+    expect(goal.goalObjectiveFor(to)).toBe('Partial task to move after retry');
+    expect((await request('POST', '/goal/objective', { body: { conversationId: to, text: 'Partial task to move after retry', mode: 'goal' } })).status).toBe(200);
+    expect(goal.goalArmedFor(to)).toBe(true);
+  });
+
+  it('leaves shadow repair pending without throwing or moving the prime when the Goal write fails', async () => {
+    const { from, to, goal } = await interruptedShadow(62);
+    const { repairPrimeFromResumeShadow } = await import('../src/main/session/continuation.js');
+    await flushDurable();
+    const fs = (await import('node:fs')).promises;
+    const rename = fs.rename.bind(fs);
+    let failed = false;
+    const fault = vi.spyOn(fs, 'rename').mockImplementation(async (source, target) => {
+      if (!failed && String(target).endsWith(`${GOAL_SWITCHES_STATE}.json`)) { failed = true; throw new Error('injected shadow Goal write failure'); }
+      return rename(source, target);
+    });
+    try {
+      await expect(repairPrimeFromResumeShadow(to)).resolves.toBe(false);
+      expect(failed).toBe(true);
+      expect(snapshotSwarm()?.primeConversationId).toBe(from);
+      expect(goal.goalObjectiveFor(from)).toBe('Partially accepted source objective');
+      expect(goal.goalObjectiveFor(to)).toBe('');
+      expect(getLog().some(entry => entry.message.includes('resume-shadow repair') && entry.message.includes('injected shadow Goal write failure'))).toBe(true);
+    } finally { fault.mockRestore(); }
+    expect(await repairPrimeFromResumeShadow(to)).toBe(true);
+    expect(snapshotSwarm()?.primeConversationId).toBe(to);
+  });
+
+  it.each([[GOAL_SWITCHES_STATE, 64], [GOAL_OBJECTIVES_STATE, 65]] as const)('does not move a replacement prime run during resume-shadow %s write', async (state, index) => {
+    const { from, to, goal } = await interruptedShadow(index);
+    const { repairPrimeFromResumeShadow } = await import('../src/main/session/continuation.js');
+    const { clearAgent, currentRunId } = await import('../src/main/agents.js');
+    const oldRun = currentRunId(from)!;
+    expect(oldRun).toBeTruthy();
+    await flushDurable();
+    const fs = (await import('node:fs')).promises;
+    const rename = fs.rename.bind(fs);
+    let replacement: string | undefined;
+    const fault = vi.spyOn(fs, 'rename').mockImplementation(async (source, target) => {
+      if (!replacement && String(target).endsWith(`${state}.json`)) {
+        expect(clearAgent('prime', oldRun).cleared).toBe('run');
+        replacement = spawn({ workers: [{ task: 'independent replacement run' }], caller: { conversationId: from } }).runId;
+        expect(replacement).not.toBe(oldRun);
+      }
+      return rename(source, target);
+    });
+    try {
+      expect(await repairPrimeFromResumeShadow(to)).toBe(false);
+      expect(replacement).toBeTruthy();
+      expect(currentRunId(from)).toBe(replacement);
+      expect(currentRunId(to)).toBeNull();
+      expect(goal.goalObjectiveFor(from)).toBe('Partially accepted source objective');
+      expect(goal.goalObjectiveFor(to)).toBe('');
+      await flushDurable();
+      expect(await readDurable(GOAL_OBJECTIVES_STATE)).toMatchObject({ objectives: expect.arrayContaining([
+        { conversationId: from, objective: 'Partially accepted source objective' }
+      ]) });
+    } finally { fault.mockRestore(); }
+  });
+
+  it('arms the first successful resume ACK after a retain-marker write failure without rearming duplicates', async () => {
+    await pair();
+    const chatA = 'cafe0052-0000-4000-8000-000000000126';
+    const chatB = 'cafe0052-0000-4000-8000-000000000127';
+    const goal = await import('../src/main/goal.js');
+    await goal.beginNamedGoalSave(chatA, 'goal');
+    await goal.setGoalSwitchNow(chatB, 'loop', true);
+    const { sessionId, token } = await compactedSession(chatA, 'the brief for the interrupted empty named save');
+    const command = queueResume(sessionId, token)!;
+    await redeem(command.id, 'retain-marker-tab');
+    expect((await request('POST', '/compact', { body: { token, commandId: command.id, client: 'retain-marker-tab', destinationAttempt: true } })).body.allowed).toBe(true);
+    expect((await request('POST', '/compact', { body: { token, commandId: command.id, client: 'retain-marker-tab', destinationDispatch: true } })).body.armed).toBe(true);
+    await flushDurable();
+    const ack = () => request('POST', '/commands/ack', { body: { id: command.id, client: 'retain-marker-tab', status: 'sent', conversationId: chatB } });
+    const armed = () => getLog().filter(entry => entry.message.includes(`resumed chat ${chatB} armed`));
+    const fs = (await import('node:fs')).promises;
+    const rename = fs.rename.bind(fs);
+    let failed = false;
+    const fault = vi.spyOn(fs, 'rename').mockImplementation(async (source, target) => {
+      if (!failed && String(target).endsWith(`${GOAL_SWITCHES_STATE}.json`)) { failed = true; throw new Error('injected retain-marker failure'); }
+      return rename(source, target);
+    });
+    try {
+      expect((await ack()).status).toBe(503);
+      expect(failed).toBe(true);
+      expect((await getSession(sessionId))?.conversationId).toBe(chatB);
+      expect(armed()).toHaveLength(0);
+    } finally { fault.mockRestore(); }
+    const accepted = await ack();
+    expect(accepted.status).toBe(200);
+    expect(accepted.body.committed).toBe(true);
+    expect(armed()).toHaveLength(1);
+    expect((await ack()).body).toEqual(accepted.body);
+    expect(armed()).toHaveLength(1);
+    expect(goal.goalSwitchFor(chatB)).toMatchObject({ enabled: true, mode: 'loop', own: true });
+  });
+
   it('does not report the same no-Goal resume-shadow repair on every activity poll', async () => {
     await pair();
     const from = 'cafe0041-0000-4000-8000-000000000041';
@@ -19084,7 +20703,7 @@ describe('the goal loop over the bridge', () => {
         expect((await request('GET', '/status')).body.repairs?.some((repair: { conversationId: string }) => repair.conversationId === chat) ?? false).toBe(false);
       }
       expect(getLog().filter(entry => entry.message.includes(`next automation/input step in ${chat} is not offered to the page`)).map(entry => entry.message)).toEqual([
-        `bridge: next automation/input step in ${chat} is not offered to the page — an earlier queued message of this chat (x) goes first; no reload is spent on it`
+        `bridge: next automation/input step in ${chat} is not offered to the page — [earlier-message] an earlier queued message of this chat (x) goes first; no reload is spent on it`
       ]);
       expect((await input.listInputs()).find(entry => entry.id === id)?.pickupRecovery).toBeUndefined();
       // Once the gate opens, the ordinary pickup schedule takes over again.
@@ -21073,7 +22692,7 @@ describe('a message the send check holds', () => {
       expect((await claim()).body.input).toBeNull();
       expect((await claim()).body.input).toBeNull();
       const lines = info.mock.calls.map(call => String(call[0])).filter(line => line.includes(row.id));
-      expect(lines).toEqual([`send check: fresh-turn ${row.id} attempt 1 still held until ${new Date(nextAt).toISOString()} (one at a time); a page asked to send it`]);
+      expect(lines).toEqual([`input ${row.id} waits: [send-check] fresh-turn attempt 1 still held until ${new Date(nextAt).toISOString()} (one at a time); a page asked to send it`]);
     } finally {
       info.mockRestore();
       await saveConfig(suiteConfig);

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentInfo, AgentState } from '../src/shared/session.js';
+import { APP_NOTES } from '../src/shared/app-notes.js';
 import {
   AGENT_RUNTIME_RETENTION_MS,
   sweepAgentRuntimeGc,
@@ -155,7 +156,10 @@ describe('sleeping worker runtime GC', () => {
     expect(summary).toMatchObject({ checked: 1, eligible: 1, terminated: 1 });
     expect(fake.recordNote).toHaveBeenCalledWith(
       SESSION_ID,
-      expect.stringMatching(/worker-1.*101.*30 minutes/i)
+      expect.stringMatching(/worker-1.*101.*30 minutes/i),
+      undefined,
+      // #2343: the timeline note names its translatable wording, with the worker and process as arguments.
+      { key: APP_NOTES.workerProcessEnded, args: ['worker-1', '101'] }
     );
     expect(fake.logInfo).toHaveBeenCalledWith(expect.stringMatching(/worker-1.*101.*30 minutes/i));
     expect(before).toMatchObject({

@@ -66,7 +66,10 @@ export function codeModeHandler(
       return failIdentity('CALLER_IDENTITY_REQUIRED: code mode needs exact companion chat/session proof or Allow unattributed calls enabled in app settings. No JavaScript or nested tool ran.');
     }
     const tools = getTools().filter(tool => tool.name !== 'exec');
-    const result = await runCodeMode(code, tools, (name, args) => invoke(name, args, parent), CODE_MODE_LIMITS, options);
+    const lifecycle = new AbortController();
+    const signal = parent.signal ? AbortSignal.any([parent.signal, lifecycle.signal]) : lifecycle.signal;
+    const result = await runCodeMode(code, tools, (name, args) => invoke(name, args, options.windowsDesktop ? { ...parent, signal } : parent),
+      CODE_MODE_LIMITS, options.windowsDesktop ? { ...options, onStop: () => lifecycle.abort() } : options);
     const unknown = options.surface ? unknownToolReferences(code, tools.map(tool => tool.name)) : [];
     return unknown.length ? { ...result, content: [...result.content, { type: 'text', text: unknownToolNote(options.surface!, unknown) }] } : result;
   });

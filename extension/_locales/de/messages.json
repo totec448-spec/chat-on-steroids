@@ -63,7 +63,7 @@
     "message": "der Befehl hat das Öffnen des Projekts nicht erlaubt; es wurde nichts gesendet"
   },
   "content_bootstrap_project_open_failed": {
-    "message": "ChatGPT konnte das Quellprojekt nicht über seinen eigenen Link öffnen; es wurde nichts gesendet"
+    "message": "ChatGPT konnte das Quellprojekt nicht öffnen; es wurde nichts gesendet"
   },
   "content_bootstrap_project_source_changed": {
     "message": "das Projekt passt nicht mehr zur Quellunterhaltung; es wurde nichts gesendet"
@@ -1276,5 +1276,14 @@
   },
   "content_revival_draft_appeared": {
     "message": "Während der Weckruf des Workers vorbereitet wurde, wurde etwas in den Chat geschrieben, daher hat der Weckruf es nicht ersetzt."
+  },
+  "content_stage_retrying_open": {
+    "message": "Öffnen des neuen Chats wird erneut versucht"
+  },
+  "content_retry_open_at": {
+    "message": "ChatGPT hat das Projekt nicht rechtzeitig geöffnet. Die Übergabe ist gespeichert; die App versucht es um $1 erneut."
+  },
+  "content_retry_open_soon": {
+    "message": "ChatGPT hat das Projekt nicht rechtzeitig geöffnet. Die Übergabe ist gespeichert; die App versucht es in Kürze erneut."
   }
 }

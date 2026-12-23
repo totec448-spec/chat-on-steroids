@@ -31,7 +31,7 @@ const { defaultConfig, getConfig, initConfigPath, saveConfig } = await import('.
 const { initSessionStore, createSession, getSession, rebindSession, appendEvent, readRecentEvents, flushSessions, resetSessionStoreForTests, observeSessionModel } = await import('../src/main/session/store.js');
 const { resetRecorderForTests } = await import('../src/main/session/recorder.js');
 const { announceSessionFinish: announceTransport, sessionFinishDeadline, settleSessionFinishForTests, requestSessionFinishGoal, sessionFinishWaiting, setFinishNotifier, releaseSessionFinish, sessionFinishHeld, getSessionFinishDraft } = await import('../src/main/session/finish.js');
-const { setGoalSwitchNow, automaticFinishEnabled, snapshotGoalSwitches, restoreGoalSwitches, registerGoalDecisionChat } = await import('../src/main/goal.js');
+const { setGoalSwitchNow, automaticFinishEnabled, snapshotGoalSwitches, restoreGoalSwitches, registerGoalDecisionChat, goalOutcomeFor, setGoalObjective } = await import('../src/main/goal.js');
 const { resetAgentsForTests, spawn, bindConversation, finishAgent, waitingForSubAgents } = await import('../src/main/agents.js');
 const { makeTempDir, removeTempDir } = await import('./helpers.js');
 async function announceSessionFinish(sessionId: string, summary: string, deadline?: number): Promise<string> {
@@ -261,6 +261,164 @@ describe('session finish turn identity', () => {
     expect(notify).not.toHaveBeenCalled();
     const events = await readRecentEvents(sessionId, 10);
     expect(events.some(event => 'reason' in event && event.reason === 'helper_stop_unverified')).toBe(false);
+  });
+  describe('the plan question count', () => {
+    const closeout = () => ({ text: 'Before this is finished', commit: vi.fn(), accept: vi.fn(), release: vi.fn() });
+    const withCloseout = (prepared: ReturnType<typeof closeout>) =>
+      hooks.followup.mockReset().mockImplementationOnce(async (_id: unknown, _signal: unknown, _context: unknown, _publish: unknown, _mode: unknown, onCloseout?: (value: unknown) => void) => {
+        onCloseout?.(prepared);
+        return null;
+      });
+
+    it('ends the count when the stop is accepted and the hold is released', async () => {
+      const prepared = closeout();
+      await configureUnverifiedHelperStop(false);
+      withCloseout(prepared);
+      expect(await announceSessionFinish(sessionId, 'Requested work is complete', Date.now() + 1500)).toContain('RELEASED:');
+      expect(prepared.accept).toHaveBeenCalledOnce();
+      expect(prepared.commit).not.toHaveBeenCalled();
+      expect(prepared.release).toHaveBeenCalled();
+    });
+
+    /** A finish that stays held until its deadline, on a fake clock: the deadline passes by advancing it, not by waiting. */
+    const announceHeldUntilDeadline = async (): Promise<string> => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        const call = announceTransport(sessionId, 'Requested work is complete', Date.now() + 1_500);
+        await vi.waitFor(() => expect(hooks.followup).toHaveBeenCalledOnce(), WAIT);
+        await vi.advanceTimersByTimeAsync(1_500);
+        return await call;
+      } finally {
+        vi.useRealTimers();
+        await settleSessionFinishForTests();
+      }
+    };
+
+    it('keeps the count while the stop is held for review', async () => {
+      const prepared = closeout();
+      await configureUnverifiedHelperStop(true);
+      withCloseout(prepared);
+      expect(await announceHeldUntilDeadline()).toContain('HELD:');
+      expect(prepared.accept).not.toHaveBeenCalled();
+      expect(prepared.release).toHaveBeenCalled();
+    });
+
+    it('keeps the count when the release receipt cannot be saved', async () => {
+      const prepared = closeout();
+      await configureUnverifiedHelperStop(false);
+      withCloseout(prepared);
+      const recorder = await import('../src/main/session/recorder.js');
+      const record = recorder.recordProgress;
+      const progress = vi.spyOn(recorder, 'recordProgress').mockImplementation((...args) =>
+        String(args[1]).startsWith('finish-release:') ? Promise.resolve(null) : record(...args));
+      try {
+        await announceHeldUntilDeadline();
+        expect((await getSession(sessionId))?.finishTurn?.released).toBe(false);
+        expect(prepared.accept).not.toHaveBeenCalled();
+      } finally { progress.mockRestore(); }
+    });
+  });
+  // #2387 (CodeRabbit on #2556): a helper that says only the user can act is not "no remaining work" and not "the goal is met".
+  it.each([undefined, false, true])('tells the user what to do when the Goal helper needs their action (finishHoldOnStop %s)', async setting => {
+    await configureUnverifiedHelperStop(setting);
+    hooks.followup.mockReset().mockResolvedValueOnce({ userAction: 'Sign in to the dashboard' });
+    await announceSessionFinish(sessionId, 'Needs the user', Date.now() + 1500);
+    expect(hooks.followup).toHaveBeenCalledOnce();
+    expect(hooks.enqueue).not.toHaveBeenCalled();
+    // Nothing is held for a step that will not come, and no completion is claimed.
+    expect((await getSession(sessionId))?.finishTurn?.released).toBe(true);
+    const events = await readRecentEvents(sessionId, 20);
+    expect(events.some(event => 'reason' in event && event.reason === 'helper_stop_unverified')).toBe(false);
+    const text = JSON.stringify(events);
+    expect(text).toContain('Sign in to the dashboard');
+    expect(text).not.toContain('no remaining requested work');
+    expect(text).not.toContain('the goal is met');
+    // The window's Goal row reads the same outcome the page-driven path keeps.
+    expect(goalOutcomeFor(hooks.caller.conversationId)).toMatchObject({ stage: 'no-reply', turnId: 'turn-one', userAction: 'Sign in to the dashboard' });
+    expect(notify).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledWith('Goal needs your action', 'Sign in to the dashboard', sessionId, 'turn-one');
+  });
+  // #2387 (CodeRabbit on #2556): objective B saved while objective A's hold release waits must not receive A's action.
+  it('discards a needs-your-action result when the objective changes while the hold is being released', async () => {
+    await configureUnverifiedHelperStop(undefined);
+    setGoalObjective(hooks.caller.conversationId, 'Objective A');
+    hooks.followup.mockReset().mockResolvedValueOnce({ userAction: 'Sign in for A' });
+    const recorder = await import('../src/main/session/recorder.js');
+    const record = recorder.recordProgress;
+    const progress = vi.spyOn(recorder, 'recordProgress').mockImplementation((...args) => {
+      if (String(args[1]).startsWith('finish-release:')) setGoalObjective(hooks.caller.conversationId, 'Objective B');
+      return record(...args);
+    });
+    try {
+      await announceSessionFinish(sessionId, 'Needs the user', Date.now() + 1500);
+    } finally { progress.mockRestore(); }
+    expect(hooks.followup).toHaveBeenCalledOnce();
+    expect(goalOutcomeFor(hooks.caller.conversationId)).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
+    expect(JSON.stringify(await readRecentEvents(sessionId, 20))).not.toContain('Sign in for A');
+  });
+  // #2387 (CodeRabbit on #2556): the checked turn ending normally during the release is not a revoked decision.
+  it('keeps a needs-your-action result when the checked turn completes while the hold is being released', async () => {
+    await configureUnverifiedHelperStop(undefined);
+    hooks.followup.mockReset().mockResolvedValueOnce({ userAction: 'Sign in for the turn' });
+    const recorder = await import('../src/main/session/recorder.js');
+    const record = recorder.recordProgress;
+    const progress = vi.spyOn(recorder, 'recordProgress').mockImplementation(async (...args) => {
+      const receipt = await record(...args);
+      if (String(args[1]).startsWith('finish-release:')) await appendEvent(sessionId, { source: 'extension', kind: 'turn_end', turnId: 'turn-one', outcome: 'completed', time: 3000 });
+      return receipt;
+    });
+    try {
+      await announceSessionFinish(sessionId, 'Needs the user', Date.now() + 1500);
+    } finally { progress.mockRestore(); }
+    expect((await getSession(sessionId))?.activeTurnId).toBeNull();
+    expect(goalOutcomeFor(hooks.caller.conversationId)).toMatchObject({ stage: 'no-reply', userAction: 'Sign in for the turn' });
+    expect(notify).toHaveBeenCalledWith('Goal needs your action', 'Sign in for the turn', sessionId, 'turn-one');
+  });
+  // #2387 (CodeRabbit on #2556): the finish path ends the plan-question count for a needs_user stop too.
+  it('ends the plan question count when a finish check accepts a needs_user stop', async () => {
+    const { planCloseoutAsk, resetPlanCloseoutForTests } = await import('../src/main/goal-plan-closeout.js');
+    const { updateSessionPlan } = await import('../src/main/session/store.js');
+    resetPlanCloseoutForTests();
+    const conversationId = hooks.caller.conversationId;
+    expect(await updateSessionPlan(sessionId, conversationId, { plan: [{ step: 'Write the migration', status: 'in_progress' }] }, 1_500)).toBe(true);
+    for (let index = 0; index < 2; index++) (await planCloseoutAsk(sessionId, conversationId, 'm')).commit();
+    expect((await planCloseoutAsk(sessionId, conversationId, 'm')).text).toBeNull();
+    await configureUnverifiedHelperStop(undefined);
+    hooks.followup.mockReset().mockResolvedValueOnce({ userAction: 'Sign in to the dashboard' });
+    await announceSessionFinish(sessionId, 'Needs the user', Date.now() + 1500);
+    expect(goalOutcomeFor(conversationId)).toMatchObject({ userAction: 'Sign in to the dashboard' });
+    const again = await planCloseoutAsk(sessionId, conversationId, 'm');
+    expect(again.text).not.toBeNull();
+    again.release();
+    resetPlanCloseoutForTests();
+  });
+  // #2387 (CodeRabbit on #2556): the turn may end before the release even reads the session, not only after its receipt.
+  it('keeps a needs-your-action result when the checked turn completes before the hold release reads the session', async () => {
+    await configureUnverifiedHelperStop(undefined);
+    hooks.followup.mockReset().mockResolvedValueOnce({ userAction: 'Sign in before release' });
+    const store = await import('../src/main/session/store.js');
+    const read = store.getSession;
+    let ended = false;
+    const spy = vi.spyOn(store, 'getSession').mockImplementation(async (...args) => {
+      if (!ended && new Error().stack?.includes('releaseSessionFinish')) {
+        ended = true;
+        await appendEvent(sessionId, { source: 'extension', kind: 'turn_end', turnId: 'turn-one', outcome: 'completed', time: 3000 });
+      }
+      return read(...args);
+    });
+    try {
+      await announceSessionFinish(sessionId, 'Needs the user', Date.now() + 1500);
+    } finally { spy.mockRestore(); }
+    expect(ended).toBe(true);
+    expect(goalOutcomeFor(hooks.caller.conversationId)).toMatchObject({ stage: 'no-reply', userAction: 'Sign in before release' });
+    expect(notify).toHaveBeenCalledWith('Goal needs your action', 'Sign in before release', sessionId, 'turn-one');
+  });
+  it('keeps "no remaining work" and no Goal outcome for a plain helper stop', async () => {
+    await configureUnverifiedHelperStop(undefined);
+    await announceSessionFinish(sessionId, 'Requested work is complete', Date.now() + 1500);
+    expect(JSON.stringify(await readRecentEvents(sessionId, 20))).toContain('no remaining requested work');
+    expect(goalOutcomeFor(hooks.caller.conversationId)).toBeNull();
   });
   it('does not repeat the unverified notification when the held turn checks in again without new work', async () => {
     await configureUnverifiedHelperStop(true);

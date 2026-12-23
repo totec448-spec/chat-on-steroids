@@ -5,6 +5,7 @@ import { launchCommand, runCommand, runPowerShell } from './exec.js';
 import { getConfig } from './config.js';
 import type { ChatBrowser } from '../shared/types.js';
 import { browserWindowBounds } from './browser-window-layout.js';
+import { powershellLiteral } from './powershell-quote.js';
 
 type Exists = (candidate: string) => boolean;
 type Launch = typeof launchCommand;
@@ -303,10 +304,9 @@ export async function openInPreferredBrowser(
       if (options.backgroundStartup && platform === 'win32') {
         // Start-Process joins ArgumentList; supply one correctly quoted Windows
         // command line. PowerShell literals are a separate escaping boundary.
-        const literal = (value: string): string => `'${value.replace(/'/g, "''")}'`;
         const argument = (value: string): string => `"${value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1')}"`;
         if ([browser, ...args].some(value => value.includes('\0'))) throw new Error('Browser launch contains a null byte');
-        const script = `$ErrorActionPreference='Stop'; Start-Process -FilePath ${literal(browser)} -ArgumentList ${literal(args.map(argument).join(' '))} -WorkingDirectory ${literal(cwd)} -WindowStyle Minimized`;
+        const script = `$ErrorActionPreference='Stop'; Start-Process -FilePath ${powershellLiteral(browser)} -ArgumentList ${powershellLiteral(args.map(argument).join(' '))} -WorkingDirectory ${powershellLiteral(cwd)} -WindowStyle Minimized`;
         // runPowerShell hides its own console. The child gets a real minimized
         // startup request, not Node's console-only windowsHide flag. No -Wait:
         // the owned helper tab, not this wrapper, keeps the browser alive.

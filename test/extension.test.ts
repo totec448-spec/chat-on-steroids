@@ -3296,6 +3296,47 @@ describe('app-owned retained tab pool', () => {
     const worker = await budget({ safe: n => n !== 3 && n !== 4, changed: 5, retired: true });
     expect(worker.tabsRemove.mock.calls.map(call => call[0])).toEqual([2]);
   });
+
+  describe('opt-in idle page closer (#2303)', () => {
+    const MIN = 60_000;
+    /** Tabs 1-6 each show one chat of the user's. The app grants all of them; the browser decides what really closes. */
+    async function idleClose(seen: { active?: number; pinned?: number; draft?: number; accessedMinutesAgo: Record<number, number>; listed?: number[] }) {
+      const tabs = [1, 2, 3, 4, 5, 6].map(n => ({ id: n, windowId: 7, url: `https://chatgpt.com/c/${id(n)}`, active: n === seen.active,
+        pinned: n === seen.pinned, lastAccessed: Date.now() - (seen.accessedMinutesAgo[n] ?? 600) * MIN }));
+      const granted = [1, 2, 3, 4, 5, 6].map(id);
+      const listed = (seen.listed ?? [1, 2, 3, 4, 5, 6]).map(id);
+      const worker = loadWorker({
+        local: new FakeStorageArea({ port: 8765, token: 'paired-token' }),
+        session: new FakeStorageArea({ tabDocuments: Object.fromEntries(tabs.map(tab => [tab.id, `doc-${tab.id}`])), tabEpochs: Object.fromEntries(tabs.map(tab => [tab.id, 0])) }),
+        fetch: async input => response(200, new URL(input).pathname === '/hello' ? { app: 'chat-on-steroids', paired: true } : {
+          ok: true, repairs: [], idleCloseAfterMs: 5 * MIN, userIdleCloseAfterMs: 30 * MIN, userIdleConversations: listed,
+          managedConversations: [], nonDiscardableConversations: [], closableConversations: granted
+        }),
+        tabsQuery: async () => tabs,
+        windowsGet: async () => ({ focused: true }),
+        tabsGet: async n => tabs.find(tab => tab.id === n)!,
+        tabsSendMessage: async n => ({ safe: n !== seen.draft, navigationEpoch: 0, conversationId: tabs.find(tab => tab.id === n)!.url.split('/c/')[1] })
+      });
+      await worker.fireAlarm();
+      return worker.tabsRemove.mock.calls.map(call => call[0]).sort();
+    }
+
+    it('closes a granted page nobody looked at for the chosen time', async () => {
+      expect(await idleClose({ accessedMinutesAgo: {} })).toEqual([1, 2, 3, 4, 5, 6]);
+    });
+    it('keeps the page the person is looking at', async () => {
+      expect(await idleClose({ active: 3, accessedMinutesAgo: {} })).toEqual([1, 2, 4, 5, 6]);
+    });
+    it('keeps a page the person read within the chosen time, not only within five minutes', async () => {
+      expect(await idleClose({ accessedMinutesAgo: { 2: 10, 4: 29 } })).toEqual([1, 3, 5, 6]);
+    });
+    it('keeps a pinned tab, and a page with an unsent draft or a generation the page itself reports', async () => {
+      expect(await idleClose({ pinned: 2, draft: 5, accessedMinutesAgo: {} })).toEqual([1, 3, 4, 6]);
+    });
+    it('applies the longer read veto only to the chats the app listed as idle ones, keeping five minutes for the rest', async () => {
+      expect(await idleClose({ accessedMinutesAgo: { 2: 10, 4: 10 }, listed: [2] })).toEqual([1, 3, 4, 5, 6]);
+    });
+  });
 });
 
 describe('worker settings authority', () => {

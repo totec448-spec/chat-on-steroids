@@ -539,6 +539,22 @@ it('clears control projections on an existing-session switch and fences A to B t
   expect(w.document.getElementById('recoveryStatus')!.hidden).toBe(true);
 });
 
+// A chat that has no session yet is headed "New chat". Its header is cut with an ellipsis like any title, so the
+// translated fallback is its own tooltip, and both follow a later language change.
+it('heads a new chat with the translated fallback as text and tooltip, and follows a language change', async () => {
+  const { setLanguage, t } = await import('../src/renderer/i18n.js');
+  const { w } = await boot([]);
+  const title = w.document.getElementById('chatTitle')!;
+  try {
+    setLanguage('de');
+    w.document.getElementById('newChat')!.click(); await settle();
+    expect(t('New chat')).toBe('Neuer Chat');
+    expect([title.textContent, title.title]).toEqual(['Neuer Chat', 'Neuer Chat']);
+    setLanguage('en');
+    expect([title.textContent, title.title]).toEqual(['New chat', 'New chat']);
+  } finally { setLanguage('en'); }
+});
+
 it.each(['immediate', 'deferred'] as const)('keeps the prior transcript inert until the selected detail arrives and fences A to B to A (%s traces)', async traceResponse => {
   const attachment = { id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', name: 'a-only.png', mimeType: 'image/png', size: 42, preview: 'data:image/webp;base64,YQ==' };
   const aEvents: SessionEvent[] = [
@@ -555,6 +571,8 @@ it.each(['immediate', 'deferred'] as const)('keeps the prior transcript inert un
   await app.append([]);
   const timeline = w.document.getElementById('timeline')!;
   expect(w.document.getElementById('chatTitle')!.textContent).toBe('Session A');
+  // The header cuts a long title with an ellipsis, so the whole title is its tooltip.
+  expect(w.document.getElementById('chatTitle')!.title).toBe('Session A');
   expect(timeline.textContent).toContain('A QUESTION');
   expect(timeline.querySelector('img[alt="a-only.png"]')).not.toBeNull();
   expect(w.document.getElementById('handoffBox')!.textContent).toContain('A HANDOFF');
@@ -622,8 +640,10 @@ it.each(['immediate', 'deferred'] as const)('keeps the prior transcript inert un
     expect(timeline.hasAttribute('inert')).toBe(false);
     expect(timeline.hasAttribute('aria-busy')).toBe(false);
     expect(w.document.getElementById('timelineEmpty')!.hidden).toBe(true);
-  });
-});
+    // The final repaint is the slowest step of this test; the Intel macOS release runner took longer than
+    // the 10 s default here (v2.1.61 publish), so it gets its own room and the test a matching limit.
+  }, { timeout: 25_000 });
+}, 60_000);
 
 it.each(['failed', 'empty', 'new-chat'] as const)('retires retained rows after a %s destination without a welcome flash', async outcome => {
   const rows: SessionEvent[] = [{ seq: 1, time: T0, source: 'extension', kind: 'user_message', messageId: 'a', message: text('Previous chat') }];
@@ -809,6 +829,110 @@ it('labels a scheduled run in the queue, with when it was due when it is late', 
   live.inputs[0] = { ...run, mode: 'after-turn' };
   await append([]);
   expect(w.document.querySelector('#finishQueue [data-input-id="scheduled-run"] .queue-label')?.textContent).toBe('Scheduled · Check the open issues');
+});
+
+// #2437: a message ChatGPT has not received is marked as such in its own row, not only by a line below it.
+it.each([
+  { scenario: 'queued', state: 'queued' as const, error: undefined, badge: 'Queued', undelivered: true, red: false, dismiss: false },
+  { scenario: 'waiting for the page', state: 'browser' as const, error: undefined, badge: 'Delivery confirmation pending', undelivered: true, red: false, dismiss: false },
+  { scenario: 'queued with a startup error', state: 'queued' as const, error: 'Message queued. Browser startup failed: no tab', badge: 'Queued', undelivered: true, red: false, dismiss: false },
+  { scenario: 'failed', state: 'failed' as const, error: 'Delivery not confirmed', badge: 'Failed', undelivered: true, red: true, dismiss: true },
+  { scenario: 'cancelled with a reason', state: 'cancelled' as const, error: 'Not sent: ChatGPT did not accept the message.', badge: 'Failed', undelivered: true, red: true, dismiss: true },
+  { scenario: 'sent to the active turn', state: 'tool' as const, error: undefined, badge: null, undelivered: false, red: false, dismiss: false }
+])('marks an undelivered message in its own row in the chat ($scenario)', async ({ state, error, badge, undelivered, red, dismiss }) => {
+  const { w, live, append } = await boot([]);
+  const row: InputEntry = { id: 'undelivered-1', sessionId: summary([]).id, text: 'A message with a screenshot', mode: 'auto',
+    dueAt: 0, model: null, reasoningEffort: null, state, owner: null, createdAt: 0, conversationId: 'chat-b', ...(error ? { error } : {}) };
+  live.inputs.push(row);
+  await append([]);
+  const node = w.document.querySelector('#timelineContent [data-input-id="undelivered-1"]')!;
+  expect(node).not.toBeNull();
+  expect(node.closest('#timelineContent')).not.toBeNull();
+  const mark = node.querySelector('.pending-message-badge');
+  expect(mark?.textContent ?? null).toBe(badge);
+  // Only the badge announces a change, not the row.
+  expect(mark?.getAttribute('role') ?? null).toBe(badge === null ? null : 'status');
+  expect(node.getAttribute('role')).toBeNull();
+  expect(node.classList.contains('is-undelivered')).toBe(undelivered);
+  // The word and the red parts come from one flag.
+  expect(node.classList.contains('is-not-taken')).toBe(red);
+  expect(mark?.textContent === 'Failed').toBe(red);
+  expect(!!node.querySelector('[aria-label="Dismiss delivery notice"]')).toBe(dismiss);
+  expect(!!node.querySelector('[aria-label="Retry delivery"]')).toBe(dismiss);
+});
+
+// #2437: a cancelled message whose delivery was confirmed late (a receipt after the timeout) is delivered, not undelivered.
+it.each([
+  { scenario: 'cancelled with a late receipt', deliveredAt: 5, undelivered: false },
+  { scenario: 'cancelled without a receipt', deliveredAt: undefined, undelivered: true }
+])('classifies a cancelled message by its receipt ($scenario)', async ({ deliveredAt, undelivered }) => {
+  const { w, live, append } = await boot([]);
+  live.inputs.push({ id: 'late-receipt', sessionId: summary([]).id, text: 'Delivered after the timeout', mode: 'auto', dueAt: 0, model: null,
+    reasoningEffort: null, state: 'cancelled', owner: null, createdAt: 0, conversationId: 'chat-b',
+    error: 'Cancelled locally; delivery was later confirmed in ChatGPT.', ...(deliveredAt === undefined ? {} : { deliveredAt, messageId: 'late-message' }) });
+  await append([]);
+  const node = w.document.querySelector('#timelineContent [data-input-id="late-receipt"]');
+  expect(node).not.toBeNull();
+  expect(node!.classList.contains('is-undelivered')).toBe(undelivered);
+  expect(node!.classList.contains('is-not-taken')).toBe(undelivered);
+  expect(node!.querySelector('.pending-message-badge')?.textContent ?? null).toBe(undelivered ? 'Failed' : null);
+});
+
+// #2437: the look also covers attachments, and a row that has attachments and no text.
+it.each([
+  { scenario: 'with text', text: 'See the screenshot' },
+  { scenario: 'without text', text: '' }
+])('keeps the undelivered look on a failed message with an image ($scenario)', async ({ text: message }) => {
+  const { w, live, append } = await boot([]);
+  live.inputs.push({ id: 'undelivered-image', sessionId: summary([]).id, text: message, mode: 'auto', dueAt: 0, model: null, reasoningEffort: null,
+    state: 'failed', owner: null, createdAt: 0, conversationId: 'chat-b', error: 'Delivery not confirmed',
+    images: [{ name: 'shot.webp', dataUrl: 'data:image/webp;base64,YQ==' }] });
+  await append([]);
+  const node = w.document.querySelector('#timelineContent [data-input-id="undelivered-image"]')!;
+  expect(node.classList.contains('is-undelivered')).toBe(true);
+  expect(node.classList.contains('is-not-taken')).toBe(true);
+  expect(node.querySelector('.pending-message-badge')?.textContent).toBe('Failed');
+  expect(node.querySelector('.message-attachments img')).not.toBeNull();
+  // The attachments sit inside the marked row, so the stylesheet outlines them whether or not there is a text bubble.
+  expect(node.querySelector('.message-attachments')!.closest('.pending-message.is-undelivered')).toBe(node);
+  expect(!!node.querySelector('.pending-message-text')).toBe(message !== '');
+});
+
+// #2437: Retry restores the text, and the delivered message later appears once, without the badge.
+it('shows a retried message once and without the badge after it is delivered', async () => {
+  const { w, live, append } = await boot([]);
+  const failed: InputEntry = { id: 'retry-1', sessionId: summary([]).id, text: 'Please run the tests', mode: 'auto', dueAt: 0, model: null,
+    reasoningEffort: null, state: 'failed', owner: null, createdAt: 0, conversationId: 'chat-b', error: 'Delivery not confirmed' };
+  live.inputs.push(failed);
+  await append([]);
+  expect(w.document.querySelectorAll('#timelineContent .pending-message-badge')).toHaveLength(1);
+  w.document.querySelector<HTMLButtonElement>('[aria-label="Retry delivery"]')!.click(); await settle();
+  expect((w.document.getElementById('chatInput') as HTMLTextAreaElement).value).toBe('Please run the tests');
+  await append([]);
+  expect(w.document.querySelector('#timelineContent [data-input-id="retry-1"]')).toBeNull();
+  expect(w.document.querySelectorAll('#timelineContent .pending-message-badge')).toHaveLength(0);
+  // The resent message is delivered and recorded.
+  live.inputs = [{ ...failed, id: 'retry-2', state: 'sent', error: undefined, deliveredAt: 5, messageId: 'retried-message' }];
+  await append([{ seq: 1, time: T0, source: 'app', kind: 'user_message', messageId: 'retried-message', inputId: 'retry-2',
+    inputDelivery: 'confirmed', message: text('Please run the tests') }]);
+  const shown = [...w.document.querySelectorAll('#timelineContent')].flatMap(host => [...host.querySelectorAll('.pending-message-text, .user-message-text')])
+    .filter(node => node.textContent === 'Please run the tests');
+  expect(shown).toHaveLength(1);
+  expect(w.document.querySelectorAll('#timelineContent .pending-message-badge')).toHaveLength(0);
+  expect(w.document.querySelector('#timelineContent .is-undelivered')).toBeNull();
+});
+
+// #2437: Dismiss hides only the notice; the outbox row is cancelled through the existing call, nothing else changes.
+it('dismisses an undelivered notice without touching the rest of the chat', async () => {
+  const { w, live, append } = await boot([]);
+  live.inputs.push({ id: 'dismiss-1', sessionId: summary([]).id, text: 'Not delivered', mode: 'auto', dueAt: 0, model: null,
+    reasoningEffort: null, state: 'failed', owner: null, createdAt: 0, conversationId: 'chat-b', error: 'Delivery not confirmed' });
+  await append([]);
+  w.document.querySelector<HTMLButtonElement>('[aria-label="Dismiss delivery notice"]')!.click(); await settle();
+  await append([]);
+  expect((w as any).api.cancelInput).toHaveBeenCalledWith('dismiss-1');
+  expect(w.document.querySelector('#timelineContent [data-input-id="dismiss-1"]')).toBeNull();
+  expect(w.document.querySelectorAll('#timelineContent .pending-message-badge')).toHaveLength(0);
 });
 
 // #1826: a sent run keeps its label in the chat, on time or late, and a typed message has none.
@@ -1287,6 +1411,43 @@ it('says why a queued message waits: no extension, or a running tool call', asyn
   expect(status()).not.toContain('Waiting for');
   expect(w.document.querySelector('#inputQueue .pending-message-status')!.getAttribute('aria-label')).toBe('Queued');
   expect(w.document.querySelector('#inputQueue .pending-message')!.classList.contains('is-waiting')).toBe(false);
+});
+
+it('writes the app\'s own reason for a queued message in the row, not only in its label', async () => {
+  const { w, live, append } = await boot([]);
+  // The extension is connected, so no more specific line applies and the app's own reason is what is left.
+  const state = (await (w as any).api.getState()).data;
+  (await import('../src/renderer/chat.js')).chatApply({ ...state, bridge: { ...state.bridge, present: true } });
+  const queued: InputEntry = { id: 'queued-gate', sessionId: summary(live.events).id, state: 'queued', owner: 'page', text: 'After the answer',
+    mode: 'auto', model: null, reasoningEffort: null, dueAt: T0, createdAt: T0, conversationId: 'chat-a' };
+  live.inputs.push(queued);
+  const words = {
+    'earlier-message': 'Waiting for an earlier message of this chat to go first',
+    'turn-running': "Waiting for ChatGPT's current turn to end",
+    'tool-result': 'Waiting for the next tool call',
+    'recovery': 'Waiting for the automatic Continue of this chat to be ready',
+    'busy-retry': "ChatGPT's page was busy · trying this message again shortly",
+    'chat-unresolved': 'Waiting for this chat to be linked to a ChatGPT conversation',
+    'tab-closed': "Waiting: this chat's browser tab was closed",
+    'chat-blocked': 'Waiting: this chat is blocked',
+    'chat-restoring': "Waiting for this chat to be restored from ChatGPT's archive"
+  } as const;
+  for (const [reason, text] of Object.entries(words)) {
+    live.inputs[0] = { ...queued, waitReason: reason as keyof typeof words };
+    await append([]); await append([]);
+    const row = w.document.querySelector('#inputQueue .pending-message')!;
+    const status = row.querySelector<HTMLElement>('.pending-message-status')!;
+    expect(status.textContent, reason).toBe(text);
+    expect(status.getAttribute('aria-label'), reason).toBe(text);
+    expect(status.hidden, reason).toBe(false);
+    expect(row.classList.contains('is-waiting'), reason).toBe(true);
+  }
+  // The reason is gone: back to the plain clock.
+  live.inputs[0] = queued;
+  await append([]); await append([]);
+  const plain = w.document.querySelector<HTMLElement>('#inputQueue .pending-message-status')!;
+  expect(plain.textContent).toBe('');
+  expect(plain.getAttribute('aria-label')).toBe('Queued');
 });
 
 it.each([false, true])('hands a delivered bubble to exact native history without a blank or duplicate (historyFirst=%s)', async historyFirst => {

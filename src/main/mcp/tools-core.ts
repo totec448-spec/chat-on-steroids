@@ -28,7 +28,7 @@ import nodePath from 'node:path';
 import { z } from 'zod';
 import { DEFAULT_READ_BYTES, MAX_READ_BYTES, formatBytes } from '../fsops.js';
 import { BinaryReadError, listDirectoryLevel, readTextFile, statInfo, walkFiles } from '../codex/read-backend.js';
-import { fsForRoot, localFs, type ProjectFs } from '../remote/project-fs.js';
+import { fsForRoot, localFs, type ProjectFs, projectFilesystemKey } from '../remote/project-fs.js';
 import { remoteCommand, sshArgs, sshProgram } from '../remote/ssh.js';
 import os from 'node:os';
 import {
@@ -76,8 +76,7 @@ import {
 import {
   UnifiedExecError,
   applyUnifiedExecEnv,
-  execCommandResponseText,
-  execCommandStructuredOutput,
+  execCommandResult,
   type ExecCommandToolOutput
 } from '../codex/unified-exec.js';
 import {
@@ -147,8 +146,16 @@ import {
   noteChanges,
   noteCount,
   noteDetail,
-  noteExec
+  noteExec,
+  noteRepeatPatchTargets,
+  noteRepeatReadTarget
 } from './call-context.js';
+import {
+  canonicalRepeatTargetKey,
+  checkResolvedPatchStreak,
+  repeatGeneration,
+  type PatchRepeatTarget
+} from './repeat-guard.js';
 import {
   awaitFreshCallOrigin,
   recordAgentMessage
@@ -159,6 +166,7 @@ import {
   adoptAgent,
   fail,
   failIdentity,
+  failRepeatRecovery,
   validatedWorkspace,
   formatFileInfo,
   friendlyError,
@@ -411,6 +419,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               });
               remaining -= section.bytes;
               successes++;
+              if (section.resolvedKey) noteRepeatReadTarget(section.resolvedKey);
               sections.push(section.text);
               if (section.image) {
                 images.push(section.image);
@@ -954,10 +963,8 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
                 };
                 noteExec({ running: false, exitCode: null, timedOut: false, durationMs: 0 });
                 noteDetail(commandDetail.replace(/\s+/g, ' ').slice(0, 120));
-                return {
-                  content: [{ type: 'text' as const, text: execCommandResponseText(output) }],
-                  structuredContent: execCommandStructuredOutput(output)
-                };
+                const { text, structuredContent } = execCommandResult(output);
+                return { content: [{ type: 'text' as const, text }], structuredContent };
               }
             }
 
@@ -1021,7 +1028,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
             // Which exact session or temporary request principal may later write to this
             // process id. Request custody upgrades lazily when exact correlation arrives.
             noteExecOwner(output.processId ?? output.completedSessionId ?? null, owner);
-            const responseText = execCommandResponseText(output);
+            const { text: responseText, structuredContent } = execCommandResult(output);
             // A search that found nothing exits 1 and has not failed. Recording it as an
             // error made a session's error count meaningless; see exec-hints.ts for why this
             // cannot launder a real failure. `benign` only ever *withholds* the error mark —
@@ -1102,7 +1109,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
             return {
               content: [{ type: 'text' as const, text: withExecNotes(responseText, notes) }],
               structuredContent: {
-                ...execCommandStructuredOutput(output),
+                ...structuredContent,
                 ...(notes.length > 0 ? { supplemental_context: execNotesText(notes) } : {})
               }
             };
@@ -1185,10 +1192,8 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
               durationMs: output.wallTimeMs
             });
             logInfo(`tool write_stdin ${input.session_id} (${(input.chars ?? '').length} chars)`);
-            return {
-              content: [{ type: 'text' as const, text: execCommandResponseText(output) }],
-              structuredContent: execCommandStructuredOutput(output)
-            };
+            const { text, structuredContent } = execCommandResult(output);
+            return { content: [{ type: 'text' as const, text }], structuredContent };
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             const retry =
@@ -1974,13 +1979,26 @@ async function runParsedPatch(
     effectiveArgs = { ...args, workdir: null };
   }
 
-  // Every path the patch names is resolved through the connector environment up front, and the
-  // synchronous resolver handed into the Codex port reads that table back.
-  let resolution: PatchResolution;
+  // Use the same sandbox resolution for recovery and execution. A missing
+  // source has an identity too, but its failure is not a failure of its peers.
+  const targets = new Map<string, PatchRepeatTarget>();
+  let resolution: PatchResolution | { error: unknown };
   try {
-    resolution = await resolvePatchPaths(roots, effectiveBase.virtual, effectiveArgs.hunks);
+    resolution = await resolvePatchPaths(roots, effectiveBase.virtual, effectiveArgs.hunks, targets);
   } catch (error) {
     return { result: fail(friendlyError(error)), content: null, exitCode: null };
+  }
+  const repeatTargets = [...targets.values()];
+  const call = currentCall();
+  const patchCaller = call?.repeatGeneration === repeatGeneration ? call.repeatKey ?? null : null;
+  const streak = checkResolvedPatchStreak(patchCaller, repeatTargets);
+  if (streak.blocked) {
+    logInfo(`mcp: mutation-recovery blocked apply_patch after ${streak.count} consecutive failures on the same file`);
+    return { result: failRepeatRecovery(streak.message), content: null, exitCode: null };
+  }
+  if ('error' in resolution) {
+    noteRepeatPatchTargets(repeatTargets);
+    return { result: fail(friendlyError(resolution.error)), content: null, exitCode: null };
   }
   if (caps !== undefined) {
     try {
@@ -1995,15 +2013,24 @@ async function runParsedPatch(
   // (and a context-only move under Move alone would rewrite bytes). Keep each file's own endings.
   const patchUpdateMode = 'preserve_line_endings';
 
+  // Neither a successful neighbour nor a rollback identifies the failing operation.
+  const noteFailure = (path: string | undefined) => {
+    if (path === undefined) return;
+    const failed = targets.get(canonicalRepeatTargetKey(resolution.fsId, path));
+    if (failed) noteRepeatPatchTargets([failed]);
+  };
+  let verifying: string | undefined;
   try {
     await verifyApplyPatchArgs(
       effectiveArgs,
       effectiveBase.real,
       patchUpdateMode,
       resolution.resolve,
-      resolution.fs
+      resolution.fs,
+      path => { verifying = path; }
     );
   } catch (error) {
+    noteFailure(verifying);
     return {
       result: fail(`apply_patch verification failed: ${safePatchOutput(applyPatchErrorText(error, caps?.read === true), resolution)}`),
       content: null,
@@ -2028,6 +2055,8 @@ async function runParsedPatch(
     resolvePath: resolution.resolve,
     fs: resolution.fs
   });
+  if (execution.exitCode === 0) noteRepeatPatchTargets(repeatTargets);
+  else noteFailure(execution.delta.failedPath);
   let rollbackNote = '';
   if (execution.exitCode !== 0 && rollbackSnapshots !== null) {
     const rollback = await rollbackFailedPatch(rollbackSnapshots, execution.delta, resolution.fs);
@@ -2137,6 +2166,7 @@ async function patchEffectCapabilityDenial(
 }
 
 interface PatchResolution {
+  fsId: string;
   resolve: PatchPathResolver;
   /** Real path -> safe virtual path, used only for recorder change evidence. */
   virtualPaths: Map<string, string>;
@@ -2166,56 +2196,58 @@ function safePatchOutput(text: string, resolution: PatchResolution): string {
 async function resolvePatchPaths(
   roots: readonly Root[],
   baseVirtual: string,
-  hunks: readonly Hunk[]
-): Promise<PatchResolution> {
+  hunks: readonly Hunk[],
+  targets: Map<string, PatchRepeatTarget>
+): Promise<PatchResolution | { error: unknown }> {
   const realBySpelling = new Map<string, string>();
   const virtualPaths = new Map<string, string>();
   const displayRewrites = new Map<string, string>();
-  // The Codex verifier/runtime is sequential: a later hunk may legally read a path an earlier
-  // Add/Move created, or may deliberately fail because an earlier Delete/Move removed it. Path
-  // resolution has to model that same presence state instead of consulting only pre-patch disk.
-  const pendingPresence = new Map<string, boolean>();
-  const pathKey = (real: string): string => (process.platform === 'win32' ? real.toLowerCase() : real);
   const touchedRoots = new Map<string, Root>();
 
-  const add = async (spelledPath: string, requireExisting: boolean): Promise<string> => {
+  const add = async (spelledPath: string, kind: PatchRepeatTarget['kind']): Promise<{ error: unknown } | null> => {
     // First resolve the sandbox identity without requiring the leaf to exist. This gives later
     // hunks a stable real key even when the path exists only in the patch's simulated state.
     let resolved = await resolveIn(roots, spelledPath, { base: baseVirtual, allowMissing: true, remote: true });
-    const state = pendingPresence.get(pathKey(resolved.real));
-    // An untouched initial Update/Delete keeps the old strict Not-found behaviour. Once an
-    // earlier hunk has established presence/absence, the verifier owns the sequential verdict.
-    if (requireExisting && state === undefined) {
-      resolved = await resolveIn(roots, spelledPath, { base: baseVirtual, allowMissing: false, remote: true });
+    // Only the first reference consults pre-patch presence. The verifier owns
+    // subsequent Add/Move/Delete effects on this exact filesystem and path.
+    let key = canonicalRepeatTargetKey(projectFilesystemKey(resolved.root), resolved.real);
+    const first = !targets.has(key);
+    if (kind === 'mutate' && first) {
+      try {
+        resolved = await resolveIn(roots, spelledPath, { base: baseVirtual, allowMissing: false, remote: true });
+        key = canonicalRepeatTargetKey(projectFilesystemKey(resolved.root), resolved.real);
+      } catch (error) {
+        targets.clear();
+        targets.set(key, { key, displayPath: resolved.virtual, kind });
+        return { error };
+      }
     }
+    // Add and Move can both overwrite. Later hunks operate on the patch's
+    // simulated state, not a new preimage: keep the first classification.
+    if (kind === 'add' && first) {
+      try {
+        await fsForRoot(resolved.root).getMetadata(resolved.real);
+        kind = 'mutate';
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+    if (first) targets.set(key, { key, displayPath: resolved.virtual, kind });
     touchedRoots.set(resolved.root.name, resolved.root);
     realBySpelling.set(spelledPath, resolved.real);
     virtualPaths.set(resolved.real, resolved.virtual);
     displayRewrites.set(resolved.real, resolved.virtual);
     if (isNativeWindowsPath(spelledPath)) displayRewrites.set(spelledPath, resolved.virtual);
-    return resolved.real;
+    return null;
   };
 
   for (const hunk of hunks) {
-    if (hunk.kind === 'add_file') {
-      const target = await add(hunk.path, false);
-      pendingPresence.set(pathKey(target), true);
-      continue;
+    const sourceError = await add(hunk.path, hunk.kind === 'add_file' ? 'add' : 'mutate');
+    if (sourceError) return sourceError;
+    if (hunk.kind === 'update_file' && hunk.movePath !== null) {
+      const destinationError = await add(hunk.movePath, 'add');
+      if (destinationError) return destinationError;
     }
-    if (hunk.kind === 'delete_file') {
-      const target = await add(hunk.path, true);
-      pendingPresence.set(pathKey(target), false);
-      continue;
-    }
-
-    const source = await add(hunk.path, true);
-    if (hunk.movePath === null) {
-      pendingPresence.set(pathKey(source), true);
-      continue;
-    }
-    const destination = await add(hunk.movePath, false);
-    pendingPresence.set(pathKey(source), false);
-    pendingPresence.set(pathKey(destination), true);
   }
 
   // One patch is applied through one file system. A server folder's files are reached over its
@@ -2235,7 +2267,7 @@ async function resolvePatchPaths(
     }
     return resolved;
   };
-  return { resolve, virtualPaths, displayRewrites, fs: remote ? fsForRoot(remote) : localFs };
+  return { resolve, virtualPaths, displayRewrites, fsId: remote ? projectFilesystemKey(remote) : 'local', fs: remote ? fsForRoot(remote) : localFs };
 }
 
 function patchFileChanges(delta: AppliedPatchDelta, virtualPaths: ReadonlyMap<string, string>): Array<{ change: FileChange; before: string; after: string }> {
@@ -2449,7 +2481,7 @@ async function pathUnderNamedRoot(roots: Root[], requested: string): Promise<str
 async function readOne(
   requested: string,
   options: ReadOneOptions
-): Promise<{ text: string; bytes: number; image?: { data: string; mimeType: string } }> {
+): Promise<{ text: string; bytes: number; image?: { data: string; mimeType: string }; resolvedKey?: string }> {
   // The virtual root itself: a model that has not looked yet naturally starts at "/", and "Path
   // is empty" left it guessing the names. The shared folders are what "/" contains.
   if (typeof requested === 'string' && (process.platform === 'win32' ? /^[/\\]+$/ : /^\/+$/).test(requested.trim())) {
@@ -2521,6 +2553,7 @@ async function readOne(
     return {
       text,
       bytes: Buffer.byteLength(text, 'utf8'),
+      resolvedKey: canonicalRepeatTargetKey(projectFilesystemKey(resolved.root), resolved.real),
       image: { data: image.base64, mimeType: image.mimeType }
     };
   }
@@ -2591,10 +2624,9 @@ async function readOne(
   const text = `${header}${numbered.text === '' && visibleLastLine < result.firstLine ? '' : `\n${numbered.text}`}${note}`;
   return {
     text,
-    // Charge the aggregate call budget for what is actually serialized, including headers and
-    // line-number prefixes. Counting only raw file bytes let thousands of short lines amplify a
-    // nominal 512 KiB cap into a multi-megabyte MCP response.
-    bytes: Buffer.byteLength(text, 'utf8')
+    bytes: Buffer.byteLength(text, 'utf8'),
+    resolvedKey: visibleLastLine >= result.firstLine || result.totalLines === 0
+      ? canonicalRepeatTargetKey(projectFilesystemKey(resolved.root), resolved.real) : undefined
   };
 }
 

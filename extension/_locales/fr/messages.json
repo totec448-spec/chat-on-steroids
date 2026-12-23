@@ -63,7 +63,7 @@
     "message": "la commande n’a pas autorisé l’accès au projet ; rien n’a été envoyé"
   },
   "content_bootstrap_project_open_failed": {
-    "message": "ChatGPT n’a pas pu ouvrir le projet source via son lien natif ; rien n’a été envoyé"
+    "message": "ChatGPT n’a pas pu ouvrir le projet source ; rien n’a été envoyé"
   },
   "content_bootstrap_project_source_changed": {
     "message": "l’entrée du projet ne correspond plus à la conversation source ; rien n’a été envoyé"
@@ -1327,5 +1327,14 @@
   },
   "content_revival_draft_appeared": {
     "message": "Quelque chose a été saisi dans la conversation pendant la préparation du réveil du worker, donc le réveil ne l’a pas remplacé."
+  },
+  "content_stage_retrying_open": {
+    "message": "Nouvelle tentative d'ouverture du nouveau chat"
+  },
+  "content_retry_open_at": {
+    "message": "ChatGPT n'a pas ouvert le projet à temps. Le transfert est enregistré ; l'app réessaiera à $1."
+  },
+  "content_retry_open_soon": {
+    "message": "ChatGPT n'a pas ouvert le projet à temps. Le transfert est enregistré ; l'app réessaiera bientôt."
   }
 }

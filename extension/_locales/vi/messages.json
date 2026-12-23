@@ -63,7 +63,7 @@
     "message": "lệnh không cấp quyền vào Dự án; không có gì được gửi"
   },
   "content_bootstrap_project_open_failed": {
-    "message": "ChatGPT không thể mở Dự án nguồn qua liên kết gốc của nó; không có gì được gửi"
+    "message": "ChatGPT không thể mở Dự án nguồn; không có gì được gửi"
   },
   "content_bootstrap_project_source_changed": {
     "message": "mục Dự án không còn khớp với cuộc trò chuyện nguồn; không có gì được gửi"
@@ -1225,5 +1225,14 @@
   },
   "content_revival_draft_appeared": {
     "message": "Có nội dung được nhập vào cuộc trò chuyện trong lúc chuẩn bị đánh thức worker, nên lệnh đánh thức không thay thế nó."
+  },
+  "content_stage_retrying_open": {
+    "message": "Đang thử mở lại cuộc trò chuyện mới"
+  },
+  "content_retry_open_at": {
+    "message": "ChatGPT không mở dự án kịp thời. Bản bàn giao đã được lưu; ứng dụng sẽ thử lại lúc $1."
+  },
+  "content_retry_open_soon": {
+    "message": "ChatGPT không mở dự án kịp thời. Bản bàn giao đã được lưu; ứng dụng sẽ sớm thử lại."
   }
 }

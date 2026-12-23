@@ -7,6 +7,16 @@ export default defineConfig({
     // Longest files first, and CI shards balanced by measured seconds (test/weighted-sequencer.ts).
     sequence: { sequencer: WeightedSequencer },
     environment: 'node',
+    // Opt-in and informational: `npm run coverage` (and the coverage job on main) reports how much of the app and
+    // the extension the suite executes. Never on by default, so `npm test` and the sharded CI runs stay as fast.
+    coverage: {
+      enabled: false,
+      provider: 'v8',
+      include: ['src/**/*.ts', 'extension/**/*.js'],
+      exclude: ['src/renderer/locales/**', '**/*.d.ts'],
+      reporter: ['text-summary', 'json-summary'],
+      reportsDirectory: 'coverage'
+    },
     // Real filesystem, real child processes and a real HTTP server, so the
     // defaults are too tight.
     testTimeout: 30_000,

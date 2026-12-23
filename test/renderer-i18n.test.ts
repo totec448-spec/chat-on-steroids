@@ -229,6 +229,28 @@ describe('app interface localization', () => {
     expect(next.t('toString')).toBe('toString');
   });
 
+  it('keeps unchanged text nodes but uses the latest translation on the next language change', async () => {
+    const { ui, setLanguage } = await import('../src/renderer/i18n.js');
+    setLanguage('en');
+    const label = ui(document.createElement('span'), 'textContent', () => 'same');
+    document.body.append(label);
+    const original = label.firstChild;
+    let value = 'same';
+    ui(label, 'textContent', () => value);
+    expect(label.firstChild).toBe(original);
+    value = 'new';
+    setLanguage('zh-CN');
+    expect(label.textContent).toBe('new');
+    label.replaceChildren(Object.assign(document.createElement('em'), { textContent: value }));
+    ui(label, 'textContent', () => value);
+    expect(label.childElementCount).toBe(0);
+    label.textContent = 'external';
+    ui(label, 'textContent', () => value);
+    expect(label.textContent).toBe(value);
+    label.remove();
+    setLanguage('en');
+  });
+
   it('only refreshes mounted bindings after repeated row replacement, including hidden labels and text nodes', async () => {
     const { ui, uiText, t, setLanguage } = await import('../src/renderer/i18n.js');
     const pane = document.createElement('div');

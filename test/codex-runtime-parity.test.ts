@@ -6,6 +6,7 @@ import {
   UnifiedExecError,
   UnifiedExecProcessManager,
   applyUnifiedExecEnv,
+  execCommandResult,
   execCommandResponseText,
   execCommandStructuredOutput,
   type ExecCommandToolOutput
@@ -191,6 +192,10 @@ describe('Codex unified exec runtime parity', () => {
     };
     const text = execCommandResponseText(output);
     const structured = execCommandStructuredOutput(output) as { output: string };
+    const decode = vi.spyOn(output.rawOutput, 'toString');
+    const combined = execCommandResult(output);
+    expect(decode).toHaveBeenCalledTimes(1);
+    expect(combined).toEqual({ text, structuredContent: structured });
     expect(structured.output.length).toBeLessThan(output.rawOutput.length);
     expect(structured.output).toContain('truncated');
     expect(text).toContain(structured.output);

@@ -229,6 +229,7 @@ describe('projectLive', () => {
     startedAt: 1_000,
     automatic: false,
     busy: true,
+    nextTryAt: null,
     handoffId: 'SENTINEL-HANDOFF',
     sourceSend: { state: 'not-attempted', messageId: 'SENTINEL-SOURCE-MESSAGE' },
     destinationSend: { state: 'not-attempted', conversationId: 'SENTINEL-DESTINATION-CHAT', messageId: 'SENTINEL-DESTINATION-MESSAGE' },
@@ -270,10 +271,10 @@ describe('projectLive', () => {
   });
 
   it('carries a job through each stage and send state, without its token or handles', () => {
-    for (const stage of ['handoff-pending', 'opening', 'waiting-for-browser', 'done', 'failed'] as const) {
+    for (const stage of ['handoff-pending', 'opening', 'retrying', 'waiting-for-browser', 'done', 'failed'] as const) {
       const busy = stage !== 'done' && stage !== 'failed';
       expect(reads.projectLive(controls({ job: job({ stage, busy, automatic: true }) })).job).toEqual({
-        stage, startedAt: 1_000, automatic: true, busy, sourceSend: 'not-attempted', destinationSend: 'not-attempted', error: null
+        stage, startedAt: 1_000, nextTryAt: null, automatic: true, busy, sourceSend: 'not-attempted', destinationSend: 'not-attempted', error: null
       });
     }
     for (const state of ['not-attempted', 'attempted-unresolved', 'dispatched-unresolved', 'sent'] as const) {
@@ -283,7 +284,7 @@ describe('projectLive', () => {
       expect(projected).toMatchObject({ sourceSend: state, destinationSend: state });
     }
     expect(Object.keys(reads.projectLive(controls({ job: job() })).job!).sort()).toEqual([
-      'automatic', 'busy', 'destinationSend', 'error', 'sourceSend', 'stage', 'startedAt'
+      'automatic', 'busy', 'destinationSend', 'error', 'nextTryAt', 'sourceSend', 'stage', 'startedAt'
     ]);
   });
 
@@ -374,6 +375,7 @@ describe('sessions', () => {
       expect(body.live.job).toEqual({
         stage: 'handoff-pending',
         startedAt: expect.any(Number),
+        nextTryAt: null,
         automatic: false,
         busy: true,
         sourceSend: 'not-attempted',

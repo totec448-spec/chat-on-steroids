@@ -164,6 +164,153 @@ describe('ChatGPT\'s approval card in the timeline', () => {
     }
   });
 
+  // #2393: "Allow in this chat" is a third, explicit button, only where the app shows the whole request.
+  it('offers Allow in this chat only for a card that shows its whole request, and shows and revokes the standing choice', async () => {
+    let card: any = { id: 'card-1234567', lines: ['Allow ChatGPT to use Core?', 'Command: echo test'], allow: true, scopeOffer: true, answer: null };
+    let scope: any = null;
+    const answers: unknown[][] = [], revoked: number[] = [];
+    const { w } = await boot([waitingRow], true, [], [], {
+      approvalCard: () => card, approvalScope: () => scope,
+      answerApproval: (_id, cardId, choice, wide) => { answers.push([cardId, choice, wide]); return { ok: true }; },
+      revokeApprovalScope: () => { revoked.push(1); scope = null; return true; }
+    });
+    const timeline = w.document.getElementById('timeline')!;
+    const buttons = () => [...timeline.querySelectorAll<HTMLButtonElement>('.approval-card button')];
+    await waitFor(() => expect(buttons().map(button => button.textContent)).toEqual(['Deny', 'Allow once', 'Allow in this chat']));
+    expect(timeline.querySelector('.approval-card')?.textContent).toContain('exactly these words in this chat, up to 10 times');
+    expect(timeline.querySelector<HTMLElement>('.approval-scope')!.hidden).toBe(true);
+    buttons()[2]!.click();
+    await waitFor(() => expect(answers).toEqual([['card-1234567', 'allow', 'chat']]));
+    // A card that hides part of its request, or one ChatGPT disabled, gets no such button and says why.
+    card = { ...card, scopeOffer: false, answer: null };
+    await waitFor(() => expect(buttons().map(button => button.textContent)).toEqual(['Deny', 'Allow once']), { timeout: 4000 });
+    expect(timeline.querySelector('.approval-card')?.textContent).toContain('hides part of its request');
+  });
+
+  it('shows the chat\'s standing choice on the latest approval row, answered or not, and one click revokes it', async () => {
+    let scope: any = { uses: 2, max: 10, idleMinutes: 10 };
+    const revoked: number[] = [];
+    const answered = { ...waitingRow, seq: 2, progressId: 'approval-wait:chat-a:2', message: text('The tool approval ChatGPT asked for in this chat was answered.') } as SessionEvent;
+    const { w } = await boot([waitingRow, answered], true, [], [], {
+      approvalCard: () => null, approvalScope: () => scope, revokeApprovalScope: () => { revoked.push(1); scope = null; return true; }
+    });
+    const strips = () => [...w.document.querySelectorAll<HTMLElement>('.approval-scope')];
+    await waitFor(() => expect(strips().filter(strip => !strip.hidden)).toHaveLength(1));
+    expect(strips()).toHaveLength(1);
+    expect(strips()[0]!.textContent).toContain('2 of 10 used');
+    strips()[0]!.querySelector('button')!.click();
+    await waitFor(() => expect(strips()[0]!.hidden).toBe(true));
+    expect(revoked).toHaveLength(1);
+  });
+
+  it('shows the standing choice right after a grant, though the strip first read none', async () => {
+    let scope: any = null;
+    const { w } = await boot([waitingRow], true, [], [], {
+      approvalCard: () => ({ id: 'card-1234567', lines: ['Allow ChatGPT to use Core?', 'Command: echo test'], allow: true, scopeOffer: true, answer: null }),
+      approvalScope: () => scope,
+      answerApproval: () => { scope = { uses: 0, max: 10, idleMinutes: 10 }; return { ok: true }; }
+    });
+    const timeline = w.document.getElementById('timeline')!;
+    const strip = () => timeline.querySelector<HTMLElement>('.approval-scope')!;
+    await waitFor(() => expect(timeline.querySelectorAll('.approval-card button')).toHaveLength(3));
+    expect(strip().hidden).toBe(true);
+    timeline.querySelectorAll<HTMLButtonElement>('.approval-card button')[2]!.click();
+    await waitFor(() => expect(strip().hidden).toBe(false), { timeout: 1500 });
+    expect(strip().textContent).toContain('0 of 10 used');
+  });
+
+  it('shows the standing choice on the latest approval row only, even when earlier rows were answered', async () => {
+    const answeredText = text('The tool approval ChatGPT asked for in this chat was answered.');
+    const first = { ...waitingRow, seq: 1, message: answeredText } as SessionEvent;
+    const second = { ...waitingRow, seq: 2, progressId: 'approval-wait:chat-a:2', message: answeredText } as SessionEvent;
+    const { w } = await boot([first, second], true, [], [], {
+      approvalCard: () => null, approvalScope: () => ({ uses: 1, max: 10, idleMinutes: 10 })
+    });
+    const rows = () => [...w.document.querySelectorAll<HTMLElement>('.approval-wait-box')];
+    await waitFor(() => expect(w.document.querySelectorAll('.approval-scope').length).toBeGreaterThan(0));
+    expect(w.document.querySelectorAll('.approval-scope')).toHaveLength(1);
+    expect(rows().filter(row => row.querySelector('.approval-scope'))).toHaveLength(1);
+    expect(rows().at(-1)!.querySelector('.approval-scope')).not.toBeNull();
+  });
+
+  // The Revoke button disables itself and its strip then hides: focus must not fall to the page body.
+  it('keeps keyboard focus after Revoke hides the strip, on a remaining approval action or the composer', async () => {
+    let scope: any = { uses: 1, max: 10, idleMinutes: 10 };
+    const card: any = { id: 'card-1234567', lines: ['Allow ChatGPT to use Core?', 'Command: echo test'], allow: true, scopeOffer: true, answer: null };
+    const { w } = await boot([waitingRow], true, [], [], {
+      approvalCard: () => card, approvalScope: () => scope, revokeApprovalScope: () => { scope = null; return true; }
+    });
+    const timeline = w.document.getElementById('timeline')!;
+    const revoke = () => timeline.querySelector<HTMLButtonElement>('.approval-scope button')!;
+    await waitFor(() => expect(timeline.querySelectorAll('.approval-card button')).toHaveLength(3));
+    await waitFor(() => expect(timeline.querySelector<HTMLElement>('.approval-scope')!.hidden).toBe(false));
+    revoke().focus();
+    expect(w.document.activeElement).toBe(revoke());
+    revoke().click();
+    await waitFor(() => expect(timeline.querySelector<HTMLElement>('.approval-scope')!.hidden).toBe(true));
+    expect(w.document.activeElement).toBe(timeline.querySelector('.approval-card button'));
+  }, 20000);
+
+  it('moves focus on when the scope ends by itself while its strip holds focus', async () => {
+    let scope: any = { uses: 1, max: 10, idleMinutes: 10 };
+    const { w } = await boot([waitingRow], true, [], [], { approvalCard: () => null, approvalScope: () => scope });
+    const timeline = w.document.getElementById('timeline')!;
+    await waitFor(() => expect(timeline.querySelector<HTMLElement>('.approval-scope')!.hidden).toBe(false));
+    timeline.querySelector<HTMLButtonElement>('.approval-scope button')!.focus();
+    scope = null;
+    await waitFor(() => expect(timeline.querySelector<HTMLElement>('.approval-scope')!.hidden).toBe(true), { timeout: 8000 });
+    expect(w.document.activeElement).toBe(w.document.getElementById('chatInput'));
+  }, 20000);
+
+  it('restores focus after Revoke although a refresh read the scope while the revoke was still pending', async () => {
+    let scope: any = { uses: 1, max: 10, idleMinutes: 10 };
+    let finish: () => void = () => undefined;
+    let polls = 0;
+    const card: any = { id: 'card-1234567', lines: ['Allow ChatGPT to use Core?', 'Command: echo test'], allow: true, scopeOffer: true, answer: null };
+    const { w } = await boot([waitingRow], true, [], [], {
+      approvalCard: () => card, approvalScope: () => { polls++; return scope; },
+      answerApproval: () => ({ ok: true }),
+      revokeApprovalScope: () => new Promise<boolean>(resolve => { finish = () => { scope = null; resolve(true); }; })
+    });
+    const timeline = w.document.getElementById('timeline')!;
+    const strip = () => timeline.querySelector<HTMLElement>('.approval-scope')!;
+    await waitFor(() => expect(strip().hidden).toBe(false));
+    await waitFor(() => expect(timeline.querySelectorAll('.approval-card button')).toHaveLength(3));
+    const revoke = strip().querySelector<HTMLButtonElement>('button')!;
+    revoke.focus();
+    revoke.click();
+    // A browser drops focus from a button that was just disabled; jsdom keeps it, so do it here.
+    w.document.body.tabIndex = -1;
+    w.document.body.focus();
+    // Another action refreshes every strip while the revoke is still in flight: the scope still reads active.
+    const seen = polls;
+    timeline.querySelectorAll<HTMLButtonElement>('.approval-card button')[2]!.click();
+    await waitFor(() => expect(polls).toBeGreaterThan(seen));
+    expect(strip().hidden).toBe(false);
+    finish();
+    await waitFor(() => expect(strip().hidden).toBe(true));
+    // The card's buttons are busy answering, so the composer takes focus.
+    expect(w.document.activeElement).toBe(w.document.getElementById('chatInput'));
+  }, 20000);
+
+  it('leaves focus where the user moved it when the scope ends later', async () => {
+    let scope: any = { uses: 1, max: 10, idleMinutes: 10 };
+    let polls = 0;
+    const { w } = await boot([waitingRow], true, [], [], { approvalCard: () => null, approvalScope: () => { polls++; return scope; } });
+    const timeline = w.document.getElementById('timeline')!;
+    await waitFor(() => expect(timeline.querySelector<HTMLElement>('.approval-scope')!.hidden).toBe(false));
+    timeline.querySelector<HTMLButtonElement>('.approval-scope button')!.focus();
+    // A refresh runs while focus is still in the strip; then the user moves on to the composer.
+    const seen = polls;
+    await waitFor(() => expect(polls).toBeGreaterThan(seen), { timeout: 8000 });
+    const elsewhere = timeline.querySelector<HTMLButtonElement>('.approval-wait button')!;
+    elsewhere.focus();
+    expect(w.document.activeElement).toBe(elsewhere);
+    scope = null;
+    await waitFor(() => expect(timeline.querySelector<HTMLElement>('.approval-scope')!.hidden).toBe(true), { timeout: 8000 });
+    expect(w.document.activeElement).toBe(elsewhere);
+  }, 25000);
+
   it('offers only Deny where ChatGPT itself disabled Allow once', async () => {
     const { w } = await boot([waitingRow], true, [], [], {
       approvalCard: () => ({ id: 'card-7654321', lines: ['Gmail', 'Allow ChatGPT to use Gmail?', 'External app access is unavailable in this conversation'], allow: false, answer: null })

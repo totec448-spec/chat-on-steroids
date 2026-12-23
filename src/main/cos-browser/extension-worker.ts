@@ -15,6 +15,8 @@
  * Nothing here imports Electron: the worker and its registry are the small interfaces below.
  */
 
+import { WORKER_INSTANCE_CALL, mintWorkerInstance, releaseWorkerInstance } from './worker-instance.js';
+
 export interface WorkerLike {
   readonly scope: string;
   isDestroyed(): boolean;
@@ -44,6 +46,8 @@ export class ExtensionWorkerLink {
   private readonly workers = new Map<number, WorkerLike>();
   private readonly ready = new Set<number>();
   private readonly keepAlive = new Map<number, { end(): void }>();
+  /** The proof each linked worker holds that its polls come from the app's own browser (#2356). */
+  private readonly instances = new Map<number, string>();
   private readonly pending: Array<[string, unknown[]]> = [];
   private dropped = 0;
   private closed = false;
@@ -66,6 +70,7 @@ export class ExtensionWorkerLink {
     this.keepAlive.delete(versionId);
     if (status === 'stopping') return;
     // A running browser keeps its extension running.
+    this.releaseInstance(versionId);
     if (this.workers.delete(versionId)) this.wake();
   }
 
@@ -89,6 +94,7 @@ export class ExtensionWorkerLink {
       try { task.end(); } catch { /* the worker is already gone */ }
     }
     this.keepAlive.clear();
+    for (const versionId of [...this.instances.keys()]) this.releaseInstance(versionId);
     this.workers.clear();
     this.ready.clear();
     this.pending.length = 0;
@@ -101,7 +107,12 @@ export class ExtensionWorkerLink {
       this.workers.set(versionId, worker);
       // A worker that outlived an earlier link still holds that link's handler.
       worker.ipc.removeHandler(API_CHANNEL);
-      worker.ipc.handle(API_CHANNEL, (_event, name, args) => this.answer(String(name), args));
+      // A different worker object is a different instance: it gets its own proof and the old one stops counting.
+      this.releaseInstance(versionId);
+      const instance = mintWorkerInstance();
+      this.instances.set(versionId, instance);
+      worker.ipc.handle(API_CHANNEL, (_event, name, args) =>
+        name === WORKER_INSTANCE_CALL ? { ok: true, value: instance } : this.answer(String(name), args));
     }
     if (!running) return;
     if (!this.keepAlive.has(versionId)) {
@@ -110,6 +121,13 @@ export class ExtensionWorkerLink {
     }
     this.ready.add(versionId);
     this.flush();
+  }
+
+  private releaseInstance(versionId: number): void {
+    const instance = this.instances.get(versionId);
+    if (instance === undefined) return;
+    this.instances.delete(versionId);
+    releaseWorkerInstance(instance);
   }
 
   private live(): WorkerLike[] {

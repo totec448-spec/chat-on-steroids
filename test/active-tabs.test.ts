@@ -265,3 +265,76 @@ describe('a renderer that never answers', () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+it('writes the first tab snapshot and skips only identical successful saves', async () => {
+  const { control, chrome, data } = setup([{ id: -1 }]);
+  await control.set('policy', [A]);
+  const save = chrome.storage.session.set;
+  expect(save).toHaveBeenCalled();
+  save.mockClear();
+  await control.set('policy', [A]);
+  expect(save).not.toHaveBeenCalled();
+  await control.set('policy', []);
+  expect(data.cosActiveTabs).toEqual([]);
+  expect(save).toHaveBeenCalled();
+});
+
+it('retries the same policy after a failed storage write', async () => {
+  const { control, chrome, data } = setup();
+  const save = chrome.storage.session.set;
+  // Both the initial attachment and its cleanup try to save on this pass.
+  save.mockRejectedValueOnce(new Error('storage busy')).mockRejectedValueOnce(new Error('storage busy'));
+  await expect(control.set('policy', [A])).rejects.toThrow('storage busy');
+  expect(data.cosActiveTabs).toEqual([]);
+  const lastAttempt = save.mock.calls.at(-1)![0];
+  save.mockClear();
+  await control.set('policy', [A]);
+  expect(save).toHaveBeenCalledWith(lastAttempt);
+  expect(data.cosActiveTabs).toEqual([{ ...A, attached: false, failed: true }]);
+});
+
+it('writes the last successful policy again after a single failed clear', async () => {
+  const { control, chrome, data } = setup();
+  const save = chrome.storage.session.set;
+  await control.set('policy', [A]);
+  const before = data.cosActiveTabs;
+  save.mockClear();
+  save.mockRejectedValueOnce(new Error('storage busy'));
+  await expect(control.set('policy', [])).rejects.toThrow('storage busy');
+  expect(save).toHaveBeenCalledWith({ cosActiveTabs: [] });
+  expect(data.cosActiveTabs).toEqual(before);
+  save.mockClear();
+  await control.set('policy', [A]);
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenCalledWith({ cosActiveTabs: before });
+});
+
+it('publishes the first snapshot again when the worker restarts', async () => {
+  const { control, chrome, make, data } = setup();
+  await control.set('policy', [A]);
+  const before = data.cosActiveTabs;
+  chrome.storage.session.set.mockClear();
+  await make().set('policy', [A]);
+  expect(chrome.storage.session.set).toHaveBeenCalledWith({ cosActiveTabs: before });
+});
+
+it('persists a retained URL change and a later attachment loss', async () => {
+  const { control, chrome, tabs, data } = setup();
+  const save = chrome.storage.session.set;
+  await control.set('policy', [A], () => true);
+  save.mockClear();
+  const moved = { ...A, url: B.url };
+  tabs.set(A.id, moved);
+  await control.navigation(A.id, moved);
+  expect(save).toHaveBeenCalledWith({ cosActiveTabs: [{ ...moved, attached: true, failed: false }] });
+  save.mockClear();
+  await control.detached({ tabId: A.id });
+  expect(save).toHaveBeenCalled();
+  expect(data.cosActiveTabs).toEqual([{ ...moved, attached: false, failed: true }]);
+});
+
+it('clears stale storage when the first policy is empty', async () => {
+  const { control, data } = setup([{ ...A, attached: true, failed: false }]);
+  await control.set('policy', []);
+  expect(data.cosActiveTabs).toEqual([]);
+});

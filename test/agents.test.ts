@@ -81,6 +81,7 @@ const {
   primeForOwnedConversation,
   WORKER_CONTEXT_CEILING_TOKENS,
   freeWorkerSlots,
+  hasDormantWorkerLeases,
   releaseQuiescentRun,
   repairPrimeConversationAfterRecovery,
   retiredWorkerForConversation,
@@ -3503,6 +3504,31 @@ describe('restart', () => {
 });
 
 describe('through the MCP endpoint', () => {
+  it('stops reading parked agents at the first worker with a conversation', () => {
+    expect(hasDormantWorkerLeases()).toBe(false);
+    startSwarm(2);
+    finishAgent(startWorker('worker-1').caller, 'done');
+    finishAgent(startWorker('worker-2').caller, 'done');
+    expect(releaseQuiescentRun()).toBe(true);
+    const values = Map.prototype.values;
+    let seen = 0;
+    const spy = vi.spyOn(Map.prototype, 'values').mockImplementation(function (this: Map<unknown, unknown>) {
+      const iterator = values.call(this);
+      if (!this.has('worker-1')) return iterator;
+      const next = iterator.next.bind(iterator);
+      iterator.next = () => {
+        const item = next();
+        if (!item.done && item.value.info.role === 'worker') seen++;
+        return item;
+      };
+      return iterator;
+    });
+    try {
+      expect(hasDormantWorkerLeases()).toBe(true);
+      expect(seen).toBe(1);
+    } finally { spy.mockRestore(); }
+  });
+
   let endpoint: Awaited<ReturnType<typeof startMcpServer>>;
   let toolContext: ToolContext;
   let nextId = 1;

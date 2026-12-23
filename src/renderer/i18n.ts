@@ -117,9 +117,40 @@ export function ui<T extends Node>(node: T, property: Property, value: () => str
     bindings.set(node, properties = new Map());
   }
   const last = value();
-  properties.set(property, { read: value, last });
+  const previous = properties.get(property);
+  // A new closure may own the next translation even when today's label is
+  // unchanged. Also respect external changes and the removal of child markup.
+  if (previous) {
+    previous.read = value;
+    if (previous.last === last && (property !== 'textContent' || node.nodeType === 3 ||
+        !node.firstChild || (node.firstChild === node.lastChild && node.firstChild.nodeType === 3)) &&
+        read(node, property) === last) return node;
+    previous.last = last;
+  } else properties.set(property, { read: value, last });
   write(node, property, last);
   return node;
+}
+
+/**
+ * A node's markup without the copy that `ui` binds to the language: the text and attributes that
+ * follow a language change in place are left out, so two drawings of one block compare equal
+ * across a change of language.
+ */
+export function neutralMarkup(node: Node): string {
+  const copy = node.cloneNode(true);
+  const live = [node, ...allNodes(node)], twin = [copy, ...allNodes(copy)];
+  live.forEach((source, index) => {
+    for (const property of bindings.get(source)?.keys() ?? []) {
+      if (property === 'textContent') twin[index]!.textContent = '';
+      else (twin[index] as Element).removeAttribute(property);
+    }
+  });
+  return copy instanceof Element ? copy.outerHTML : copy.nodeValue ?? '';
+}
+function allNodes(root: Node): Node[] {
+  const found: Node[] = [], walker = document.createTreeWalker(root, 1 | 4);
+  while (walker.nextNode()) found.push(walker.currentNode);
+  return found;
 }
 
 export function uiText(value: () => string): Text {

@@ -7,7 +7,8 @@ import { isChatBlocked } from './blocked-chats.js';
 // The one worker-wait rule, owned where worker state lives: the page asks the same question
 // over HTTP for `/goal/draft`, and the two must not be able to disagree about it.
 import { waitingForSubAgents } from '../agents.js';
-import { draftFastFollowup, conversationMessages, automaticFinishEnabled, goalDrivingMode, goalObjectiveFor, goalProgressFor, onGoalChange } from '../goal.js';
+import { endPlanCloseoutCount, type PlanCloseout } from '../goal-plan-closeout.js';
+import { draftFastFollowup, conversationMessages, automaticFinishEnabled, goalDrivingMode, goalObjectiveFor, goalProgressFor, noteGoalUserAction, onGoalChange } from '../goal.js';
 import { hasEligibleToolInput, finishNeedsBrowserInput, onInputChange, listInputs, enqueueInput } from './input.js';
 
 import { logInfo, logWarn } from '../logger.js';
@@ -151,25 +152,62 @@ async function prepareNotice(sessionId: string, summary: string, userRequested =
     const stopSession = onSessionChange(checkDecision);
     const stopGoal = onGoalChange(checkDecision);
     releaseListeners.add(checkDecision);
+    let closeout: PlanCloseout | null = null;
     try {
       let publishedAt = 0;
       const reply = await retryTaskRequest(async signal => {
         if (!(await currentDecision())) controller.abort(new Error('The turn, settings or user instructions changed; the Goal check was discarded.'));
         signal.throwIfAborted();
-        draft.stage = 'sending'; draft.text = '';
+        draft.stage = 'sending'; draft.text = ''; (closeout as PlanCloseout | null)?.release(); closeout = null;
         return draftFastFollowup(sessionId, AbortSignal.any([signal, AbortSignal.timeout(180000)]), context, text => {
           if (signal.aborted || Date.now() - publishedAt < 250) return;
           publishedAt = Date.now();
           draft.stage = 'answering'; draft.text = text.slice(-8000);
           void recordProgress(sessionId, progressId, `Generating Goal: ${text.slice(-8000)}`, anchor, turnId);
-        }, mode);
+        }, mode, prepared => { closeout = prepared; });
       }, controller.signal, progress => {
         draft.stage = 'sending';
         draft.text = `Goal temporarily unavailable (${progress.error}); retrying in ${Math.ceil(((progress.retryAt ?? Date.now()) - Date.now()) / 1000)} seconds.`;
         void recordProgress(sessionId, progressId, draft.text, anchor, turnId);
       });
       if (!(await currentDecision())) result = 'The turn changed or new user instructions took priority; the old Goal follow-up was discarded.';
-      else if (reply) {
+      else if (reply && typeof reply === 'object') {
+        // #2387: the helper says only the user can act. That is not "no work left" and not a completion
+        // claim, so the finish hold is released (nothing is coming) and the user is told what to do.
+        const action = reply.userAction;
+        try { await releaseSessionFinish(sessionId, turnId); }
+        catch (error) {
+          // The checked turn may have completed before the release read the session: no hold is left, which is what the
+          // release wanted. A different active turn, or a release that failed to be written, still fails here.
+          const ended = await getSession(sessionId);
+          if (ended?.activeTurnId !== null || ended.conversationId !== session.conversationId) throw error;
+        }
+        // The release waited on session reads and recording, so the decision is checked again before it is
+        // saved or shown. currentDecision() cannot be reused: it requires the hold this step just released.
+        const latest = await getSession(sessionId);
+        // The checked turn may itself have ended normally meanwhile (activeTurnId is then null): that is not a
+        // change, but a different active turn is.
+        const unchanged = settingsCurrent() && (latest?.activeTurnId === turnId || latest?.activeTurnId === null) && latest.conversationId === session.conversationId &&
+          getConfig().ui.finishTool && !isChatBlocked(session.conversationId!) &&
+          !(await listInputs()).some(entry => entry.sessionId === sessionId && !entry.finishOwner && !knownInputs.has(entry.id) &&
+            ['queued', 'browser', 'tool', 'sent'].includes(entry.state));
+        if (!unchanged) {
+          logInfo(`finish: the objective, settings, turn or user instructions changed in ${session.conversationId} while the hold was released; the user-action result was discarded`);
+          throw new Error('The turn, settings or user instructions changed; the old Goal result was discarded');
+        }
+        noteGoalUserAction(sessionId, session.conversationId!, turnId, mode, action, objective);
+        endPlanCloseoutCount(session.conversationId!);
+        logInfo(`finish: ${draft.model} says only the user can act in ${session.conversationId}${action ? ` (${action})` : ''}; nothing was queued, the finish hold was released, and the user was told`);
+        notification = 'Desktop notification is unavailable.';
+        if (notify) {
+          try {
+            notification = notify('Goal needs your action', action || 'The Goal helper says only you can take the next step. Review the chat.', sessionId, turnId) === false
+              ? 'The app is open; no desktop notification was shown.'
+              : 'The user has been notified.';
+          } catch { notification = 'The desktop notification could not be shown.'; }
+        }
+        result = `Goal helper says only the user can take the next step${action ? `: ${action}` : ''}. No follow-up was queued. The finish hold was released; ChatGPT may complete its answer and tell the user. ${notification}`;
+      } else if (reply) {
         if ((await listInputs()).some(entry => entry.sessionId === sessionId && ['queued', 'browser', 'tool'].includes(entry.state))) {
           result = `${notification} New user instructions took priority; the automatic follow-up was discarded.`;
         } else {
@@ -195,6 +233,8 @@ async function prepareNotice(sessionId: string, summary: string, userRequested =
           } else {
             await enqueueInput({ id, sessionId, text: reply, mode: 'auto', dueAt: Date.now(), model: null, reasoningEffort: null },
               { turnId, periodic: false, mode, ...(userRequested ? { userRequested: true } : {}) });
+            // A question about open plan steps counts against the chat's asks only now that it is queued.
+            (closeout as PlanCloseout | null)?.commit();
             result = `${notification} An automatic Goal instruction is queued once. ${REMAINING}`;
           }
         }
@@ -212,11 +252,13 @@ async function prepareNotice(sessionId: string, summary: string, userRequested =
         result = `Goal helper says the goal is met, which is unverified. The finish hold was kept. ${notification} ${REMAINING}`;
       } else if (mode === 'goal') {
         await releaseSessionFinish(sessionId, turnId);
+        // Accepted only once the hold is really released; a hold kept, or a release that failed, keeps the count.
+        (closeout as PlanCloseout | null)?.accept();
         result = 'Goal found no remaining requested work. The finish hold was released; ChatGPT may complete its answer.';
       }
     } catch (error) {
       result = `${notification} Goal follow-up was not available: ${(error as Error).message}. ${REMAINING}`;
-    } finally { stopInput(); stopSession(); stopGoal(); releaseListeners.delete(checkDecision); }
+    } finally { (closeout as PlanCloseout | null)?.release(); stopInput(); stopSession(); stopGoal(); releaseListeners.delete(checkDecision); }
     const recorded = await recordProgress(sessionId, progressId, result, anchor, turnId, undefined, unverifiedStop ? 'helper_stop_unverified' : undefined);
     if (unverifiedStop && !recorded) logWarn(`finish: unverified stop could not be recorded in ${session.conversationId}`);
     return result;

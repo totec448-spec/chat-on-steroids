@@ -9,7 +9,7 @@ const section = source.slice(source.indexOf('  let pluginRefreshBusy = false;'),
 const askSection = source.slice(source.indexOf('  async function ask(message, current = null) {'), source.indexOf('  /**\n   * Whether a worker reply'));
 const id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 const tools = [{ name: 'read', description: 'Read current.', inputSchema: { type: 'object' } }];
-function workflow(options: { unchanged?: boolean; deny?: boolean; navigateDuringClaim?: boolean; navigateHrefDuringClaim?: boolean; refreshAvailable?: boolean; href?: string; observeOnly?: boolean } = {}) {
+function workflow(options: { unchanged?: boolean; deny?: boolean; navigateDuringClaim?: boolean; navigateHrefDuringClaim?: boolean; refreshAvailable?: boolean; href?: string; observeOnly?: boolean; requestAppId?: string; manualRecreation?: boolean } = {}) {
   let refreshed = false;
   const click = vi.fn(() => { refreshed = true; });
   const href = options.href ?? `https://chatgpt.com/?cos-plugin-refresh=${id}#settings/Plugins/plugin_asdk_app_synthetic`;
@@ -26,7 +26,7 @@ function workflow(options: { unchanged?: boolean; deny?: boolean; navigateDuring
   });
   context.ask = ask;
   vm.runInContext(`${section}\nwaitPageView = async (read, current) => current() ? read() : null; globalThis.run = refreshManagedPlugin;`, context);
-  return { click, ask, run: () => (context.run as Function)({ id, appId: 'asdk_app_synthetic', connectorName: 'Chat On Steroids Core', tools, observeOnly: options.observeOnly }) };
+  return { click, ask, run: () => (context.run as Function)({ id, appId: options.requestAppId ?? 'asdk_app_synthetic', connectorName: 'Chat On Steroids Core', tools, observeOnly: options.observeOnly, manualRecreation: options.manualRecreation }) };
 }
 it('claims before exactly one click and completes only a newly observed matching schema', async () => {
   const h = workflow();
@@ -34,6 +34,14 @@ it('claims before exactly one click and completes only a newly observed matching
   expect(h.click).toHaveBeenCalledTimes(1);
   expect(h.ask.mock.calls.map(([message]) => message.action)).toEqual(['claim', 'complete']);
   expect(h.ask.mock.invocationCallOrder[0]).toBeLessThan(h.click.mock.invocationCallOrder[0]!);
+});
+it.each([false, true])('manual recreation reports only a complete current replacement declaration (current=%s)', async unchanged => {
+  const h = workflow({ unchanged, observeOnly: true, manualRecreation: true, requestAppId: 'asdk_app_previous',
+    href: `https://chatgpt.com/settings/plugins-settings/plugin_asdk_app_synthetic?cos-plugin-refresh=${id}` });
+  expect(await h.run()).toBe(unchanged);
+  expect(h.click).not.toHaveBeenCalled();
+  expect(h.ask.mock.calls.map(([message]) => message.action)).toEqual([unchanged ? 'current' : 'fail']);
+  if (unchanged) expect(h.ask.mock.calls[0]![0]).toMatchObject({ appId: 'asdk_app_synthetic', tools });
 });
 // Measured on Windows 2026-10-13 (2.1.36 release round). ChatGPT's plugin page does not show the
 // tool list, so the new tools arriving after the click change no element on the page. The only
@@ -264,7 +272,7 @@ it.each(['current', 'manual', 'claim', 'fail', 'complete'] as const)(
 );
 const nativeFixtures: JSDOM[] = [];
 afterEach(() => { for (const dom of nativeFixtures.splice(0)) dom.window.close(); });
-function nativeInstalledWorkflow(appId: string | null = null, observeOnly = true, realWait = false) {
+function nativeInstalledWorkflow(appId: string | null = null, observeOnly = true, realWait = false, manualRecreation = false) {
   const listed = `https://chatgpt.com/settings/plugins-settings?cos-plugin-refresh=${id}`;
   const dom = new JSDOM('<main><a href="/settings/plugins-settings/plugin_asdk_app_synthetic"><span>Chat On Steroids Core</span></a></main>', { runScripts: 'outside-only', url: listed });
   nativeFixtures.push(dom);
@@ -289,7 +297,7 @@ function nativeInstalledWorkflow(appId: string | null = null, observeOnly = true
     CLF_DOM: { generating: () => false, pluginManagementIdle: () => true, pluginInstalledButtons: installed, pluginRefreshView: view } });
   vm.runInContext(`${section}\n${realWait ? '' : 'waitPageView = async (read, current) => current() ? read() : null;'} globalThis.run = refreshManagedPlugin;`, context);
   return { dom, link, click, installed, view, assign, ask, replace, location, checks,
-    run: () => (context.run as Function)({ id, appId, surface: 'core', connectorName: 'Chat On Steroids Core', tools, observeOnly }) as Promise<boolean> };
+    run: () => (context.run as Function)({ id, appId, surface: 'core', connectorName: 'Chat On Steroids Core', tools, observeOnly, manualRecreation }) as Promise<boolean> };
 }
 it('navigates the sole reverified native link with custody attached before inspecting its card', async () => {
   const h = nativeInstalledWorkflow();
@@ -321,6 +329,25 @@ it.each(['unbound', 'bound', 'duplicate'])('inspects a recreated configured-name
   expect(h.click).not.toHaveBeenCalled();
   expect(h.view).not.toHaveBeenCalled();
   expect(h.ask.mock.calls.map(([message]) => message.action)).toEqual(mode === 'unbound' ? [] : ['fail']);
+});
+it.each(['absent', 'present', 'hidden', 'disabled', 'duplicate'])('manual recreation reads a replacement only when the previous native link is absent (%s)', async mode => {
+  const previous = 'asdk_app_previous';
+  const h = nativeInstalledWorkflow(previous, true, false, true);
+  if (mode === 'duplicate') h.link.after(h.link.cloneNode(true));
+  if (['present', 'hidden', 'disabled'].includes(mode)) {
+    const old = h.dom.window.document.createElement('a');
+    old.href = '/settings/plugins-settings/plugin_' + previous;
+    old.innerHTML = '<span>Old renamed connector</span>';
+    if (mode === 'hidden') old.hidden = true;
+    if (mode === 'disabled') Object.defineProperty(old, 'disabled', { value: true });
+    h.link.after(old);
+  }
+  expect(await h.run()).toBe(mode === 'absent' || mode === 'present');
+  if (mode === 'absent') expect(h.assign).toHaveBeenCalledExactlyOnceWith(pathRouted);
+  else if (mode === 'present') expect(h.assign).toHaveBeenCalledExactlyOnceWith(pathRouted.replace('asdk_app_synthetic', previous));
+  else expect(h.assign).not.toHaveBeenCalled();
+  expect(h.click).not.toHaveBeenCalled();
+  expect(h.ask.mock.calls.map(([message]) => message.action)).toEqual(mode === 'absent' || mode === 'present' ? [] : ['fail']);
 });
 it.each(['hidden', 'disabled'])('does not replace a proven-ID row that is still installed but unavailable (%s)', async mode => {
   const h = nativeInstalledWorkflow(null, false);
@@ -513,6 +540,62 @@ it.each([
   const context = vm.createContext({ URL });
   vm.runInContext(`${code}\nglobalThis.marker = pluginRefreshMarker;`, context);
   expect((context.marker as Function)({ url })).toBe(own ? id : null);
+});
+it('retains the last completed schema diagnostic when the final poll is still pending at the deadline', async () => {
+  vi.useFakeTimers();
+  const dom = new JSDOM('<html><body></body></html>', { runScripts: 'outside-only', url: pathRouted });
+  try {
+    const win = dom.window;
+    win.setTimeout = setTimeout as any; win.clearTimeout = clearTimeout as any;
+    const start = Date.now();
+    let pendingPolls = 0;
+    win.postMessage = (data: any) => {
+      if (data.source !== 'clf-plugin-ask') return;
+      if (Date.now() - start >= 59_750) { pendingPolls++; return; }
+      queueMicrotask(() => win.dispatchEvent(new win.MessageEvent('message', {
+        data: { source: 'clf-plugin-reply', v: 1, nonce: data.nonce, plugin: null, diagnostic: 'schema_bound' },
+        source: win as unknown as Window, origin: win.location.origin
+      })));
+    };
+    win.eval(domSource);
+    const api = (win as any).CLF_DOM;
+    const ask = vi.fn(async (_message: { action: string; diagnostic?: string }) => ({ data: { ok: true } }));
+    const context = vm.createContext({ URL, Date, setTimeout, clearTimeout, setInterval, clearInterval,
+      pageViewChecks: new Set(), MutationObserver: win.MutationObserver, document: win.document,
+      alive: true, generating: false, epoch: 1, ask, location: win.location,
+      t: (_key: string, fallback: string) => fallback,
+      CLF_DOM: { generating: () => false, pluginManagementIdle: () => true, pluginRefreshView: api.pluginRefreshView }
+    });
+    vm.runInContext(section + '\nglobalThis.run = refreshManagedPlugin;', context);
+    const result = (context.run as Function)({ id, appId: 'asdk_app_synthetic', connectorName: 'Chat On Steroids Core', tools });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await result).toBe(false);
+    expect(pendingPolls).toBeGreaterThan(0);
+    expect(ask.mock.calls.map(([message]) => [message.action, message.diagnostic])).toEqual([['fail', 'schema_bound']]);
+    expect(context.pageViewChecks.size).toBe(0);
+  } finally { dom.window.close(); vi.useRealTimers(); }
+});
+it('relays the schema refusal reason only for the owned failed card', async () => {
+  const ask = vi.fn(async (_message: { action: string; diagnostic?: string }) => ({ data: { ok: true } }));
+  const context = vm.createContext({ URL, alive: true, generating: false, epoch: 1, ask, t: (_key: string, fallback: string) => fallback,
+    location: { pathname: '/settings/plugins-settings/plugin_asdk_app_synthetic', hash: '', href: pathRouted },
+    CLF_DOM: { generating: () => false, pluginManagementIdle: () => true, pluginRefreshView: (...args: any[]) => { args[4]?.('schema_bound'); return null; } }
+  });
+  vm.runInContext(`${section}\nwaitPageView = async (read, current) => current() ? read() : null; globalThis.run = refreshManagedPlugin;`, context);
+  expect(await (context.run as Function)({ id, appId: 'asdk_app_synthetic', connectorName: 'Chat On Steroids Core', tools })).toBe(false);
+  expect(ask.mock.calls.map(([message]) => [message.action, message.diagnostic])).toEqual([['fail', 'schema_bound']]);
+});
+it('retains a closed schema diagnostic during an explicit replacement read without claiming Refresh', async () => {
+  const ask = vi.fn(async (_message: { action: string; diagnostic?: string }) => ({ data: { ok: true } }));
+  const read = vi.fn((...args: any[]) => { args[4]?.('schema_accessor'); return null; });
+  const context = vm.createContext({ URL, alive: true, generating: false, epoch: 1, ask, t: (_key: string, fallback: string) => fallback,
+    location: { pathname: '/settings/plugins-settings/plugin_asdk_app_synthetic', hash: '', href: pathRouted },
+    CLF_DOM: { generating: () => false, pluginManagementIdle: () => true, pluginRefreshView: read }
+  });
+  vm.runInContext(`${section}\nwaitPageView = async (read, current) => current() ? read() : null; globalThis.run = refreshManagedPlugin;`, context);
+  expect(await (context.run as Function)({ id, appId: 'asdk_app_previous', connectorName: 'Chat On Steroids Core', tools, observeOnly: true, manualRecreation: true })).toBe(false);
+  expect(read.mock.calls[0]?.[2]).toBeNull();
+  expect(ask.mock.calls.map(([message]) => [message.action, message.diagnostic])).toEqual([['fail', 'schema_accessor']]);
 });
 it('owns the path-routed settings page, so an unreadable card is reported rather than silent', async () => {
   const ask = vi.fn(async (_message: { action: string; error?: string }) => ({ data: { ok: true } }));

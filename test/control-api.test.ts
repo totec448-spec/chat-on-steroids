@@ -52,7 +52,7 @@ afterAll(async () => {
 async function readEndpoint() {
   const endpoint = JSON.parse(await fs.readFile(path.join(dir, 'control-api', 'endpoint.json'), 'utf8'));
   const token = (await fs.readFile(path.join(dir, 'control-api', 'token'), 'utf8')).trim();
-  return { ...endpoint, token } as { port: number; pid: number; protocol: number; token: string };
+  return { ...endpoint, token } as { port: number; pid: number; protocol: number; startedAt: string; token: string };
 }
 
 function request(
@@ -94,6 +94,44 @@ describe('local control API listener', () => {
     await controlApi.startControlApi();
     const second = await readEndpoint();
     expect(second.token).not.toBe(first.token);
+  });
+
+  it('publishes the exact listener timestamp in authenticated health', async () => {
+    const uptime = vi.spyOn(process, 'uptime').mockReturnValue(123.456);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      await controlApi.startControlApi();
+      const first = await readEndpoint();
+      const readHealth = (endpoint: typeof first) => request(endpoint.port, '/v1/health', {
+        headers: { authorization: `Bearer ${endpoint.token}` }
+      });
+      const initial = await readHealth(first);
+      expect(initial.status).toBe(200);
+      expect(initial.body.listenerStartedAt).toBe(first.startedAt);
+      // Keep the legacy field tied to process uptime, independently of the listener timestamp.
+      expect(initial.body.startedAt).toBe(new Date(Date.now() - 123.456 * 1000).toISOString());
+
+      vi.setSystemTime(new Date('2026-01-01T00:00:05.000Z'));
+      const repeated = await readHealth(first);
+      expect(repeated.status).toBe(200);
+      expect(repeated.body.listenerStartedAt).toBe(first.startedAt);
+      await controlApi.startControlApi();
+      expect((await readHealth(first)).body.listenerStartedAt).toBe(first.startedAt);
+
+      await controlApi.stopControlApi();
+      vi.setSystemTime(new Date('2026-01-01T00:00:10.000Z'));
+      await controlApi.startControlApi();
+      const second = await readEndpoint();
+      expect(second.token).not.toBe(first.token);
+      expect(second.startedAt).not.toBe(first.startedAt);
+      const restarted = await readHealth(second);
+      expect(restarted.status).toBe(200);
+      expect(restarted.body.listenerStartedAt).toBe(second.startedAt);
+    } finally {
+      vi.useRealTimers();
+      uptime.mockRestore();
+    }
   });
 
   it('starting twice keeps one listener', async () => {

@@ -63,7 +63,7 @@
     "message": "команда не разрешила вход в Project; ничего не отправлено"
   },
   "content_bootstrap_project_open_failed": {
-    "message": "ChatGPT не смог открыть исходный Project по встроенной ссылке; ничего не отправлено"
+    "message": "ChatGPT не смог открыть исходный Project; ничего не отправлено"
   },
   "content_bootstrap_project_source_changed": {
     "message": "запись Project больше не соответствует исходному диалогу; ничего не отправлено"
@@ -1378,5 +1378,14 @@
   },
   "content_revival_draft_appeared": {
     "message": "Пока готовилось пробуждение воркера, в чат что-то ввели, поэтому пробуждение не заменило этот текст."
+  },
+  "content_stage_retrying_open": {
+    "message": "Повторная попытка открыть новый чат"
+  },
+  "content_retry_open_at": {
+    "message": "ChatGPT не открыл проект вовремя. Передача сохранена; приложение повторит попытку в $1."
+  },
+  "content_retry_open_soon": {
+    "message": "ChatGPT не открыл проект вовремя. Передача сохранена; приложение скоро повторит попытку."
   }
 }

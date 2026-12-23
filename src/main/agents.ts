@@ -4884,12 +4884,8 @@ export function hasActiveWorkers(): boolean {
 /** Any dormant worker conversation remains an identity fence, reusable or terminal. */
 export function hasDormantWorkerLeases(): boolean {
   for (const dormant of dormantRuns.values()) {
-    if (
-      [...dormant.agents.values()].some(
-        (agent) => agent.info.role === 'worker' && Boolean(agent.info.conversationId)
-      )
-    ) {
-      return true;
+    for (const agent of dormant.agents.values()) {
+      if (agent.info.role === 'worker' && agent.info.conversationId) return true;
     }
   }
   return false;
@@ -4984,6 +4980,15 @@ export function agentForConversation(conversationId: string): string | null {
  */
 export function agentForOwnedConversation(conversationId: string): string | null {
   return agentInfoForOwnedConversation(conversationId)?.id ?? null;
+}
+
+/** Exact incarnation fence for a recovery that can move every prime family of a chat.
+ * An unpublished family cannot be moved by a historical repair; never use a display id
+ * or the aggregate prime's optional runId as the identity of several retained fleets. */
+export function primeOwnershipFence(conversationId: string): string | null {
+  const owners = allFamilies().filter(owner => owner.primeConversationId === conversationId);
+  if (owners.some(owner => unpublishedRuns.has(owner as Run))) return null;
+  return JSON.stringify(owners.map(familyKey).sort());
 }
 
 /** Exact prime identity for presentation; does not activate or adopt a parked run. */

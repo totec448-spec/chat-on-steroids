@@ -26,4 +26,6 @@ export interface PluginRefreshRequest extends PluginPublication {
   appId: string | null;
   /** Re-read declarations only; a mismatch cannot grant another Refresh click. */
   observeOnly?: boolean;
+  /** Explicit recovery of a manually recreated connector; never authorizes a click. */
+  manualRecreation?: boolean;
 }

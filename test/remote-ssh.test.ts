@@ -1,9 +1,48 @@
 import { spawn } from 'node:child_process';
 import { existsSync, promises as fs } from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { parseRemote, remoteCommand, remoteLoginShell, shellQuote, sshArgs, sshFailure, openSftp, closeRemoteSessions, sftpFor } from '../src/main/remote/ssh.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sftpFs } from '../src/main/remote/project-fs.js';
+import { listDirectoryLevel } from '../src/main/codex/read-backend.js';
+import { parseRemote, remoteCommand, remoteLoginShell, shellQuote, sshArgs, sshFailure, openSftp, closeRemoteSessions, sftpFor, setSftpOpenerForTests } from '../src/main/remote/ssh.js';
 import { makeTempDir, removeTempDir } from './helpers.js';
+
+it('leaves links opaque and only looks up regular files missing a size', async () => {
+  const file = { isFile: true, isDirectory: false, isSymbolicLink: false, size: 0 };
+  const client = {
+    closed: false,
+    readdir: async () => [
+      { ...file, name: 'link', isSymbolicLink: true, isFile: false, size: 17 },
+      { ...file, name: 'missing', sizeMissing: true },
+      { ...file, name: 'empty' }
+    ],
+    lstat: async () => ({ ...file, size: 42 })
+  };
+  setSftpOpenerForTests(async () => client as unknown as Awaited<ReturnType<typeof sftpFor>>);
+  try {
+    const remote = sftpFs({ host: 'box', path: '/app' });
+    const entries = await remote.readDirectory('/app', true);
+    expect(entries.find(e => e.fileName === 'link')).toEqual({ fileName: 'link', isFile: false, isDirectory: false });
+    expect(entries.find(e => e.fileName === 'missing')).not.toHaveProperty('size');
+    const metadata = vi.spyOn(remote, 'getMetadata');
+    const page = await listDirectoryLevel('/app', '/app', 10, true, remote);
+    expect(page.entries.map(e => [e.name, e.bytes])).toEqual([['empty', 0], ['link', null], ['missing', 42]]);
+    expect(metadata.mock.calls).toEqual([['/app/missing']]);
+  } finally { setSftpOpenerForTests(null); }
+});
+
+it('shares a single replacement when two directory reads find the same closed client', async () => {
+  const remote = { host: 'box', path: '/project' };
+  let opens = 0;
+  setSftpOpenerForTests(async () => ({ closed: ++opens === 1 } as Awaited<ReturnType<typeof sftpFor>>));
+  try {
+    await sftpFor(remote);
+    const [first, second] = await Promise.all([sftpFor(remote), sftpFor(remote)]);
+    expect(opens).toBe(2);
+    expect(first).toBe(second);
+    expect(await sftpFor(remote)).toBe(first);
+  } finally { setSftpOpenerForTests(null); }
+});
 
 describe('SSH project addresses', () => {
   it('accepts ssh config aliases, user@host, a port and an absolute path', () => {

@@ -112,6 +112,7 @@ export const MAIN_TEXTS = [
   'Open an app',
   'Use the mouse and keyboard',
   '{0} in {1}',
+  '{0}, then read the window',
   'Go ahead',
   'Not now',
   'Open {0}',
@@ -151,7 +152,14 @@ export const MAIN_TEXTS = [
   "waits for your approval",
   "working",
   "{0} more",
-  "This is a test from Chat On Steroids. Telegram notifications work."
+  "This is a test from Chat On Steroids. Telegram notifications work.",
+  // The message a Goal sends to the chat when update_plan still lists unfinished steps (goal-plan-closeout.ts).
+  'Before this is finished: update_plan still lists these steps as unfinished:',
+  '- {0} (in progress)',
+  '- {0} (pending)',
+  '- and {0} more',
+  'For each one, either finish it and mark it completed in update_plan, or mark it completed and say in one line why it is no longer needed (for example because the request changed).',
+  'If only I can do a step, say which one. Then give the final answer.'
 ] as const;
 
 export type MainText = typeof MAIN_TEXTS[number];

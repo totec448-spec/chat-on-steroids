@@ -140,7 +140,9 @@ import {
   registerNativeWindowActivation,
   trackNormalWindowBounds,
   shouldBeginAppBootstrap,
-  shouldQuitOnWindowAllClosed
+  shouldQuitOnWindowAllClosed,
+  shouldShowTrayIcon,
+  reconcileTrayState
 } from './window-lifecycle.js';
 import { linuxTrayReachable } from './linux-tray.js';
 import { trayGuidArgsForPlatform, trayImageSpec } from './tray-image.js';
@@ -428,25 +430,26 @@ function trayIcon(running: boolean): Electron.NativeImage {
   return image;
 }
 
-function refreshTray(): void {
-  if (!tray) return;
+function refreshTray(target?: unknown): void {
+  const current = target instanceof Tray ? target : tray;
+  if (!current) return;
   const state = getStatus().state;
   const connected = state === 'connected';
   const offline = state === 'offline';
   // Offline keeps the running icon: the bridge is up, the internet is not.
   const running = connected || offline;
   const label = mainText(connected ? 'Connected' : offline ? (getStatus().offlineCause === 'service' ? 'OpenAI outage' : 'No internet') : 'Not connected');
-  tray.setImage(trayIcon(running));
+  current.setImage(trayIcon(running));
   // Not lowercased: that would break translated nouns ("Keine Internetverbindung").
-  tray.setToolTip(`${mainText(appBrand.displayName)} — ${label}`);
+  current.setToolTip(`${mainText(appBrand.displayName)} — ${label}`);
   const cosBrowser = loadedCosBrowser();
-  tray.setContextMenu(
+  current.setContextMenu(
     Menu.buildFromTemplate([
       { label, enabled: false },
       { type: 'separator' },
       { label: mainText('Open'), click: windowActivation.request },
-      // The CoS browser lives in the tray: its windows never sit in a taskbar or dock. Only once
-      // it is selected and loaded; the default extension path shows exactly the menu it had.
+      // Offer browser recovery here only when the built-in browser is selected and loaded.
+      // The default extension path keeps the same menu.
       ...(cosBrowser && getConfig().ui.chatBrowser === 'cos' ? [{
         label: mainText(cosBrowser.visible() ? 'Hide browser' : 'Show browser'),
         click: () => {
@@ -467,6 +470,28 @@ function refreshTray(): void {
         }
       }
     ])
+  );
+}
+
+function syncTray(): void {
+  if (quitting) {
+    logInfo('tray icon: skipping visibility sync during shutdown');
+    return;
+  }
+  const visible = shouldShowTrayIcon(process.platform, getConfig().ui.showTrayIcon);
+  tray = reconcileTrayState(
+    tray,
+    visible,
+    () => {
+      const created = new Tray(trayIcon(false), ...trayGuidArgsForPlatform());
+      created.on('click', windowActivation.request);
+      return created;
+    },
+    target => {
+      tray = target;
+      refreshTray(target);
+    },
+    logInfo
   );
 }
 
@@ -511,9 +536,12 @@ void app.whenReady().then(async () => {
   try { await initSkillsPath(userData); }
   catch (error) { logWarn(`Skills library unavailable: ${error instanceof Error ? error.message : String(error)}`); }
   initDurableStore(userData);
-  startupTiming.restore(await readDurable<unknown>(STARTUP_STATE));
-  savedWindowBounds = await readDurable<unknown>(WINDOW_BOUNDS_STATE);
-  restoreMainTextTranslations(await readDurable<unknown>(MAIN_TEXTS_STATE));
+  const [savedTiming, bounds, translations] = await Promise.all([
+    readDurable<unknown>(STARTUP_STATE), readDurable<unknown>(WINDOW_BOUNDS_STATE), readDurable<unknown>(MAIN_TEXTS_STATE)
+  ]);
+  startupTiming.restore(savedTiming);
+  savedWindowBounds = bounds;
+  restoreMainTextTranslations(translations);
   refreshNativeBrand(window);
   onMainTextsChange(() => refreshNativeBrand(window));
   await loadConnectorIdentity();
@@ -713,19 +741,19 @@ void app.whenReady().then(async () => {
   nativeTheme.themeSource = getConfig().ui.theme;
   // System (#1914): the window follows the operating system when it switches.
   watchSystemTheme(() => getConfig().ui, () => window, refreshPetOverlayAppearance);
-  const savedGoalObjectives = await readDurable<GoalObjectivesSnapshot>(GOAL_OBJECTIVES_STATE);
+  const [savedGoalObjectives, savedGoalSwitches, savedGoalOutcomes, savedGoalReplies, helperSize] = await Promise.all([
+    readDurable<GoalObjectivesSnapshot>(GOAL_OBJECTIVES_STATE),
+    readDurable<GoalSwitchesSnapshot>(GOAL_SWITCHES_STATE),
+    readDurable<GoalOutcomesSnapshot>(GOAL_OUTCOMES_STATE),
+    readDurable<GoalRepliesSnapshot>(GOAL_REPLIES_STATE),
+    readDurable<unknown>(GOAL_HELPER_SIZE_STATE)
+  ]);
   if (windowActivation.isDisabled()) return;
   restoreGoalObjectives(savedGoalObjectives);
-  const savedGoalSwitches = await readDurable<GoalSwitchesSnapshot>(GOAL_SWITCHES_STATE);
-  if (windowActivation.isDisabled()) return;
   restoreGoalSwitches(savedGoalSwitches);
-  const savedGoalOutcomes = await readDurable<GoalOutcomesSnapshot>(GOAL_OUTCOMES_STATE);
-  if (windowActivation.isDisabled()) return;
   restoreGoalOutcomes(savedGoalOutcomes);
-  const savedGoalReplies = await readDurable<GoalRepliesSnapshot>(GOAL_REPLIES_STATE);
-  if (windowActivation.isDisabled()) return;
   restoreGoalReplies(savedGoalReplies);
-  restoreGoalHelperSize(await readDurable(GOAL_HELPER_SIZE_STATE));
+  restoreGoalHelperSize(helperSize);
   // Request ownership must exist before either side of the bridge can race in. A request id
   // that was proved yesterday remains the same workflow today even if its ChatGPT tab closed.
   await restoreRequestCorrelations();
@@ -863,7 +891,8 @@ void app.whenReady().then(async () => {
     () => {
       quitting = true;
       app.quit();
-    }
+    },
+    syncTray
   );
   // Chats are restored here; the window, once enabled, can ask for its state before the pet overlay is ready.
   markStartup('restored');
@@ -877,7 +906,7 @@ void app.whenReady().then(async () => {
   // Dock activation/re-launch can safely recreate or focus it.
   registerNativeWindowActivation(app, windowActivation.request);
 
-  tray = new Tray(trayIcon(false), ...trayGuidArgsForPlatform());
+  syncTray();
   if (process.platform === 'linux') void linuxTrayReachable().then(reachable => {
     linuxTrayVisible = reachable;
     const recover = trayRecovery.answered({ reachable, windowAlive: !!window && !window.isDestroyed(), quitting });
@@ -886,8 +915,6 @@ void app.whenReady().then(async () => {
       window.show(); window.minimize();
     }
   });
-  tray.on('click', windowActivation.request);
-  refreshTray();
   onStatusChange(refreshTray);
   // The built-in browser's own hooks live in its module, which loads only once it is selected.
   onCosBrowserLoaded(cosBrowser => { cosBrowser.onChange(refreshTray); refreshTray(); });

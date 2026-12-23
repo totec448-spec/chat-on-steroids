@@ -40,6 +40,7 @@ describe('browser extension release custody',()=>{
     expect(await control.execute(list)).toMatchObject({value:{ownedOnly:true,total:2,nextOffset:1,tabs:[{tabId:expect.stringMatching(/:17$/),owned:true}]}});
     expect(await control.execute({...list,args:{...list.args,offset:1}})).toMatchObject({value:{total:2,nextOffset:null,tabs:[{tabId:expect.stringMatching(/:20$/),owned:true}]}});
     expect(await control.execute({...list,args:{...list.args,filter:'Other'}})).toMatchObject({value:{total:0,tabs:[]}});
+    expect(await control.execute({...command('list','session:empty'),args:{action:'list',ownedOnly:true}})).toMatchObject({value:{ownedOnly:true,total:0,nextOffset:null,tabs:[]}});
     expect(await control.execute({...list,args:{action:'list'}})).toMatchObject({value:{total:4}});
   });
   it('does not disclose an owned-only list after read permission is revoked',async()=>{

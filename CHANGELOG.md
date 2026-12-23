@@ -9,6 +9,100 @@ The app and the browser extension in `extension/` are versioned together. **Relo
 extension after updating the app**. If their bridge protocols are incompatible,
 the app refuses the extension and asks you to reload the matching copy.
 
+## [2.1.61] — Compact & Resume back in Projects, queued messages that say why they wait, an optional usage chip, and a round of accessibility fixes
+Compact & Resume enters a Project again from ChatGPT's new sidebar, a queued message says what it is waiting for, an optional chip shows your ChatGPT usage limits beside the message box, and contrast, keyboard and screen reader fixes reach many screens. Windows Desktop tools can wait for and observe the screen, and an `apply_patch` move that fails no longer loses a binary file.
+### 👉 After updating
+- Nothing to do. The browser extension updates itself. If you run the unpacked extension from a checkout, reload it: the Compact & Resume fix and the new approval choice are in the extension.
+- Desktop pets stand at their default place once, because their positions are now saved by the app (see Better).
+### ✨ New
+- **Compact & Resume enters a Project again.** On 2.1.60 a handoff into a native ChatGPT Project could stop with `project entry source-ready-timeout:last=candidate-count-0`: the new ChatGPT sidebar shows a Project row with its own new-chat button but no link to the Project's home, which the app looked for. The app now finds the row by the Project's own ID and uses its new-chat button, and keeps the old link for older layouts. (#2438, #2445, #2619)
+- **A queued message says why it waits.** Instead of only "Queued", the row now says what holds the message back: an earlier message goes first, the turn it follows has not ended, the chat's tab was closed, the chat is blocked, it has no ChatGPT conversation yet, or it is being restored from the archive. The same reason is written to the log. Nothing is sent earlier or later than before. (#2559, #2378)
+- **An optional usage chip in the composer.** A switch in Settings > Usage ("Show ChatGPT usage limits in the composer") puts a chip beside the context meter, such as "5 h: 72% left · Weekly: 41% left". When the numbers are older than ten minutes it says "Last seen 14m ago" instead of a percent, and with nothing known it stays hidden. It is off by default and opens Settings > Usage when clicked. (#2583)
+- **"Allow in this chat" on the tool approval card.** A card that ChatGPT shows again with exactly the same lines is answered Allow once for you, in that chat only. It ends on Revoke, after 10 idle minutes, after 10 uses and on restart, never covers other words or Deny, and writes a log line for every automatic Allow. (#2555, #2393)
+- **Close idle chat pages.** A new option in Settings > Browser closes the page of one of your own chats after it has been idle for the time you choose, only when that is provably safe, and the next message opens it again. It is off by default. (#2558, #2303)
+- **Goal says when only you can act.** When the only work left is something you must do, the Goal row reads "Goal needs your action" with that action, instead of "Goal reached". (#2556, #2387)
+- **Goal asks about open plan steps before it stops.** When Goal is about to stop while the chat's `update_plan` still lists unfinished steps, it sends the chat one message listing them, at most twice per chat, and then accepts the stop. (#2557)
+- **Windows Desktop tools can wait and observe.** `get_window_state` takes an optional `wait` (the window comes to the foreground, or a piece of UI appears or disappears, within 0 to 10 seconds), and the eight Windows input methods take an optional `observe` that returns fresh UI state right after the action, so a model no longer needs extra round trips. Desktop Ask tells you about the additional read. (#2611, #2613)
+### 💪 Better
+- **Resume and Wake keep the model and effort you chose** when ChatGPT's model list could not be refreshed, instead of silently dropping them before the picker could confirm. A later successful read still applies the usual fallback. (#2251, #2085)
+- **`apply_patch` no longer loses a binary file when a move fails.** If removing the source fails halfway, an existing destination that is not text is restored from its exact bytes instead of deleted. A destination that cannot be read or is over 64 MiB makes the move fail before anything is written, and the message says what was and was not changed. (#2616, #2614)
+- **Turning on a desktop pet no longer asks for the macOS Keychain password.** The pet overlay used a saved-data browser session whose cookie key lives in the Keychain; it now uses a private in-memory one, and the app saves where each pet stands. Pets stand at their default place once after this update. (#2535)
+- **An unlocked Instant fallback is accepted.** With the shared ChatGPT allowance used up, the native picker shows Instant (locked) while keeping another effort in its control; an Instant send is no longer refused as unconfirmed. (#2577, #2571)
+- **The usage windows are named neutrally.** Rows from ChatGPT's own usage report no longer say "Codex usage, not your ChatGPT chats", as the Chat and Codex limits are shared on many accounts. The `usage` tool names the groups the same way. (#2581)
+- **The maximum-length notice explains the context meter.** It now says the limit was ChatGPT's own, that the meter is only the app's estimate and can read well below it, and where to lower "Compact automatically"; for a Pro chat it says to start Compact & Resume by hand. (#2579, #2513)
+- **Compact & Resume is steadier.** A completed handoff whose final turn is already in the journal is recovered without waiting for a later page checkpoint, and a queued message re-checks which conversation owns it before sending after a chat moves. (#2552, #2536)
+- **Plugin Refresh stays available** when ChatGPT redraws a plugin card and moves its Refresh action to another button. (#2569)
+- **Goal keeps earlier answers in a long chat.** Follow-ups that the page typed for Goal or Loop were counted as your corrections and pushed every earlier reply out of the helper's view in chats of about 120 turns. They are now read as automatic. (#2600, #2598)
+- **Offline Goal names the templates.** A draft made by the offline templates no longer shows the unused API model as its writer, and the plan note no longer claims a model reads it. (#2595, #2591)
+- **Git messages are read in English.** A non-English system no longer makes a folder that is not a repository look unavailable, or hides the advice for a missing Git name and email or a rejected push. (#2602, #2601)
+- **PowerShell paths with a curly apostrophe work.** Names such as `Don’t Stop.md` or a Windows folder `O’Brien` no longer end the quoted string early. (#2576)
+- **A long text is no longer cut inside an emoji** in search results, notifications, bookmark excerpts, chat names and the Goal helper's request. (#2578)
+- **The Diagnostics report describes the browser you chose.** With the built-in browser chosen, it no longer describes an idle external Chrome. (#2596, #2592)
+### ♿ Accessibility
+- **Text keeps 4.5:1 contrast** on hovered rows, popovers, colour washes and locked permission groups, in light and dark. (#2580)
+- **Controls have names.** The permission switches and the sub-agents switch are named for screen readers, the Checks close button has a name, and a plugin card is named by what it shows. (#2582, #2585)
+- **The keyboard can scroll code blocks.** Each one is a labelled region with a visible focus ring, and keeps its focus through a language change. (#2584)
+- **Cut text can be read in full.** Labels and titles that end in an ellipsis show the whole text as a tooltip, and dialog titles wrap. (#2588)
+- **German and Russian text wraps** in a 360 px settings window instead of running past its box. (#2589)
+### 🔧 For developers
+- Diagnostic log lines say which condition held a call for page evidence and how the hold ended, include the identity diagnostic for `update_plan` refusals, and record each decision the tunnel supervisor takes when a client is replaced, with the errors it used to drop. (#2554, #2514, #2537, #2542, #2541, #2603, #2572)
+- A CI helper reruns the failed jobs of a run once when every failed job lost its runner. `npm run lint:report` prints an informational report of code-health warnings and gates nothing. (#2563, #2564)
+- `SUPPORT.md` states which versions get fixes and how to file a useful report, and a Troubleshooting page answers the recurring support questions. (#2553, #2444, #2562)
+- Test-only and cleanup changes: direct tests for several untested modules, eight unused exports removed, a PowerShell argv test without script files, renderer test harnesses with real browser globals, and an update test that ignores the host's `APPIMAGE` variable. (#2560, #2574, #2575, #2604, #2606, #2617, #2615, #2622)
+### Thank you
+- **@altervantis**, with a first contribution, for the Compact & Resume Project entry fix (#2438), and **@posurfu-blip**, **@fengnaiouo** and **@Serg2000Mr** for the reports and the reproduction behind it (#2445, #2619).
+- **@Kdevaulo** for keeping the Resume and Wake model and effort (#2251, #2085).
+- **@Akilaydin** for the Windows Desktop wait and observe tools (#2611, #2613).
+- **@lavalava45** for the recovered handoffs, the queued Send recheck and the Refresh marker fix (#2552, #2536, #2569).
+- **@WexyS**, with a first contribution, for the renderer test globals and the PowerShell argv test (#2604, #2606).
+- **@GrimmLiddell** for the reports on the `apply_patch` rollback, long-chat Goal history, non-English Git, the Diagnostics browser, the Offline Goal label, the locked Instant fallback, the update test and the stuck queue (#2614, #2598, #2601, #2592, #2591, #2571, #2615, #2378).
+- **@mpknott** for the reports on the maximum-length notice and the held calls (#2513, #2514, #2537), **@Serg2000Mr** for the approval scope idea and the tunnel report (#2393, #2572), **@llqchem** for the memory report (#2303), **@PastaHimself** for the `update_plan` report (#2541) and **@ny4ye** for the support question (#2444).
+## [2.1.60] — Search by address, chats marked when open in a browser tab, undelivered messages shown, and a fuller Compact & Resume
+Paste a ChatGPT address to find its chat, search only your Prime chats, see which chats are open in a browser tab, tell a message ChatGPT never received from a delivered one, and hand over more in Compact & Resume. Electron moves to 45.7.0 and the MCP SDK to 2.5.0.
+### 👉 After updating
+- Nothing to do. The browser extension updates itself. If you run the unpacked extension from a checkout, reload it: several fixes of this release are in the extension.
+### ✨ New
+- **Find a chat by its address.** Paste a chatgpt.com chat address into the search and the chat it names comes up, also when the chat was moved to a new address since. (#2503, #1989)
+- **Search only your Prime chats.** A "Prime chats" button in the search leaves worker and sub-agent chats out. It is off each time the search opens, and indexing is unchanged, so turning it off needs no wait. (#2512, #1985)
+- **Chats open in a browser tab are marked.** A small globe on the row shows that a browser has the chat open, and the row menu then offers "Show browser tab", which brings that tab forward. With no tab open it stays "Open in browser". The app learns this from the report the extension already sends; nothing new is sent to ChatGPT. (#2511, #1975, #1973)
+- **A message ChatGPT never received no longer looks delivered.** Its row shows a "Queued" or "Failed" badge on a muted bubble, so it is not mistaken for a turn that happened. (#2489, #2437)
+- **Compact & Resume hands over more.** The brief now includes an app-verified snapshot of the files changed and the recent command results of the chat, keeps critical sections and balanced code fences when it is trimmed, and `/compact <focus>` gives one compaction its own focus without touching your global handoff prompt. (#2447, #2446, #2448)
+- **Hide the menu bar icon on macOS.** A new option removes the Chat On Steroids icon from the menu bar. (#2331)
+- **Turn off the browser tools alone.** An option disables the built-in browser's MCP tools while native Desktop access stays on. (#2452)
+- **Control API: dismiss a message that never arrived.** `POST /v1/inputs/{id}/cancel` with `{"dismissUnconfirmed": true}` retires the record of an unconfirmed tool message you saw did not arrive. It is never sent again. (#2482, #2440)
+### 💪 Better
+- **A question sent into a full conversation ends.** When ChatGPT shows its "maximum length" notice before you send, the turn now ends as failed with that notice instead of staying open until the silence watch. An answer that arrives keeps its normal outcome. (#2509, #2284)
+- **A pasted PNG that ChatGPT converts to WebP is accepted.** The upload no longer fails after ten minutes when ChatGPT re-encodes the picture. (#2480, #2474)
+- **Compact & Resume says when it tries again.** When ChatGPT does not open the Project in time, the panel states that the handoff is saved and when the next try is, instead of "Opening a fresh chat" with no end. (#2488)
+- **A late answer to the previous question no longer blocks a handoff**, a handoff answer is kept within its own question, and concurrent checkpoints and their original timeout survive a restart. (#2493, #2477, #2479)
+- **After-Stop Continue stays with its conversation.** A stale Continue is not sent into a resumed chat or after its obligation was withdrawn. (#2491)
+- **Interrupted Goal saves survive Compact & Resume**, and late save results from earlier visits are ignored. (#2496)
+- **Goal no longer ends as reached because of a phrase.** A next instruction that only mentions "no reply" in prose stays a normal continuation. (#2494)
+- **A missed stretch of a chat is called out.** When a page returns after a gap and its missed turns are added from the page's history, the timeline says the record of them may be incomplete. (#2485)
+- **Dense external plugin schemas can be refreshed** within the existing publication limits. (#2492)
+- **The Diagnostics report is easier to read.** It names why a model picker read came back empty and says when ChatGPT's picker looks changed, keeps the app's own long failure codes readable instead of `***`, notes a final answer that was only ChatGPT's annotation marker, and no longer repeats identical damaged-journal warnings. (#2499, #2473, #2465, #2506, #2515, #2461, #2462)
+- **A working browser extension survives an interrupted update.** An update that stopped half way can no longer replace a complete installed extension with an incomplete backup. (#2516)
+- **A parked Plugins inspection recovers after an update.** After a companion update with the same app version, an inspection parked before its Refresh click was claimed is retried once per matching extension build. A Refresh click that was already used stays spent across Restart or a manually recreated connector, and a changing connector publication never inherits an earlier request. (#2510)
+- **More notes appear in your language.** Recovery, chat-stopped, Goal and worker notes carry a translation key. (#2466, #2467, #2470, #2472, #2343)
+- **No flash of a console window on Windows** when typing `/` with an npm-installed Codex CLI. (#2449)
+### 🔒 Security and dependencies
+- Plugin image results other than PNG, JPEG, GIF, WebP and AVIF are refused, so an SVG cannot reach a library component with a known advisory. (#2455)
+- The bundled image library is sharp 0.35.6 with libvips 8.18.8, which includes a fix for a librsvg advisory. The native source archive of the release grows accordingly. (#2463, #2453)
+- Electron 45.7.0, MCP SDK 2.5.0, `ws` 8.23.2 and `fflate` 0.8.4. (#2487, #2484, #2486)
+- **The bundled tunnel client is OpenAI's current 0.0.23.** It refuses redirects on response uploads, keeps its dashboard off by default and reuses polling hints; the app only reads `/readyz` and `/metrics` on loopback, whose access rules are unchanged, so nothing changes for you.
+### 🔧 For developers
+- Browser tools accept an optional `expectedGeneration`, and the broker verifies the built-in browser worker and its polls: browsers listed to external tools show `binding.verified: true`. (#2454, #2457, #2458, #2459, #2356)
+- A pull request that changes only notes under `docs/` skips the test matrix and UI checks. `npm run coverage` reports how much of the app and the extension the tests execute. The weekly digest lists CI jobs that went green only on a rerun, and quiet contributor drafts get a reminder after 14 days. (#2500, #2501, #2502, #2460, #2469)
+- Diagnostic log lines say which kind of unsent draft held a message back, log a damaged state file read as empty once, and log a history entry that cannot be recorded yet once per message. (#2495, #2504, #2505)
+- Test-only changes: a more patient glob-scan test on Windows, two Windows flakes, the native compositor in the Scheduled list UI check, and a map and pinned exits for Compact & Resume. (#2507, #2468, #2441, #2481, #2498, #2464, #2456)
+### Thank you
+- **@Neinndall** for the verified snapshot, the section budget, `/compact <focus>` and the Windows console flash (#2447, #2446, #2448, #2449).
+- **@lavalava45** for the handoff, Goal, schema, journal and socket fixes (#2475, #2476, #2477, #2479, #2491, #2492, #2493, #2496, #2506, #2510).
+- **@Kdevaulo** for protecting a working browser extension from an interrupted update (#2516).
+- **@kjm0202** for the menu bar icon option (#2331) and **@Akilaydin** for disabling the browser tools alone (#2452).
+- **@startcardsforyou-code** for the four ideas behind the search by address, the Prime-only search, the open-tab mark and the show-tab action (#1989, #1985, #1975, #1973).
+- **@Serg2000Mr** for the report on undelivered messages shown as turns and the annotation marker (#2437, #2461), **@biersack1515** for the WebP report (#2474), **@fengnaiouo** for the failed-compaction report (#2462), and **@leeworm** for the verified browser binding design (#2356).
+- **@mpknott** for the report of a turn that never ended in a full conversation (#2284) and of the repeated skip messages in the Diagnostics log (#2515).
 ## [2.1.59] — A steadier Compact & Resume, sends that no longer block the chat, a menu in the built-in browser, and renames that reach ChatGPT
 Compact & Resume no longer stalls on a restored handoff or a repeated journal entry, a message whose delivery was never confirmed stops blocking the chat, pages of the built-in browser get a right-click menu, and an opt-in setting renames the open ChatGPT chat with yours.
 ### 👉 After updating

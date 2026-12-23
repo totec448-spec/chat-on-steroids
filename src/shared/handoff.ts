@@ -1,5 +1,7 @@
 /** Maximum editable handoff-content instruction size accepted by config and Settings. */
 export const MAX_HANDOFF_PROMPT_CHARS = 20_000;
+/** Maximum one-off focus instruction length accepted by `/compact <focus>` and `sessions:compact`. */
+export const MAX_COMPACT_FOCUS_CHARS = 2_000;
 
 /**
  * Shipped instructions for the content of a Compact & Resume brief.

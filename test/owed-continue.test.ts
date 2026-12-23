@@ -102,3 +102,37 @@ it('survives a failing check and tries again', async () => {
   expect(warn.mock.calls.map(args => String(args[0])).some(line => line.includes('could not check the owed Continue'))).toBe(true);
   expect(filed).toHaveLength(1);
 });
+
+it('does not revoke the fourth Continue while it still owns its pickup window, and never files a fifth', async () => {
+  const stillOwed = noteOwedContinue('conv', 'session', 'turn-1', deps);
+  for (let i = 1; i < OWED_MAX_ATTEMPTS; i++) await quiet();
+  expect(filed).toHaveLength(OWED_MAX_ATTEMPTS - 1);
+  state = 'pending';
+  await quiet();
+  expect(stillOwed()).toBe(true);
+  await quiet(5_000);
+  expect(stillOwed()).toBe(true);
+  state = 'open';
+  await quiet(OWED_QUIET_MS - 5_000);
+  expect(stillOwed()).toBe(false);
+  expect(filed).toHaveLength(OWED_MAX_ATTEMPTS - 1);
+});
+
+it('carries the same original obligation time into each retry and replaces it only on a new Stop', async () => {
+  const starts: number[] = [];
+  deps = { ...deps, file: async (_session, _turn, _chat, authority) => {
+    starts.push(authority.since);
+    expect(authority()).toBe(true);
+    return { id: 'retry' };
+  }};
+  const first = noteOwedContinue('conv', 'session', 'turn-1', deps);
+  const since = clock;
+  expect(first.since).toBe(since);
+  await quiet(); await quiet();
+  expect(starts).toEqual([since, since]);
+  const second = noteOwedContinue('conv', 'session', 'turn-2', deps);
+  expect(first()).toBe(false);
+  expect(second.since).toBe(clock);
+  await quiet();
+  expect(starts).toEqual([since, since, second.since]);
+});

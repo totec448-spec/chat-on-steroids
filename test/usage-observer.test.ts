@@ -567,8 +567,8 @@ describe('MAIN-world usage projection', () => {
     expect(h.posts).toHaveLength(1);
     expect(h.posts[0]?.observedAt).toBe(Date.parse('2026-09-05T12:00:00Z'));
   });
-  // wham/usage is Codex's usage endpoint (the one Codex's /status and ChatGPT's sidebar panel
-  // read): its windows are Codex limits, not ChatGPT chat limits, and are labeled so (2026-10-16).
+  // wham/usage is the endpoint behind ChatGPT's usage panel and Codex's /status. Its windows keep
+  // the `codex` scope as a stored name only; the labels shown to people are neutral (2026-12-16).
   it('projects Codex percentage windows as Codex, without copying credentials or inventing a model balance', async () => {
     const h = harness();
     await h.feed({ access_token: 'secret', email: 'private@example.test', rate_limit: { primary_window: { used_percent: 25, reset_at: 1900000000, limit_window_seconds: 18000 } },

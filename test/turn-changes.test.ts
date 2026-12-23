@@ -15,6 +15,19 @@ const call = (turnId: string, changes: Array<{ path: string; added?: number; rem
       approximate: change.approximate ?? false, ...(change.kept === false ? { reviewUnavailable: 'not-kept' as const } : { reviewAssetId: `asset-${seq}` }) })) } as unknown as ToolCallRecord
 } as SessionEvent);
 
+it('indexes loaded edits without treating a reopened turn as its original start', async () => {
+  const { loadedTurnChanges } = await import('../src/renderer/turn-changes.js');
+  const start = { seq: 0, time: 10, source: 'app', kind: 'turn_start', turnId: 'a' } as const;
+  const changes = loadedTurnChanges([
+    start, call('a', [{ path: 'a' }, { path: 'b' }]), call('a', [{ path: 'b' }], 'edit', 'worker-1'),
+    { ...start, seq: 7, turnId: 'b', detail: 'Work resumed' }, call('b', [{ path: 'c' }]),
+    { ...start, seq: 9, detail: 'Work resumed' }, call('c', [])
+  ]);
+  expect(changes.get('a')).toEqual({ from: 0, edits: 1 });
+  expect(changes.get('b')).toEqual({ edits: 1 });
+  expect(changes.has('c')).toBe(false);
+});
+
 it('lists each file once, in the order it was first changed, from this turn only and not a worker\'s', () => {
   seq = 0;
   const events = [

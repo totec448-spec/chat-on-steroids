@@ -23,6 +23,49 @@ const truncationPolicy = { kind: 'tokens' as const, tokens: 10_000 };
 beforeEach(() => { pty.data = null; pty.exit = null; manager = new UnifiedExecProcessManager(1_000); });
 afterEach(async () => { await manager.terminateAllProcesses(); });
 
+async function startWatchedProcess() {
+  const processId = manager.allocateProcessId();
+  const started = await manager.execCommand({
+    command: ['fixture-pty'], shellType: 'bash', hookCommand: 'controlled terminal stream',
+    processId, yieldTimeMs: 1, maxOutputTokens: undefined, truncationPolicy,
+    cwd: process.cwd(), displayCwd: '/fixture', env: {}, tty: true
+  });
+  expect(started.processId).toBe(processId);
+  const incarnation = manager.listProcesses()[0]!.incarnation;
+  return { processId, incarnation };
+}
+
+it('releases both handlers every time an output view closes', async () => {
+  const { processId, incarnation } = await startWatchedProcess();
+  const process = manager['processes'].get(processId)!.process;
+  // A pending Promise retains every .then handler until exit, even if it checks a closed flag.
+  const then = vi.spyOn(process.completion, 'then');
+  try {
+    for (let i = 0; i < 5; i++) {
+      const view = manager.watchOutput(processId, incarnation, vi.fn(), vi.fn())!;
+      expect(process['watchers'].size).toBe(1);
+      view.unsubscribe();
+      expect(process['watchers'].size).toBe(0);
+    }
+    expect(then).not.toHaveBeenCalled();
+  } finally { then.mockRestore(); }
+});
+
+it('reports one exit when a view opens after the process has exited', async () => {
+  const { processId, incarnation } = await startWatchedProcess();
+  pty.exit!({ exitCode: 7 });
+  await manager['processes'].get(processId)!.process.completion;
+  const exit = vi.fn();
+  vi.useFakeTimers();
+  try {
+    const view = manager.watchOutput(processId, incarnation, vi.fn(), exit)!;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(exit).toHaveBeenCalledWith(expect.objectContaining({ exitCode: 7 }));
+    view.unsubscribe();
+  } finally { vi.useRealTimers(); }
+});
+
 it('drains each PTY chunk once without suppressing a newly emitted screen repaint', async () => {
   const processId = manager.allocateProcessId();
   const started = await manager.execCommand({
