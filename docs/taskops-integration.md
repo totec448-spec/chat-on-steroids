@@ -1,33 +1,31 @@
 # TaskOps integration profile
 
-This fork is based on upstream Chat On Steroids and retains the upstream MIT license and copyright notices. Upstream remains an independent remote and is never rewritten.
+This branch is based on upstream Chat On Steroids main commit f613c75326609b5a125849d43784aead5259a548. It retains the upstream MIT license and copyright notices. Upstream main is not modified.
 
 ## Initial worker policy
 
-The TaskOps integration branch sets `multiAgent.globalMaxWorkers` to **4** for new/default configurations. The upstream per-family `maxWorkers` remains **2**. The global setting caps active workers across independent prime families; it does not raise per-family admission, provider quotas, model availability, or ChatGPT usage limits. Do not raise it to evade a provider throttle. Increase only after measured load tests and account-policy review.
+Fresh installations default to a global worker admission cap of **4** across independent prime families. The per-family maxWorkers default remains **2**. The legacy migration default remains **0**, so an existing config that predates the global cap is not silently widened. The user can explicitly opt into the global cap through Settings.
 
-The setting is in `src/main/config.ts` as a default. Existing user configuration is preserved by CoS schema/migration behavior: this code change does not rewrite a user's existing `config.json`. Apply the setting through the supported Settings UI or a separately reviewed migration only after inspecting the installed build and backup.
+This is an admission ceiling, not additional model quota, provider capacity, or permission to evade rate limits. If ChatGPT or another provider throttles requests, reduce concurrency and respect the provider's limits.
 
 ## Terminal limits are separate
 
-The current upstream `WorkspaceTerminals.create` implementation has a hardcoded maximum of **8 simultaneous workspace terminals**. That is not the global worker cap and not the Chat On Steroids connector's retained-terminal/session limit. Raising the worker cap will not fix a retained-session error. Do not raise the terminal maximum or close shells automatically until process ownership, exit state, and MT5/other active workloads can be verified. Prefer PTY reuse, accurate exit cleanup, and explicit idle-terminal review.
+The upstream WorkspaceTerminals.create implementation currently rejects a ninth simultaneous workspace PTY (hardcoded maximum 8). This is separate from global worker concurrency, per-family concurrency, and the connector's retained-terminal/session ceiling. Raising globalMaxWorkers will not fix a retained-session error. Do not increase the PTY maximum or terminate processes automatically until terminal ownership, exit state and active workloads have been verified on the actual PC.
 
 ## TaskOps integration boundary
 
-TaskOps remains a separate repository and owns planning, priorities, project memory, approval policy, evidence, and cross-project verification. CoS owns local execution, agents, PTYs, browser/desktop permissions, and MCP lifecycle.
+TaskOps remains a separate repository and owns planning, priorities, project memory, approvals, evidence and reporting. CoS owns local execution, agents, PTYs, browser/desktop permissions and MCP lifecycle.
 
-The first integration stage is read-only through CoS's optional Local Control API. Keep the API bound to loopback; retrieve its random bearer token from CoS's protected user-data folder; never commit the token or endpoint file. The API is disabled by default. Expose only GET routes to TaskOps initially: `/v1/health`, `/v1/status`, `/v1/sessions`, `/v1/sessions/{id}`, `/v1/agents`, and `/v1/log`. Do not enable send/action routes or expose the API through a public tunnel.
-
-TaskOps should poll with bounded timeouts and response sizes, cache a timestamped snapshot, and display UNKNOWN when the endpoint is unavailable. It must not infer a stopped worker from a missing response. Mutating controls, terminal creation/closure, worker spawn/stop, and recovery remain out of scope until a separately reviewed authenticated action contract exists.
+The first integration stage is read-only through CoS's optional Local Control API. It binds to 127.0.0.1, uses a random per-launch bearer token stored in the CoS user-data folder, and is disabled by default. TaskOps should initially call only GET /v1/health, GET /v1/status and GET /v1/agents. Keep Allow actions disabled. Never commit the token or endpoint file, expose the API through a public tunnel, or send POST actions from TaskOps.
 
 ## Verification required before installation
 
-1. Compare the installed CoS version and source commit with this branch.
-2. Back up the existing user config and confirm schema support before changing it.
-3. Run upstream CI/typecheck/tests and Windows packaging.
-4. Confirm new installs default to global cap 4, per-family cap stays 2, and existing configs retain their explicit values.
-5. Confirm workspace terminal cap remains unchanged and active PTYs survive application reload/upgrade.
-6. Validate the loopback API token, unauthorized 401, authorized read-only GETs, and refusal of non-GET methods.
-7. Integrate the TaskOps read-only adapter only after the PC terminal pool is healthy.
+1. Verify the installed CoS executable, version, source commit, process path and current configuration.
+2. Back up the user's config before applying any setting.
+3. Run upstream typecheck, unit tests and Windows packaging on this branch.
+4. Verify fresh config defaults globalMaxWorkers to 4, maxWorkers stays 2, and legacy configs missing the field retain 0.
+5. Verify workspace terminal maximum remains unchanged and active PTYs survive upgrade/restart.
+6. Verify loopback binding, bearer authentication, unauthorized 401, the three allowed GET routes and refusal of action routes.
+7. Install side-by-side first and demonstrate rollback before replacing the installed application.
 
-No usage quota bypass, account switching, provider-rate-limit evasion, or upstream repository mutation is intended.
+No account switching, quota bypass, provider-rate-limit evasion, or upstream repository mutation is intended.
