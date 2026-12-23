@@ -1743,7 +1743,8 @@ it('captures translated lane captions in verified slider order and returns to th
   const c=f.selections[0]![0]!;
   f.selections[0]!.splice(2,1,{...c,bucket:3,modelSlug:'other-model'});
   const rows=await f.api.inspectModelSettings();
-  const lanes=rows.flatMap((r:any)=>r.pickerLanes??[]).sort((a:any,b:any)=>a.order-b.order);
+  const lanes=rows.filter((r:any)=>r.label.startsWith('Aktuell · ')).flatMap((r:any)=>r.pickerLanes??[]).sort((a:any,b:any)=>a.order-b.order);
+  expect(rows.find((r:any)=>r.label==='Neues Modell').pickerLanes.map((c:any)=>c.caption)).toEqual(['Modell 10 · Nivå low','Modell 11 · Nivå ultra']);
   expect(lanes.map((c:any)=>c.caption)).toEqual(['Modell 1 · Nivå standard','Modell 2 · Nivå extended','Modell 3 · Nivå standard']);
   expect(f.state.currentBucket).toBe(2);
   expect(f.state.selectedVersionEntry.id).toBe('latest');
