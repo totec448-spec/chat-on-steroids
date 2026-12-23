@@ -738,7 +738,7 @@ it('does not select a different model whose subtitle contains the requested mode
   expect(f.state.currentSelection.modelSlug).toBe('gpt-5-6-thinking');
   expect(f.state.currentBucket).toBe(2);
 });
-it.each([true, false])('discovers 5.6 Pro outside Latest through the content workflow only when available (%s)', async available => {
+it.each([true, false].flatMap(available => [false, true].map(rich => [available, rich] as const)))('discovers 5.6 Pro outside Latest through the content workflow only when available (%s), negotiated row format (%s)', async (available, rich) => {
   const f = fixture();
   f.props.modelsData.versions[1]!.id = '5.6';
   f.props.modelsData.versions[1]!.displayTextForIntelligence = 'GPT-5.6 Sol';
@@ -754,14 +754,14 @@ it.each([true, false])('discovers 5.6 Pro outside Latest through the content wor
     const alive = true, epoch = 1, conversationId = null;
     let desktopInputBusy = false, modelCatalogBusy = false, generating = false, pendingTools = 0;
     ${section}
-    return inspectAppModelCatalog({ nonce: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', expiresAt: Date.now() + 10000 });
+    return inspectAppModelCatalog({ ${rich ? 'catalogVersion: 2,' : ''} nonce: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', expiresAt: Date.now() + 10000 });
   `);
   expect(await run(ask)).toBe(true);
   expect(ask).toHaveBeenCalledTimes(1);
   const models = (ask.mock.calls[0] as any)[0].models;
   expect(models).toContainEqual({ id: '5.6', label: 'GPT-5.6 Sol', efforts: available ? ['medium', 'high', 'pro'] : ['medium', 'high'],
-    aliases: available ? ['gpt-5-6-thinking', 'gpt-5-6-pro'] : ['gpt-5-6-thinking'], legacyPickerRows: [...nativeLanes('latest','Aktuell','gpt-5-6-thinking','medium','high'), ...nativeLanes('5.6','GPT-5.6 Sol','gpt-5-6-thinking','medium','high'), ...(available ? nativeLanes('5.6','GPT-5.6 Sol','gpt-5-6-pro','pro') : [])] });
-  expect(models).toContainEqual({ id: 'gpt-6-pro', label: 'GPT-6 Pro', efforts: ['pro'], aliases: ['gpt-6-pro'], legacyPickerRows: nativeLanes('latest','Aktuell','gpt-6-pro','pro') });
+    aliases: available ? ['gpt-5-6-thinking', 'gpt-5-6-pro'] : ['gpt-5-6-thinking'], ...(rich ? {legacyPickerRows: [...nativeLanes('latest','Aktuell','gpt-5-6-thinking','medium','high'), ...nativeLanes('5.6','GPT-5.6 Sol','gpt-5-6-thinking','medium','high'), ...(available ? nativeLanes('5.6','GPT-5.6 Sol','gpt-5-6-pro','pro') : [])]} : {}) });
+  expect(models).toContainEqual({ id: 'gpt-6-pro', label: 'GPT-6 Pro', efforts: ['pro'], aliases: ['gpt-6-pro'], ...(rich ? {legacyPickerRows: nativeLanes('latest','Aktuell','gpt-6-pro','pro')} : {}) });
   expect(f.state.selectedVersionEntry.id).toBe('latest');
   expect(f.state.currentBucket).toBe(2);
   expect(page.window.document.querySelector('[data-testid="composer-intelligence-picker-content"]')).toBeNull();

@@ -1276,7 +1276,7 @@ describe('one browser maintenance flight per desktop outbox publication', () => 
     h.tabs.push(tab);
     const sender = { tab, documentId: 'selection-page', frameId: 0, url: tab.url };
     const source = await h.authorizeDocument(sender, { navigationEpoch: 1 });
-    const selectionCatalog = [{ id: 'example', label: kind === 'oversized' ? 'x'.repeat(12001) : 'Example', efforts: ['high'] }];
+    const selectionCatalog = [{ id: 'example', label: kind === 'oversized' ? 'x'.repeat(256 * 1024 + 1) : 'Example', efforts: ['high'] }];
     await h.desktopInput({ id: firstId, owner: kind === 'wrong owner' ? '7:other:1' : '7:selection-page:1',
       conversationId: kind === 'existing' ? secondId : null, authorize: true, selectionCatalog }, sender, source);
     const call = h.fetch.mock.calls.find(([url]) => new URL(String(url)).pathname === '/input/claim');
