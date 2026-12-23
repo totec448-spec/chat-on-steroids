@@ -5530,7 +5530,7 @@ const HANDLERS = {
     } else if (message?.note === 'history-retry') {
       // #2364: why a history Retry was pressed without a fresh word from the app: a fixed case and an age, nothing of the page.
       if (!['stale', 'no-reply', 'pull-failed', 'no-word'].includes(message.basis) || !Number.isFinite(message.ageSec) ||
-          message.ageSec < 0 || message.ageSec > 86_400) return { ok: false };
+          message.ageSec < 0 || message.ageSec > 31_536_000) return { ok: false };
       body = { note: 'history-retry', basis: message.basis, ageSec: Math.floor(message.ageSec), conversationId };
     } else if (message?.note === 'input-held' && ['page-moved', 'chat-moved-on', 'question-gone', 'still-answering', 'turn-held', 'tool-running', 'no-composer', 'composer-hidden', 'recovery-question-changed',
         'recovery-question-unreadable', 'recovery-not-ready'].includes(message.reason) &&

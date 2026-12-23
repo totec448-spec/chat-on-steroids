@@ -15382,6 +15382,14 @@ describe('unattributed activity recovery', () => {
     ]);
     expect((await note({ note: 'history-retry', basis: 'made-up', ageSec: 1, conversationId: PRIME })).status).toBe(400);
     expect((await note({ note: 'history-retry', basis: 'stale', ageSec: -1, conversationId: PRIME })).status).toBe(400);
+    // An age above one day is logged as it is; only more than a year is refused.
+    expect((await note({ note: 'history-retry', basis: 'no-word', ageSec: 200_000, conversationId: PRIME })).body).toEqual({ ok: true });
+    expect((await note({ note: 'history-retry', basis: 'no-word', ageSec: 31_536_000, conversationId: PRIME })).body).toEqual({ ok: true });
+    expect((await note({ note: 'history-retry', basis: 'no-word', ageSec: 31_536_001, conversationId: PRIME })).status).toBe(400);
+    expect(lines().slice(before).slice(-2)).toEqual([
+      `bridge: the page of ${PRIME} pressed ChatGPT's history Retry without a fresh word from the app: the app answered without a word on Retry (200000 s)`,
+      `bridge: the page of ${PRIME} pressed ChatGPT's history Retry without a fresh word from the app: the app answered without a word on Retry (31536000 s)`
+    ]);
   });
 
   // CodeRabbit on #1947: a key logged again moves to the newest end, so a full map evicts the oldest log.

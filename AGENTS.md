@@ -918,7 +918,7 @@ a newer one; a word older than 2 minutes, or an answer without it from an older 
 own rule. That press without a fresh word (#2364) is said once in the app log: the page sends the
 owned message `page_note` with `note: 'history-retry'`, `basis` (`stale`, `no-reply`, `pull-failed` for a failed
 last `/activity` pull of that chat, or `no-word`), `ageSec` (age of the app's last word, or of the chat on this page
-when there is none) and `conversationId`; the worker forwards it to `POST /page-note` and the bridge logs `bridge: the
+when there is none; a whole number up to 31,536,000 s, a year, so an age above one day is kept, and the page note is refused beyond it) and `conversationId`; the worker forwards it to `POST /page-note` and the bridge logs `bridge: the
 page of <chat> pressed ChatGPT's history Retry without a fresh word from the app: <case> (<n> s)`. At most one line per
 change of case and then per five presses of one case; a press after a fresh word says nothing. Whether the page should
 press in these cases at all is a product decision not made here (#2364). The recorder writes a repeating history-limit notice (one

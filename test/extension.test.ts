@@ -2862,8 +2862,16 @@ describe('active agent tab discard protection', () => {
     await send({ basis: 'made-up', ageSec: 5 });
     await send({ basis: 'no-reply', ageSec: -1 });
     await send({ basis: 'pull-failed', ageSec: 1e9 });
-    await vi.waitFor(() => expect(notes).toHaveLength(1), { timeout: 10_000 });
-    expect(notes).toEqual([{ note: 'history-retry', basis: 'stale', ageSec: 200, conversationId }]);
+    // An age above one day is kept as it is (a fallback press can follow a word that old); a year is the bound.
+    await send({ basis: 'no-word', ageSec: 200_000.9 });
+    await send({ basis: 'no-word', ageSec: 31_536_000 });
+    await send({ basis: 'no-word', ageSec: 31_536_001 });
+    await vi.waitFor(() => expect(notes).toHaveLength(3), { timeout: 10_000 });
+    expect(notes).toEqual([
+      { note: 'history-retry', basis: 'stale', ageSec: 200, conversationId },
+      { note: 'history-retry', basis: 'no-word', ageSec: 200_000, conversationId },
+      { note: 'history-retry', basis: 'no-word', ageSec: 31_536_000, conversationId }
+    ]);
   });
 
   it('relays a page bootstrap step to the app by name and id only (#882)', async () => {

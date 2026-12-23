@@ -7504,7 +7504,9 @@
       // history Retry (#2076): an app that cannot be reached leaves the page's own rule.
       if (CLF_DOM.conversationId() === forId) appHistoryAnsweredFor = forId;
       const pullFailed = !reply || reply.ok !== true || !reply.data;
-      if (CLF_DOM.conversationId() === forId) appHistoryPullFailedFor = pullFailed ? forId : null;
+      // Only this visit's own pull may say so: one begun in A can finish after A -> B -> A, when the route
+      // matches again but `current()` rejects it (CodeRabbit on #2638).
+      if (current() && CLF_DOM.conversationId() === forId) appHistoryPullFailedFor = pullFailed ? forId : null;
       if (pullFailed) {
         // Keep waiting only for failures that can genuinely mean "the local app/worker is
         // not reachable yet". A structured application refusal is an answer to the identity

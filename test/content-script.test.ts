@@ -14802,6 +14802,27 @@ describe('evidence from the page context', () => {
       expect(notes(page).map(note => note.basis)).toEqual(['no-reply']);
     });
 
+    it('does not let a pull that finished after A to B to A mark the current visit as pull-failed', async () => {
+      const { page, word, start } = await setup();
+      live = page;
+      const route = (page.window as any).CLF_DOM.conversationId();
+      await word({ wanted: true });
+      let release!: (value: unknown) => void;
+      page.reply.set('activity', () => new Promise(resolve => { release = resolve; }));
+      const pending = page.hook.pullActivity();
+      await settle();
+      page.window.history.pushState({}, '', 'https://chatgpt.com/c/bbbbbbbb-cccc-dddd-eeee-ffffffffffff');
+      page.hook.observe();
+      page.window.history.pushState({}, '', `https://chatgpt.com/c/${route}`);
+      page.hook.observe();
+      release({ ok: false });
+      await pending;
+      expect(page.hook.recoverConversationLoad(start)).toBe(false);
+      expect(page.hook.recoverConversationLoad(start + 200_000)).toBe(true);
+      await settle();
+      expect(notes(page).map(note => note.basis)).toEqual(['stale']);
+    });
+
     it('does not repeat the line for a press loop in one case: at most once per case change or five presses', async () => {
       const { page, word, clicks, start } = await setup();
       live = page;

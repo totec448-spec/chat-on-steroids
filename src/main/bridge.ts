@@ -6420,7 +6420,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (body?.['note'] === 'history-retry') {
       const basis = typeof body['basis'] === 'string' && Object.hasOwn(HISTORY_RETRY_BASES, body['basis']) ? body['basis'] : null;
       const age = body['ageSec'];
-      if (!basis || typeof age !== 'number' || !Number.isInteger(age) || age < 0 || age > 86_400) return json(res, 400, { error: 'bad_request' }, origin);
+      if (!basis || typeof age !== 'number' || !Number.isInteger(age) || age < 0 || age > 31_536_000) return json(res, 400, { error: 'bad_request' }, origin);
       const chat = conversationId(body['conversationId']);
       logInfo(`bridge: ${chat ? `the page of ${chat}` : 'a ChatGPT page'} pressed ChatGPT's history Retry without a fresh word from the app: ${HISTORY_RETRY_BASES[basis]} (${age} s)`);
       return json(res, 200, { ok: true }, origin);
