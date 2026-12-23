@@ -1407,10 +1407,11 @@ async function pairOnce(intent = connectionEpoch, reconnect = false) {
  * The app answers 404 for a command that has been cancelled, superseded, or already
  * sent, so a stale marker types nothing.
  */
-async function redeemCommand(id, client, conversationId = null, projectEntry = false) {
+async function redeemCommand(id, client, conversationId = null, projectEntry = false, exactPickerDispatch = false) {
   await load();
   if (!id || settled.includes(id)) return { ok: true, command: null };
   const body = { id, client };
+  if (exactPickerDispatch) body.exactPickerDispatch = true;
   if (projectEntry === true) body.projectEntry = true;
   if (typeof conversationId === 'string' && conversationId) body.conversationId = conversationId;
   const result = await call('/commands/redeem', { method: 'POST', body: JSON.stringify(body) });
@@ -1469,6 +1470,7 @@ async function drainCommandAcks(targetId = null) {
         continue;
       }
       const inputReceipt = entry.kind === 'input';
+      if (inputReceipt && entry.proofRetryAfter > Date.now()) continue;
       const payload = inputReceipt ? { id: entry.id, owner: entry.owner, conversationId: entry.conversationId, messageId: entry.messageId, ...(entry.pickerProof && {pickerProof:entry.pickerProof}) } : commandAckPayload(
         entry.id,
         entry.status === 'failed' ? 'failed' : 'sent',
@@ -1482,6 +1484,15 @@ async function drainCommandAcks(targetId = null) {
       const result = await call(inputReceipt ? '/input/ack' : '/commands/ack', { method: 'POST', body: JSON.stringify(payload) });
       if (entry.id === targetId) targetResult = result;
 
+      // Older desktops acknowledge delivery without understanding picker evidence.
+      // Keep that exact receipt for an upgraded desktop; never resend its text or
+      // hold unrelated acknowledgements behind it. A current explicit refusal is terminal.
+      if (inputReceipt && entry.pickerProof && result.ok && result.data?.ok === true &&
+          typeof result.data.pickerProofStored !== 'boolean') {
+        entry.proofRetryAfter = Date.now() + 5 * 60_000;
+        changed = true;
+        continue;
+      }
       if (result.ok || result.status === 404 || result.status === 409) {
         if (!inputReceipt && result.ok && result.data?.outcome === 'terminal-failure' && payload.status === 'failed' && !payload.conversationId && entry.source) {
           await retireFailedCommandTab(entry);
@@ -3004,7 +3015,7 @@ function inspectRequestedModels(request) {
     await renderingLeases(() => activeTabs?.set(`catalog:${wanted.nonce}`, [tab]));
     await waiting('inspecting');
     if (!current()) return;
-    const inspected = await send({ type: 'clf-model-catalog', nonce: wanted.nonce, expiresAt: wanted.expiresAt });
+    const inspected = await send({ type: 'clf-model-catalog', nonce: wanted.nonce, expiresAt: wanted.expiresAt, ...(wanted.catalogVersion === 2 ? { catalogVersion: 2 } : {}) });
     // Work->Chat is an in-document transition owned by the content script.
     // Failure never grants navigation to New Chat or a replacement helper tab.
     if (inspected === true || inspected?.ok === true) await retireCatalogTabs();
@@ -4738,7 +4749,7 @@ const HANDLERS = {
         (target.documentId !== undefined && target.documentId !== source.documentId) ||
         (target.navigationEpoch !== undefined && target.navigationEpoch !== source.navigationEpoch)) return { ok: false };
     const body = JSON.stringify({ nonce: message.nonce, models: message.models, error: message.error, ...(message.instantFallback === true ? { instantFallback: true } : {}) });
-    if (body.length > 12000) return { ok: false };
+    if (body.length > 256 * 1024) return { ok: false };
     const result = await call('/models', { method: 'POST', body });
     return result;
   },
@@ -4830,7 +4841,7 @@ const HANDLERS = {
     }
     if (message.recoveryAction && message.owner !== owner) return { ok: false };
     const catalogSource = message.authorize === true && message.owner === owner && !conversationId && !tab.incognito && ownsDocument(source);
-    const selectionCatalog = catalogSource && Array.isArray(message.selectionCatalog) && JSON.stringify(message.selectionCatalog).length <= 12000
+    const selectionCatalog = catalogSource && Array.isArray(message.selectionCatalog) && JSON.stringify(message.selectionCatalog).length <= 256 * 1024
       ? message.selectionCatalog : undefined;
     const selectionCatalogStatus = catalogSource && ['passive', 'picker_without_enumeration', 'incomplete'].includes(message.selectionCatalogStatus)
       ? message.selectionCatalogStatus : undefined;
@@ -5318,6 +5329,7 @@ const HANDLERS = {
         // verbatim and only together: the app refuses a brief whose token does not name an
         // open continuation for this chat, which is what keeps some other tab's text from
         // ever becoming this session's handoff.
+        ...(message.destinationDispatch === true && message.pickerProof ? {pickerProof: message.pickerProof} : {}),
         ...compactCheckpointFields(message)
       })
     });
@@ -5567,7 +5579,8 @@ const HANDLERS = {
       String(message.id || ''),
       String(message.client || ''),
       typeof message.conversationId === 'string' ? message.conversationId : null,
-      message.projectEntry === true
+      message.projectEntry === true,
+      message.exactPickerDispatch === true
     );
   },
   /**

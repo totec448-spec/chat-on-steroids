@@ -711,6 +711,15 @@ describe('one synchronous page snapshot per observer turn', () => {
     readable.mockResolvedValue(true);
     expect(await live.runtimeMessage({ type: 'clf-model-catalog-state' })).toEqual({ ready: true, reason: null });
   });
+  it.each([undefined, 2])('uses only negotiated catalog fields (desktop format %s)', async catalogVersion => {
+    live = await harness(undefined, { model_catalog: () => ({ ok: true }) });
+    await settle();
+    const rich = [{id:'cos-row-00000001',label:'Example',efforts:['high'],pickerSubmenu:'Older'}];
+    const legacy = [{id:'example',label:'Example',efforts:['high'],legacyPickerRows:[]}];
+    vi.spyOn(live.window.CLF_DOM, 'inspectModelSettings').mockImplementation(async (...args: unknown[]) => args[3] ? rich : legacy);
+    await live.runtimeMessage({type:'clf-model-catalog', nonce:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', expiresAt:live.window.Date.now()+60000, catalogVersion});
+    expect(live.sent.find(m => m.type === 'model_catalog')?.models).toEqual(catalogVersion === 2 ? rich : [{id:'example',label:'Example',efforts:['high']}]);
+  });
   it.each(['tools', 'expiry', 'draft', 'composer replaced', 'navigation'])('separates catalog inspection from cleanup ownership (%s)', async kind => {
     live = await harness(undefined, { model_catalog: () => ({ ok: true }) });
     await settle();
@@ -788,8 +797,10 @@ describe('desktop input delivery and helper ownership', () => {
   const chatB = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
   const text = 'Inspect the exact requested task';
   const claimed = (extra: Record<string, unknown> = {}) => ({ id: inputId, owner: 'input-owner', text, model: null, reasoningEffort: null, purpose: 'user', images: [], ...extra });
-  it.each(['same', 'row', 'model', 'effort', 'unreadable'])('checks the scoped picker again at native Send (%s)', async change => {
-    const row = 'cos-row-01234567', provider = 'gpt-6-2';
+  it.each(['same', 'row', 'model', 'effort', 'unreadable', 'qualified-live', 'qualified-request', 'wrong-suffix'])('checks the scoped picker again at native Send (%s)', async change => {
+    const base = 'cos-row-01234567', provider = 'gpt-6-2';
+    const row = change === 'qualified-request' ? base + '-' + provider : base;
+    const ok = ['same','qualified-live','qualified-request'].includes(change);
     let authorized = false;
     live = await harness(`https://chatgpt.com/c/${chatA}`, { desktop_input: message => {
       if (message.authorize) authorized = true;
@@ -803,15 +814,15 @@ describe('desktop input delivery and helper ownership', () => {
       if (!refresh) return null;
       expect(authorized).toBe(true);
       return change === 'unreadable' ? null : {model:change==='model'?'other':provider,
-        reasoningEffort:change==='effort'?'high':'none', pickerRow:change==='row'?'cos-row-87654321':row};
+        reasoningEffort:change==='effort'?'high':'none', pickerRow:change==='row'?'cos-row-87654321':change==='qualified-live'?base+'-'+provider:change==='wrong-suffix'?base+'-other':base};
     };
     const sends = watchSend(live.document);
     live.document.querySelector('[data-testid="send-button"]')!.addEventListener('click', () => {
       userTurn(live!.document,'scoped-question',text,{sent:false}); live!.document.querySelector('#prompt-textarea')!.textContent='';
     });
-    expect(await live.runtimeMessage({type:'clf-desktop-input',id:inputId,conversationId:chatA})).toEqual({ok:change==='same'});
-    expect(sends()).toBe(change==='same'?1:0);
-    if (change==='same') expect(live.sent.find(m=>m.ack)?.pickerProof).toEqual({row,model:provider,effort:'none'});
+    expect(await live.runtimeMessage({type:'clf-desktop-input',id:inputId,conversationId:chatA})).toEqual({ok});
+    expect(sends()).toBe(ok?1:0);
+    if (ok) expect(live.sent.find(m=>m.ack)?.pickerProof).toEqual({row,model:provider,effort:'none'});
     else { expect(live.sent.some(m=>m.ack)).toBe(false); expect(live.sent.find(m=>m.fail)?.detail).toBe('model-unconfirmed'); }
   });
 
@@ -18994,7 +19005,8 @@ describe('the fresh chat the app opened', () => {
     ]);
   });
 
-  it.each([true, false])('journals the verified worker model only after successful bootstrap (%s)', async confirmed => {
+  it.each(['confirmed','unconfirmed','scoped'])('journals the verified worker model only after successful bootstrap (%s)', async mode => {
+    const confirmed = mode !== 'unconfirmed', scoped = mode === 'scoped', row = 'cos-row-01234567';
     let release!: (value: unknown) => void;
     const redeemed = new Promise(resolve => { release = resolve; });
     const workerChat = '22222222-3333-4444-5555-666666666666';
@@ -19007,12 +19019,18 @@ describe('the fresh chat the app opened', () => {
         userTurn(document, 'verified-worker-user', 'Worker task', { sent: false });
       });
     });
-    (live.window as any).CLF_DOM.selectModelSettings = vi.fn(async () => confirmed);
-    release({ ok: true, command: { id: 'cmd-model', type: 'worker', text: 'Worker task', agent: 'worker-1', model: 'gpt-5.6-sol', reasoningEffort: 'high' } });
+    const api = (live.window as any).CLF_DOM;
+    api.selectModelSettings = vi.fn(async (_m, _e, _owns, report) => {
+      if (scoped) report({outcome:'confirmed',resolved:{model:'gpt-5.6-sol',effort:'high'}});
+      return confirmed;
+    });
+    // Only the fresh pre-click read has a model. The new route has no passive model to read.
+    if (scoped) api.visibleModelSelection = (_row: boolean, fresh: boolean) => fresh ? {model:'gpt-5.6-sol',reasoningEffort:'high',pickerRow:row} : null;
+    release({ ok: true, command: { id: 'cmd-model', type: 'worker', text: 'Worker task', agent: 'worker-1', model: scoped ? row : 'gpt-5.6-sol', reasoningEffort: 'high' } });
     await settle(400); await live.hook.flush();
     const selections = live.sent.filter(message => message.type === 'events').flatMap(message => message.entries).filter(entry => entry.event.kind === 'model_selection');
     expect(selections).toEqual(confirmed ? [expect.objectContaining({ conversationId: workerChat,
-      event: expect.objectContaining({ model: 'gpt-5.6-sol', reasoningEffort: 'high' }) })] : []);
+      event: expect.objectContaining({ model: 'gpt-5.6-sol', ...(scoped ? {pickerRow:row} : {}), reasoningEffort: 'high' }) })] : []);
   });
 
   it.each(['sends', 'hangs choosing the model'])('reports each bootstrap step by name only (%s, #882)', async outcome => {

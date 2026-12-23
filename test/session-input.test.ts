@@ -3453,11 +3453,25 @@ describe('why a queued message waits', () => {
   });
 });
 
-it.each([0,1,2])('uses an exact row hint for pre-send reminders only when exactly one lane matches (%i)', async count => {
+it('enriches only the original terminal browser receipt after a legacy ACK without replaying delivery', async () => {
+  const proof={row:'cos-row-01234567',model:'gpt-6-pro',effort:'low'};
+  const row=await enqueueInput(input({model:proof.row,reasoningEffort:'low'}));
+  await claimBrowserInput(row.id,'page',binding.conversationId);
+  expect(await acknowledgeBrowserInput(row.id,'page',binding.conversationId,'native-a')).toBe(true);
+  const witness=vi.fn();
+  const replay=(id:string, p=proof)=>acknowledgeBrowserInput(row.id,'page',binding.conversationId,id,p,witness);
+  await replay('native-b'); expect(witness).not.toHaveBeenCalled();
+  await replay('native-a'); await replay('native-a');
+  await replay('native-a',{...proof, model:'wrong'});
+  expect(witness).toHaveBeenCalledTimes(2);
+  expect((await listInputs()).find(r=>r.id===row.id)).toMatchObject({state:'sent',messageId:'native-a',pickerProof:proof});
+});
+it.each([['modern',0],['modern',1],['modern',2],['legacy',0],['legacy',1],['legacy',2]] as const)('uses an exact row hint for pre-send reminders only when exactly one lane matches (%s %i)', async (layout,count) => {
   const id='cos-row-01234567', effort='low' as const;
   const lane={effort, name:'Astra', providerModel:'gpt-6-pro', order:0};
   vi.spyOn(chatModels,'getChatModels').mockReturnValue({state:'ready',requestedAt:1,observedAt:2,models:[
-    {id,label:'Astra',efforts:[effort],pickerLanes:Array.from({length:count},()=>({...lane}))}
+    layout === 'modern' ? {id,label:'Astra',efforts:[effort],pickerLanes:Array.from({length:count},()=>({...lane}))}
+      : {id:'family',label:'Family',efforts:[effort],legacyPickerRows:Array.from({length:count},()=>({row:id,label:'Astra',providerModel:lane.providerModel,effort}))}
   ]});
   const row=await enqueueInput(input({model:id,reasoningEffort:effort}));
   const claimed=await claimBrowserInput(row.id,'page',binding.conversationId);

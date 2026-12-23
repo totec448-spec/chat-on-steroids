@@ -4327,7 +4327,7 @@ var CLF_DOM = (() => {
     return !nativeOwned || !['none', 'low', 'medium', 'high'].includes(effort) ||
       (owned && native.getAttribute('data-selected-reasoning-effort') === effort);
   }
-  async function inspectModelSettings(stillCurrent = () => true, failure = () => {}, cleanupCurrent = stillCurrent) {
+  async function inspectModelSettings(stillCurrent = () => true, failure = () => {}, cleanupCurrent = stillCurrent, scopedCatalog = true) {
     let interrupted = false, cleaning = false, ownershipLost = false, inspectedPanel = null;
     const route = location.pathname;
     const interrupt = event => { if (event.isTrusted) ownershipLost = true; };
@@ -4434,7 +4434,7 @@ var CLF_DOM = (() => {
     if (skipped) failure('versions_skipped');
     // The catalog is the account's own: the Instant fallback only, named so the app logs why (#2571).
     if (fallback) failure('instant_fallback');
-    return ui.hasRetainedRows() ? rowCatalog(observedRows, ui.submenus, !skipped && observedRows.size === original.versions.length) : [...result.values()];
+    return scopedCatalog && ui.hasRetainedRows() ? rowCatalog(observedRows, ui.submenus, !skipped && observedRows.size === original.versions.length) : [...result.values()];
   }
   /**
    * Why the last model/effort selection was not confirmed, in a few words for the log and the failure

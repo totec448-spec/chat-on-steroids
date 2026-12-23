@@ -1815,6 +1815,9 @@ describe('one browser maintenance flight per desktop outbox publication', () => 
     expect(await h.ackDesktopInput(receipt.id, receipt.owner, receipt.conversationId, receipt.messageId, receipt.pickerProof)).toMatchObject({ ok: true, queued: true });
     expect(h.localSaved.commandAckOutbox).toEqual([expect.objectContaining({ kind: 'input', ...receipt })]);
     const restarted = await worker([], undefined, JSON.parse(JSON.stringify(h.localSaved)));
+    const baseFetch = restarted.fetch.getMockImplementation()!;
+    restarted.fetch.mockImplementation(async (url, init) => new URL(url).pathname === '/input/ack'
+      ? {ok:true,status:200,json:async()=>({ok:true,pickerProofStored:true})} as never : baseFetch(url,init));
     await restarted.drainCommandAcks();
     const requests = restarted.fetch.mock.calls.filter(([url]) => new URL(url).pathname === '/input/ack');
     expect(requests).toHaveLength(1);
@@ -1822,6 +1825,24 @@ describe('one browser maintenance flight per desktop outbox publication', () => 
     expect(restarted.localSaved.commandAckOutbox).toEqual([]);
     expect(restarted.create).not.toHaveBeenCalled();
     expect(restarted.sendMessage).not.toHaveBeenCalled();
+  });
+  it('keeps picker evidence after a legacy desktop receipt until a proof-aware desktop takes custody', async () => {
+    const h = await worker([]);
+    const base = h.fetch.getMockImplementation()!;
+    h.fetch.mockImplementation(async (url, init) => new URL(url).pathname === '/input/ack'
+      ? {ok:true,status:200,json:async()=>({ok:true})} as never : base(url,init));
+    const proof = { row:'cos-row-01234567',model:'gpt-6-pro',effort:'low' };
+    expect(await h.ackDesktopInput(firstId,'owner','conversation-a','native-a',proof)).toMatchObject({ok:true,queued:true});
+    await h.ackDesktopInput(secondId,'owner','conversation-a','native-b');
+    expect(h.localSaved.commandAckOutbox).toEqual([expect.objectContaining({id:firstId,pickerProof:proof})]);
+    const saved=JSON.parse(JSON.stringify(h.localSaved)); saved.commandAckOutbox[0].proofRetryAfter=Date.now()-1;
+    const updated=await worker([],undefined,saved);
+    const fresh=updated.fetch.getMockImplementation()!;
+    updated.fetch.mockImplementation(async (url,init)=>new URL(url).pathname==='/input/ack'
+      ? {ok:true,status:200,json:async()=>({ok:true,pickerProofStored:true})} as never : fresh(url,init));
+    await updated.drainCommandAcks();
+    expect(updated.localSaved.commandAckOutbox).toEqual([]);
+    expect(updated.sendMessage).not.toHaveBeenCalled();
   });
   it('retains the first native proof when two acknowledgements race for the same delivery', async () => {
     const h = await worker([]);

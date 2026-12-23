@@ -12548,6 +12548,7 @@
     const redeemEpoch = epoch;
     const redeemRequest = {
       type: 'redeem',
+      exactPickerDispatch: true,
       id,
       client: RUN_ID,
       ...(fromUrl && OPENED_PROJECT_ENTRY ? { projectEntry: true } : {}),
@@ -12834,8 +12835,11 @@
       // The picker proved this selection before the new worker had a conversation.
       // Once Send supplies its identity, journal that proof through the ordinary
       // model-selection owner. The closed picker cannot rediscover it passively.
-      if (conversationId === id) emit({ kind: 'model_selection', model: boot.model,
-        ...(boot.reasoningEffort ? { reasoningEffort: boot.reasoningEffort } : {}), time: selectionConfirmedAt });
+      const proof = bootstrapPicker.proof;
+      if (conversationId === id && (!boot.model.startsWith('cos-row-') || proof)) {
+        emit({ kind: 'model_selection', ...(proof ? { model: proof.model, pickerRow: proof.row, reasoningEffort: proof.effort }
+          : { model: boot.model, ...(boot.reasoningEffort ? { reasoningEffort: boot.reasoningEffort } : {}) }), time: selectionConfirmedAt });
+      }
     };
     if (await failIfRetargeted()) return;
     // A worker brief, Resume handoff or helper prompt never goes into an anonymous signed-out chat.
@@ -12983,7 +12987,7 @@
       }
       // As on the source side: the claim above promises nothing was submitted, and this second
       // write is the exclusive cut taken immediately before the click.
-      const armed = await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationDispatch: true });
+      const armed = await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationDispatch: true, ...(bootstrapPicker.proof && {pickerProof:bootstrapPicker.proof}) });
       if (await rejectChangedBootstrap()) return;
       if (!armed || armed.ok !== true || !armed.data || armed.data.armed !== true) {
         await bootstrapDraft.clear();
@@ -14066,8 +14070,12 @@
       current() {
         if (!input.model?.startsWith('cos-row-')) return true;
         const live = CLF_DOM.visibleModelSelection?.(true, true);
-        return !!proof && live?.pickerRow === proof.row && live.model === proof.model &&
-          live.reasoningEffort === proof.effort;
+        if (!proof || live?.model !== proof.model || live.reasoningEffort !== proof.effort) return false;
+        // Availability can remove the duplicated effort that made a row provider-qualified.
+        // Match only the two exact spellings for THIS native row and THIS proved provider.
+        const base = proof.row.slice(0, 16), qualified = base + '-' + proof.model;
+        return /^cos-row-[0-9a-f]{8}$/.test(base) && (proof.row === base || proof.row === qualified) &&
+          (live.pickerRow === base || live.pickerRow === qualified);
       },
       accept(trace) {
         if (input.model?.startsWith('cos-row-') && trace.outcome === 'confirmed' && trace.resolved?.model &&
@@ -14448,7 +14456,7 @@
         (project ? CLF_DOM.projectHomeId() === project : location.pathname === '/');
       const collectSelectionCatalog = reply?.data?.collectSelectionCatalog === true && !target && !message.branch && !temporary &&
         !input.recovery && input.purpose !== 'decision' && catalogPageCurrent();
-      const collectCatalog = models => { if (catalogPageCurrent()) selectionCatalog = models; };
+      const collectCatalog = models => { if (catalogPageCurrent()) selectionCatalog = catalogForDesktop(models, reply?.data?.catalogVersion); };
       const receiptModel = pickerReceipt(input);
       const selectionDiagnostic = trace => {
         receiptModel.accept(trace);
@@ -15196,11 +15204,28 @@
     if (!onTarget()) return false;
       // The locked Instant fallback (#2571) is a note beside the first failure reason, not a reason: both reach the app.
       let error, instantFallback = false;
-      const models = await CLF_DOM.inspectModelSettings(onTarget, reason => { if (reason === 'instant_fallback') instantFallback = true; else error ??= reason; }, cleanupCurrent).catch(() => { error ??= 'inspection_failed'; return null; });
+      const models = await CLF_DOM.inspectModelSettings(onTarget, reason => { if (reason === 'instant_fallback') instantFallback = true; else error ??= reason; }, cleanupCurrent, message.catalogVersion === 2).catch(() => { error ??= 'inspection_failed'; return null; });
       if (!onTarget()) return false;
-      const result = await ask({ type: 'model_catalog', nonce: message.nonce, models, error, ...(instantFallback ? { instantFallback: true } : {}) });
+      const wireModels = catalogForDesktop(models, message.catalogVersion);
+      const result = await ask({ type: 'model_catalog', nonce: message.nonce, models: wireModels, error: error ?? (models && !wireModels ? 'inspection_failed' : undefined), ...(instantFallback ? { instantFallback: true } : {}) });
       return result?.ok === true;
     } finally { modelCatalogBusy = false; }
+  }
+
+  // Older desktops strictly validate the provider-only schema. Never publish a
+  // scoped picker ID as a provider or silently truncate an account's choices.
+  function catalogForDesktop(models, version) {
+    if (!Array.isArray(models) || !models.length || models.length > 128) return null;
+    if (version === 2) return models;
+    if (models.length > 20) return null;
+    const projected = [];
+    for (const { id, label, efforts, aliases } of models) {
+      // Scoped IDs and their aliases do not convey the selected native row on
+      // an old desktop. Keep its previous catalog and report a terminal failure.
+      if (id.startsWith('cos-row-')) return null;
+      projected.push({ id, label, efforts, ...(aliases ? { aliases } : {}) });
+    }
+    return projected;
   }
 
   /** Popup commands target this tab directly; no bridge credential is involved. */
