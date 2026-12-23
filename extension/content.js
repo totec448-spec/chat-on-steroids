@@ -14045,6 +14045,18 @@
    * the edited one was; the edited one leaves the page. Anything that fails before Send closes the
    * editor, leaving the question as it was.
    */
+  // Only a successful native selection yields provider identity. Never infer it from a row key.
+  function pickerReceipt(input) {
+    let proof;
+    return {
+      get proof() { return proof; },
+      accept(trace) {
+        if (input.model?.startsWith('cos-row-') && trace.outcome === 'confirmed' && trace.resolved?.model &&
+            (!input.reasoningEffort || input.reasoningEffort === trace.resolved.effort))
+          proof = { row: input.model, model: trace.resolved.model, effort: trace.resolved.effort };
+      }
+    };
+  }
   async function acceptEdit(message) {
     const target = message.conversationId;
     const replaced = typeof message.edit?.messageId === 'string' && /^[0-9a-f-]{36}$/i.test(message.edit.messageId) ? message.edit.messageId : null;
@@ -14074,7 +14086,8 @@
       if (limitation) return fail(limitation);
       // An edit is answered by the model chosen for the chat's next turn, as ChatGPT does it.
       const choosing = Date.now();
-      if (!(await CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, idle))) {
+      const receiptModel = pickerReceipt(input);
+      if (!(await (input.model?.startsWith('cos-row-') ? CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, idle, receiptModel.accept) : CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, idle)))) {
         // A limit shown meanwhile is the reason, even when its dialog was already closed.
         const limited = CLF_DOM.errors().find(error => error.blocking === true)?.text || CLF_DOM.accessNoticeSince?.(choosing);
         const why = limited ? '' : CLF_DOM.modelSelectionFailure?.();
@@ -14107,7 +14120,7 @@
       let acknowledged = null;
       for (let attempt = 0; attempt < ACK_RETRY_DELAYS_MS.length + 1 && alive; attempt++) {
         if (attempt > 0) await sleep(ACK_RETRY_DELAYS_MS[attempt - 1]);
-        acknowledged = await ask({ type: 'desktop_input', id: message.id, conversationId: target, messageId: receipt.id, owner: input.owner, ack: true });
+        acknowledged = await ask({ type: 'desktop_input', id: message.id, conversationId: target, messageId: receipt.id, owner: input.owner, ...(receiptModel.proof && {pickerProof:receiptModel.proof}), ack: true });
         if (acknowledged !== null && acknowledged !== undefined) break;
       }
       return acknowledged?.data?.ok === true;
@@ -14415,13 +14428,15 @@
       const collectSelectionCatalog = reply?.data?.collectSelectionCatalog === true && !target && !message.branch && !temporary &&
         !input.recovery && input.purpose !== 'decision' && catalogPageCurrent();
       const collectCatalog = models => { if (catalogPageCurrent()) selectionCatalog = models; };
+      const receiptModel = pickerReceipt(input);
       const selectionDiagnostic = trace => {
+        receiptModel.accept(trace);
         if (trace.phase === 'enumerate-version') selectionCatalogStatus = 'incomplete';
         else if (trace.phase === 'open' && selectionCatalogStatus === 'passive') selectionCatalogStatus = 'picker_without_enumeration';
       };
       if (!intoRunningTurn() && !(await (collectSelectionCatalog
         ? CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, onTarget, selectionDiagnostic, collectCatalog)
-        : CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, onTarget)))) {
+        : input.model?.startsWith('cos-row-') ? CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, onTarget, receiptModel.accept) : CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, onTarget)))) {
         // A limit shown meanwhile is the reason, even when its dialog was already closed.
         const limited = providerLimitation() || CLF_DOM.accessNoticeSince?.(choosing);
         const why = limited ? '' : CLF_DOM.modelSelectionFailure?.();
@@ -14649,7 +14664,7 @@
       let acknowledged = null;
       for (let attempt = 0; attempt < ACK_RETRY_DELAYS_MS.length + 1 && alive; attempt++) {
         if (attempt > 0) await sleep(ACK_RETRY_DELAYS_MS[attempt - 1]);
-        acknowledged = await ask({ type: 'desktop_input', id: message.id, conversationId: deliveredConversation, messageId: receipt.user?.id, owner: input.owner, lifetime: input.lifetime, ack: true });
+        acknowledged = await ask({ type: 'desktop_input', id: message.id, conversationId: deliveredConversation, messageId: receipt.user?.id, owner: input.owner, lifetime: input.lifetime, ...(receiptModel.proof && {pickerProof:receiptModel.proof}), ack: true });
         if (acknowledged !== null && acknowledged !== undefined) break;
       }
       const accepted = acknowledged?.data?.ok === true;

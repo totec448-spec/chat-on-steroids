@@ -301,3 +301,24 @@ it('records only a native receipt in the currently attached conversation as mode
   await recordDeliveredInput({ ...entry, model: 'gpt-5.6-pro', conversationId: 'retired-conversation', deliveredAt: 200 });
   expect((await getSession(session.id))?.selectedModel?.model).toBe('gpt-6');
 });
+
+it('keeps native provider and row distinct and does not invent a model on a proofless receipt', async () => {
+  const session=await createSession({conversationId:'native-conversation',title:'Scoped'});
+  const model='cos-row-01234567', entry={id:'receipt',sessionId:session.id,state:'sent',text:'Hi',messageId:'native-id',deliveredAt:100,model,reasoningEffort:'low',conversationId:'native-conversation'} as InputEntry;
+  await recordDeliveredInput(entry);
+  expect((await getSession(session.id))?.selectedModel).toBeUndefined();
+  await recordDeliveredInput({...entry,pickerProof:{row:model,model:'gpt-6-pro',effort:'low'}});
+  expect((await getSession(session.id))?.selectedModel).toMatchObject({model:'gpt-6-pro',pickerRow:model,reasoningEffort:'low'});
+  expect((await readEvents(session.id)).find(e=>e.kind==='user_message')).toMatchObject({model:'gpt-6-pro'});
+});
+
+it('drops damaged row metadata but preserves the execution model across restart',async()=>{
+  const session=await createSession({conversationId:'native-conversation',title:'Saved'});
+  await observeSessionModel(session.id,'native-conversation','gpt-6-pro',100,'low','cos-row-01234567');
+  await store.flushSessions(); resetSessionStoreForTests();
+  const file=path.join(directory,'sessions',session.id,'meta.json');
+  const data=JSON.parse(await fs.readFile(file,'utf8')); data.selectedModel.pickerRow={damaged:true};
+  await fs.writeFile(file,JSON.stringify(data)); initSessionStore(directory);
+  const selected=(await getSession(session.id))?.selectedModel;
+  expect(selected?.model).toBe('gpt-6-pro'); expect(selected?.pickerRow).toBeUndefined();
+});

@@ -4236,7 +4236,7 @@ var CLF_DOM = (() => {
       const parent = submenus.get(state.version);
       const section = parent ? {pickerSubmenu: parent} : {};
       const available = state.choices.filter(c => c.available);
-      const describe = (lanes, efforts) => lanes.filter(c => efforts.includes(c.effort)).map(c => ({effort: c.effort, name: c.label, ...(c.pickerCaption ? {caption: c.pickerCaption} : {}), order: (state.lanes ?? state.choices.map(x => x.bucket)).indexOf(c.bucket)}));
+      const describe = (lanes, efforts) => lanes.filter(c => efforts.includes(c.effort)).map(c => ({effort: c.effort, name: c.label, providerModel: c.id, ...(c.pickerCaption ? {caption: c.pickerCaption} : {}), order: (state.lanes ?? state.choices.map(x => x.bucket)).indexOf(c.bucket)}));
       // A repeated effort under the same row cannot identify a unique lane.
       if (state.choices.some(c => state.choices.some(other => other.effort === c.effort && other.id !== c.id))) {
         for (const id of new Set(available.map(c => c.id))) {

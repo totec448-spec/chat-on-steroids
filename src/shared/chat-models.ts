@@ -1,11 +1,17 @@
 import type { ReasoningEffort } from './session.js';
+export function isPickerRow(v: unknown): v is string {
+  return typeof v === 'string' && v.length <= 80 && /^cos-row-[0-9a-f]{8}(?:-[a-zA-Z0-9._-]+)?$/.test(v);
+}
+export function isProviderSlug(v: unknown): v is string {
+  return typeof v === 'string' && /^[a-zA-Z0-9._-]{1,80}$/.test(v) && !v.startsWith('cos-row-');
+}
 /** GPT-6 Pro is Astra. Compare exact picker names/slugs, never arbitrary substring matches. */
 export function isAstraModel(model: string | null | undefined, effort?: ReasoningEffort): boolean {
   const normalized = (model ?? '').trim().toLowerCase().replace(/\s+/g, '-');
   return /^(?:astra|(?:gpt-?)?6(?:\.0)?-(?:pro|astra))$/.test(normalized) ||
     (/^(?:gpt-?)?6(?:\.0)?$/.test(normalized) && effort === 'pro');
 }
-export type ChatModelOption = { id: string; label: string; efforts: ReasoningEffort[]; aliases?: string[]; pickerSubmenu?: string; pickerLanes?: Array<{ effort: ReasoningEffort; name: string; caption?: string; order: number }> };
+export type ChatModelOption = { id: string; label: string; efforts: ReasoningEffort[]; aliases?: string[]; pickerSubmenu?: string; pickerLanes?: Array<{ effort: ReasoningEffort; name: string; providerModel?: string; caption?: string; order: number }> };
 /**
  * The ChatGPT model Goal and Loop decisions run on unless Settings chose another: the GPT-6 family.
  * With the default High effort that is its thinking lane (`gpt-6-thinking`), the lane a decision

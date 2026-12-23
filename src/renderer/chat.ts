@@ -60,7 +60,7 @@ import { installComposerDockMotion, installComposerHeightMotion } from './compos
 import { sanitizeHtmlTree } from './sanitize-html.js';
 import { drawMath, mathExtensions, separateDisplayMath, type MathSlots } from './math.js';
 import { installFormulaMenu } from './formula-menu.js';
-import { chatUsesProModel, DEFAULT_HELPER_CHAT_MODEL, isAstraModel } from '../shared/chat-models.js';
+import { chatUsesProModel, isPickerRow, DEFAULT_HELPER_CHAT_MODEL, isAstraModel } from '../shared/chat-models.js';
 import { supportsFinishAutomation } from '../shared/finish.js';
 import { answerActionAnchors } from '../shared/markdown-export.js';
 import type { InputImage, InputAttachment, InputAutomation } from '../shared/input.js';
@@ -7317,7 +7317,7 @@ function chatIsPro(sessionId: string | null): boolean {
 function composerSessionSelection(summary: SessionSummary | null | undefined) {
   if (summary?.conversationId) {
     const s = summary.selectedModel;
-    return s && { ...s, model: s.pickerRow ?? s.model };
+    return s && { ...s, model: isPickerRow(s.pickerRow) ? s.pickerRow : s.model };
   }
   const opening = pendingComposerInputs.find(row => row.opening && row.sessionId === summary?.id && ['queued', 'browser'].includes(row.state));
   return opening?.model ? { model: opening.model, reasoningEffort: opening.reasoningEffort ?? undefined, observedAt: opening.createdAt } : null;

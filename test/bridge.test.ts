@@ -18407,12 +18407,13 @@ describe('unattributed activity recovery', () => {
     const workerChat = model === 'gpt-5-6-pro' ? 'b1111111-1111-4111-8111-111111111111' : 'b2222222-1111-4111-8111-111111111111';
     await request('POST', '/commands/ack', { body: { id: bootstrap.id, status: 'sent', conversationId: workerChat, agent: 'worker-1' } });
     const began = Date.now();
-    await events(workerChat, [{ kind: 'model_selection', model, reasoningEffort: 'pro', time: began }, { kind: 'turn_start', time: began, turnId: 'meter-' + model }]);
+    await events(workerChat, [{ kind: 'model_selection', model, pickerRow:'cos-row-01234567', reasoningEffort: 'pro', time: began }, { kind: 'turn_start', time: began, turnId: 'meter-' + model }]);
     const sessionId = (await request('GET', `/activity?conversationId=${workerChat}`)).body.sessionId;
     const before = swarmState().agents.find(agent => agent.conversationId === workerChat)!.contextTokens;
     const call = await recordToolCall({ tool: 'read', args: { path: '/project/file' }, content: [{ type: 'text', text: 'recorded work '.repeat(100) }], outcome: 'ok', durationMs: 1, startedAt: began + 1, conversationId: workerChat, sessionId });
     expect(call).toMatchObject({ model, reasoningEffort: 'pro' });
     const summary = await getSession(sessionId);
+    expect(summary!.selectedModel?.pickerRow).toBe('cos-row-01234567'); // even before catalog discovery
     expect(summary!.contextTokens).toBeGreaterThan(before);
     expect(swarmState().agents.find(agent => agent.conversationId === workerChat)!.contextTokens).toBe(summary!.contextTokens);
     // A changed picker now describes the next selection, not the still-running model.

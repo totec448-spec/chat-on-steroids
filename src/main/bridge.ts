@@ -20,9 +20,9 @@ import { MAX_CHATGPT_MESSAGE_CHARS, userPromptText } from '../shared/user-prompt
 import { CONVERSATION_DELETED } from '../shared/chat-error.js';
 import { prepareSessionPrompt } from './session/prompt.js';
 import { NEW_CHAT, noteAutomaticReply } from './session/automatic-replies.js';
-import { getChatModels, pendingChatModelRequest, observeChatModels, requestChatModels, wantsSelectionCatalog, observeSelectionCatalog } from './chat-models.js';
+import { pendingChatModelRequest, observeChatModels, requestChatModels, wantsSelectionCatalog, observeSelectionCatalog } from './chat-models.js';
 import { resumeModelSelection, wakeModelSelection } from './resume-model.js';
-import { isDeliberateEffort, isProModel } from '../shared/chat-models.js';
+import { isDeliberateEffort, isProModel, isPickerRow } from '../shared/chat-models.js';
 import { supportsFinishAutomation } from '../shared/finish.js';
 import { injectedUserMessage, recordedRequestTurn, responseTurnId, type TimelineTurns } from '../shared/chronology.js';
 import type { SessionSummary } from '../shared/session.js';
@@ -2288,8 +2288,7 @@ function parseObservations(input: unknown): ChatObservation[] {
       if (typeof item['model'] !== 'string' || !/^[a-zA-Z0-9 ._-]{1,80}$/.test(item['model'])) continue;
       observation.model = item['model'];
       const pickerRow = item['pickerRow'];
-      if (typeof pickerRow === 'string' && pickerRow.length <= 80 && /^cos-row-[0-9a-f]{8}(?:-[a-zA-Z0-9._-]+)?$/.test(pickerRow) &&
-          getChatModels().models.some(row => row.id.startsWith('cos-row-'))) observation.pickerRow = pickerRow;
+      if (isPickerRow(pickerRow)) observation.pickerRow = pickerRow;
       if (isReasoningEffort(item['reasoningEffort'])) {
         observation.reasoningEffort = item['reasoningEffort'];
       }
@@ -4200,7 +4199,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         await registerGoalDecisionChat(helperConversation, entry.decisionSourceSessionId);
       }
       if (route === '/input/answer') return json(res, 200, { ok: typeof body.response === 'string' && await completeBrowserDecision(body.id, body.owner, body.response, deliveredConversation) }, origin);
-      const acknowledged = await acknowledgeBrowserInput(body.id, body.owner, deliveredConversation, typeof body.messageId === 'string' ? body.messageId : undefined);
+      const acknowledged = await acknowledgeBrowserInput(body.id, body.owner, deliveredConversation, typeof body.messageId === 'string' ? body.messageId : undefined, body.pickerProof);
       if (acknowledged && deliveredConversation) await collectRecordedBrowserDecision(deliveredConversation);
       return json(res, 200, { ok: acknowledged }, origin);
     }

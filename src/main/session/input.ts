@@ -4,6 +4,7 @@ import { REASONING_EFFORTS, workSequence } from '../../shared/session.js';
  * Tool delivery repeats under a stable message id until a later request proves receipt.
  */
 import { z } from 'zod';
+import { getChatModels } from '../chat-models.js';
 import { noteAutomaticReply } from './automatic-replies.js';
 import { clearOwedContinue, type OwedAuthority } from '../owed-continue.js';
 import { authoredTextOf, browserInputModel, manualInput, queuedFollowup, MAX_INPUT_IMAGES, type InputImage } from '../../shared/input.js';
@@ -24,7 +25,7 @@ import os from 'node:os';
 import { logInfo, logWarn } from '../logger.js';
 import { noteChatOrigin } from './recorder.js';
 import { seedBranchHistory } from './branch-history.js';
-import { DEFAULT_HELPER_CHAT_MODEL, isAstraModel, isProModel } from '../../shared/chat-models.js';
+import { DEFAULT_HELPER_CHAT_MODEL, isAstraModel, isProModel, isPickerRow, isProviderSlug } from '../../shared/chat-models.js';
 import { inFlightToolCalls } from '../mcp/call-context.js';
 import { automaticPauseRefusal, automaticSendRefusal } from '../chats-at-once.js';
 import { automaticFinishEnabled, goalDrivingMode, consumeGoalReplyForInputNow } from '../goal.js';
@@ -87,7 +88,9 @@ export const inputArgs = z.object({
   via: z.literal('telegram').optional()
 });
 export type InputArgs = z.infer<typeof inputArgs>;
+const pickerProofSchema = z.object({row:z.string().refine(isPickerRow),model:z.string().refine(isProviderSlug),effort:z.enum(REASONING_EFFORTS)}).strict();
 const entrySchema = inputArgs.extend({
+  pickerProof: pickerProofSchema.optional(),
   /** A fresh-turn continue sent as an ordinary message after the app stopped the turn (`ui.rotateStopFallback`). */
   afterStop: z.literal(true).optional(),
   /** An edit of the chat's first question: its new version carries the chat's setup again. */
@@ -2958,9 +2961,12 @@ export function claimBrowserInput(id: string, owner: string, conversationId: str
          !inputArgs.shape.attachments.safeParse([...entry.attachments ?? [], ...companion.attachments ?? []]).success)) companion = undefined;
     const observed = session?.selectedModel?.conversationId === conversationId ? session?.selectedModel : null;
     const selection = browserInputModel(entry);
+    // The catalog is only a hint for pre-send presentation, never confirmation for history.
+    const lane = isPickerRow(selection.model) ? getChatModels().models.find(m=>m.id===selection.model)?.pickerLanes?.filter(l=>l.effort===selection.reasoningEffort) : undefined;
+    const provider = isPickerRow(selection.model) ? (lane?.length===1 ? lane[0]?.providerModel : undefined) : selection.model;
     const settings = getConfig().ui;
     const instruction = settings.finishTool && entry.purpose !== 'decision' && session?.origin?.kind !== 'worker' && session?.origin?.kind !== 'helper' &&
-      isAstraModel(selection.model ?? observed?.model, selection.model ? selection.reasoningEffort ?? undefined : observed?.reasoningEffort)
+      isAstraModel(selection.model ? provider : observed?.model, selection.model ? selection.reasoningEffort ?? undefined : observed?.reasoningEffort)
       ? finishInstruction(settings.finishLeadMinutes) : '';
     const suffix = instruction && !entry.text.includes(instruction) ? '\n\n' + instruction : '';
     let claimed: InputEntry;
@@ -3078,7 +3084,7 @@ export function bindBrowserInputProject(id: string, owner: string, conversationI
     return true;
   });
 }
-export function acknowledgeBrowserInput(id: string, owner: string, conversationId?: string | null, messageId?: string): Promise<boolean> {
+export function acknowledgeBrowserInput(id: string, owner: string, conversationId?: string | null, messageId?: string, proof?: unknown): Promise<boolean> {
   return serial(async () => {
     const current = await load();
     const entry = current.find((row) => row.id === id && row.owner === owner);
@@ -3104,7 +3110,10 @@ export function acknowledgeBrowserInput(id: string, owner: string, conversationI
     const delivered = entry.sessionId ? await getSession(entry.sessionId) : deliveredConversation
       ? await findSessionByConversation(deliveredConversation, { requireUnique: true }) : null;
     if (entry.purpose === 'decision' && entry.lifetime !== 'temporary-planner' && deliveredConversation) await deliveryHooks?.bindHelper?.(deliveredConversation, entry.decisionSourceSessionId ?? null);
-    const acknowledged: InputEntry = { ...entry, conversationId: deliveredConversation,
+    const parsed = pickerProofSchema.safeParse(proof);
+    const pickerProof = parsed.success && parsed.data.row === entry.model && (!entry.reasoningEffort || parsed.data.effort === entry.reasoningEffort) &&
+      (!parsed.data.row.slice(17) || parsed.data.row.slice(17) === parsed.data.model) ? parsed.data : undefined;
+    const acknowledged: InputEntry = { ...entry, ...(pickerProof && {pickerProof}), conversationId: deliveredConversation,
       deliveredSessionId: delivered?.id ?? null, state: entry.state === 'cancelled' ? 'cancelled' : entry.purpose === 'decision' ? 'decision' : 'sent',
       ...(entry.state === 'cancelled' ? { error: 'Cancelled locally; delivery was later confirmed in ChatGPT.' } : {}),
       ...(messageId ? { messageId } : {}), deliveredAt: Date.now() };

@@ -23,7 +23,7 @@
 
 import { modelFacingText } from '../../shared/content-reference.js';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
-import { chatUsesProModel } from '../../shared/chat-models.js';
+import { chatUsesProModel, isPickerRow } from '../../shared/chat-models.js';
 import { constants as fsConstants, promises as fs, type BigIntStats } from 'node:fs';
 import path from 'node:path';
 import type {
@@ -3255,7 +3255,7 @@ function normalizeSummary(id: string, raw: string): MetaCheckpoint | null {
         typeof selected.conversationId !== 'string' || typeof selected.model !== 'string' ||
         !/^[a-zA-Z0-9 ._-]{1,80}$/.test(selected.model) || !Number.isFinite(selected.observedAt))) {
       delete publicSummary.selectedModel;
-    }
+    } else if (selected && !isPickerRow(selected.pickerRow)) delete selected.pickerRow;
     const lastToolActivity = publicSummary.lastToolActivity;
     if (lastToolActivity !== undefined && lastToolActivity !== null && (
       typeof lastToolActivity !== 'object' ||

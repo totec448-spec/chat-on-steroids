@@ -1469,7 +1469,7 @@ async function drainCommandAcks(targetId = null) {
         continue;
       }
       const inputReceipt = entry.kind === 'input';
-      const payload = inputReceipt ? { id: entry.id, owner: entry.owner, conversationId: entry.conversationId, messageId: entry.messageId } : commandAckPayload(
+      const payload = inputReceipt ? { id: entry.id, owner: entry.owner, conversationId: entry.conversationId, messageId: entry.messageId, ...(entry.pickerProof && {pickerProof:entry.pickerProof}) } : commandAckPayload(
         entry.id,
         entry.status === 'failed' ? 'failed' : 'sent',
         entry.error,
@@ -1564,14 +1564,14 @@ async function retireFailedCommandTab(entry) {
 /** A proven browser send hands only its receipt to the existing durable ACK journal.
  * Replays never read the current tab or send text: the captured owner and conversation
  * remain authoritative after navigation, MV3 suspension and browser/app restart. */
-async function ackDesktopInput(id, owner, conversationId, messageId) {
+async function ackDesktopInput(id, owner, conversationId, messageId, pickerProof) {
   await load();
   if (!conversationId || typeof messageId !== 'string' || !messageId || messageId.length > 256) return { ok: false, error: 'missing_send_receipt' };
   const previous = commandAckOutbox.find(entry => entry.kind === 'input' && entry.id === id);
   if (previous && (previous.owner !== owner || previous.conversationId !== conversationId || previous.messageId !== messageId)) return { ok: false, error: 'conflicting_send_receipt' };
   if (!previous) {
     if (commandAckOutbox.length >= 200) return { ok: false, error: 'receipt_journal_full' };
-    commandAckOutbox.push({ kind: 'input', id, owner, conversationId, messageId, queuedAt: Date.now() });
+    commandAckOutbox.push({ kind: 'input', id, owner, conversationId, messageId, ...(pickerProof && {pickerProof}), queuedAt: Date.now() });
   }
   await persistLive();
   scheduleRetry();
@@ -4816,7 +4816,7 @@ const HANDLERS = {
     }
     if (message.ack === true && message.lifetime !== 'temporary-planner') {
       if (message.conversationId !== conversationId || !ownsDocument(source)) return { ok: false, error: 'stale_send_receipt' };
-      return ackDesktopInput(id, owner, conversationId, message.messageId);
+      return ackDesktopInput(id, owner, conversationId, message.messageId, message.pickerProof);
     }
     if (typeof message.attachmentId === 'string') {
       if (message.owner !== owner || !ownsDocument(source)) return { ok: false };

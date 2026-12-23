@@ -51,7 +51,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { isProModel } from '../../shared/chat-models.js';
+import { isProModel, isPickerRow, isProviderSlug } from '../../shared/chat-models.js';
 import { MAX_COMPACT_FOCUS_CHARS } from '../../shared/handoff.js';
 import { continuationMarkerOf, isReasoningEffort, type Handoff, type ReasoningEffort, type SessionSummary } from '../../shared/session.js';
 import { logInfo, logWarn } from '../logger.js';
@@ -205,14 +205,14 @@ export function normalizeCompactionFocus(value: unknown): string | null {
   return trimmed ? trimmed.slice(0, MAX_COMPACT_FOCUS_CHARS) : null;
 }
 
-type RequestedModel = { model: string; reasoningEffort: ReasoningEffort | null };
+type RequestedModel = { providerModel?: string; model: string; reasoningEffort: ReasoningEffort | null };
 
 function requestedModel(value: unknown): RequestedModel | null {
   if (!value || typeof value !== 'object') return null;
-  const { model, reasoningEffort } = value as Record<string, unknown>;
+  const { model, reasoningEffort, providerModel } = value as Record<string, unknown>;
   if (typeof model !== 'string' || !/^[a-zA-Z0-9 ._-]{1,80}$/.test(model) ||
       (reasoningEffort != null && !isReasoningEffort(reasoningEffort))) return null;
-  return { model, reasoningEffort: isReasoningEffort(reasoningEffort) ? reasoningEffort : null };
+  return { model, ...(isPickerRow(model) && isProviderSlug(providerModel) ? {providerModel} : {}), reasoningEffort: isReasoningEffort(reasoningEffort) ? reasoningEffort : null };
 }
 
 interface Continuation {
@@ -530,7 +530,7 @@ const handoffAsked = (entry: Continuation): boolean =>
  */
 const manualWaitingTtlMs = (state: ContinuationState, requested: RequestedModel | null): number =>
   state === 'awaiting-summary'
-    ? requested !== null && isProModel(requested.model, requested.reasoningEffort ?? undefined)
+    ? requested !== null && isProModel(requested.providerModel ?? requested.model, requested.reasoningEffort ?? undefined)
       ? CONTINUATION_PRO_WRITING_TTL_MS
       : CONTINUATION_WRITING_TTL_MS
     : CONTINUATION_TTL_MS;
@@ -878,7 +878,7 @@ export async function openContinuationNow(
     const source = await getSession(sessionId);
     entry.sourceTurnId = source?.activeTurnId ?? null;
     if (source?.conversationId === fromConversationId && source.selectedModel?.conversationId === fromConversationId) {
-      entry.requestedModel = requestedModel({ ...source.selectedModel, model: source.selectedModel.pickerRow ?? source.selectedModel.model });
+      entry.requestedModel = requestedModel({ ...source.selectedModel, providerModel: source.selectedModel.model, model: isPickerRow(source.selectedModel.pickerRow) ? source.selectedModel.pickerRow : source.selectedModel.model });
     }
     try {
       await serializeWal(async () => {
