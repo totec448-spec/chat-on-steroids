@@ -4365,7 +4365,7 @@ var CLF_DOM = (() => {
       previous = original?.choices.find(c => c.bucket === original.currentBucket);
       const opened = await ui.open();
       inspectedPanel = document.querySelector(PICKER);
-      if (!opened) { failure('picker_unavailable'); return null; }
+      if (!opened) { failure(ui.openingRefusal() === 'changed' ? 'restore_failed' : 'picker_unavailable'); return null; }
       if (!original) { original = opened; previous = original.choices.find(c => c.bucket === original.currentBucket); }
       const entered = opened.choices.find(c => c.bucket === opened.currentBucket);
       if (opened.version !== original.version || opened.currentBucket !== original.currentBucket ||

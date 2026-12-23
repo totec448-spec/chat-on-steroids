@@ -1340,6 +1340,25 @@ it('re-acquires a remounted model trigger when the first trigger fails to open t
   expect(await result).toBe(true);
 });
 
+it.each([false, true])('reports discovery opening without a mounted menu (selection changed=%s)', async changed => {
+  vi.useFakeTimers();
+  const f = fixture(), doc = page.window.document, trigger = nativeReasoningTrigger(), failure = vi.fn();
+  page.window.history.replaceState({}, '', '/c/example');
+  const clicks = vi.fn();
+  trigger.addEventListener('click', clicks);
+  trigger.addEventListener('keydown', event => {
+    if (event.key !== 'Enter') return;
+    event.stopImmediatePropagation();
+    if (changed) trigger.setAttribute('data-selected-reasoning-effort', 'medium');
+  }, true);
+  const inspection = f.api.inspectModelSettings(() => true, failure);
+  await vi.runAllTimersAsync();
+  expect(await inspection).toBeNull();
+  expect(failure.mock.calls).toEqual([[changed ? 'restore_failed' : 'picker_unavailable']]);
+  expect(clicks).toHaveBeenCalledTimes(changed ? 0 : 1);
+  expect(doc.querySelector('[data-testid="composer-intelligence-picker-content"]')).toBeNull();
+});
+
 it('refuses fallback click when remounted trigger Enter changes native effort without a portal', async () => {
   vi.useFakeTimers();
   const f = fixture(), doc = page.window.document;

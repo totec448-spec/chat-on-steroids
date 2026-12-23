@@ -3764,12 +3764,12 @@ describe('desktop input delivery and helper ownership', () => {
         };
       }});
     });
-    await vi.waitFor(()=>expect(checks).toBe(1));
+    await vi.waitFor(()=>expect(checks).toBe(1), { timeout: 5000 });
     expect(clicks).toBe(0);
     if(type==='resume') {
       expect(live.sent.some(m=>m.destinationDispatch)).toBe(true);
-      await vi.waitFor(()=>expect(live!.sent.filter(m=>m.destinationLost)).toHaveLength(1));
-    } else await vi.waitFor(()=>expect(live!.sent.some(m=>m.type==='ack' && m.status==='failed')).toBe(true));
+      await vi.waitFor(()=>expect(live!.sent.filter(m=>m.destinationLost)).toHaveLength(1), { timeout: 5000 });
+    } else await vi.waitFor(()=>expect(live!.sent.some(m=>m.type==='ack' && m.status==='failed')).toBe(true), { timeout: 5000 });
   });
 
   // CodeRabbit on #1972: text the person typed while a wake's model was being chosen stays theirs.

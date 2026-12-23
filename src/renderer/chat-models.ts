@@ -360,9 +360,10 @@ function paintComposerChoices(): void {
     if (selected.value !== stop.id) paintPair('composerModel', 'composerReasoning', stop.id, stop.effort);
     else effort.value = stop.effort;
     if (title) ui(title, 'textContent', stop.text);
-    paintComposerLabel();
     repaintSpark();
+    // Update the signature first: a status refresh must not replace the live range.
     models.dataset.signature = choicesSignature(choices);
+    paintStatus();
   };
   // One effort (an Instant model) is not a choice: no slider, just its name. A stale saved
   // effort still needs one explicit confirmation before Send may use this model.

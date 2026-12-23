@@ -824,6 +824,28 @@ it('groups native versions and older models without merging execution choices', 
   expect(composerSendModel()).toEqual({model:direct,reasoningEffort:'none'});
 });
 
+it.each([false, true])('clears a stale scoped effort warning after explicit confirmation (single=%s)', async single => {
+  dom = new JSDOM(await readFile('src/renderer/index.html', 'utf8'));
+  vi.stubGlobal('window', dom.window); vi.stubGlobal('document', dom.window.document);
+  const row = 'cos-row-01234567', models = [{ id: row, label: 'Native', efforts: single ? ['low'] : ['low', 'high'] }];
+  Object.assign(dom.window, { api: { getChatModels: async () => ({ ok: true, data: { state: 'ready', models } }) } });
+  const { initChatModels, applyChatModels, applyComposerSessionModel, composerSendModel } = await import('../src/renderer/chat-models.js');
+  initChatModels(); applyChatModels({ multiAgent: {}, goal: {} } as Config); await Promise.resolve();
+  applyComposerSessionModel('existing', { model: row, reasoningEffort: 'medium', observedAt: 1 });
+  const doc = dom.window.document, status = doc.getElementById('composerModelStatus')!;
+  expect(status.hidden).toBe(false); expect(status.textContent).toContain('Previous selection unavailable');
+  expect(composerSendModel()).toBeNull();
+  if (single) doc.querySelector<HTMLButtonElement>('.power-single')!.click();
+  else {
+    const slider = doc.querySelector<HTMLInputElement>('#composerPowerChoices input')!;
+    slider.focus(); slider.value = '1'; slider.dispatchEvent(new dom.window.Event('input'));
+    expect(doc.activeElement).toBe(slider);
+    expect(doc.querySelector('#composerPowerChoices input')).toBe(slider);
+  }
+  expect(status.hidden).toBe(true); expect(status.textContent).not.toContain('Previous selection unavailable');
+  expect(composerSendModel()).toEqual({ model: row, reasoningEffort: single ? 'low' : 'high' });
+});
+
 it('sends an observed legacy row by its scoped ID only with unambiguous catalog evidence, and explains how to recover otherwise', async () => {
   dom = new JSDOM(await readFile('src/renderer/index.html','utf8'));
   vi.stubGlobal('window',dom.window); vi.stubGlobal('document',dom.window.document);
