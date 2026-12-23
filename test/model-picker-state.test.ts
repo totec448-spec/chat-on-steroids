@@ -1178,6 +1178,19 @@ it('reports skipped version names when restoring the original selection fails (#
   expect(failures).toEqual(['restore_failed', 'versions_skipped']);
   expect(skipped).toEqual([['6.1 Sol']]);
 });
+it('emits only inspection_failed when inspection is interrupted after a version row was skipped (#2571)', async () => {
+  vi.useFakeTimers();
+  const f = withOlderVersion(), doc = page.window.document, failures: string[] = [], skipped: string[][] = [];
+  let inspecting = true;
+  doc.addEventListener('keydown', event => { if (event.key === 'Escape' && !event.isTrusted) inspecting = false; });
+  const result = f.api.inspectModelSettings(() => inspecting, (reason: string, versions?: string[]) => {
+    failures.push(reason); if (versions) skipped.push(versions);
+  }, () => true);
+  await vi.runAllTimersAsync();
+  expect(await result).toBeNull();
+  expect(failures).toEqual(['inspection_failed']);
+  expect(skipped).toEqual([]);
+});
 it('keeps the current version\'s models when every other version has no row (#2305)', async () => {
   vi.useFakeTimers();
   const f = fixture(), failures: string[] = [];
