@@ -308,7 +308,7 @@ interface Reply {
 function request(
   method: string,
   path: string,
-  options: { body?: unknown; origin?: string | null; auth?: string | null; raw?: string; extensionVersion?: string; protocol?: number; extensionBuild?: string; browser?: string; host?: string; instance?: string; engine?: string; userAgent?: string } = {}
+  options: { body?: unknown; origin?: string | null; auth?: string | null; raw?: string; extensionVersion?: string; protocol?: number; extensionBuild?: string; browser?: string; host?: string; instance?: string; engine?: string; browserKind?: string; userAgent?: string } = {}
 ): Promise<Reply> {
   const url = new URL(path, base);
   const payload = options.raw ?? (options.body === undefined ? null : JSON.stringify(options.body));
@@ -323,6 +323,7 @@ function request(
   if (options.host) headers['x-extension-host'] = options.host;
   if (options.instance) headers['x-extension-instance'] = options.instance;
   if (options.engine) headers['x-extension-engine'] = options.engine;
+  if (options.browserKind) headers['x-extension-browser-kind'] = options.browserKind;
   if (options.userAgent) headers['user-agent'] = options.userAgent;
   if (payload !== null) {
     headers['content-type'] = 'application/json';
@@ -12064,6 +12065,141 @@ describe('a worker chat that never opens', () => {
       setShippedExtensionBuildForTest();
       const closed = once(socket, 'close'); socket.close(); await closed;
     }
+  });
+
+  describe('catalog reporter provenance (#2251 follow-up)', () => {
+    const chrome = { host: 'browser', browser: 'c'.repeat(32), browserKind: 'chrome' };
+    const edge = { host: 'browser', browser: 'e'.repeat(32), browserKind: 'edge' };
+    const brave = { host: 'browser', browser: 'b'.repeat(32), browserKind: 'brave' };
+    const cos = { host: 'cos', browser: 'd'.repeat(32) };
+    const firefox = { host: 'browser', browser: 'f'.repeat(32), engine: 'gecko' };
+    const models = [{ id: 'gpt-example', label: 'Example', efforts: ['medium', 'high'] }];
+    const select = (chatBrowser: NonNullable<Config['ui']['chatBrowser']>) =>
+      saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser } });
+    const catalog = () => import('../src/main/chat-models.js');
+    beforeEach(async () => { await pair(); (await catalog()).resetChatModelsForTests(); });
+    afterEach(async () => { (await catalog()).resetChatModelsForTests(); await writeDurableNow('chat-models', null); await saveConfig(suiteConfig); setShippedExtensionBuildForTest(); });
+    async function begin() { const c = await catalog(); c.requestChatModels(false); return c.pendingChatModelRequest()!.nonce; }
+    const post = (nonce: string, reporter: typeof chrome | typeof firefox | typeof cos) =>
+      request('POST', '/models', { ...reporter, body: { nonce, models } });
+
+    it('lets a working external Chromium report when the selected built-in companion is absent', async () => {
+      await select('cos'); const nonce = await begin();
+      expect((await request('GET', '/status', chrome)).body.modelCatalogRequest).toMatchObject({ nonce });
+      expect((await post(nonce, chrome)).status).toBe(200);
+    });
+
+    it('prefers a present selected built-in companion, refusing an external catalog without blocking Send', async () => {
+      await select('cos'); const nonce = await begin();
+      await request('GET', '/status', cos);
+      expect((await request('GET', '/status', chrome)).body.modelCatalogRequest).toBeNull();
+      expect((await post(nonce, chrome)).status).toBe(409);
+      expect((await catalog()).pendingChatModelRequest()?.nonce).toBe(nonce);
+      expect((await post(nonce, cos)).status).toBe(200);
+    });
+
+    it.each(['chrome', 'edge', 'brave'] as const)('accepts only the selected %s Chromium kind and refuses every other Chromium kind', async selected => {
+      await select(selected); const nonce = await begin();
+      const variants = { chrome, edge, brave };
+      expect((await request('GET', '/status', firefox)).body.modelCatalogRequest).toBeNull();
+      expect((await post(nonce, firefox)).status).toBe(409);
+      for (const [kind, reporter] of Object.entries(variants)) {
+        if (kind === selected) continue;
+        expect((await request('GET', '/status', reporter)).body.modelCatalogRequest).toBeNull();
+        expect((await post(nonce, reporter)).status).toBe(409);
+      }
+      expect((await request('GET', '/status', variants[selected])).body.modelCatalogRequest).toMatchObject({ nonce });
+      expect((await post(nonce, variants[selected])).status).toBe(200);
+    });
+    it('refuses unknown, conflicting and forged Chromium provenance without losing the authorized nonce', async () => {
+      await select('brave'); const nonce = await begin();
+      for (const reporter of [
+        { ...chrome, browserKind: undefined },
+        { ...chrome, browserKind: 'brave' as const, engine: 'gecko' },
+        { ...chrome, browserKind: 'Brave Browser' },
+      ]) {
+        expect((await request('GET', '/status', reporter)).body.modelCatalogRequest).toBeNull();
+        expect((await post(nonce, reporter)).status).toBe(409);
+      }
+      expect((await catalog()).pendingChatModelRequest()?.nonce).toBe(nonce);
+      expect((await post(nonce, brave)).status).toBe(200);
+    });
+
+    it('refuses out-of-date model evidence when a shipped companion is live', async () => {
+      await select('chrome'); setShippedExtensionBuildForTest('a0a0a0a0a0a0');
+      await request('GET', '/status', { ...chrome, extensionBuild: 'a0a0a0a0a0a0' });
+      const nonce = await begin(); const old = { ...chrome, extensionBuild: 'deadbeefcafe' };
+      expect((await request('GET', '/status', old)).body.modelCatalogRequest).toBeNull();
+      expect((await request('POST', '/models', { ...old, body: { nonce, models } })).status).toBe(409);
+      expect((await post(nonce, chrome)).status).toBe(200);
+    });
+
+    it('allows a foreign paired companion to send but rejects its catalog evidence', async () => {
+      await select('firefox');
+      const c = await catalog(), input = await import('../src/main/session/input.js');
+      const old = [{ id: 'gpt-example', label: 'Example', efforts: ['medium'] }];
+      const observedAt = Date.now() - 3_600_001;
+      await writeDurableNow('chat-models', { observedAt, models: old });
+      await c.restoreChatModels();
+      const id = randomUUID();
+      await input.enqueueInput({ id, sessionId: null, text: 'Exact fresh chat', dueAt: Date.now(),
+        mode: 'auto', model: 'gpt-example', reasoningEffort: 'high' });
+      const claim = { id, owner: 'foreign-catalog-page', conversationId: null, requiresAuthorization: true };
+      const offered = (await request('POST', '/input/claim', { ...chrome, body: claim })).body;
+      expect(offered.input).toMatchObject({ id });
+      expect(offered.collectSelectionCatalog).toBeUndefined();
+      expect((await request('POST', '/input/claim', { ...chrome, body: { ...claim, authorize: true, selectionCatalog: models } })).body.ok).toBe(true);
+      expect(c.getChatModels()).toMatchObject({ observedAt, models: old });
+      expect(getLog().some(entry => entry.message.includes('selection observation skipped reason=catalog_browser_not_selected'))).toBe(true);
+    });
+
+    it.each(['selection A -> B -> A', 'built-in companion appears'])('rejects a catalog POST when %s while its body is arriving', async transition => {
+      await select(transition === 'built-in companion appears' ? 'cos' : 'chrome'); const nonce = await begin();
+      const payload = Buffer.from(JSON.stringify({ nonce, models }));
+      const gate = faultGate(), original = http.IncomingMessage.prototype.on;
+      const spy = vi.spyOn(http.IncomingMessage.prototype, 'on').mockImplementation(function (this: http.IncomingMessage,
+        event: string | symbol, listener: (...args: any[]) => void) {
+        const value = original.call(this, event, listener);
+        if (this.url === '/models' && event === 'data') void gate.hold();
+        return value;
+      });
+      let client: http.ClientRequest | undefined;
+      const answer = new Promise<number>((resolve, reject) => {
+        client = http.request(base + '/models', { method: 'POST', headers: {
+          origin: EXTENSION_ORIGIN, authorization: `Bearer ${token}`,
+          'content-type': 'application/json', 'content-length': String(payload.length),
+          'x-extension-host': chrome.host, 'x-extension-browser': chrome.browser,
+          'x-extension-version': APP_VERSION, 'x-extension-protocol': String(BRIDGE_PROTOCOL)
+        } }, response => { response.resume(); response.on('end', () => resolve(response.statusCode ?? 0)); });
+        client.on('error', reject);
+        client.write(payload.subarray(0, payload.length - 1));
+      });
+      try {
+        await gate.entered;
+        if (transition === 'built-in companion appears') await request('GET', '/status', cos);
+        else { await select('firefox'); await select('chrome'); }
+        client!.end(payload.subarray(-1));
+        expect(await answer).toBe(409);
+        expect((await catalog()).pendingChatModelRequest()?.nonce).toBe(nonce);
+        expect((await post(nonce, transition === 'built-in companion appears' ? cos : chrome)).status).toBe(200);
+        expect(getLog().some(entry => entry.message.includes(transition === 'built-in companion appears'
+          ? 'reason=catalog_browser_not_selected' : 'reason=browser_selection_changed'))).toBe(true);
+      } finally { gate.release(); spy.mockRestore(); client?.destroy(); await answer.catch(() => undefined); }
+    }, 15_000);
+
+    it('never discloses the pending nonce if browser selection changes during async /status', async () => {
+      await select('chrome'); const nonce = await begin(), gate = faultGate();
+      const plugins = await import('../src/main/plugin-refresh.js');
+      const spy = vi.spyOn(plugins, 'authorizedPluginRefreshPublications').mockImplementation(async () => {
+        await gate.hold(); return [];
+      });
+      const answer = request('GET', '/status', chrome);
+      try {
+        await gate.entered; await select('firefox'); gate.release();
+        expect((await answer).body.modelCatalogRequest).toBeNull();
+        expect((await catalog()).pendingChatModelRequest()?.nonce).toBe(nonce);
+      } finally { gate.release(); spy.mockRestore(); await answer.catch(() => undefined); }
+    }, 15_000);
   });
 
   // #1852: with the built-in browser chosen, the prime chat still open in Chrome collected one of
