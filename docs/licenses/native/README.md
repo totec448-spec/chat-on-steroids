@@ -17,10 +17,19 @@ Upstream build/source projects:
 - Windows libvips builds: https://github.com/libvips/build-win64-mxe
 - libvips source: https://github.com/libvips/libvips
 
-The current dependency set uses sharp 0.35.6 / libvips 8.18.8. The release pipeline
-places `Chat-On-Steroids-Native-Sources.tar.gz` beside the matching installers at:
+The current upstream dependency set uses sharp 0.35.6 / libvips 8.18.8. Electron on
+Linux x64 selects the symbol-isolated `@janhapke/sharp-electron` 0.35.4-electron.1
+runtime built from Sharp 0.35.4 / libvips 8.18.6; plain Node, Linux ARM64, macOS and Windows keep upstream Sharp 0.35.6 / libvips 8.18.8. The isolated runtime's pinned source and its matching upstream sources are included in the release source archive. The
+release pipeline places `Chat-On-Steroids-Native-Sources.tar.gz` beside the matching installers at:
 https://github.com/totec448-spec/chat-on-steroids/releases
 Use the source archive and checksums from the same release as your installer.
+
+The Linux x64 Electron package also declares the renamed dependency alias
+`sharp-upstream@0.35.4`. It is the unmodified upstream Sharp 0.35.4 distribution
+and uses the upstream Apache-2.0 license text inventoried for Sharp above; it is
+not a replacement for the application's primary `sharp@0.35.6` dependency on
+plain Node, Linux ARM64, macOS or Windows. This explanation is part of the
+generated `THIRD-PARTY-NOTICES.txt`, not a hand-maintained appendix.
 
 It contains original component archives, locked Rust dependency sources, build repositories,
 patches, source license/copyright notices, a URL/SHA-256 inventory, and build/replacement

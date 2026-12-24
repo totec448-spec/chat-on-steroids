@@ -13,6 +13,7 @@ files:
   - package.json
   - '!node_modules/@img/sharp-*/**/*'
   - '!node_modules/@img/sharp-libvips-*/**/*'
+  - '!node_modules/@janhapke/sharp-electron/**/*'
   - '!node_modules/@koromix/koffi-*/**/*'
   - '!node_modules/koffi/build/**/*'
   # PDF.js is bundled into the renderer (including its worker). Its optional @napi-rs/canvas
@@ -60,6 +61,8 @@ asarUnpack:
   - '**/node_modules/@koromix/koffi-*/**'
   - '**/node_modules/node-pty/**'
   - '**/node_modules/sharp/**'
+  - '**/node_modules/@janhapke/sharp-electron/LICENSE'
+  - '**/node_modules/@janhapke/sharp-electron/linux-x64/**'
   - '**/node_modules/@img/**'
   - '**/node_modules/tree-sitter/**'
   - '**/node_modules/tree-sitter-bash/**'

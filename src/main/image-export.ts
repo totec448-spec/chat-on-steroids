@@ -14,7 +14,7 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import path from 'node:path';
-import sharp from 'sharp';
+import sharp from './sharp.js';
 import { rawPromises as fs } from './rawfs.js';
 import { wakeBrowserWork } from './browser-wake.js';
 import { logInfo } from './logger.js';
