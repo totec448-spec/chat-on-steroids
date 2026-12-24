@@ -1204,6 +1204,8 @@
   let appHistoryRetry = null;
   /** The chat the app last answered about at all, with or without that word (CodeRabbit on #2080). */
   let appHistoryAnsweredFor = null;
+  /** The chat whose latest activity pull failed outright (#2364): says why a Retry press had no fresh word. */
+  let appHistoryPullFailedFor = null;
   let goalDraft = null;
   /**
    * The generation the goal loop has already acted on.
@@ -7501,7 +7503,11 @@
       // Any answer for this chat, even a failure, ends the wait for the app's first word on its
       // history Retry (#2076): an app that cannot be reached leaves the page's own rule.
       if (CLF_DOM.conversationId() === forId) appHistoryAnsweredFor = forId;
-      if (!reply || reply.ok !== true || !reply.data) {
+      const pullFailed = !reply || reply.ok !== true || !reply.data;
+      // Only this visit's own pull may say so: one begun in A can finish after A -> B -> A, when the route
+      // matches again but `current()` rejects it (CodeRabbit on #2638).
+      if (current() && CLF_DOM.conversationId() === forId) appHistoryPullFailedFor = pullFailed ? forId : null;
+      if (pullFailed) {
         // Keep waiting only for failures that can genuinely mean "the local app/worker is
         // not reachable yet". A structured application refusal is an answer to the identity
         // question, so it must release the gate rather than freezing this page forever.
@@ -13211,11 +13217,39 @@
   const APP_HISTORY_FIRST_ANSWER_MS = 60_000;
   let historyRouteSince = 0;
   let historyRetryHeldToldAt = 0;
+  /** The last case said for a press without a fresh word, and the presses of it since the line (#2364). */
+  let historyRetryUnwordedCase = '';
+  let historyRetryUnwordedPresses = 0;
+  /** At most one app log line per this many presses of the same case. */
+  const HISTORY_RETRY_UNWORDED_EVERY = 5;
   /**
    * ChatGPT's Retry on a history that could not load is pressed only while the app still owes this
    * chat work, and never before the app's own hold for it ends (#2076): each press is another history
    * request, and an idle chat leaves Retry to the person.
    */
+  /**
+   * A press the app did not vouch for (#2364): its word on this chat is stale, missing, or could not be fetched.
+   * The press itself is the page's deliberate fallback (#2076) and is unchanged; this only says which case it was,
+   * once per change of case and then once per five presses, so a once-a-minute loop stays one quiet line.
+   * `ageSec` is the age of the app's last word on this chat, or of the chat on this page when it gave none.
+   */
+  function sayRetryWithoutWord(route, now, fresh) {
+    if (fresh) {
+      historyRetryUnwordedCase = '';
+      historyRetryUnwordedPresses = 0;
+      return;
+    }
+    const word = appHistoryRetry && appHistoryRetry.conversationId === route ? appHistoryRetry : null;
+    const basis = appHistoryAnsweredFor !== route ? 'no-reply'
+      : appHistoryPullFailedFor === route ? 'pull-failed'
+      : word ? 'stale' : 'no-word';
+    historyRetryUnwordedPresses = basis === historyRetryUnwordedCase ? historyRetryUnwordedPresses + 1 : 1;
+    historyRetryUnwordedCase = basis;
+    if ((historyRetryUnwordedPresses - 1) % HISTORY_RETRY_UNWORDED_EVERY !== 0) return;
+    const since = word ? word.at : historyRouteSince;
+    void ask({ type: 'page_note', note: 'history-retry', basis, ageSec: Math.max(0, Math.floor((now - since) / 1000)), conversationId: route })
+      .catch(() => undefined);
+  }
   function appAllowsHistoryRetry(route, now) {
     const word = appHistoryRetry;
     // Until the app has answered for this chat once, wait (at most a minute); an app that answers
@@ -13228,7 +13262,10 @@
       : !applies ? ''
       : word.until > now ? 'the app holds this chat\'s history until its wait ends'
       : !word.wanted ? 'this chat has no work waiting, so Retry is left to you' : '';
-    if (!why) return true;
+    if (!why) {
+      sayRetryWithoutWord(route, now, applies);
+      return true;
+    }
     if (now - historyRetryHeldToldAt >= 60_000) {
       historyRetryHeldToldAt = now;
       console.info(`Chat On Steroids: not pressing Retry: ${why}.`);
@@ -13281,6 +13318,8 @@
       loadFailureLimited = false;
       loadFailureLastPress = 0;
       historyRouteSince = now;
+      historyRetryUnwordedCase = '';
+      historyRetryUnwordedPresses = 0;
       restoreLimitedLoadFailure(route, now);
     }
     // The provider has already told this exact history read when it may be tried again.
