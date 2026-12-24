@@ -11,6 +11,8 @@ const observation = z.object({
   error: z.enum(['picker_unavailable', 'picker_close_failed', 'model_unconfirmed', 'power_unknown', 'power_unconfirmed', 'power_changed', 'restore_failed', 'inspection_failed', 'versions_skipped']).optional(),
   // The locked Instant fallback was accepted (#2571); a note beside the models, never a failure, and independent of `error`.
   instantFallback: z.literal(true).optional(),
+  // Version rows that could not be read during discovery (#2571): short names only, never chat text.
+  skippedVersions: z.array(z.string().trim().min(1).max(80).regex(/^[\p{L}\p{N}._: -]+$/u)).max(20).optional(),
   models: z.array(z.object({
     id: z.string().min(1).max(80).regex(/^[a-zA-Z0-9._-]+$/),
     label: z.string().trim().min(1).max(80),
@@ -182,7 +184,7 @@ export function observeChatModels(raw: unknown): boolean {
   const models = parsed.data.models;
   if (models && (new Set(models.map(model => model.id)).size !== models.length ||
     models.some(model => new Set(model.efforts).size !== model.efforts.length))) return false;
-  logInfo(`model discovery observed id=${request.nonce} models=${models?.length ?? 0} elapsed_ms=${Date.now() - (catalog.requestedAt ?? Date.now())} error=${parsed.data.error ?? 'none'}${parsed.data.instantFallback ? ' instant_fallback=true' : ''}`);
+  logInfo(`model discovery observed id=${request.nonce} models=${models?.length ?? 0} elapsed_ms=${Date.now() - (catalog.requestedAt ?? Date.now())} error=${parsed.data.error ?? 'none'}${parsed.data.instantFallback ? ' instant_fallback=true' : ''}${parsed.data.skippedVersions?.length ? ` skipped_versions=${parsed.data.skippedVersions.join(',')}` : ''}`);
   const error = parsed.data.error === 'picker_unavailable'
     ? 'ChatGPT\'s native model picker could not be read. Check the loaded ChatGPT page in the selected browser, close native dialogs, then retry.'
     : parsed.data.error === 'restore_failed' ? 'The original ChatGPT model selection could not be restored. Check the native picker before retrying.'
