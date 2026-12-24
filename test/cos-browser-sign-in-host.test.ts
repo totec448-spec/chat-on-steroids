@@ -79,6 +79,29 @@ function browserFixture(url = 'https://auth.openai.com/log-in') {
 const panelState = (panel = native.panels.at(-1)!) => panel.webContents.send.mock.calls.at(-1)?.[1];
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
+it('bounds streamed favicon custody before buffering a whole response', async () => {
+  const { host } = browserFixture();
+  let chunks = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      chunks++;
+      controller.enqueue(new Uint8Array(16 * 1024));
+      if (chunks === 16) controller.close();
+    },
+    cancel() { cancelled = true; }
+  });
+  host.ses.fetch = vi.fn(async () => new Response(body, { headers: {'content-type':'image/png'} }));
+  expect(await host.faviconData('https://example.test/icon.png')).toBeNull();
+  expect(cancelled).toBe(true);
+  expect(chunks).toBeLessThanOrEqual(6);
+  // A normal small response is still retained and its repeated lookup is cached.
+  host.ses.fetch = vi.fn(async () => new Response(new Uint8Array([1,2,3]), {headers:{'content-type':'image/png'}}));
+  expect(await host.faviconData('https://example.test/small.png')).toBe('data:image/png;base64,AQID');
+  expect(await host.faviconData('https://example.test/small.png')).toBe('data:image/png;base64,AQID');
+  expect(host.ses.fetch).toHaveBeenCalledTimes(1);
+});
+
 it('covers the Google tab with one CoS panel and opens only the browser the person chose', async () => {
   const { host, contents, base } = browserFixture();
   host.wire(contents);
