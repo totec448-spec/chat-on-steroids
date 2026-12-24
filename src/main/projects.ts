@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { rawPromises as fs } from './rawfs.js';
 import { readDurable, writeDurableNow } from './durable.js';
@@ -259,6 +259,26 @@ export async function projectWorkspace(projectId: string): Promise<{ virtual: st
   const project = await getProject(projectId);
   if (!project) throw new Error('Project not found');
   return resolveProject(project);
+}
+
+export function projectWorkspaceDigest(nativePath: string): string {
+  return createHash('sha256').update(nativePath, 'utf8').digest('hex');
+}
+
+/** Resolve a previously admitted exact local project, not a new selection. */
+export async function boundLocalProjectWorkspace(binding: { projectId: string; workspaceSha256: string }) {
+  try {
+    const matches = (await listProjects()).filter(project => !project.remote && !project.ungrouped &&
+      projectWorkspaceDigest(project.path) === binding.workspaceSha256);
+    const project = matches[0];
+    if (matches.length !== 1 || !project || project.id !== binding.projectId) throw new Error('mismatch');
+    const workspace = await resolveProject(project);
+    if (serverRootOf(workspace.virtual) || projectWorkspaceDigest(workspace.real) !== binding.workspaceSha256) throw new Error('mismatch');
+    return workspace;
+  } catch {
+    logWarn('projects: refused an unavailable external worker project binding');
+    throw new Error('PROJECT_BINDING_UNAVAILABLE');
+  }
 }
 async function resolveProject(project: LocalProject): Promise<{ virtual: string; real: string }> {
   if (project.remote) {
