@@ -45,7 +45,15 @@ var CLF_DOM = (() => {
   const STOP =
     'button[data-testid="stop-button"], button[data-testid="composer-stop-button"], ' +
     'button[aria-label="Stop streaming"], button[aria-label="Stop generating"], button[aria-label="Stop answering"]';
-  const SEND = 'button[data-testid="send-button"], form button[aria-label^="Send" i], form[data-chatgpt-composer] button[type="submit"]';
+  /**
+   * ChatGPT's current composer (measured on a Russian page, #2631) marks its Send control with
+   * `data-composer-primary-action` and `type="submit"`, on a form without `data-chatgpt-composer`
+   * and with a translated label. Neither the label nor the form mark is needed: the control is
+   * identified by what it is. `sendControls` keeps Stop out of it, and voice is `type="button"`.
+   */
+  const SEND_PRIMARY = 'form button[type="submit"][data-composer-primary-action]';
+  const SEND = 'button[data-testid="send-button"], form button[aria-label^="Send" i], form[data-chatgpt-composer] button[type="submit"], ' +
+    SEND_PRIMARY;
   /** The composer's own trailing controls, where the send and dictation buttons live. */
   const TRAILING =
     '[data-testid="composer-trailing-actions"], [data-testid="composer-footer-actions"], ' +
@@ -1346,7 +1354,11 @@ var CLF_DOM = (() => {
   }
 
   function sendControls() {
-    const labelled = nativeComposerControls(SEND);
+    // The structural control is never Stop or voice, whatever its label says: a Stop control that
+    // happened to share its marks must refuse here rather than be clicked as Send.
+    const stops = new Set(stopControls());
+    const labelled = nativeComposerControls(SEND).filter(button =>
+      !(button.matches(SEND_PRIMARY) && (stops.has(button) || isStopSquare(button) || button.matches(SPEECH))));
     return labelled.length > 0 ? labelled : localeFreeSendControls();
   }
 
