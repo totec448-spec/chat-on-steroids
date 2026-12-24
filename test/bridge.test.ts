@@ -466,6 +466,37 @@ beforeEach(async () => {
   token = null;
 });
 
+describe('passive catalog recovery on a returned existing ChatGPT page', () => {
+  it('does not spend the retry on unsigned idle hints, and never opens a helper or sends', async () => {
+    const catalog = await import('../src/main/chat-models.js');
+    await pair();
+    catalog.resetChatModelsForTests();
+    const clock = vi.spyOn(Date, 'now');
+    const now = Date.now();
+    let advance = 0;
+    clock.mockImplementation(() => now + advance);
+    try {
+      catalog.requestChatModels(false);
+      const first = catalog.pendingChatModelRequest()!;
+      catalog.observeChatModels({ nonce: first.nonce, waiting: 'page_unreachable' });
+      advance = 120_001;
+      expect(catalog.getChatModels().state).toBe('unavailable');
+      expect((await request('GET', '/settings?pageIdle=1')).status).toBe(200);
+      expect(catalog.pendingChatModelRequest()).toBeNull();
+      expect((await request('GET', '/settings', { host: 'browser' })).status).toBe(200);
+      expect(catalog.pendingChatModelRequest()).toBeNull();
+      expect((await request('GET', '/settings?pageIdle=1', { host: 'browser', engine: 'gecko' })).status).toBe(200);
+      expect(catalog.pendingChatModelRequest()).toBeNull();
+      expect((await request('GET', '/settings?pageIdle=1', { host: 'browser' })).status).toBe(200);
+      const pending = catalog.pendingChatModelRequest()!;
+      expect(pending).toMatchObject({ allowOpen: false });
+      expect(opened).toEqual([]);
+      expect((await request('GET', '/settings?pageIdle=1', { host: 'browser' })).status).toBe(200);
+      expect(catalog.pendingChatModelRequest()?.nonce).toBe(pending.nonce);
+    } finally { clock.mockRestore(); catalog.resetChatModelsForTests(); }
+  });
+});
+
 describe('lost first-message opening', () => {
   const browser = 'openingownerbrowser1234', other = 'otheropeningbrowser1234';
   let input: typeof import('../src/main/session/input.js');

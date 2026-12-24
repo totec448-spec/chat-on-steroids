@@ -20,7 +20,7 @@ const observation = z.object({
 }).strict();
 const progress = z.object({
   nonce: z.string().uuid(),
-  waiting: z.enum(['generating', 'input_busy', 'draft', 'attachments', 'composer_missing', 'composer_hidden',
+  waiting: z.enum(['generating', 'input_busy', 'draft', 'attachments', 'composer_missing', 'composer_hidden', 'composer_focused',
     'inspection_busy', 'page_unreachable', 'page_changed', 'opening', 'inspecting', 'inspection_failed', 'result_unconfirmed', 'picker_unreadable'])
 }).strict();
 const waitingReasons: Record<z.infer<typeof progress>['waiting'], string> = {
@@ -30,6 +30,7 @@ const waitingReasons: Record<z.infer<typeof progress>['waiting'], string> = {
   attachments: 'Browser attachments are protected. Discovery needs an empty composer.',
   composer_missing: 'Waiting for the ChatGPT composer to finish loading.',
   composer_hidden: 'The ChatGPT composer is hidden. Close native settings or dialogs to use this tab.',
+  composer_focused: 'Waiting for the current browser input operation to finish.',
   inspection_busy: 'The native model picker is already being inspected.',
   page_unreachable: 'The browser extension has not answered the page readiness check.',
   page_changed: 'The discovery page changed or closed. Retry to start a new inspection.',
@@ -46,6 +47,11 @@ let deadline: ReturnType<typeof setTimeout> | null = null;
 let launch: { nonce: string; allowOpen: boolean; work: Promise<void> } | null = null;
 let changed = (): void => {};
 let wake: ((nonce: string, allowOpen: boolean) => Promise<void>) | null = null;
+/** A missing-page startup gets one genuine, existing-page inspection, not one poll. */
+let pageReturnEligible = false;
+let pageReturnUsed = false;
+let pageReturnNonce: string | null = null;
+let pageReturnOriginalError: string | undefined;
 export async function restoreChatModels(): Promise<void> {
   const saved = z.object({ observedAt: z.number().finite().positive(), models: observation.shape.models.unwrap() }).strict().safeParse(await readDurable('chat-models'));
   if (!saved.success || request || catalog.state !== 'unknown') return;
@@ -64,9 +70,29 @@ function scheduleDeadline(at: number): void {
 }
 function expire(): void {
   if (request && Date.now() >= request.expiresAt) {
+    const missingPage = !request.allowOpen && lastProblem === waitingReasons.page_unreachable &&
+      catalog.models.length === 0;
+    const uninspectedReturn = request.nonce === pageReturnNonce && !pageReturnUsed;
     logInfo(`model discovery expired id=${request.nonce}`); request = null;
     failed(`Model discovery timed out. ${lastProblem ?? catalog.waiting ?? 'Check the browser extension and the signed-in ChatGPT page, then retry.'}`);
+    if (missingPage) pageReturnEligible = true;
+    if (uninspectedReturn) { pageReturnNonce = null; pageReturnEligible = true; }
   }
+}
+/**
+ * A page only announces its eligibility. A new opening or provider Send is never
+ * authorized. The retry is *consumed* only by an accepted terminal native
+ * observation, not by a provisional 'inspecting' status from the service worker.
+ */
+export function retryPassiveCatalogOnPageReturn(pageIdle: boolean): boolean {
+  expire();
+  if (!pageIdle || !pageReturnEligible || pageReturnUsed || request ||
+      catalog.state !== 'unavailable' || catalog.models.length) return false;
+  pageReturnOriginalError = catalog.error;
+  requestChatModels(false);
+  pageReturnNonce = pendingChatModelRequest()?.nonce ?? null;
+  logInfo('model discovery existing-page retry offered reason=page_return_eligible');
+  return pageReturnNonce !== null;
 }
 export function getChatModels(): ChatModelCatalog {
   expire(); return structuredClone(catalog);
@@ -169,6 +195,20 @@ export function observeChatModels(raw: unknown): boolean {
   if (pending.success) {
     if (!request || pending.data.nonce !== request.nonce) return false;
     const waiting = waitingReasons[pending.data.waiting];
+    if (pageReturnNonce === request.nonce && !pageReturnUsed) {
+      if (['generating', 'input_busy', 'draft', 'attachments', 'composer_missing', 'composer_focused',
+        'composer_hidden', 'inspection_busy', 'page_changed', 'page_unreachable', 'picker_unreadable'].includes(pending.data.waiting)) {
+        // The document changed between the page-side eligibility check and the
+        // browser's native readiness probe. Do not spend the single inspection.
+        logInfo(`model discovery existing-page retry deferred reason=${pending.data.waiting}`);
+        request = null;
+        pageReturnNonce = null;
+        if (deadline) clearTimeout(deadline); deadline = null;
+        catalog = { ...catalog, state: 'unavailable', requestedAt: null, waiting: undefined, error: pageReturnOriginalError };
+        changed();
+        return true;
+      }
+    }
     if (!['opening', 'inspecting'].includes(pending.data.waiting)) lastProblem = waiting;
     if (catalog.waiting !== waiting) {
       catalog = { ...catalog, waiting };
@@ -189,14 +229,22 @@ export function observeChatModels(raw: unknown): boolean {
     : parsed.data.error === 'picker_close_failed' ? 'The native ChatGPT model picker did not close. Close it before retrying.'
     : 'ChatGPT model choices could not be confirmed. Check the native picker in the selected browser, then retry.';
   if (models) {
+    pageReturnEligible = false;
+    pageReturnUsed = true;
     catalog = { ...catalog, state: 'ready', models, observedAt: Date.now(), waiting: undefined, error: undefined };
     writeDurableSoon('chat-models', { observedAt: catalog.observedAt, models });
   } else failed(error);
+  if (pageReturnNonce === parsed.data.nonce) {
+    pageReturnUsed = true;
+    pageReturnEligible = false;
+    pageReturnNonce = null;
+  }
   request = null;
   if (deadline) clearTimeout(deadline); deadline = null;
   changed(); wakeBrowserWork(); return true;
 }
 export function resetChatModelsForTests(): void {
   if (deadline) clearTimeout(deadline); deadline = null; launch = null;
-  request = null; lastProblem = null; unofferedAsked.clear(); catalog = { state: 'unknown', requestedAt: null, observedAt: null, models: [] };
+  request = null; lastProblem = null; pageReturnEligible = false; pageReturnUsed = false; pageReturnNonce = null;
+  pageReturnOriginalError = undefined; unofferedAsked.clear(); catalog = { state: 'unknown', requestedAt: null, observedAt: null, models: [] };
 }

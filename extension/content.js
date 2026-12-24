@@ -7417,7 +7417,7 @@
     if (settingsPulling) return;
     settingsPulling = true;
     try {
-      const reply = await ask({ type: 'settings_get' });
+      const reply = await ask({ type: 'settings_get', pageIdle: passiveCatalogPageIdle() });
       if (!alive || CLF_DOM.conversationId() || !reply || reply.ok !== true || !reply.data) return;
       context = readContext(reply.data.context) || context;
       if (typeof reply.data.followOutput === 'boolean') followOutput = reply.data.followOutput;
@@ -7491,6 +7491,7 @@
         // This document's own open turn, which it closes itself on end_turn or after ten
         // minutes without progress. Keeps a long-thinking worker from being slept as silent.
         generating,
+        pageIdle: passiveCatalogPageIdle(),
         // ChatGPT's own approval card: the turn waits for a person, so the app tells them and
         // shows its words, and an answer given in the app comes back on this same feed.
         approval: Boolean(approvalCard),
@@ -15098,12 +15099,24 @@
     // Elect an idle composer before inspecting those groups and restoring selection.
     return catalogPageBlocker() === null;
   }
-  function catalogPageBlocker() {
+  function passiveCatalogComposerFocused() {
+    const composer = CLF_DOM.composer();
+    const focus = typeof document === 'undefined' ? null : document.activeElement;
+    return Boolean(composer && focus && (focus === composer || composer.contains?.(focus)));
+  }
+  /** Pure page-side eligibility; the service worker cannot see native draft/attachments. */
+  function passiveCatalogPageIdle() {
+    return !modelCatalogBusy && !pluginRefreshBusy && !goalBusy && !desktopDecision &&
+      !commandAttempt && !commandJournalGate && !flushWork && queue.length === 0 &&
+      !CLF_DOM.approvalWaiting() && !passiveCatalogComposerFocused() && catalogPageBlocker() === null;
+  }
+  function catalogPageBlocker(passive = false) {
     if (!alive) return 'page_changed';
     if (desktopInputBusy || pendingTools > 0) return 'input_busy';
     if (generating || CLF_DOM.generating()) return 'generating';
     if (!CLF_DOM.composer()) return 'composer_missing';
     if (!CLF_DOM.composerVisible()) return 'composer_hidden';
+    if (passive && passiveCatalogComposerFocused()) return 'composer_focused';
     if (CLF_DOM.hasComposerAttachments()) return 'attachments';
     if (CLF_DOM.composerText().trim()) return 'draft';
     return null;
@@ -15122,14 +15135,15 @@
     // The owned helper registers before React mounts its composer. Hold this one
     // request on the existing DOM readiness observer instead of waiting for the
     // next 30-second service-worker maintenance pass.
-    if (['composer_missing', 'composer_hidden'].includes(catalogPageBlocker()) && catalogHelper()) {
-      await waitPageView(catalogPageReady, () => current() && catalogHelper(), 15000);
+    if (['composer_missing', 'composer_hidden'].includes(catalogPageBlocker(message.passive === true)) && catalogHelper()) {
+      await waitPageView(() => catalogPageBlocker(message.passive === true) === null, () => current() && catalogHelper(), 15000);
     }
-    if (!current() || !catalogPageReady()) return false;
+    if (!current() || catalogPageBlocker(message.passive === true) !== null) return false;
     // Work swaps the composer as well as its picker. Complete that owned transition
     // before binding the exact Chat composer used by the remaining inspection.
     const switchCurrent = () => current() && !generating && !CLF_DOM.generating() && !desktopInputBusy && pendingTools === 0 &&
-      !CLF_DOM.hasComposerAttachments() && !CLF_DOM.composerText()?.trim();
+      !CLF_DOM.hasComposerAttachments() && !CLF_DOM.composerText()?.trim() &&
+      (!message.passive || !passiveCatalogComposerFocused());
     if (!await CLF_DOM.prepareChatModelSurface(switchCurrent) || !switchCurrent()) {
       if (switchCurrent()) await ask({ type: 'model_catalog', nonce: message.nonce, models: null, error: 'picker_unavailable' });
       return false;
@@ -15142,7 +15156,7 @@
     // same document's picker to another operation. The DOM adapter additionally
     // refuses cleanup after trusted user input or a replacement picker.
     const cleanupCurrent = () => alive && epoch === ownedEpoch && location.pathname === route && CLF_DOM.composer() === composer;
-    const onTarget = () => current() && cleanupCurrent() && catalogPageReady() &&
+    const onTarget = () => current() && cleanupCurrent() && catalogPageBlocker(message.passive === true) === null &&
       CLF_DOM.composerText(composer) === draftText && CLF_DOM.hasComposerAttachments() === attachments;
     if (!onTarget()) return false;
       // The locked Instant fallback (#2571) is a note beside the first failure reason, not a reason: both reach the app.
@@ -15175,7 +15189,7 @@
       }
       if (message.type === 'clf-model-catalog') {
         void inspectAppModelCatalog(message).then(result => sendResponse({ ok: result === true,
-          ...(!result ? { reason: catalogPageBlocker() || 'page_changed' } : {}) })).catch(() => sendResponse({ ok: false, reason: 'inspection_failed' }));
+          ...(!result ? { reason: catalogPageBlocker(message.passive === true) || 'page_changed' } : {}) })).catch(() => sendResponse({ ok: false, reason: 'inspection_failed' }));
         return true;
       }
       if (message.type === 'clf-plugin-refresh') {
@@ -15199,12 +15213,13 @@
         return false;
       }
       if (message.type === 'clf-model-catalog-state') {
-        const reason = modelCatalogBusy ? 'inspection_busy' : catalogPageBlocker();
+        const reason = modelCatalogBusy ? 'inspection_busy' : catalogPageBlocker(message.passive === true);
         const ready = !modelCatalogBusy && (!reason || (reason === 'composer_missing' && catalogHelper()));
         // A borrowed chat must also have a picker the reader accepts; an owned helper is a fresh home page.
         if (!ready || catalogHelper()) { sendResponse({ ready, reason }); return false; }
         void CLF_DOM.modelPickerReadable().catch(() => false)
-          .then(readable => sendResponse(readable ? { ready: true, reason: null } : { ready: false, reason: 'picker_unreadable' }));
+          .then(readable => sendResponse(readable && catalogPageBlocker(message.passive === true) === null ?
+            { ready: true, reason: null } : { ready: false, reason: catalogPageBlocker(message.passive === true) || 'picker_unreadable' }));
         return true;
       }
       if (message.type === 'clf-input-reuse-state') {
