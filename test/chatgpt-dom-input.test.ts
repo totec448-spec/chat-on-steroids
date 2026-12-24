@@ -648,6 +648,64 @@ describe('native Project entry readiness', () => {
     expect(failure).toHaveBeenCalledWith('transition-timeout:last=composer-not-ready:draft=no-editor:clears=0:chips=0');
   });
 
+  it.each(['aria-hidden', 'inert', 'visible'] as const)(
+    'does not mistake a retained legacy editor for the current rich Project editor (%s)', async state => {
+      const link = sourceLink();
+      box.textContent = '';
+      const oldForm = box.closest('form')!;
+      let currentEditor!: HTMLElement;
+      link.addEventListener('click', event => {
+        event.preventDefault();
+        dom.reconfigure({ url: projectUrl });
+        // The current native editor has no prompt-textarea id. A retained
+        // source editor can still contain text, even while its route is gone.
+        box.textContent = 'Retained source draft';
+        if (state === 'aria-hidden') oldForm.setAttribute('aria-hidden', 'true');
+        if (state === 'inert') oldForm.setAttribute('inert', '');
+        const form = document.createElement('form');
+        form.setAttribute('data-chatgpt-composer', '');
+        form.innerHTML = '<div contenteditable="true" role="textbox" data-composer-markdown class="ProseMirror"><p data-empty-paragraph="true"><br class="ProseMirror-trailingBreak"></p></div>';
+        document.body.append(form);
+        currentEditor = form.firstElementChild as HTMLElement;
+      });
+      const failure = vi.fn();
+      const entered = api.enterProject(entry, undefined, failure);
+      await vi.advanceTimersByTimeAsync(12_500);
+      expect(await entered).toBe(state !== 'visible');
+      expect(api.composer()).toBe(state === 'visible' ? null : currentEditor);
+      expect(box.textContent).toBe('Retained source draft');
+      if (state !== 'visible') expect(failure).not.toHaveBeenCalled();
+    });
+
+  it('refuses Project entry and insertion when two visible native composers are empty', async () => {
+    const link = sourceLink();
+    box.textContent = '';
+    const oldClick = vi.fn(), newClick = vi.fn();
+    button.addEventListener('click', oldClick);
+    let rich!: HTMLElement;
+    link.addEventListener('click', event => {
+      event.preventDefault();
+      dom.reconfigure({ url: projectUrl });
+      const form = document.createElement('form');
+      form.innerHTML = '<div contenteditable="true" role="textbox" data-composer-markdown></div><button type="button" data-testid="send-button">Send</button>';
+      document.body.append(form);
+      rich = form.firstElementChild as HTMLElement;
+      form.querySelector('button')!.addEventListener('click', newClick);
+    });
+    const failure = vi.fn();
+    const entered = api.enterProject(entry, undefined, failure);
+    await vi.advanceTimersByTimeAsync(12_500);
+    expect(await entered).toBe(false);
+    expect(failure).toHaveBeenCalledWith(expect.stringContaining('composer-not-ready'));
+    expect(api.composer()).toBeNull();
+    expect(api.insertPrompt('Do not submit')).toBe(false);
+    expect(await api.send()).toBe(false);
+    expect(box.textContent).toBe('');
+    expect(rich.textContent).toBe('');
+    expect(oldClick).not.toHaveBeenCalled();
+    expect(newClick).not.toHaveBeenCalled();
+  });
+
   // #2068: within one tab ChatGPT keeps the Project home's text after it was sent, so the next resume
   // found its predecessor's brief there and gave up. Only a brief this page typed itself, unchanged, is
   // cleared (CodeRabbit on #2069); anything else stays and the entry fails as before.

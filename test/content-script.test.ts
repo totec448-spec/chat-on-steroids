@@ -17164,7 +17164,7 @@ describe('the Compact & resume control', () => {
     expect(live.sent.some(m => m.sourceDispatch)).toBe(false);
     expect(live.document.body.textContent).not.toContain(prompt);
   });
-  it('keeps an automatic ticket recoverable when the composer itself is transiently missing', async () => {
+  it.each(['missing', 'hidden', 'ambiguous'] as const)('keeps an automatic ticket recoverable when the composer is %s', async state => {
     const automaticJob = {
       sessionId: 's-auto-missing-composer',
       stage: 'handoff-pending',
@@ -17186,16 +17186,25 @@ describe('the Compact & resume control', () => {
       })
     });
     live.hook.injectControl();
-    live.document.querySelector('#prompt-textarea')!.remove();
+    const editor = live.document.querySelector('#prompt-textarea')!;
+    if (state === 'missing') editor.remove();
+    else if (state === 'hidden') editor.closest('form')!.setAttribute('aria-hidden', 'true');
+    else {
+      const second = live.document.createElement('form');
+      second.innerHTML = '<div contenteditable="true" role="textbox" data-composer-markdown></div>';
+      live.document.body.append(second);
+    }
+    const reason = state === 'missing' ? 'composer_missing' : 'composer_unavailable';
 
     await live.hook.startCompact(true);
 
     const compacts = live.sent.filter((message) => message.type === 'compact');
     expect(compacts[0]).toMatchObject({ ticket: true, automatic: true });
     expect(compacts.some((message) => message.cancel === true)).toBe(false);
-    expect(live.document.querySelector('.clf-pill-text')!.textContent).toContain('message box is not ready (composer_missing)');
+    expect(live.document.querySelector('.clf-pill-text')!.textContent).toContain(`message box is not ready (${reason})`);
     expect(compacts).toContainEqual(expect.objectContaining({ token: 'tok-auto-missing-composer', sourceDeferred: true,
-      sourceError: expect.stringContaining('message box is not ready (composer_missing)') }));
+      sourceError: expect.stringContaining(`message box is not ready (${reason})`) }));
+    expect(compacts.some(message => message.sourceAttempt || message.sourceDispatch)).toBe(false);
   });
 
   it('uses the current rich-text composer for handoff even while its form marker is absent', async () => {
@@ -17368,7 +17377,7 @@ describe('the Compact & resume control', () => {
     expect(live.sent.some(message => message.sourceLost)).toBe(!ready);
   });
 
-  it.each(['composer_missing', 'native_edit_rejected'] as const)('records the real manual insertion failure %s against its exact token', async reason => {
+  it.each(['composer_missing', 'composer_unavailable', 'native_edit_rejected'] as const)('records the real manual insertion failure %s against its exact token', async reason => {
     live = await harness(undefined, {
       activity: () => ({ ok: true, data: { entries: [], stream: [], nextSince: 0, pendingTools: 0, job: null } }),
       compact: message => message.sourceLost ? { ok: true, data: { aborted: true, job: null } }
@@ -17378,6 +17387,7 @@ describe('the Compact & resume control', () => {
     live.hook.injectControl();
     const sends = watchSend(live.document);
     if (reason === 'composer_missing') live.document.querySelector('#prompt-textarea')!.remove();
+    else if (reason === 'composer_unavailable') live.document.querySelector('#prompt-textarea')!.closest('form')!.setAttribute('inert', '');
     else live.document.execCommand = () => false;
     await live.hook.startCompact();
     expect(sends()).toBe(0);

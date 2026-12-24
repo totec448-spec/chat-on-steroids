@@ -10316,7 +10316,7 @@
             : t(
               'content_chatgpt_message_box_not_ready',
               'The ChatGPT message box is not ready ($1). Wait for the page to load and retry.',
-              CLF_DOM.composer() ? 'composer_unavailable' : 'composer_missing'
+              CLF_DOM.hasMountedComposer() ? 'composer_unavailable' : 'composer_missing'
             )
           : t(
             'content_compact_chat_changed_preparing',
@@ -10800,7 +10800,7 @@
         true
       ));
       if (!ready) {
-        const reason = CLF_DOM.composer() ? 'composer_unavailable' : 'composer_missing';
+        const reason = CLF_DOM.hasMountedComposer() ? 'composer_unavailable' : 'composer_missing';
         return void (await abandonBeforeSend(
           t(
             'content_chatgpt_message_box_not_ready',
@@ -14307,7 +14307,7 @@
         const reason = moved ? (moved === 'source-question-missing' ? 'question-gone'
           : ['new-user-message', 'turn-changed'].includes(moved) || moved.startsWith('turn-progressed') ? 'chat-moved-on' : 'page-moved')
           : stillAnswering ? (CLF_DOM.generating() ? 'still-answering' : 'turn-held')
-          : pendingTools > 0 && !message.directTurn ? 'tool-running' : !CLF_DOM.composer() ? 'no-composer' : 'composer-hidden';
+          : pendingTools > 0 && !message.directTurn ? 'tool-running' : !CLF_DOM.hasMountedComposer() ? 'no-composer' : 'composer-hidden';
         return held(reason);
       }
       const reply = await ask({ type: 'desktop_input', id: message.id, conversationId: target, requiresAuthorization: true,
@@ -15102,7 +15102,7 @@
     if (!alive) return 'page_changed';
     if (desktopInputBusy || pendingTools > 0) return 'input_busy';
     if (generating || CLF_DOM.generating()) return 'generating';
-    if (!CLF_DOM.composer()) return 'composer_missing';
+    if (!CLF_DOM.composer()) return CLF_DOM.hasMountedComposer() ? 'composer_hidden' : 'composer_missing';
     if (!CLF_DOM.composerVisible()) return 'composer_hidden';
     if (CLF_DOM.hasComposerAttachments()) return 'attachments';
     if (CLF_DOM.composerText().trim()) return 'draft';
