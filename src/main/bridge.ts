@@ -36,7 +36,7 @@ import { authorizedPluginRefreshPublications, hasRequestedPluginRefresh, pending
 import { attachBrowserWake, wakeActivityWork, wakeBrowserWork } from './browser-wake.js';
 import { noteRouteExistingChatSend, tunnelRouteSettling } from './tunnel/route-settle.js';
 import { noteChatgptProjects } from './chatgpt-project-catalog.js';
-import { armProjectCreate, bindChatToLinkedProject, claimProjectCreate, completeProjectCreate, failProjectCreate, getProject, markProjectGone, pendingProjectCreates } from './projects.js';
+import { armProjectCreate, bindChatToLinkedProject, boundLocalProjectWorkspace, claimProjectCreate, completeProjectCreate, failProjectCreate, getProject, markProjectGone, pendingProjectCreates } from './projects.js';
 import { wakeBrowserUrl } from './browser-startup.js';
 let browserWake: ReturnType<typeof attachBrowserWake> | null = null;
 import { browserWindowBounds, currentBrowserWorkArea } from './browser-window-layout.js';
@@ -126,6 +126,7 @@ import {
   onGoalChange
 } from './goal.js';
 import { logInfo, logWarn } from './logger.js';
+import { AgentError } from './agent-errors.js';
 import { userRequestFound } from './user-request-files.js';
 import type { UserRequestView } from '../shared/user-requests.js';
 import { markStartup } from './startup-timing.js';
@@ -211,6 +212,7 @@ import { ownCoreHint,
   primeConversationGone,
   primeConversation,
   workerBootstrapWorktreeIdentity,
+  externalProjectForBootstrap,
   requestWorkerRevivals,
   rollbackWorkerRevivalClaim,
   releaseQuiescentRun,
@@ -6322,18 +6324,37 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         return json(res, 503, { error: 'continuation_claim_not_durable', retryable: true }, origin);
       }
     }
+    const describedSpec = command.spec;
+    const describedClaimedAt = command.claimedAt;
     const described = describe(command, client, claimedSummary);
+    let boundProjectBinding: { projectId: string; workspaceSha256: string } | undefined;
+    let boundProjectWorkspace: { virtual: string; real: string } | undefined;
     if (described.text && (command.spec.type === 'worker' || command.spec.type === 'revive')) {
       // The broker knows whether this *exact* worker was allocated an isolated checkout.
       // Its allocation id survives a restart or a new active run incarnation, unlike the
       // current run id or the display-only worker slot name.
       let allocation: { runId: string; agentId: string } | null;
+      let workingDirectory: string | undefined;
+      let boundProjectId: string | undefined;
       try {
         allocation = workerBootstrapWorktreeIdentity(command.spec.runId, command.spec.agent);
-      } catch {
+        const binding = externalProjectForBootstrap(command.spec.runId, command.spec.agent);
+        if (binding) {
+          boundProjectId = binding.projectId;
+          boundProjectBinding = binding;
+          boundProjectWorkspace = await boundLocalProjectWorkspace(binding);
+          workingDirectory = boundProjectWorkspace.virtual;
+        }
+      } catch (error) {
+        if (error instanceof AgentError && (error.message.startsWith('PROJECT_CATALOG_UNAVAILABLE:') ||
+            error.message.startsWith('PROJECT_WORKSPACE_UNAVAILABLE:'))) {
+          logWarn('bridge: deferred worker bootstrap because its project catalog or approved workspace could not be checked right now');
+          return json(res, 503, { error: error.message.startsWith('PROJECT_WORKSPACE_UNAVAILABLE:')
+            ? 'worker_project_workspace_unavailable' : 'worker_project_catalog_unavailable', retryable: true }, origin);
+        }
+        logWarn('bridge: refused worker bootstrap with unavailable identity or project binding');
         return json(res, 409, { error: 'worker_identity_changed' }, origin);
       }
-      let workingDirectory: string | undefined;
       if (allocation) {
         const lease = lookupWorkerWorkspace(allocation);
         if (!lease) return json(res, 409, { error: 'worker_worktree_unavailable' }, origin);
@@ -6349,14 +6370,23 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         const sourceConversation = primeConversation(command.spec.runId);
         const source = sourceConversation ? await findSessionByConversation(sourceConversation, { requireUnique: true }) : null;
         const sessionId = source?.conversationId === sourceConversation ? source?.id : undefined;
-        described.text = await prepareSessionPrompt(described.text, { sessionId, workingDirectory, subAgent: true });
+        described.text = await prepareSessionPrompt(described.text, {
+          sessionId: boundProjectId ? undefined : sessionId,
+          projectId: boundProjectId,
+          workingDirectory,
+          allocatedWorktree: Boolean(allocation),
+          subAgent: true
+        });
       } else if (workingDirectory) {
         // Revivals carry the prime's latest user-authored message, without repeating Core or
         // source AGENTS. Reassert the same checkout after a restart or worker reuse.
-        described.text += `\n\n(Chat On Steroids worker working directory: ${workingDirectory}. Keep worker task changes in this allocated Git worktree; the source project only supplies instructions.)`;
+        described.text += allocation
+          ? `\n\n(Chat On Steroids worker working directory: ${workingDirectory}. Keep worker task changes in this allocated Git worktree; the source project only supplies instructions.)`
+          : `\n\n(Chat On Steroids worker working directory: ${workingDirectory}.)`;
       }
     }
-    if (!commands.includes(command) || command.owner !== client) return json(res, 409, { error: 'command_taken' }, origin);
+    if (!commands.includes(command) || command.owner !== client || command.spec !== describedSpec || command.claimedAt !== describedClaimedAt)
+      return json(res, 409, { error: 'command_taken' }, origin);
     // #1794: a worker's start or wake is an automatic send, first checked with the person's send
     // check. Held, the page keeps redeeming (retryable) and the program is asked at most every
     // 30 s; the command's own deadline still ends it, then with the hold as its reason.
@@ -6385,6 +6415,52 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       }
       command.sendCheck = { attempt, nextAt: 0, allowed: { text: described.text, spec, url } };
       if (command.lastError?.startsWith("the person's send check")) { command.lastError = null; changed(); }
+    }
+    if (boundProjectBinding && boundProjectWorkspace &&
+        (describedSpec.type === 'worker' || describedSpec.type === 'revive')) {
+      let bindingUnavailable = false;
+      let projectUnavailable: 'catalog' | 'workspace' | null = null;
+      let workspaceChanged = false;
+      try {
+        const currentBinding = externalProjectForBootstrap(describedSpec.runId, describedSpec.agent);
+        if (!currentBinding || currentBinding.projectId !== boundProjectBinding.projectId ||
+            currentBinding.workspaceSha256 !== boundProjectBinding.workspaceSha256) {
+          bindingUnavailable = true;
+        } else {
+          const approvedRootsBeforeLookup = JSON.stringify(getConfig().roots
+            .filter(root => !root.remote).map(root => ({ name: root.name, path: root.path })));
+          const currentWorkspace = await boundLocalProjectWorkspace(currentBinding);
+          const approvedRootsAfterLookup = JSON.stringify(getConfig().roots
+            .filter(root => !root.remote).map(root => ({ name: root.name, path: root.path })));
+          workspaceChanged = approvedRootsAfterLookup !== approvedRootsBeforeLookup ||
+            currentWorkspace.real !== boundProjectWorkspace.real ||
+            currentWorkspace.virtual !== boundProjectWorkspace.virtual;
+        }
+      } catch (error) {
+        if (error instanceof AgentError && error.message.startsWith('PROJECT_CATALOG_UNAVAILABLE:')) projectUnavailable = 'catalog';
+        else if (error instanceof AgentError && error.message.startsWith('PROJECT_WORKSPACE_UNAVAILABLE:')) projectUnavailable = 'workspace';
+        else bindingUnavailable = true;
+      }
+      // The project lookup is asynchronous. Do not let a replaced command inherit the
+      // identity check performed for the command that was actually redeemed.
+      if (!commands.includes(command) || command.owner !== client || command.spec !== describedSpec || command.claimedAt !== describedClaimedAt)
+        return json(res, 409, { error: 'command_taken' }, origin);
+      if (projectUnavailable) {
+        logWarn('bridge: deferred worker bootstrap because its project catalog or approved workspace could not be checked right now');
+        return json(res, 503, { error: projectUnavailable === 'workspace'
+          ? 'worker_project_workspace_unavailable' : 'worker_project_catalog_unavailable', retryable: true }, origin);
+      }
+      if (bindingUnavailable) {
+        logWarn('bridge: refused worker bootstrap because its project binding is unavailable');
+        return json(res, 409, { error: 'worker_identity_changed' }, origin);
+      }
+      // A root rename keeps the native project but changes its virtual workspace name.
+      // Retry redemption so the bootstrap and any send-check approval are rebuilt against
+      // the new name; never return the prompt captured before the awaited lookup.
+      if (workspaceChanged) {
+        logWarn('bridge: deferred worker bootstrap because the approved project workspace changed; retrying redemption');
+        return json(res, 503, { error: 'worker_workspace_changed', retryable: true }, origin);
+      }
     }
     const liveResume = command.spec.type === 'resume' ? continuationByToken(command.spec.token) : null;
     if (command.spec.type === 'resume' && (!liveResume || !sendUnattempted(liveResume.destinationSend)))

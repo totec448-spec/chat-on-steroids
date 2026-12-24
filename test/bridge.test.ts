@@ -133,6 +133,7 @@ const {
   workerBriefForTests, forgetPickupWatchesForTests, commandExpiryReasonForTests, expediteCompactionPickupForTests,
   markRetryingOpeningForTests, retryingOpeningCountForTests } = await import('../src/main/bridge.js');
 const { flushDurable, initDurableStore, readDurable, writeDurableNow, writeDurableSoon } = await import('../src/main/durable.js');
+const durableModule = await import('../src/main/durable.js');
 const { setStuckNotifier } = await import('../src/main/stuck-notice.js');
 const {
   GOAL_OBJECTIVES_STATE,
@@ -7760,6 +7761,181 @@ describe('delivering a bootstrap', () => {
       clock.mockRestore();
       await new Promise(resolve => server.close(resolve));
     }
+  });
+
+  it('rebuilds a bound worker bootstrap after its approved root is renamed during send-check', async () => {
+    const fs = await import('node:fs/promises');
+    const path = await import('node:path');
+    const { addProject, projectWorkspaceDigest } = await import('../src/main/projects.js');
+    const sourcePath = path.join(dir, 'bound-root-rename');
+    await fs.mkdir(sourcePath, { recursive: true });
+    await saveConfig({ ...suiteConfig, roots: [{ name: 'project', path: dir }] });
+    const project = await addProject(sourcePath);
+    const binding = { projectId: project.id, workspaceSha256: projectWorkspaceDigest(sourcePath) };
+    const asked: Array<Record<string, any>> = [];
+    let release!: () => void;
+    let notify!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const entered = new Promise<void>(resolve => { notify = resolve; });
+    const server = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', chunk => { raw += chunk; });
+      req.on('end', () => {
+        asked.push(JSON.parse(raw));
+        notify();
+        void held.then(() => {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ allow: true }));
+        });
+      });
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui,
+        sendCheckUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}/check` } });
+      await pair();
+      const staged = stageSpawn({ caller: { localOwnerId: '11111111-1111-4111-8111-111111111111' },
+        externalProject: binding, workers: [{ task: 'Use the currently approved project workspace.' }] });
+      staged.prepareDurability();
+      expect(await persistCriticalSwarmNow()).toBe(true);
+      staged.commit();
+      expect(requestWorkerBootstraps(['worker-1'], staged.runId)).toBe(1);
+      await waitForOpened(1, 5_000);
+      const id = new URL(opened[0]!).searchParams.get('clf')!;
+      const pending = request('POST', '/commands/redeem', { body: { id, client: 'tab-1' } });
+      await entered;
+      await saveConfig({ ...getConfig(), roots: [{ name: 'renamed', path: dir }] });
+      release();
+      const stale = await pending;
+
+      expect(stale.status).toBe(503);
+      expect(stale.body).toEqual({ error: 'worker_workspace_changed', retryable: true });
+      expect(stale.body.command).toBeUndefined();
+      expect(asked).toHaveLength(1);
+      expect(asked[0]!.text).toContain('/project/bound-root-rename');
+      expect(JSON.stringify(getLog())).toContain('approved project workspace changed; retrying redemption');
+      expect(JSON.stringify(getLog())).not.toContain(sourcePath);
+
+      const command = await redeem(id, 'tab-1');
+      expect(command.text).toContain('/renamed/bound-root-rename');
+      expect(command.text).not.toContain('/project/bound-root-rename');
+      expect(asked).toHaveLength(2);
+      expect(asked[1]!.text).toContain('/renamed/bound-root-rename');
+      expect(asked[1]!.text).not.toContain('/project/bound-root-rename');
+    } finally {
+      release();
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
+
+  it('refuses a bound worker bootstrap terminally when its project is gone', async () => {
+    const fs = await import('node:fs/promises');
+    const path = await import('node:path');
+    const { addProject, projectWorkspaceDigest } = await import('../src/main/projects.js');
+    const sourcePath = path.join(dir, 'bound-project-removed');
+    await fs.mkdir(sourcePath, { recursive: true });
+    await saveConfig({ ...suiteConfig, roots: [{ name: 'project', path: dir }] });
+    const project = await addProject(sourcePath);
+    const binding = { projectId: project.id, workspaceSha256: projectWorkspaceDigest(sourcePath) };
+    await pair();
+    const staged = stageSpawn({ caller: { localOwnerId: '11111111-1111-4111-8111-111111111111' },
+      externalProject: binding, workers: [{ task: 'Use the admitted project only.' }] });
+    staged.prepareDurability();
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    staged.commit();
+    expect(requestWorkerBootstraps(['worker-1'], staged.runId)).toBe(1);
+    await waitForOpened(1, 5_000);
+    const id = new URL(opened[0]!).searchParams.get('clf')!;
+    await writeDurableNow('projects', []);
+
+    const refused = await request('POST', '/commands/redeem', { body: { id, client: 'tab-1' } });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toEqual({ error: 'worker_identity_changed' });
+    expect(refused.body.command).toBeUndefined();
+    expect(JSON.stringify(refused.body)).not.toContain(sourcePath);
+    expect(JSON.stringify(getLog())).toContain('refused an unavailable external worker project binding');
+    expect(JSON.stringify(getLog())).not.toContain(sourcePath);
+  });
+
+  it('defers a bound worker bootstrap when the project catalog has a transient read failure', async () => {
+    const fs = await import('node:fs/promises');
+    const path = await import('node:path');
+    const { addProject, projectWorkspaceDigest } = await import('../src/main/projects.js');
+    const sourcePath = path.join(dir, 'bound-project-temporary-read');
+    await fs.mkdir(sourcePath, { recursive: true });
+    await saveConfig({ ...suiteConfig, roots: [{ name: 'project', path: dir }] });
+    const project = await addProject(sourcePath);
+    const binding = { projectId: project.id, workspaceSha256: projectWorkspaceDigest(sourcePath) };
+    await pair();
+    const staged = stageSpawn({ caller: { localOwnerId: '11111111-1111-4111-8111-111111111111' },
+      externalProject: binding, workers: [{ task: 'Retry the project catalog lookup safely.' }] });
+    staged.prepareDurability();
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    staged.commit();
+    expect(requestWorkerBootstraps(['worker-1'], staged.runId)).toBe(1);
+    await waitForOpened(1, 5_000);
+    const id = new URL(opened[0]!).searchParams.get('clf')!;
+    const originalReadDurable = durableModule.readDurable;
+    let failOnce = true;
+    const readSpy = vi.spyOn(durableModule, 'readDurable').mockImplementation(async <T>(name: string, options?: { strict?: boolean }) => {
+      if (name === 'projects' && failOnce) {
+        failOnce = false;
+        const error = new Error('Injected transient project catalog read failure') as Error & { code?: string };
+        error.code = 'EIO';
+        throw error;
+      }
+      return originalReadDurable<T>(name, options);
+    });
+    try {
+      const deferred = await request('POST', '/commands/redeem', { body: { id, client: 'tab-1' } });
+      expect(deferred.status).toBe(503);
+      expect(deferred.body).toEqual({ error: 'worker_project_catalog_unavailable', retryable: true });
+      expect(deferred.body.command).toBeUndefined();
+      expect(JSON.stringify(deferred.body)).not.toContain(sourcePath);
+      expect(JSON.stringify(getLog())).toContain('temporarily unavailable');
+      expect(JSON.stringify(getLog())).not.toContain(sourcePath);
+      expect(JSON.stringify(getLog())).not.toContain('Injected transient project catalog read failure');
+
+      const command = await redeem(id, 'tab-1');
+      expect(command.text).toContain('/project/bound-project-temporary-read');
+      expect(failOnce).toBe(false);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it('defers a bound worker bootstrap when the approved workspace has a transient filesystem failure', async () => {
+    const fs = (await import('node:fs')).promises;
+    const path = await import('node:path');
+    const { addProject, projectWorkspaceDigest } = await import('../src/main/projects.js');
+    const sourcePath = path.join(dir, 'bound-project-temporary-workspace-read');
+    await fs.mkdir(sourcePath, { recursive: true });
+    await saveConfig({ ...suiteConfig, roots: [{ name: 'project', path: dir }] });
+    const project = await addProject(sourcePath);
+    const binding = { projectId: project.id, workspaceSha256: projectWorkspaceDigest(sourcePath) };
+    await pair();
+    const staged = stageSpawn({ caller: { localOwnerId: '11111111-1111-4111-8111-111111111111' },
+      externalProject: binding, workers: [{ task: 'Retry the approved workspace check safely.' }] });
+    staged.prepareDurability();
+    expect(await persistCriticalSwarmNow()).toBe(true);
+    staged.commit();
+    expect(requestWorkerBootstraps(['worker-1'], staged.runId)).toBe(1);
+    await waitForOpened(1, 5_000);
+    const id = new URL(opened[0]!).searchParams.get('clf')!;
+    const stat = vi.spyOn(fs, 'stat').mockRejectedValueOnce(Object.assign(new Error(`private path ${sourcePath}`), { code: 'EIO' }));
+    try {
+      const deferred = await request('POST', '/commands/redeem', { body: { id, client: 'tab-1' } });
+      expect(deferred.status).toBe(503);
+      expect(deferred.body).toEqual({ error: 'worker_project_workspace_unavailable', retryable: true });
+      expect(deferred.body.command).toBeUndefined();
+      expect(JSON.stringify(deferred.body)).not.toContain(sourcePath);
+      expect(JSON.stringify(getLog())).toContain('approved workspace could not be checked right now');
+      expect(JSON.stringify(getLog())).not.toContain(sourcePath);
+      expect(JSON.stringify(getLog())).not.toContain('private path');
+
+      const command = await redeem(id, 'tab-1');
+      expect(command.text).toContain('/project/bound-project-temporary-workspace-read');
+    } finally { stat.mockRestore(); }
   });
 
   it('asks a newly configured send check again for a worker start an earlier program allowed (CodeRabbit)', async () => {

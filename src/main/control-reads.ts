@@ -27,6 +27,9 @@ import { redactSecretText } from './redaction.js';
 import { deliveryProof, listInputs } from './session/input.js';
 import type { InputEntry } from './session/input.js';
 import { readSession, readSessionEvents, readSessionList, sessionListCursorSchema } from './session/read-model.js';
+import { RequestError } from './control-api-errors.js';
+
+export { RequestError } from './control-api-errors.js';
 
 /**
  * The read routes of the local control API: sessions, their events, the input outbox, agents
@@ -37,12 +40,6 @@ import { readSession, readSessionEvents, readSessionList, sessionListCursorSchem
  * (a token, a path, a prompt) stays private until someone decides otherwise here. Free text has
  * known credential shapes redacted and is cut to a fixed size; the stored record is untouched.
  */
-
-export class RequestError extends Error {
-  constructor(readonly status: number, readonly code: string, readonly detail?: string) {
-    super(code);
-  }
-}
 
 /** Caps on free text, so a page's size is bounded by its row limit. */
 const TEXT_CAP = 4_000;

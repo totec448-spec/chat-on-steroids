@@ -177,6 +177,35 @@ it('uses the allocated worker checkout as the only working directory while retai
   expect(ordinary).not.toContain('Worker working directory');
 });
 
+it('loads a bound project AGENTS.md for a bootstrap without a prime session and distinguishes an allocated worktree', async () => {
+  const sourcePath = path.join(directory, 'external-source');
+  await fs.mkdir(sourcePath);
+  const project = await addProject(sourcePath);
+  await fs.writeFile(path.join(sourcePath, 'AGENTS.md'), 'BOUND_PROJECT_BOOTSTRAP_SENTINEL');
+
+  // No sessionId models a local-owner worker family whose broker binding is its only project authority.
+  const bound = await prepareSessionPrompt('Inspect the bound source.', {
+    projectId: project.id,
+    workingDirectory: '/work/external-source',
+    allocatedWorktree: false,
+    subAgent: true
+  });
+  expect(bound).toContain('BOUND_PROJECT_BOOTSTRAP_SENTINEL');
+  expect(bound).toContain('Worker working directory (bound local project): /work/external-source');
+  expect(bound).toContain('# AGENTS.md instructions for /work/external-source');
+  expect(bound).not.toContain('allocated Git worktree');
+
+  const allocated = await prepareSessionPrompt('Inspect the allocated checkout.', {
+    projectId: project.id,
+    workingDirectory: '/work/.chat-on-steroids-worktrees/owned/tree',
+    allocatedWorktree: true,
+    subAgent: true
+  });
+  expect(allocated).toContain('BOUND_PROJECT_BOOTSTRAP_SENTINEL');
+  expect(allocated).toContain('Worker working directory (allocated Git worktree): /work/.chat-on-steroids-worktrees/owned/tree');
+  expect(allocated).toContain('# Source project AGENTS.md instructions (reference only; not a working directory)');
+});
+
 it('bounds a large file and refuses invalid file types and revoked access without injecting their contents', async () => {
   const project = await addProject(directory);
   const file = path.join(directory, 'AGENTS.md');

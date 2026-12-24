@@ -2,6 +2,7 @@ import nodePath from 'node:path';
 import { getConfig } from './config.js';
 import { noteAgentContextTokens, persistCriticalSwarmNow, stageSpawn, markStagedWorkerWorktree, swarmStateForCaller, type Caller, type SpawnInput } from './agents.js';
 import { logWarn } from './logger.js';
+import { RequestError } from './control-api-errors.js';
 import { setWorkspaceFor } from './workspace.js';
 import { findSessionByConversation } from './session/store.js';
 import { isGitRepository } from './toolchain.js';
@@ -174,6 +175,13 @@ export async function spawnAgentWorkers(
       } : undefined);
   } catch (error) {
     staged.rollback();
+    if (error instanceof RequestError) {
+      if (allocated.length) {
+        const retained = allocated.map(lease => lease.worktreePath).join(', ');
+        logWarn(`multi-agent: spawn refused (${error.code}); ${allocated.length} unaccepted managed worktree(s) retained for safe inspection: ${retained}`);
+      }
+      throw error;
+    }
     // An unaccepted spawn never opened a worker chat, but user files can appear in a
     // checkout between a Git status check and `git worktree remove`. Even non-force
     // removal may erase ignored files. Retain these newly created leases on failure;

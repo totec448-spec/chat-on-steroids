@@ -1,10 +1,10 @@
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { rawPromises as fs } from './rawfs.js';
 import { readDurable, writeDurableNow } from './durable.js';
 import { getConfig, updateConfig } from './config.js';
-import { nativePathIdentity, resolvePath, uniqueRootName } from './sandbox.js';
+import { isTransientFilesystemError, nativePathIdentity, resolvePath, SandboxUnavailableError, uniqueRootName } from './sandbox.js';
 import { parseRemote, remoteIdentity, sftpFor } from './remote/ssh.js';
 import { SftpError, type SftpClient } from './remote/sftp.js';
 import type { RemoteFolder, Root } from '../shared/types.js';
@@ -13,6 +13,7 @@ import { workspaceForChat } from './workspace.js';
 import { moveChatGroup } from './chat-groups.js';
 import type { ChatGroupsState } from '../shared/chat-groups.js';
 import { logInfo, logWarn } from './logger.js';
+import { AgentError } from './agent-errors.js';
 import { isListedChatgptProject } from './chatgpt-project-catalog.js';
 import { CHATGPT_PROJECT_ID, MAX_RELATED_FOLDERS, PROJECT_COLORS, type ChatgptProjectLink, type LocalProject, type ProjectColor, type RelatedFolderView } from '../shared/projects.js';
 
@@ -39,15 +40,25 @@ const catalogSchema = z.array(projectSchema).max(200);
 let mutations: Promise<unknown> = Promise.resolve();
 const samePath = (a: string, b: string) => nativePathIdentity(a) === nativePathIdentity(b);
 
+/** A durable catalog read failed for an I/O reason; retrying may recover without changing identity. */
+export class ProjectCatalogUnavailableError extends Error {
+  constructor() { super('Project catalog is temporarily unavailable'); }
+}
+
 export async function listProjects(): Promise<LocalProject[]> {
   let raw: unknown;
   try {
     // Only an absent catalog is empty. Treating damaged or temporarily unreadable state as
     // [] would let the next catalog mutation overwrite every existing project's identity.
     raw = await readDurable<unknown>('projects', { strict: true });
-  } catch {
-    logWarn('projects: refused to read or change the catalog because its saved state is unreadable');
-    throw new Error('Project catalog is invalid');
+  } catch (error) {
+    const damaged = typeof error === 'object' && error !== null && 'damaged' in error && error.damaged === true;
+    if (damaged) {
+      logWarn('projects: refused to read or change the catalog because its saved state is damaged');
+      throw new Error('Project catalog is invalid');
+    }
+    logWarn('projects: project catalog read is temporarily unavailable; the lookup can be retried');
+    throw new ProjectCatalogUnavailableError();
   }
   if (raw === null) return [];
   const parsed = catalogSchema.safeParse(raw);
@@ -259,6 +270,34 @@ export async function projectWorkspace(projectId: string): Promise<{ virtual: st
   const project = await getProject(projectId);
   if (!project) throw new Error('Project not found');
   return resolveProject(project);
+}
+
+export function projectWorkspaceDigest(nativePath: string): string {
+  return createHash('sha256').update(nativePath, 'utf8').digest('hex');
+}
+
+/** Resolve a previously admitted exact local project, not a new selection. */
+export async function boundLocalProjectWorkspace(binding: { projectId: string; workspaceSha256: string }) {
+  try {
+    const matches = (await listProjects()).filter(project => !project.remote && !project.ungrouped &&
+      projectWorkspaceDigest(project.path) === binding.workspaceSha256);
+    const project = matches[0];
+    if (matches.length !== 1 || !project || project.id !== binding.projectId) throw new Error('mismatch');
+    const workspace = await resolveProject(project);
+    if (serverRootOf(workspace.virtual) || projectWorkspaceDigest(workspace.real) !== binding.workspaceSha256) throw new Error('mismatch');
+    return workspace;
+  } catch (error) {
+    if (error instanceof ProjectCatalogUnavailableError) {
+      logWarn('projects: deferred external worker project binding lookup because the catalog is temporarily unavailable');
+      throw new AgentError('PROJECT_CATALOG_UNAVAILABLE: the local project catalog could not be read; retry the worker bootstrap');
+    }
+    if (error instanceof SandboxUnavailableError || isTransientFilesystemError(error)) {
+      logWarn('projects: deferred external worker project binding lookup because the approved workspace could not be checked right now; retry the worker bootstrap');
+      throw new AgentError('PROJECT_WORKSPACE_UNAVAILABLE: the approved local project workspace could not be checked; retry the worker bootstrap');
+    }
+    logWarn('projects: refused an unavailable external worker project binding');
+    throw new AgentError('PROJECT_BINDING_INVALID: the previously admitted local project no longer matches its approved binding');
+  }
 }
 async function resolveProject(project: LocalProject): Promise<{ virtual: string; real: string }> {
   if (project.remote) {
