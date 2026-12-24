@@ -369,9 +369,38 @@ describe('external plugin authority', () => {
     expect(outcome).toHaveBeenCalledExactlyOnceWith('tool_execution_error');
     expect(upstream.mock.calls[0]?.[1]).toMatchObject({ timeout: 1000, maxTotalTimeout: 1000, resetTimeoutOnProgress: true });
     expect(upstream.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
-    expect(manager.snapshot().plugins[0]?.status).toBe('ready');
+    // The absolute deadline retires a possibly-wedged connection; it reconnects before the next call.
+    expect(manager.snapshot().plugins[0]?.status).toBe('error');
+    await vi.waitFor(() => expect(manager.snapshot().plugins[0]?.status).toBe('ready'), { timeout: 10_000 });
     expect((await manager.call('Echo.Mixed', { value: 'next call' })).structuredContent).toEqual({ value: 'next call' });
-    expect(upstream.mock.instances[0]).toBe(upstream.mock.instances[1]);
+    expect(upstream.mock.instances[1]).not.toBe(upstream.mock.instances[0]);
+  });
+
+  // Long wait: the absolute deadline and the first local retry are each one second, the
+  // shortest interval the setting and the backoff allow.
+  it('retires a wedged local server after the absolute deadline and recovers without replaying the call', async () => {
+    const pids = path.join(dir, 'pids.txt');
+    const calls = path.join(dir, 'calls.txt');
+    await fs.writeFile(entry, fixture
+      .replace("readline.createInterface({input:process.stdin})",
+        "require('node:fs').appendFileSync(process.env.PIDS_LOG,String(process.pid)+'\\n');readline.createInterface({input:process.stdin})")
+      .replace("if(m.method==='tools/call'&&m.params.arguments.value==='rpc-error'){",
+        "if(m.method==='tools/call'){require('node:fs').appendFileSync(process.env.CALLS_LOG,m.params.arguments.value+'\\n');if(m.params.arguments.value==='wedge'){Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,60000);return;}}if(m.method==='tools/call'&&m.params.arguments.value==='rpc-error'){"));
+    await manager.install({ source: { kind: 'command', command: process.execPath, args: [entry] },
+      config: { PIDS_LOG: pids, CALLS_LOG: calls }, longestCallSeconds: 1 });
+    const wedged = await manager.call('Echo.Mixed', { value: 'wedge' });
+    expect(JSON.stringify(wedged)).toContain('PLUGIN_CALL_TIMEOUT');
+    expect(manager.snapshot().plugins[0]?.status).toBe('error');
+    // Recovery owns the next connection: nothing is dispatched while it is scheduled.
+    const during = await manager.call('Echo.Mixed', { value: 'during' });
+    expect(JSON.stringify(during)).toContain('PLUGIN_UNAVAILABLE');
+    await vi.waitFor(() => expect(manager.snapshot().plugins[0]?.status).toBe('ready'), { timeout: 10_000 });
+    expect((await manager.call('Echo.Mixed', { value: 'after' })).structuredContent).toEqual({ value: 'after' });
+    const started = (await fs.readFile(pids, 'utf8')).trim().split('\n');
+    expect(new Set(started).size).toBe(2); // The wedged process was replaced, not reused.
+    const dispatched = (await fs.readFile(calls, 'utf8')).trim().split('\n');
+    expect(dispatched.filter(value => value === 'wedge')).toHaveLength(1); // Never replayed.
+    expect(dispatched).not.toContain('during');
   });
 
   it.each(['timeout', 'abort'] as const)('keeps a plugin ready after SDK %s and cancels only that request', async (failure) => {
