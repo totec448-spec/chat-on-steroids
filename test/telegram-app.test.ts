@@ -37,7 +37,7 @@ afterEach(async () => {
 
 /** Telegram over `fetch`: queued updates go out on the next long poll; sent messages are kept. */
 function fakeTelegram() {
-  const sent: Array<{ text: string; reply_markup?: unknown }> = [];
+  const sent: Array<{ text: string; reply_markup?: { inline_keyboard?: Array<Array<{ text: string; callback_data: string }>>; force_reply?: boolean } }> = [];
   const pending: unknown[][] = [];
   let release: (() => void) | null = null;
   let update = 1, messageId = 500;
@@ -58,6 +58,10 @@ function fakeTelegram() {
   return {
     fetch, sent,
     get lastMessageId() { return messageId; },
+    select(data: string, menu: number) {
+      pending.push([{ update_id: update++, callback_query: { id: 'selection', data, from: { id: ME }, message: { message_id: menu, chat: { id: ME, type: 'private' } } } }]);
+      const go = release; release = null; go?.();
+    },
     say(text: string, replyTo?: number) {
       pending.push([{ update_id: update++, message: { message_id: 9000 + update, date: Math.floor(Date.now() / 1000), text,
         chat: { id: ME, type: 'private' }, from: { id: ME, username: 'me' }, ...(replyTo ? { reply_to_message: { message_id: replyTo } } : {}) } }]);
@@ -67,7 +71,7 @@ function fakeTelegram() {
 }
 
 function start(telegram: ReturnType<typeof fakeTelegram>, chats: Array<{ sessionId: string; automation: 'Goal' | 'Loop' | null; working?: boolean; own?: boolean }>,
-  options: { setAutomation?: (sessionId: string, on: boolean) => Promise<boolean> } = {}) {
+  options: { setAutomation?: (sessionId: string, on: boolean) => Promise<boolean>; details?: boolean } = {}) {
   const setAutomation = vi.fn(options.setAutomation ?? (async (sessionId: string, on: boolean) => {
     const chat = chats.find(row => row.sessionId === sessionId)!;
     chat.automation = on ? 'Goal' : null;
@@ -80,13 +84,31 @@ function start(telegram: ReturnType<typeof fakeTelegram>, chats: Array<{ session
     log: () => undefined,
     mainText: source => source,
     chats: async () => chats.map(chat => ({ title: chat.sessionId, approval: false, working: chat.working ?? false, ...chat })),
-    details: () => false,
+    details: () => options.details ?? false,
     deny: async () => 'denied',
     stop,
     setAutomation,
     steer
   }).then(() => ({ setAutomation, steer, stop }));
 }
+
+it('lists only the person’s own chats, working first, and uses the existing steer path', async () => {
+  const telegram = fakeTelegram();
+  const app = await start(telegram, [
+    { sessionId: 'idle-chat', automation: null },
+    { sessionId: 'worker-chat', automation: null, working: true, own: false },
+    { sessionId: 'active-chat', automation: 'Goal', working: true }
+  ], { details: true });
+  telegram.say('/chats');
+  await vi.waitFor(() => expect(telegram.sent).toHaveLength(1));
+  const rows = telegram.sent[0]!.reply_markup!.inline_keyboard!;
+  expect(rows.map(row => row[0]!.text)).toEqual([expect.stringContaining('active-chat'), 'idle-chat']);
+  telegram.select(rows[0]![0]!.callback_data, telegram.lastMessageId);
+  await vi.waitFor(() => expect(telegram.sent).toHaveLength(2));
+  expect(telegram.sent[1]!.reply_markup).toEqual({ force_reply: true });
+  telegram.say('Continue research', telegram.lastMessageId);
+  await vi.waitFor(() => expect(app.steer).toHaveBeenCalledExactlyOnceWith('active-chat', 'Continue research'));
+});
 
 // Phase 2 (2026-10-31): /resume brings back only what /pause turned off from Telegram, also after a restart.
 it('resumes only a chat paused from Telegram, after a restart too, and never one turned back on in the app', async () => {
