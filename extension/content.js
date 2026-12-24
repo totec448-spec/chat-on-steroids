@@ -7498,9 +7498,11 @@
         ...(sentResult ? { approvalResult: sentResult } : {})
       });
       if (sentResult && reply && reply.ok === true && approvalResult === sentResult) approvalResult = null;
-      // Any answer for this chat, even a failure, ends the wait for the app's first word on its
-      // history Retry (#2076): an app that cannot be reached leaves the page's own rule.
-      if (CLF_DOM.conversationId() === forId) appHistoryAnsweredFor = forId;
+      // Only a reply the app actually answered for this chat ends the wait for its first word
+      // on history Retry (#2076, #2364). A failed pull says nothing about the chat's work, and
+      // counting it as an answer pressed Retry before the minute was over; an app that cannot
+      // be reached still leaves the page's own rule once that wait is over.
+      if (CLF_DOM.conversationId() === forId && appAnswered(reply)) appHistoryAnsweredFor = forId;
       if (!reply || reply.ok !== true || !reply.data) {
         // Keep waiting only for failures that can genuinely mean "the local app/worker is
         // not reachable yet". A structured application refusal is an answer to the identity

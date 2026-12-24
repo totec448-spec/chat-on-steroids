@@ -14702,6 +14702,25 @@ describe('evidence from the page context', () => {
     expect(clicks).toBe(1);
   });
 
+  // #2364: a pull that failed is not the app's word about the chat. Counting it as an
+  // answer skipped the one-minute wait and pressed Retry at once, while an app that is
+  // unreachable is meant to leave the page's own rule only after that wait (#2076).
+  it('does not press history Retry early when the first activity pull failed', async () => {
+    live = await harness(undefined, { activity: () => ({ ok: false, error: 'disconnected' }) });
+    let clicks = 0;
+    const retry = live.document.createElement('button');
+    retry.addEventListener('click', () => { clicks++; });
+    (live.window as any).CLF_DOM.conversationLoadFailure = () => retry;
+    const start = live.window.Date.now();
+    // No answer for this chat yet: the full wait applies even though a pull was tried.
+    expect(live.hook.recoverConversationLoad(start)).toBe(false);
+    expect(live.hook.recoverConversationLoad(start + 10_000)).toBe(false);
+    expect(clicks).toBe(0);
+    // After the wait, the page's own rule runs as it does with no app at all.
+    expect(live.hook.recoverConversationLoad(start + 61_000)).toBe(true);
+    expect(clicks).toBe(1);
+  });
+
   it("needs a newer word from the app after Stop before it presses history Retry", async () => {
     const conversationId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', turnId = 'retry-stop-turn';
     live = await harness(undefined, {
