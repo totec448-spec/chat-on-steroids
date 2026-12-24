@@ -6271,6 +6271,34 @@ describe('the app-owned chronological stream', () => {
     expect(section.querySelectorAll('[data-clf-call]')).toHaveLength(4);
   });
 
+  it('rebuilds the painted tool group on append and removes it on an empty reset', async () => {
+    const turnId = 'cache-owner';
+    const call = (seq: number) => ({ seq, time: 100 + seq, kind: 'tool_call', turnId, callId: 'cache-' + seq,
+      requestId: 'request-' + seq, tool: 'read', summary: { title: 'Read file ' + seq } });
+    const data = { entries: [], resetActivity: false, stream: [
+      { seq: 1, time: 100, kind: 'turn_start', turnId },
+      call(2), call(3), call(4),
+      { seq: 6, time: 200, kind: 'assistant_message', turnId, messageId: 'cache-final', text: 'Done', final: true }
+    ] };
+    live = await harness(undefined, { activity: () => ({ ok: true, data }) });
+    renderingOn();
+    const section = assistantTurn(live.document, 'cache-page', []);
+    await bindRenderedFiberTurns([{ section, turn: { turnId: 'cache-page', messages: [{ messageId: 'cache-final',
+      rawMessageId: 'cache-final', stable: true, rawText: 'Done', renderedHtml: '<p>Done</p>' }] } }]);
+    const paint = async () => {
+      await live!.hook.pullActivity();
+      live!.hook.renderStreams();
+      return [...section.querySelectorAll<HTMLElement>('.clf-stream-tool-group [data-clf-call]')].map(row => row.dataset.clfCall);
+    };
+    expect(await paint()).toEqual(['cache-2', 'cache-3', 'cache-4']);
+    data.stream = [call(5)];
+    expect(await paint()).toEqual(['cache-2', 'cache-3', 'cache-4', 'cache-5']);
+    data.resetActivity = true;
+    data.stream = [];
+    expect(await paint()).toEqual([]);
+    expect(section.querySelector('.clf-stream')).toBeNull();
+  });
+
   it('rewrites nothing when the once-a-second render finds the stream unchanged', async () => {
     // Every identical attribute write wakes each MutationObserver on the page, ChatGPT's included:
     // an idle chat took ~60 such writes a second (measured 2026-10-09).
@@ -9627,6 +9655,21 @@ describe('where the page stream puts an event that was recorded late', () => {
     expect(live.hook.chronological(window).map((entry) => entry.seq)).toEqual(
       chronological(window).map((entry) => entry.seq)
     );
+  });
+
+  it('indexes starts once and keeps the first future boundary when clocks go backwards', async () => {
+    live = await harness();
+    const rows = [
+      { ...row(1, 100, 'turn_start', 'a'), turnOrigin: 1 },
+      { ...row(2, 300, 'turn_start', 'b'), turnOrigin: 2 },
+      { ...row(3, 150, 'turn_start', 'c'), turnOrigin: 3 },
+      { ...row(4, 200, 'tool_call', null), requestId: 'owned' },
+      { ...row(5, 300, 'tool_call', null), requestId: 'later' }
+    ];
+    const scans = vi.spyOn(rows, 'find');
+    const groups = live.hook.streamTurnGroups(rows);
+    expect(groups.map(g => g.entries.map(e => e.seq))).toEqual([[1, 4], [2], [3, 5]]);
+    expect(scans).not.toHaveBeenCalled();
   });
 
   it('gives a delayed call back to the turn that made it after the next turn has opened', async () => {
