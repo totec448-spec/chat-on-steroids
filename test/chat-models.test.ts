@@ -1,11 +1,21 @@
 import { REASONING_EFFORTS } from '../src/shared/session.js';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { getChatModels, requestChatModels, pendingChatModelRequest, observeChatModels, resetChatModelsForTests, configureChatModelDiscovery, startChatModelDiscovery, restoreChatModels, refreshForUnoffered, wantsSelectionCatalog, observeSelectionCatalog } from '../src/main/chat-models.js';
+import { getChatModels, requestChatModels, pendingChatModelRequest, observeChatModels, resetChatModelsForTests, configureChatModelDiscovery, startChatModelDiscovery, restoreChatModels, refreshForUnoffered, wantsSelectionCatalog, claimSelectionCatalogOffer, observeSelectionCatalog } from '../src/main/chat-models.js';
 import { resumeModelSelection, wakeModelSelection } from '../src/main/resume-model.js';
-const saved = vi.hoisted(() => ({ value: null as unknown }));
-vi.mock('../src/main/durable.js', () => ({ readDurable: async () => saved.value, writeDurableSoon: (_name: string, value: unknown) => { saved.value = structuredClone(value); } }));
+const saved = vi.hoisted(() => ({ value: null as unknown, failure: null as unknown }));
+vi.mock('../src/main/durable.js', () => ({
+  readDurable: async (name: string) => name === 'chat-model-refresh' ? saved.failure : saved.value,
+  writeDurableSoon: (name: string, value: unknown) => {
+    if (name === 'chat-model-refresh') saved.failure = structuredClone(value);
+    else saved.value = structuredClone(value);
+  },
+  writeDurableNow: async (name: string, value: unknown) => {
+    if (name === 'chat-model-refresh') saved.failure = structuredClone(value);
+    else saved.value = structuredClone(value);
+  }
+}));
 const models = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['none', 'medium', 'high', 'xhigh'] }];
-beforeEach(() => { resetChatModelsForTests(); saved.value = null; vi.useFakeTimers(); });
+beforeEach(() => { resetChatModelsForTests(); saved.value = null; saved.failure = null; vi.useFakeTimers(); });
 afterEach(() => vi.useRealTimers());
 describe('durable observed ChatGPT model catalog', () => {
   it.each([-1, 0, 3_599_999, 3_600_000])('reuses a stored catalog at the exact freshness boundary (age %s)', async age => {
@@ -99,6 +109,47 @@ describe('durable observed ChatGPT model catalog', () => {
     expect(getChatModels()).toMatchObject({ state: 'pending', models });
     observeChatModels({ nonce: pendingChatModelRequest()!.nonce, models: null });
     expect(getChatModels()).toMatchObject({ state: 'ready', models, error: expect.any(String) });
+  });
+  it('offers at most one fresh Send catalog read per settled failure, without blocking Send or reviving a failed request', async () => {
+    saved.value = { observedAt: Date.now() - 1_000, models };
+    await restoreChatModels();
+    expect(wantsSelectionCatalog()).toBe(false);
+    requestChatModels(false);
+    expect(observeChatModels({ nonce: pendingChatModelRequest()!.nonce, models: null, error: 'picker_unavailable' })).toBe(true);
+    expect(wantsSelectionCatalog()).toBe(true);
+    expect(claimSelectionCatalogOffer('first-input')).toBe(true);
+    expect(claimSelectionCatalogOffer('second-input')).toBe(false);
+    expect(wantsSelectionCatalog()).toBe(false);
+    expect(pendingChatModelRequest()).toBeNull();
+    expect(observeSelectionCatalog([{ id: 'replacement', label: 'Replacement', efforts: ['high'] }], 'other-input')).toBe(false);
+    expect(observeSelectionCatalog([{ id: 'replacement', label: 'Replacement', efforts: ['high'] }], 'first-input')).toBe(true);
+    expect(getChatModels()).toMatchObject({ state: 'ready', models: [{ id: 'replacement' }] });
+    expect(wantsSelectionCatalog()).toBe(false);
+  });
+  it('restores a failed receipt only for the exact old-catalog generation, never for a newer observation', async () => {
+    const observedAt = Date.now() - 5_000;
+    saved.value = { observedAt, models };
+    saved.failure = { observedAt, failed: true };
+    await restoreChatModels();
+    expect(getChatModels()).toMatchObject({ state: 'ready', error: expect.any(String) });
+    resetChatModelsForTests();
+    saved.value = { observedAt: observedAt + 1, models };
+    await restoreChatModels();
+    expect(getChatModels().error).toBeUndefined();
+  });
+  it('does not turn a crash during an unfinished Refresh or damaged sidecar into a failed catalog', async () => {
+    const observedAt = Date.now() - 10_000;
+    saved.value = { observedAt, models };
+    await restoreChatModels();
+    requestChatModels(true); // No model observation or settled failure.
+    resetChatModelsForTests(); // Simulated process crash/restart.
+    await restoreChatModels();
+    expect(getChatModels()).toMatchObject({ state: 'ready', models, observedAt });
+    expect(getChatModels().error).toBeUndefined();
+    resetChatModelsForTests();
+    saved.failure = { observedAt, failed: true, extra: 'old incompatible data' };
+    await restoreChatModels();
+    expect(getChatModels().error).toBeUndefined();
   });
   it('does not use retained refresh choices to remove a resume or wake request before native confirmation', () => {
     const oldModels = [{ id: 'gpt-example', label: 'GPT Example', efforts: ['medium'] }];

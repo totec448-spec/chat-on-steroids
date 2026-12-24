@@ -5,7 +5,14 @@ import { wakeBrowserWork } from './browser-wake.js';
 import { z } from 'zod';
 import { logInfo } from './logger.js';
 import type { ChatModelCatalog } from '../shared/chat-models.js';
-import { readDurable, writeDurableSoon } from './durable.js';
+import { readDurable, writeDurableSoon, writeDurableNow } from './durable.js';
+/** Separate receipt: older builds must continue to parse the exact two-field catalog. */
+const failedRefreshName = 'chat-model-refresh';
+const failedRefreshReceipt = z.object({
+  observedAt: z.number().finite().positive(),
+  failed: z.literal(true)
+}).strict();
+const restoredFailureMessage = 'ChatGPT model choices could not be confirmed. Check the native picker in the selected browser, then retry.';
 const observation = z.object({
   nonce: z.string().uuid(),
   error: z.enum(['picker_unavailable', 'picker_close_failed', 'model_unconfirmed', 'power_unknown', 'power_unconfirmed', 'power_changed', 'restore_failed', 'inspection_failed', 'versions_skipped']).optional(),
@@ -46,15 +53,32 @@ let deadline: ReturnType<typeof setTimeout> | null = null;
 let launch: { nonce: string; allowOpen: boolean; work: Promise<void> } | null = null;
 let changed = (): void => {};
 let wake: ((nonce: string, allowOpen: boolean) => Promise<void>) | null = null;
+/** One fresh-chat selection probe per stale catalog or settled failure episode. */
+let selectionOfferInputId: string | null = null;
 export async function restoreChatModels(): Promise<void> {
   const saved = z.object({ observedAt: z.number().finite().positive(), models: observation.shape.models.unwrap() }).strict().safeParse(await readDurable('chat-models'));
   if (!saved.success || request || catalog.state !== 'unknown') return;
   const models = saved.data.models;
   if (new Set(models.map(model => model.id)).size !== models.length || models.some(model => new Set(model.efforts).size !== model.efforts.length)) return;
-  catalog = { state: 'ready', requestedAt: null, observedAt: saved.data.observedAt, models };
+  const failure = failedRefreshReceipt.safeParse(await readDurable(failedRefreshName));
+  if (request || catalog.state !== 'unknown') return;
+  const restoredFailure = failure.success && failure.data.observedAt === saved.data.observedAt;
+  catalog = { state: 'ready', requestedAt: null, observedAt: saved.data.observedAt, models,
+    ...(restoredFailure ? { error: restoredFailureMessage } : {}) };
+  if (restoredFailure) logInfo('model discovery restored retained choices after a settled failed refresh');
 }
 function failed(error: string): void {
   catalog = { ...catalog, state: catalog.models.length ? 'ready' : 'unavailable', waiting: undefined, error };
+  selectionOfferInputId = null;
+  // A crash during an unfinished refresh is not evidence of failure. Only settled
+  // failures acquire this receipt; expiry/launch failures have no HTTP ACK to wait for.
+  if (catalog.observedAt !== null && catalog.models.length)
+    writeDurableSoon(failedRefreshName, { observedAt: catalog.observedAt, failed: true });
+}
+/** HTTP must not ACK a settled failure until the sidecar is atomic on disk. */
+export async function persistFailedChatModelRefresh(): Promise<void> {
+  if (catalog.error && catalog.observedAt !== null && catalog.models.length)
+    await writeDurableNow(failedRefreshName, { observedAt: catalog.observedAt, failed: true });
 }
 export function configureChatModelDiscovery(options: { changed: () => void; wake: (nonce: string, allowOpen: boolean) => Promise<void> }): void { changed = options.changed; wake = options.wake; }
 function scheduleDeadline(at: number): void {
@@ -74,20 +98,30 @@ export function getChatModels(): ChatModelCatalog {
 /** A fresh-chat Send may reuse catalog evidence its native selection already read. */
 export function wantsSelectionCatalog(): boolean {
   expire();
-  if (request || catalog.observedAt === null || !catalog.models.length) return false;
+  if (request || catalog.observedAt === null || !catalog.models.length || selectionOfferInputId !== null) return false;
   const age = Date.now() - catalog.observedAt;
-  return age < 0 || age >= 60 * 60_000;
+  return Boolean(catalog.error) || age < 0 || age >= 60 * 60_000;
+}
+/** Claim the one passive catalog read only when a real eligible fresh Send is claimed. */
+export function claimSelectionCatalogOffer(inputId: string): boolean {
+  if (!wantsSelectionCatalog()) return false;
+  selectionOfferInputId = inputId;
+  logInfo('model discovery selection observation offered reason=stale_or_failed_catalog_once');
+  return true;
 }
 /** Called only after the exact fresh-chat input claim authorizes Send. No discovery request is created. */
-export function observeSelectionCatalog(raw: unknown): boolean {
-  if (!wantsSelectionCatalog()) { logInfo('model discovery selection observation skipped reason=catalog_not_stale_or_request_pending'); return false; }
+export function observeSelectionCatalog(raw: unknown, inputId?: string): boolean {
+  const offered = inputId === undefined ? wantsSelectionCatalog() :
+    selectionOfferInputId === inputId && request === null;
+  if (!offered) { logInfo('model discovery selection observation skipped reason=catalog_not_stale_or_request_pending'); return false; }
   const parsed = observation.shape.models.safeParse(raw);
   const models = parsed.success ? parsed.data : null;
   if (!models || new Set(models.map(model => model.id)).size !== models.length ||
       models.some(model => !model.efforts.length || new Set(model.efforts).size !== model.efforts.length)) {
     logInfo('model discovery selection observation skipped reason=invalid_catalog'); return false;
   }
-  catalog = { ...catalog, state: 'ready', models, observedAt: Date.now(), waiting: undefined, error: undefined };
+  catalog = { ...catalog, state: 'ready', models, observedAt: Math.max(Date.now(), (catalog.observedAt ?? 0) + 1), waiting: undefined, error: undefined };
+  selectionOfferInputId = null;
   writeDurableSoon('chat-models', { observedAt: catalog.observedAt, models });
   logInfo(`model discovery observed models=${models.length} reason=fresh chat selection`);
   changed(); return true;
@@ -189,7 +223,8 @@ export function observeChatModels(raw: unknown): boolean {
     : parsed.data.error === 'picker_close_failed' ? 'The native ChatGPT model picker did not close. Close it before retrying.'
     : 'ChatGPT model choices could not be confirmed. Check the native picker in the selected browser, then retry.';
   if (models) {
-    catalog = { ...catalog, state: 'ready', models, observedAt: Date.now(), waiting: undefined, error: undefined };
+    catalog = { ...catalog, state: 'ready', models, observedAt: Math.max(Date.now(), (catalog.observedAt ?? 0) + 1), waiting: undefined, error: undefined };
+    selectionOfferInputId = null;
     writeDurableSoon('chat-models', { observedAt: catalog.observedAt, models });
   } else failed(error);
   request = null;
@@ -198,5 +233,5 @@ export function observeChatModels(raw: unknown): boolean {
 }
 export function resetChatModelsForTests(): void {
   if (deadline) clearTimeout(deadline); deadline = null; launch = null;
-  request = null; lastProblem = null; unofferedAsked.clear(); catalog = { state: 'unknown', requestedAt: null, observedAt: null, models: [] };
+  request = null; lastProblem = null; selectionOfferInputId = null; unofferedAsked.clear(); catalog = { state: 'unknown', requestedAt: null, observedAt: null, models: [] };
 }
