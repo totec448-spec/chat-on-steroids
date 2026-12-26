@@ -9667,6 +9667,18 @@ describe('where the page stream puts an event that was recorded late', () => {
     expect(scans).not.toHaveBeenCalled();
   });
 
+  it('leaves a call before the first turn ungrouped even if the next turn has an earlier timestamp', async () => {
+    live = await harness();
+    const rows = [
+      { ...row(1, 300, 'turn_start', 'a'), turnOrigin: 1 },
+      { ...row(2, 100, 'turn_start', 'b'), turnOrigin: 2 },
+      { ...row(3, 200, 'tool_call', null), requestId: 'owned' }
+    ];
+    const groups = live.hook.streamTurnGroups(rows);
+
+    expect(groups.map(group => group.entries.map(entry => entry.seq))).toEqual([[1], [2]]);
+  });
+
   it('gives a delayed call back to the turn that made it after the next turn has opened', async () => {
     live = await harness();
     const groups = live.hook.streamTurnGroups(
