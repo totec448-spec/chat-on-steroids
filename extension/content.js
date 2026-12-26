@@ -1087,8 +1087,8 @@
   let mentionPlugins = false;
   function sendSubmittedText(stillCurrent, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null,
                              matchesUser = matchesSubmittedUser, receiptTimeoutMs = null, explain = null, mention = currentCoreMention(), sentRequest = null,
-                             whileGenerating = false, stillCurrentAfterClick = null) {
-    return CLF_DOM.send({ stillCurrent, stillCurrentAfterClick, clearAcceptedDraft, beforeSend, acceptUserReceipt, matchesUser, receiptTimeoutMs, mention, explain, sentRequest, whileGenerating,
+                             whileGenerating = false, stillCurrentAfterClick = null, beforeClick = null) {
+    return CLF_DOM.send({ stillCurrent, stillCurrentAfterClick, beforeClick, clearAcceptedDraft, beforeSend, acceptUserReceipt, matchesUser, receiptTimeoutMs, mention, explain, sentRequest, whileGenerating,
       observeEvidence: check => { pageViewChecks.add(check); return () => pageViewChecks.delete(check); } });
   }
   const GOAL_MARKER_INSTRUCTION = '\n\nFor this Goal session only: at the end of each final reply, write exactly one separate last line: [[COS_GOAL:COMPLETE]] if the entire requested task is finished, or [[COS_GOAL:CONTINUE]] if requested work remains. Do not claim completion for partial work. If user input is required, explain it and omit both markers.';
@@ -3080,7 +3080,7 @@
     // Re-read it so the generic local fallback can be promoted later without using title as
     // identity or guessing from DOM position.
     const pageTitle = conversationId && CLF_DOM.conversationTitle ? CLF_DOM.conversationTitle() : '';
-    const modelSelection = conversationId && CLF_DOM.visibleModelSelection?.();
+    const modelSelection = conversationId && CLF_DOM.visibleModelSelection?.(true);
     if (modelSelection && !modelCatalogBusy && !desktopInputBusy && !bootstrapModelRestoreBusy) {
       const selectionKey = JSON.stringify(modelSelection);
       if (selectionKey !== reportedModelSelection) {
@@ -12548,6 +12548,7 @@
     const redeemEpoch = epoch;
     const redeemRequest = {
       type: 'redeem',
+      exactPickerDispatch: true,
       id,
       client: RUN_ID,
       ...(fromUrl && OPENED_PROJECT_ENTRY ? { projectEntry: true } : {}),
@@ -12743,9 +12744,11 @@
 
     if (boot.model || boot.reasoningEffort) step('model');
     // An announcement that opened over the picker refuses the choice; closing it earns one more try.
+    const bootstrapPicker = pickerReceipt(boot);
     const chooseModel = () => {
       const attempt = ++modelAttempt;
       return CLF_DOM.selectModelSettings(boot.model, boot.reasoningEffort, stillOnTarget, diagnostic => {
+        bootstrapPicker.accept(diagnostic);
         modelDiagnostic = { ...diagnostic, attempt };
         step('model-diagnostic', modelDiagnostic);
       });
@@ -12768,7 +12771,7 @@
     // that never wakes stops its whole run (#1952), and an abandoned resume stops its chat for good
     // (2026-11-01, Mac). A resume tries the model again in its new chat (publishBootstrapSelection).
     // The app logs which model it could not confirm. A new worker's chat still refuses.
-    if (!mayGoOn && (boot.type === 'revive' || boot.type === 'resume') && stillOnTarget()) { step('model-unconfirmed', modelDiagnostic); mayGoOn = true; }
+    if (!mayGoOn && !/^cos-row-[0-9a-f]{8}(?:-[a-zA-Z0-9._-]+)?$/.test(boot.model || '') && (boot.type === 'revive' || boot.type === 'resume') && stillOnTarget()) { step('model-unconfirmed', modelDiagnostic); mayGoOn = true; }
     if (!mayGoOn) {
       const why = CLF_DOM.modelSelectionFailure?.();
       return void (await fail(t(
@@ -12814,10 +12817,10 @@
           // ChatGPT exposes after successful selection is valid destination evidence.
           if (!(await CLF_DOM.selectModelSettings(boot.model, boot.reasoningEffort, ownsDestination))) return;
           if (!ownsDestination()) return;
-          const selected = CLF_DOM.visibleModelSelection?.();
+          const selected = CLF_DOM.visibleModelSelection?.(true);
           if (!selected) return;
           reportedModelSelection = JSON.stringify(selected);
-          emit({ kind: 'model_selection', model: selected.model,
+          emit({ kind: 'model_selection', model: selected.model, ...(selected.pickerRow ? {pickerRow:selected.pickerRow} : {}),
             ...(selected.reasoningEffort ? { reasoningEffort: selected.reasoningEffort } : {}), time: Date.now() });
         } finally {
           bootstrapModelRestoreBusy = false;
@@ -12832,8 +12835,11 @@
       // The picker proved this selection before the new worker had a conversation.
       // Once Send supplies its identity, journal that proof through the ordinary
       // model-selection owner. The closed picker cannot rediscover it passively.
-      if (conversationId === id) emit({ kind: 'model_selection', model: boot.model,
-        ...(boot.reasoningEffort ? { reasoningEffort: boot.reasoningEffort } : {}), time: selectionConfirmedAt });
+      const proof = bootstrapPicker.proof;
+      if (conversationId === id && (!boot.model.startsWith('cos-row-') || proof)) {
+        emit({ kind: 'model_selection', ...(proof ? { model: proof.model, pickerRow: proof.row, reasoningEffort: proof.effort }
+          : { model: boot.model, ...(boot.reasoningEffort ? { reasoningEffort: boot.reasoningEffort } : {}) }), time: selectionConfirmedAt });
+      }
     };
     if (await failIfRetargeted()) return;
     // A worker brief, Resume handoff or helper prompt never goes into an anonymous signed-out chat.
@@ -12979,9 +12985,17 @@
         await bootstrapDraft.clear();
         return;
       }
+      // Do not turn stale selection evidence into a durable, ambiguous send on restart.
+      // Keep the separate synchronous check at the actual click: arming itself awaits IPC.
+      if (!bootstrapPicker.current()) {
+        await bootstrapDraft.clear();
+        continuationJournalPending = false;
+        await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationLost: true });
+        return;
+      }
       // As on the source side: the claim above promises nothing was submitted, and this second
       // write is the exclusive cut taken immediately before the click.
-      const armed = await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationDispatch: true });
+      const armed = await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationDispatch: true, ...(bootstrapPicker.proof && {pickerProof:bootstrapPicker.proof}) });
       if (await rejectChangedBootstrap()) return;
       if (!armed || armed.ok !== true || !armed.data || armed.data.armed !== true) {
         await bootstrapDraft.clear();
@@ -13030,7 +13044,18 @@
                                   why => { sendRefusal = why; },
                                   currentCoreMention(), boot.type === 'resume'
                                     ? clickedAt => sentRequestSince(clickedAt, sendEpoch) : null,
-                                  false, reportingBootstrap))) {
+                                  false, reportingBootstrap, boot.model?.startsWith('cos-row-') ? bootstrapPicker.current : null))) {
+      // Only our final synchronous picker fence can produce this reason. No native click
+      // happened: retire exactly our draft, and let an armed continuation retry normally.
+      if (sendRefusal === 'model-unconfirmed') {
+        await bootstrapDraft.clear();
+        if (boot.type === 'resume') {
+          continuationJournalPending = false;
+          await ask({ type: 'compact', token: resumeMarker[2], commandId: boot.id, client: RUN_ID, destinationLost: true });
+        } else await fail(t('content_bootstrap_model_unavailable',
+          'The requested model or reasoning is unavailable or could not be confirmed in ChatGPT'));
+        return;
+      }
       // Once send() was invoked, a missing/cleared draft cannot prove that no click
       // happened. Only the exact pre-click check above may release the dispatch.
       if (boot.type === 'resume') {
@@ -14045,6 +14070,28 @@
    * the edited one was; the edited one leaves the page. Anything that fails before Send closes the
    * editor, leaving the question as it was.
    */
+  // Only a successful native selection yields provider identity. Never infer it from a row key.
+  function pickerReceipt(input) {
+    let proof;
+    return {
+      get proof() { return proof; },
+      current() {
+        if (!input.model?.startsWith('cos-row-')) return true;
+        const live = CLF_DOM.visibleModelSelection?.(true, true);
+        if (!proof || live?.model !== proof.model || live.reasoningEffort !== proof.effort) return false;
+        // Availability can remove the duplicated effort that made a row provider-qualified.
+        // Match only the two exact spellings for THIS native row and THIS proved provider.
+        const base = proof.row.slice(0, 16), qualified = base + '-' + proof.model;
+        return /^cos-row-[0-9a-f]{8}$/.test(base) && (proof.row === base || proof.row === qualified) &&
+          (live.pickerRow === base || live.pickerRow === qualified);
+      },
+      accept(trace) {
+        if (input.model?.startsWith('cos-row-') && trace.outcome === 'confirmed' && trace.resolved?.model &&
+            (!input.reasoningEffort || input.reasoningEffort === trace.resolved.effort))
+          proof = { row: input.model, model: trace.resolved.model, effort: trace.resolved.effort };
+      }
+    };
+  }
   async function acceptEdit(message) {
     const target = message.conversationId;
     const replaced = typeof message.edit?.messageId === 'string' && /^[0-9a-f-]{36}$/i.test(message.edit.messageId) ? message.edit.messageId : null;
@@ -14074,7 +14121,8 @@
       if (limitation) return fail(limitation);
       // An edit is answered by the model chosen for the chat's next turn, as ChatGPT does it.
       const choosing = Date.now();
-      if (!(await CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, idle))) {
+      const receiptModel = pickerReceipt(input);
+      if (!(await (input.model?.startsWith('cos-row-') ? CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, idle, receiptModel.accept) : CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, idle)))) {
         // A limit shown meanwhile is the reason, even when its dialog was already closed.
         const limited = CLF_DOM.errors().find(error => error.blocking === true)?.text || CLF_DOM.accessNoticeSince?.(choosing);
         const why = limited ? '' : CLF_DOM.modelSelectionFailure?.();
@@ -14094,6 +14142,8 @@
       const before = new Set(CLF_DOM.messages().filter(row => row.role === 'user').map(row => row.id));
       const authorized = await ask({ type: 'desktop_input', id: input.id, owner: input.owner, conversationId: target, authorize: true });
       if (authorized?.data?.ok !== true || !idle() || !editor.current()) return false;
+      if (!receiptModel.current()) return fail(t('content_delivery_model_unconfirmed',
+        'Requested model or reasoning could not be confirmed'), 'model-unconfirmed');
       rememberUserSend(true, { text: input.text, replaces: replaced });
       sendAttempted = true;
       if (!editor.submit()) return fail('Native Send did not take the message.');
@@ -14107,7 +14157,7 @@
       let acknowledged = null;
       for (let attempt = 0; attempt < ACK_RETRY_DELAYS_MS.length + 1 && alive; attempt++) {
         if (attempt > 0) await sleep(ACK_RETRY_DELAYS_MS[attempt - 1]);
-        acknowledged = await ask({ type: 'desktop_input', id: message.id, conversationId: target, messageId: receipt.id, owner: input.owner, ack: true });
+        acknowledged = await ask({ type: 'desktop_input', id: message.id, conversationId: target, messageId: receipt.id, owner: input.owner, ...(receiptModel.proof && {pickerProof:receiptModel.proof}), ack: true });
         if (acknowledged !== null && acknowledged !== undefined) break;
       }
       return acknowledged?.data?.ok === true;
@@ -14414,14 +14464,17 @@
         (project ? CLF_DOM.projectHomeId() === project : location.pathname === '/');
       const collectSelectionCatalog = reply?.data?.collectSelectionCatalog === true && !target && !message.branch && !temporary &&
         !input.recovery && input.purpose !== 'decision' && catalogPageCurrent();
-      const collectCatalog = models => { if (catalogPageCurrent()) selectionCatalog = models; };
+      const collectCatalog = models => { if (catalogPageCurrent()) selectionCatalog = catalogForDesktop(models, reply?.data?.catalogVersion); };
+      const receiptModel = pickerReceipt(input);
       const selectionDiagnostic = trace => {
+        receiptModel.accept(trace);
         if (trace.phase === 'enumerate-version') selectionCatalogStatus = 'incomplete';
         else if (trace.phase === 'open' && selectionCatalogStatus === 'passive') selectionCatalogStatus = 'picker_without_enumeration';
       };
-      if (!intoRunningTurn() && !(await (collectSelectionCatalog
+      const useRunningModel = intoRunningTurn();
+      if (!useRunningModel && !(await (collectSelectionCatalog
         ? CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, onTarget, selectionDiagnostic, collectCatalog)
-        : CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, onTarget)))) {
+        : input.model?.startsWith('cos-row-') ? CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, onTarget, receiptModel.accept) : CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, onTarget)))) {
         // A limit shown meanwhile is the reason, even when its dialog was already closed.
         const limited = providerLimitation() || CLF_DOM.accessNoticeSince?.(choosing);
         const why = limited ? '' : CLF_DOM.modelSelectionFailure?.();
@@ -14525,6 +14578,16 @@
           error: 'Fresh-turn continue declined: no Send while ChatGPT works.', detail: 'no-send' }).catch(() => undefined);
         return false;
       }
+      const scoped = input.model?.startsWith('cos-row-');
+      let changedPicker = false;
+      const checkPickerBeforeClick = scoped ? () => {
+        if (useRunningModel ? !intoRunningTurn() : !receiptModel.current()) {
+          changedPicker = true;
+          return false;
+        }
+        sendAttempted = true;
+        return true;
+      } : null;
       const nativeSend = () => sendSubmittedText(sendingTarget, false, async sendCurrent => {
         // Preserve the outbox's revocable claim until the actual native Send is ready.
         if (input.recovery && !await recoveryPageUnfinished(() => sendCurrent() && onTarget() && draft.current(), withdrawWhy)) return false;
@@ -14536,7 +14599,7 @@
         if (authorized?.data?.ok !== true) noteWithdraw('app-refused');
         if (!sendCurrent() || authorized?.data?.ok !== true || !onTarget() || !draft.current()) { noteWithdraw(onTarget() ? 'lease-lost' : offTarget()); return false; }
         if (input.recovery && !await recoveryPageUnfinished(() => sendCurrent() && onTarget() && draft.current(), withdrawWhy)) return false;
-        sendAttempted = true;
+        if (!scoped) sendAttempted = true;
         return true;
       }, (user, conversation) => {
         if ((!conversation && !temporary) || (target && !onTarget())) return false;
@@ -14564,10 +14627,12 @@
           : mentionPlugins && !input.finishOwner && input.automation !== 'goal' && input.automation !== 'loop' && input.purpose !== 'rotation'
             ? currentPluginsMention() ?? (mentionCore ? currentCoreMention() : null)
             : mentionCore ? currentCoreMention() : null,
-      since => sentRequestSince(since, forEpoch), intoTurn);
+      since => sentRequestSince(since, forEpoch), intoTurn, null, checkPickerBeforeClick);
       // #744: one retry when the editor was replaced before anything asked to send it.
       if (!(await nativeSend()) &&
           !(!authorizing && !sendAttempted && !receipt && !draft.current() && draftCurrent() && await nativeSend())) {
+        if (changedPicker) return fail(t('content_delivery_model_unconfirmed',
+          'Requested model or reasoning could not be confirmed'), 'model-unconfirmed');
         // Send was clicked, but no row proved it. Say so instead of keeping the claim open: the
         // app retires it as an uncertain send, never a replay, and this document takes the next
         // input. The reason is a fixed code the app recognises (see failBrowserInput).
@@ -14649,7 +14714,7 @@
       let acknowledged = null;
       for (let attempt = 0; attempt < ACK_RETRY_DELAYS_MS.length + 1 && alive; attempt++) {
         if (attempt > 0) await sleep(ACK_RETRY_DELAYS_MS[attempt - 1]);
-        acknowledged = await ask({ type: 'desktop_input', id: message.id, conversationId: deliveredConversation, messageId: receipt.user?.id, owner: input.owner, lifetime: input.lifetime, ack: true });
+        acknowledged = await ask({ type: 'desktop_input', id: message.id, conversationId: deliveredConversation, messageId: receipt.user?.id, owner: input.owner, lifetime: input.lifetime, ...(receiptModel.proof && {pickerProof:receiptModel.proof}), ack: true });
         if (acknowledged !== null && acknowledged !== undefined) break;
       }
       const accepted = acknowledged?.data?.ok === true;
@@ -15147,11 +15212,28 @@
     if (!onTarget()) return false;
       // The locked Instant fallback (#2571) is a note beside the first failure reason, not a reason: both reach the app.
       let error, instantFallback = false;
-      const models = await CLF_DOM.inspectModelSettings(onTarget, reason => { if (reason === 'instant_fallback') instantFallback = true; else error ??= reason; }, cleanupCurrent).catch(() => { error ??= 'inspection_failed'; return null; });
+      const models = await CLF_DOM.inspectModelSettings(onTarget, reason => { if (reason === 'instant_fallback') instantFallback = true; else error ??= reason; }, cleanupCurrent, message.catalogVersion === 2).catch(() => { error ??= 'inspection_failed'; return null; });
       if (!onTarget()) return false;
-      const result = await ask({ type: 'model_catalog', nonce: message.nonce, models, error, ...(instantFallback ? { instantFallback: true } : {}) });
+      const wireModels = catalogForDesktop(models, message.catalogVersion);
+      const result = await ask({ type: 'model_catalog', nonce: message.nonce, models: wireModels, error: error ?? (models && !wireModels ? 'inspection_failed' : undefined), ...(instantFallback ? { instantFallback: true } : {}) });
       return result?.ok === true;
     } finally { modelCatalogBusy = false; }
+  }
+
+  // Older desktops strictly validate the provider-only schema. Never publish a
+  // scoped picker ID as a provider or silently truncate an account's choices.
+  function catalogForDesktop(models, version) {
+    if (!Array.isArray(models) || !models.length || models.length > 128) return null;
+    if (version === 2) return models;
+    if (models.length > 20) return null;
+    const projected = [];
+    for (const { id, label, efforts, aliases } of models) {
+      // Scoped IDs and their aliases do not convey the selected native row on
+      // an old desktop. Keep its previous catalog and report a terminal failure.
+      if (id.startsWith('cos-row-')) return null;
+      projected.push({ id, label, efforts, ...(aliases ? { aliases } : {}) });
+    }
+    return projected;
   }
 
   /** Popup commands target this tab directly; no bridge credential is involved. */

@@ -851,7 +851,7 @@ it.each(['valid', 'invalid', 'explicit pending', 'fresh', 'existing', 'no eviden
   const observedAt = Date.now() - (kind === 'fresh' ? 1000 : 3600_001);
   catalog.resetChatModelsForTests();
   try {
-    await writeDurableNow('chat-models', { observedAt, models });
+    await writeDurableNow('chat-models-v2', { observedAt, models });
     await catalog.restoreChatModels();
     // Even an available signed-in page must not start a separate discovery.
     expect((await post('/status', { openConversations: [], chatGptSignedIn: true, modelCatalogPageAvailable: true })).body.modelCatalogRequest).toBeNull();
@@ -883,7 +883,7 @@ it.each(['valid', 'invalid', 'explicit pending', 'fresh', 'existing', 'no eviden
       expect(catalog.getChatModels().models).toEqual(updated);
     }
   } finally {
-    catalog.resetChatModelsForTests(); await writeDurableNow('chat-models', null);
+    catalog.resetChatModelsForTests(); await writeDurableNow('chat-models-v2', null);
   }
 });
 

@@ -323,7 +323,7 @@ async function worker(inputs: Array<{ id: string; conversationId: string | null;
   Object.assign(api, { query });
   const updated = (id: number, change: object) => tabUpdated.addListener.mock.calls[0]![0](id, change, tabs.find(tab => tab.id === id));
   vm.runInContext('Object.assign(testMaintenance, { offerStopTurns, noteTabConversation, ackCommand })', context);
-  return { ...api, scripting, updated, update, advance, navigator: browserNavigator, inspectModels: (context.testMaintenance as any).inspectRequestedModels as (request: unknown, background: boolean) => Promise<void>, ackDesktopInput: (context.testMaintenance as any).ackDesktopInput as (...args: string[]) => Promise<any>, drainCommandAcks: (context.testMaintenance as any).drainCommandAcks as () => Promise<any>, desktopInput: (context.testMaintenance as any).desktopInput as (...args: any[]) => Promise<any>, events: (context.testMaintenance as any).events as (message: any, sender: any, source: any) => Promise<any>, bind: (context.testMaintenance as any).bind as (message: any, sender: any, source: any) => Promise<any>, correlate: (context.testMaintenance as any).correlate as (message: any, sender: any, source: any) => Promise<any>, closed: (context.testMaintenance as any).closed as (message: any, sender: any, source: any) => Promise<any>, loadFailure: (context.testMaintenance as any).loadFailure as (message: any, sender: any, source: any) => Promise<any>, unpair: (context.testMaintenance as any).unpair as () => Promise<any>, pair: (context.testMaintenance as any).pair as () => Promise<any>, reloadForExtensionUpdate: (context.testMaintenance as any).reloadForExtensionUpdate as (...args: any[]) => Promise<void>, setWorkerStamp: (context.testMaintenance as any).setWorkerStamp as (value: string) => void, query, create, sendMessage, tabs, fetch, windows, remove, reload, runtimeReload, local, localSaved, saved };
+  return { ...api, scripting, updated, update, advance, navigator: browserNavigator, inspectModels: (context.testMaintenance as any).inspectRequestedModels as (request: unknown, background: boolean) => Promise<void>, ackDesktopInput: (context.testMaintenance as any).ackDesktopInput as (...args: unknown[]) => Promise<any>, drainCommandAcks: (context.testMaintenance as any).drainCommandAcks as () => Promise<any>, desktopInput: (context.testMaintenance as any).desktopInput as (...args: any[]) => Promise<any>, events: (context.testMaintenance as any).events as (message: any, sender: any, source: any) => Promise<any>, bind: (context.testMaintenance as any).bind as (message: any, sender: any, source: any) => Promise<any>, correlate: (context.testMaintenance as any).correlate as (message: any, sender: any, source: any) => Promise<any>, closed: (context.testMaintenance as any).closed as (message: any, sender: any, source: any) => Promise<any>, loadFailure: (context.testMaintenance as any).loadFailure as (message: any, sender: any, source: any) => Promise<any>, unpair: (context.testMaintenance as any).unpair as () => Promise<any>, pair: (context.testMaintenance as any).pair as () => Promise<any>, reloadForExtensionUpdate: (context.testMaintenance as any).reloadForExtensionUpdate as (...args: any[]) => Promise<void>, setWorkerStamp: (context.testMaintenance as any).setWorkerStamp as (value: string) => void, query, create, sendMessage, tabs, fetch, windows, remove, reload, runtimeReload, local, localSaved, saved };
 }
 
 // 2.1.47 round: a chat tab that loaded offline in the app's background window stayed on Chrome's
@@ -1276,7 +1276,7 @@ describe('one browser maintenance flight per desktop outbox publication', () => 
     h.tabs.push(tab);
     const sender = { tab, documentId: 'selection-page', frameId: 0, url: tab.url };
     const source = await h.authorizeDocument(sender, { navigationEpoch: 1 });
-    const selectionCatalog = [{ id: 'example', label: kind === 'oversized' ? 'x'.repeat(12001) : 'Example', efforts: ['high'] }];
+    const selectionCatalog = [{ id: 'example', label: kind === 'oversized' ? 'x'.repeat(256 * 1024 + 1) : 'Example', efforts: ['high'] }];
     await h.desktopInput({ id: firstId, owner: kind === 'wrong owner' ? '7:other:1' : '7:selection-page:1',
       conversationId: kind === 'existing' ? secondId : null, authorize: true, selectionCatalog }, sender, source);
     const call = h.fetch.mock.calls.find(([url]) => new URL(String(url)).pathname === '/input/claim');
@@ -1811,10 +1811,13 @@ describe('one browser maintenance flight per desktop outbox publication', () => 
   it('durably replays an exact input ACK after HTTP loss and worker restart without sending text', async () => {
     const h = await worker([]);
     h.fetch.mockImplementation(async () => ({ ok: false, status: 503, json: async () => ({}) } as never));
-    const receipt = { id: firstId, owner: '7:original-document:0', conversationId: 'conversation-a', messageId: 'native-user-a' };
-    expect(await h.ackDesktopInput(receipt.id, receipt.owner, receipt.conversationId, receipt.messageId)).toMatchObject({ ok: true, queued: true });
+    const receipt = { id: firstId, owner: '7:original-document:0', conversationId: 'conversation-a', messageId: 'native-user-a', pickerProof:{row:'cos-row-01234567',model:'gpt-6-pro',effort:'low'} };
+    expect(await h.ackDesktopInput(receipt.id, receipt.owner, receipt.conversationId, receipt.messageId, receipt.pickerProof)).toMatchObject({ ok: true, queued: true });
     expect(h.localSaved.commandAckOutbox).toEqual([expect.objectContaining({ kind: 'input', ...receipt })]);
     const restarted = await worker([], undefined, JSON.parse(JSON.stringify(h.localSaved)));
+    const baseFetch = restarted.fetch.getMockImplementation()!;
+    restarted.fetch.mockImplementation(async (url, init) => new URL(url).pathname === '/input/ack'
+      ? {ok:true,status:200,json:async()=>({ok:true,pickerProofStored:true})} as never : baseFetch(url,init));
     await restarted.drainCommandAcks();
     const requests = restarted.fetch.mock.calls.filter(([url]) => new URL(url).pathname === '/input/ack');
     expect(requests).toHaveLength(1);
@@ -1822,6 +1825,76 @@ describe('one browser maintenance flight per desktop outbox publication', () => 
     expect(restarted.localSaved.commandAckOutbox).toEqual([]);
     expect(restarted.create).not.toHaveBeenCalled();
     expect(restarted.sendMessage).not.toHaveBeenCalled();
+  });
+  it('keeps picker evidence after a legacy desktop receipt until a proof-aware desktop takes custody', async () => {
+    const h = await worker([]);
+    const base = h.fetch.getMockImplementation()!;
+    h.fetch.mockImplementation(async (url, init) => new URL(url).pathname === '/input/ack'
+      ? {ok:true,status:200,json:async()=>({ok:true})} as never : base(url,init));
+    const proof = { row:'cos-row-01234567',model:'gpt-6-pro',effort:'low' };
+    expect(await h.ackDesktopInput(firstId,'owner','conversation-a','native-a',proof)).toMatchObject({ok:true,queued:false});
+    await h.ackDesktopInput(secondId,'owner','conversation-a','native-b');
+    expect(h.localSaved.commandAckOutbox).toEqual([]);
+    expect(h.localSaved.legacyProofOutbox).toEqual([expect.objectContaining({id:firstId,pickerProof:proof})]);
+    const saved=JSON.parse(JSON.stringify(h.localSaved)); saved.legacyProofOutbox[0].proofRetryAfter=Date.now()-1;
+    const updated=await worker([],undefined,saved);
+    const fresh=updated.fetch.getMockImplementation()!;
+    updated.fetch.mockImplementation(async (url,init)=>new URL(url).pathname==='/input/ack'
+      ? {ok:true,status:200,json:async()=>({ok:true,pickerProofStored:true})} as never : fresh(url,init));
+    await updated.drainCommandAcks();
+    expect(updated.localSaved.commandAckOutbox).toEqual([]);
+    expect(updated.localSaved.legacyProofOutbox).toEqual([]);
+    expect(updated.sendMessage).not.toHaveBeenCalled();
+  });
+  it('frees delivery capacity on upgrade from 200 already accepted legacy proofs', async () => {
+    const seed=await worker([]);
+    const proof={row:'cos-row-01234567',model:'gpt-6-pro',effort:'low'};
+    const delivered=Array.from({length:200},(_,i)=>({id:'old-'+i,kind:'input',owner:'old',messageId:'native-'+i,
+      conversationId:firstId,pickerProof:proof,proofRetryAfter:Date.now()+60_000}));
+    const h=await worker([],undefined,{...seed.localSaved,commandAckOutbox:delivered});
+    h.tabs.push({id:7,url:`https://chatgpt.com/c/${firstId}`});
+    const sender={tab:{id:7},documentId:'document-a',frameId:0,url:h.tabs[0]!.url};
+    const source=await h.authorizeDocument(sender,{navigationEpoch:1});
+    const receipt={id:secondId,owner:'7:document-a:0',conversationId:firstId,messageId:'new-native',pickerProof:proof,ack:true};
+    const base=h.fetch.getMockImplementation()!;
+    h.fetch.mockImplementation(async (url,init)=>new URL(url).pathname==='/input/ack'
+      ? {ok:true,status:200,json:async()=>({ok:true})} as never : base(url,init));
+    await expect(h.desktopInput(receipt,sender,source)).resolves.toMatchObject({ok:true});
+    expect(h.localSaved.commandAckOutbox).toEqual([]);
+    expect(h.localSaved.legacyProofOutbox).toHaveLength(200);
+    const retained = h.localSaved.legacyProofOutbox as Array<{id:string}>;
+    expect(retained.at(-1)).toMatchObject({id:secondId,pickerProof:proof});
+    expect(retained.some(entry => entry.id === 'old-0')).toBe(false);
+    expect(h.fetch.mock.calls.filter(([url])=>new URL(url).pathname==='/input/ack')).toHaveLength(1);
+    expect(h.create).not.toHaveBeenCalled();
+  });
+  it('skips malformed and duplicate legacy receipts and fairly retries the others after restart', async () => {
+    const proof={row:'cos-row-01234567',model:'gpt-6-pro',effort:'low'};
+    const a={kind:'input',id:firstId,owner:'owner',conversationId:firstId,messageId:'a',pickerProof:proof,proofRetryAfter:0};
+    const b={...a,id:secondId,messageId:'b'};
+    const h=await worker([],undefined,{commandAckOutbox:[a,b],legacyProofOutbox:[null,{...b,pickerProof:{}},a]},
+      {commandAckOutbox:[{...b,id:'stale-session'}]});
+    const seen:string[]=[];
+    const base=h.fetch.getMockImplementation()!;
+    h.fetch.mockImplementation(async (url,init)=>{
+      if(new URL(url).pathname!=='/input/ack')return base(url,init);
+      const id=JSON.parse(String(init?.body)).id; seen.push(id);
+      return {ok:id!==firstId,status:id===firstId?503:200,json:async()=>({ok:true,pickerProofStored:true})} as never;
+    });
+    await h.drainCommandAcks(); await h.drainCommandAcks(); await h.drainCommandAcks();
+    expect(seen).toEqual([firstId,secondId]);
+    expect(h.localSaved.legacyProofOutbox).toEqual([expect.objectContaining({id:firstId,proofRetryAfter:expect.any(Number)})]);
+    expect(h.sendMessage).not.toHaveBeenCalled();
+  });
+  it('retains the first native proof when two acknowledgements race for the same delivery', async () => {
+    const h = await worker([]);
+    h.fetch.mockImplementation(async () => ({ ok: false, status: 503, json: async () => ({}) } as never));
+    const args = [firstId, 'owner', 'conversation-a', 'native-a'];
+    const proofs = ['gpt-a', 'gpt-b'].map(model => ({ row: 'cos-row-01234567', effort: 'low', model }));
+    const outcomes = await Promise.all(proofs.map(proof => h.ackDesktopInput(...args, proof)));
+    expect(outcomes.filter(item => item.ok)).toHaveLength(1);
+    expect(outcomes.filter(item => item.error === 'conflicting_send_receipt')).toHaveLength(1);
+    expect(h.localSaved.commandAckOutbox).toEqual([expect.objectContaining({pickerProof: proofs[outcomes.findIndex(item => item.ok)]})]);
   });
   it('rejects a different receipt for the same input and never acknowledges failed durable custody', async () => {
     const h = await worker([]);

@@ -2922,13 +2922,22 @@
     if (!state && why && !triggers.length && !node) why.reason = 'no-trigger';
     const selected = state ? state.choices.find(choice => choice.bucket === state.currentBucket && choice.available)
       : (node && node === fallback ? closedPickerSelection(node) : null);
+    // A provider slug alone cannot distinguish the Standard and named rows.
+    const hashRow = v => { let h=2166136261; for(let i=0;i<v.length;i++) h=Math.imul(h^v.charCodeAt(i),16777619); return 'cos-row-'+(h>>>0).toString(16).padStart(8,'0'); };
+    let pickerRow = null;
+    if (state && selected) {
+      const row = hashRow(state.version);
+      const mixed = state.choices.some(c => state.choices.some(d => d.id !== c.id && d.effort === c.effort));
+      const key = mixed ? row+'-'+selected.id : row;
+      if (key.length<=80 && state.versions.filter(v=>hashRow(v.id)===row).length===1) pickerRow=key;
+    }
     const provenTrigger = identified?.node || (selected && node === fallback ? fallback : null);
     for (const trigger of triggers) {
       if (trigger !== provenTrigger) trigger.removeAttribute('data-clf-picker-route');
       else if (trigger.getAttribute('data-clf-picker-route') !== location.pathname) trigger.setAttribute('data-clf-picker-route', location.pathname);
-      if (trigger !== node) for (const attribute of ['data-clf-selected-model', 'data-clf-selected-effort', 'data-clf-selected-route']) trigger.removeAttribute(attribute);
+      if (trigger !== node) for (const attribute of ['data-clf-selected-model', 'data-clf-selected-effort', 'data-clf-selected-route','data-clf-selected-row']) trigger.removeAttribute(attribute);
     }
-    for (const [attribute, value] of [['data-clf-selected-model', selected?.id], ['data-clf-selected-effort', selected?.effort], ['data-clf-selected-route', selected && location.pathname]]) {
+    for (const [attribute, value] of [['data-clf-selected-row', pickerRow], ['data-clf-selected-model', selected?.id], ['data-clf-selected-effort', selected?.effort], ['data-clf-selected-route', selected && location.pathname]]) {
       if (!value) node?.removeAttribute(attribute);
       else if (node.getAttribute(attribute) !== value) node.setAttribute(attribute, value);
     }
@@ -3464,7 +3473,21 @@
   };
   // Re-execution is a repair, not a marker check. A stale primitive marker could survive
   // while its listener did not, so keep the actual listener and always replace it.
+  // A read-only, synchronous check for the final native Send. No picker mutation or
+  // cross-world objects; acknowledge only a freshly read account-evaluated snapshot.
+  const checkPicker = event => {
+    try {
+      const state = pickerSnapshot();
+      const selected = state?.choices.find(c => c.bucket === state.currentBucket && c.available);
+      if (selected && state.choices.filter(c => c.available && c.id === selected.id && c.effort === selected.effort).length === 1)
+        event.preventDefault();
+    } catch { /* No confirmation. */ }
+  };
   const prior = window[ACTIVE_HELPER];
+  try {
+    if (typeof prior?.checkPicker === 'function') window.removeEventListener('clf-picker-check', prior.checkPicker);
+  } catch { /* A damaged prior helper must not prevent installing its replacement. */ }
+  window.addEventListener('clf-picker-check', checkPicker);
   if (prior && typeof prior.listener === 'function') {
     try {
       window.removeEventListener('message', prior.listener);
@@ -3473,5 +3496,5 @@
     }
   }
   window.addEventListener('message', listener);
-  window[ACTIVE_HELPER] = { version: VERSION, listener };
+  window[ACTIVE_HELPER] = { version: VERSION, listener, checkPicker };
 })();

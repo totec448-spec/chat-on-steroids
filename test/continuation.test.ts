@@ -241,6 +241,47 @@ describe('capturing the brief', () => {
     expect(continuationByToken(opened.token)?.requestedModel).toEqual({ model: 'gpt-5.6-sol', reasoningEffort: 'high' });
   });
 
+  it('freezes native row instead of ambiguous execution slug across durable resume', async () => {
+    const summary=await createSession({title:'scoped source',conversationId:CHAT_A});
+    await store.observeSessionModel(summary.id,CHAT_A,'shared-slug',10,'none','cos-row-01234567');
+    const opened=await openContinuationNow(summary.id,CHAT_A);
+    const snapshot=snapshotContinuations(); resetContinuationsForTests(); await restoreContinuations(snapshot);
+    expect(continuationByToken(opened.token)?.requestedModel).toEqual({model:'cos-row-01234567',providerModel:'shared-slug',reasoningEffort:'none'});
+  });
+  it('rejects scoped completion without dispatch evidence and preserves confirmed dispatch across restart', async () => {
+    const summary=await createSession({title:'scoped source',conversationId:CHAT_A});
+    const row='cos-row-01234567', provider='shared-slug';
+    await store.observeSessionModel(summary.id,CHAT_A,provider,10,'none',row);
+    const {token}=await openContinuationNow(summary.id,CHAT_A);
+    await attachSummary(token,SAMPLE_BRIEF); await claimContinuationNow(token,'test-page');
+    expect((await commitContinuationResult(token,CHAT_B)).status).toBe('rejected');
+    expect((await beginContinuationDestinationSendNow(token))?.allowed).toBe(true);
+    expect(await dispatchContinuationDestinationSendNow(token,{row,model:provider,effort:'none'})).toBe(true);
+    const snapshot=snapshotContinuations(); resetContinuationsForTests(); await restoreContinuations(snapshot);
+    expect(continuationByToken(token)?.destinationSend.exactPickerDispatch).toBe(true);
+    expect(await bindContinuationDestinationMessageNow(token,CHAT_B,'native-message')).toBe(true);
+    expect((await commitContinuationResult(token,CHAT_B)).status).toBe('committed');
+  });
+
+  it.each([{providerModel:undefined,reasoningEffort:'none'}, {providerModel:'shared-slug',reasoningEffort:null},
+    {providerModel:'shared-slug',reasoningEffort:'obsolete'}])(
+    'does not treat incomplete restored native intent as a wildcard (%j)', async fields => {
+      const {token}=await readyContinuation(), row='cos-row-01234567';
+      const snapshot=snapshotContinuations();
+      Object.assign(snapshot.entries[0]!, {requestedModel:{model:row,...fields}});
+      resetContinuationsForTests(); await restoreContinuations(snapshot);
+      await claimContinuationNow(token,'test-page');
+      expect((await beginContinuationDestinationSendNow(token))?.allowed).toBe(true);
+      expect(await dispatchContinuationDestinationSendNow(token,{row,model:'shared-slug',effort:'none'})).toBe(false);
+      expect(continuationByToken(token)?.destinationSend.state).toBe('attempted-unresolved');
+      // Previously written checkpoints could already contain a wildcard dispatch.
+      const old=snapshotContinuations();
+      Object.assign(old.entries[0]!.destinationSend!, {state:'dispatched-unresolved',exactPickerDispatch:true});
+      resetContinuationsForTests(); await restoreContinuations(old);
+      expect((await commitContinuationResult(token,CHAT_B)).status).toBe('rejected');
+    }
+  );
+
   it('does not borrow selection from another conversation or invent missing effort', async () => {
     const summary = await createSession({ title: 'source evidence', conversationId: CHAT_A });
     await store.observeSessionModel(summary.id, CHAT_A, 'gpt-5.6-sol', 10);

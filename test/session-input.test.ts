@@ -14,6 +14,7 @@ import {
 } from '../src/main/session/input.js';
 import type { InputArgs, InputEntry } from '../src/main/session/input.js';
 import { editReplacement } from '../src/main/session/edits.js';
+import * as chatModels from '../src/main/chat-models.js';
 import * as logger from '../src/main/logger.js';
 import * as slots from '../src/main/chats-at-once.js';
 import * as archive from '../src/main/worker-archive.js';
@@ -3450,4 +3451,31 @@ describe('why a queued message waits', () => {
     expect(said(info, row.id)).toHaveLength(2);
     expect((await listInputs()).find(item => item.id === row.id)?.waitReason).toBe('turn-running');
   });
+});
+
+it('enriches only the original terminal browser receipt after a legacy ACK without replaying delivery', async () => {
+  const proof={row:'cos-row-01234567',model:'gpt-6-pro',effort:'low'};
+  const row=await enqueueInput(input({model:proof.row,reasoningEffort:'low'}));
+  await claimBrowserInput(row.id,'page',binding.conversationId);
+  expect(await acknowledgeBrowserInput(row.id,'page',binding.conversationId,'native-a')).toBe(true);
+  const witness=vi.fn();
+  const replay=(id:string, p=proof)=>acknowledgeBrowserInput(row.id,'page',binding.conversationId,id,p,witness);
+  await replay('native-b'); expect(witness).not.toHaveBeenCalled();
+  await replay('native-a'); await replay('native-a');
+  await replay('native-a',{...proof, model:'wrong'});
+  expect(witness).toHaveBeenCalledTimes(2);
+  expect((await listInputs()).find(r=>r.id===row.id)).toMatchObject({state:'sent',messageId:'native-a',pickerProof:proof});
+});
+it.each([['modern',0],['modern',1],['modern',2],['legacy',0],['legacy',1],['legacy',2]] as const)('uses an exact row hint for pre-send reminders only when exactly one lane matches (%s %i)', async (layout,count) => {
+  const id='cos-row-01234567', effort='low' as const;
+  const lane={effort, name:'Astra', providerModel:'gpt-6-pro', order:0};
+  vi.spyOn(chatModels,'getChatModels').mockReturnValue({state:'ready',requestedAt:1,observedAt:2,models:[
+    layout === 'modern' ? {id,label:'Astra',efforts:[effort],pickerLanes:Array.from({length:count},()=>({...lane}))}
+      : {id:'family',label:'Family',efforts:[effort],legacyPickerRows:Array.from({length:count},()=>({row:id,label:'Astra',providerModel:lane.providerModel,effort}))}
+  ]});
+  const row=await enqueueInput(input({model:id,reasoningEffort:effort}));
+  const claimed=await claimBrowserInput(row.id,'page',binding.conversationId);
+  expect(claimed).not.toBeNull();
+  expect(claimed!.deliveryText?.includes('session_finish')).toBe(count===1);
+  expect(claimed!.pickerProof).toBeUndefined();
 });

@@ -6611,6 +6611,31 @@ describe('delivering a bootstrap', () => {
     base = `http://127.0.0.1:${restored}`;
   });
 
+  it('withholds scoped resume text from an older companion and requires durable proof to commit', async () => {
+    await pair();
+    const from = '11111111-2222-3333-4444-555555555555', to = 'abcdef12-3456-7890-abcd-ef1234567890';
+    const row = 'cos-row-01234567', provider = 'gpt-test', wanted = {row, model:provider, effort:'none'};
+    const reply = await request('POST', '/events', {body:{conversationId:from,events:[
+      {kind:'user_message',time:Date.now(),text:'test',messageId:'source'},
+      {kind:'model_selection',time:Date.now(),model:provider,reasoningEffort:'none',pickerRow:row}
+    ]}});
+    const sid = reply.body.sessionId, token = await readyContinuation(sid,'INTERNAL BRIEF',from);
+    const command = queueResume(sid,token)!;
+    await waitForOpened(1);
+    const client='test-page', id=command.id;
+    const old = await request('POST','/commands/redeem',{body:{id,client}});
+    expect(old.status).toBe(409); expect(old.body).toEqual({error:'companion_picker_update_required'});
+    const fresh = await request('POST','/commands/redeem',{body:{id,client,exactPickerDispatch:true}});
+    expect(fresh.body.command.text).toContain('INTERNAL BRIEF');
+    expect(fresh.body.command.model).toBe(row);
+    const checkpoint=(fields:Record<string,unknown>)=>request('POST','/compact',{body:{token,commandId:id,client,...fields}});
+    expect((await checkpoint({destinationAttempt:true})).body.allowed).toBe(true);
+    for(const proof of [undefined,{...wanted,row:'cos-row-87654321'},{...wanted,model:'other'},{...wanted,effort:'high'}])
+      expect((await checkpoint({destinationDispatch:true,pickerProof:proof})).status).toBe(409);
+    expect((await checkpoint({destinationDispatch:true,pickerProof:wanted})).body.armed).toBe(true);
+    expect((await checkpoint({conversationId:to,destinationMessageId:'native-receipt'})).body.committed).toBe(true);
+  });
+
   it('opens the chat, hands the brief to the page that redeems it, and forgets it on success', async () => {
     await pair();
     expect(pendingCommands()).toEqual([]);
@@ -18407,12 +18432,13 @@ describe('unattributed activity recovery', () => {
     const workerChat = model === 'gpt-5-6-pro' ? 'b1111111-1111-4111-8111-111111111111' : 'b2222222-1111-4111-8111-111111111111';
     await request('POST', '/commands/ack', { body: { id: bootstrap.id, status: 'sent', conversationId: workerChat, agent: 'worker-1' } });
     const began = Date.now();
-    await events(workerChat, [{ kind: 'model_selection', model, reasoningEffort: 'pro', time: began }, { kind: 'turn_start', time: began, turnId: 'meter-' + model }]);
+    await events(workerChat, [{ kind: 'model_selection', model, pickerRow:'cos-row-01234567', reasoningEffort: 'pro', time: began }, { kind: 'turn_start', time: began, turnId: 'meter-' + model }]);
     const sessionId = (await request('GET', `/activity?conversationId=${workerChat}`)).body.sessionId;
     const before = swarmState().agents.find(agent => agent.conversationId === workerChat)!.contextTokens;
     const call = await recordToolCall({ tool: 'read', args: { path: '/project/file' }, content: [{ type: 'text', text: 'recorded work '.repeat(100) }], outcome: 'ok', durationMs: 1, startedAt: began + 1, conversationId: workerChat, sessionId });
     expect(call).toMatchObject({ model, reasoningEffort: 'pro' });
     const summary = await getSession(sessionId);
+    expect(summary!.selectedModel?.pickerRow).toBe('cos-row-01234567'); // even before catalog discovery
     expect(summary!.contextTokens).toBeGreaterThan(before);
     expect(swarmState().agents.find(agent => agent.conversationId === workerChat)!.contextTokens).toBe(summary!.contextTokens);
     // A changed picker now describes the next selection, not the still-running model.

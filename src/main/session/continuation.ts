@@ -51,7 +51,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { isProModel } from '../../shared/chat-models.js';
+import { isProModel, isPickerRow, isProviderSlug } from '../../shared/chat-models.js';
 import { MAX_COMPACT_FOCUS_CHARS } from '../../shared/handoff.js';
 import { continuationMarkerOf, isReasoningEffort, type Handoff, type ReasoningEffort, type SessionSummary } from '../../shared/session.js';
 import { logInfo, logWarn } from '../logger.js';
@@ -168,6 +168,8 @@ export interface ContinuationSendCheckpoint {
 export const SOURCE_UNDELIVERED_AFTER_MS = 15_000;
 
 export interface ContinuationDestinationCheckpoint extends ContinuationSendCheckpoint {
+  /** Persisted only when this ticket’s frozen row passed the destination dispatch gate. */
+  exactPickerDispatch?: true;
   /** Chat B, learned from the page that contains the marked bootstrap message. */
   conversationId: string | null;
 }
@@ -205,14 +207,14 @@ export function normalizeCompactionFocus(value: unknown): string | null {
   return trimmed ? trimmed.slice(0, MAX_COMPACT_FOCUS_CHARS) : null;
 }
 
-type RequestedModel = { model: string; reasoningEffort: ReasoningEffort | null };
+type RequestedModel = { providerModel?: string; model: string; reasoningEffort: ReasoningEffort | null };
 
 function requestedModel(value: unknown): RequestedModel | null {
   if (!value || typeof value !== 'object') return null;
-  const { model, reasoningEffort } = value as Record<string, unknown>;
+  const { model, reasoningEffort, providerModel } = value as Record<string, unknown>;
   if (typeof model !== 'string' || !/^[a-zA-Z0-9 ._-]{1,80}$/.test(model) ||
-      (reasoningEffort != null && !isReasoningEffort(reasoningEffort))) return null;
-  return { model, reasoningEffort: isReasoningEffort(reasoningEffort) ? reasoningEffort : null };
+      (!isPickerRow(model) && reasoningEffort != null && !isReasoningEffort(reasoningEffort))) return null;
+  return { model, ...(isPickerRow(model) && isProviderSlug(providerModel) ? {providerModel} : {}), reasoningEffort: isReasoningEffort(reasoningEffort) ? reasoningEffort : null };
 }
 
 interface Continuation {
@@ -530,7 +532,7 @@ const handoffAsked = (entry: Continuation): boolean =>
  */
 const manualWaitingTtlMs = (state: ContinuationState, requested: RequestedModel | null): number =>
   state === 'awaiting-summary'
-    ? requested !== null && isProModel(requested.model, requested.reasoningEffort ?? undefined)
+    ? requested !== null && isProModel(requested.providerModel ?? requested.model, requested.reasoningEffort ?? undefined)
       ? CONTINUATION_PRO_WRITING_TTL_MS
       : CONTINUATION_WRITING_TTL_MS
     : CONTINUATION_TTL_MS;
@@ -878,7 +880,7 @@ export async function openContinuationNow(
     const source = await getSession(sessionId);
     entry.sourceTurnId = source?.activeTurnId ?? null;
     if (source?.conversationId === fromConversationId && source.selectedModel?.conversationId === fromConversationId) {
-      entry.requestedModel = requestedModel(source.selectedModel);
+      entry.requestedModel = requestedModel({ ...source.selectedModel, providerModel: source.selectedModel.model, model: isPickerRow(source.selectedModel.pickerRow) ? source.selectedModel.pickerRow : source.selectedModel.model });
     }
     try {
       await serializeWal(async () => {
@@ -1104,14 +1106,21 @@ export async function beginContinuationDestinationSendNow(
  * Arms the replacement's click, exclusively. Past this the bootstrap may exist server-side in a
  * chat this app cannot yet name, so it is never retyped; only the marked message resolves it.
  */
-export async function dispatchContinuationDestinationSendNow(token: string): Promise<boolean> {
+export async function dispatchContinuationDestinationSendNow(token: string, pickerProof?: unknown): Promise<boolean> {
   return withCheckpointLock(token, async () => {
     const entry = byToken.get(token);
     if (!entry || !isOpen(entry) || !entry.handoffId || entry.state === 'awaiting-summary') return false;
     if (entry.destinationSend.state !== 'attempted-unresolved') return false;
+    const wanted = entry.requestedModel;
+    const scoped = wanted && isPickerRow(wanted.model);
+    if (scoped) {
+      const proof = pickerProof as { row?: unknown; model?: unknown; effort?: unknown } | null;
+      if (proof?.row !== wanted.model || !isProviderSlug(proof.model) || !isReasoningEffort(proof.effort) ||
+          proof.model !== wanted.providerModel || proof.effort !== wanted.reasoningEffort) return false;
+    }
     await transitionNow(entry, (current) => ({
       ...current,
-      destinationSend: { state: 'dispatched-unresolved', conversationId: null, messageId: null }
+      destinationSend: { state: 'dispatched-unresolved', conversationId: null, messageId: null, ...(scoped ? {exactPickerDispatch: true as const} : {}) }
     }));
     noteResumeDispatch(entry.token, entry.sessionId);
     return true;
@@ -1182,7 +1191,7 @@ export async function bindContinuationDestinationMessageNow(
     if (entry.destinationSend.state !== 'dispatched-unresolved') return false;
     await transitionNow(entry, (current) => ({
       ...current,
-      destinationSend: { state: 'sent', conversationId, messageId }
+      destinationSend: { ...current.destinationSend, state: 'sent', conversationId, messageId }
     }));
     return true;
   });
@@ -1692,6 +1701,10 @@ async function commitContinuationUnlocked(
     }
     return { status: 'already-committed', conversationId: committedTo };
   }
+  if (entry.requestedModel && isPickerRow(entry.requestedModel.model) &&
+      (!entry.destinationSend.exactPickerDispatch || !isProviderSlug(entry.requestedModel.providerModel) ||
+       !isReasoningEffort(entry.requestedModel.reasoningEffort)))
+    return { status: 'rejected', reason: 'the companion did not confirm the requested picker row for this handoff' };
   if (entry.state === 'committing') {
     if (entry.to !== toConversationId) {
       return { status: 'rejected', reason: 'another replacement chat already owns the commit' };
@@ -1957,6 +1970,7 @@ export async function restoreContinuations(snapshot: ContinuationSnapshot | null
         raw.destinationSend && SEND_STATES.has(raw.destinationSend.state as ContinuationSendState)
           ? {
               state: raw.destinationSend.state as ContinuationSendState,
+              ...(['dispatched-unresolved', 'sent'].includes(raw.destinationSend.state) && raw.destinationSend.exactPickerDispatch === true ? {exactPickerDispatch: true as const} : {}),
               conversationId:
                 typeof raw.destinationSend.conversationId === 'string'
                   ? raw.destinationSend.conversationId.slice(0, 256)
