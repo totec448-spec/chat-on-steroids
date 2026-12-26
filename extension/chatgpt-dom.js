@@ -3009,7 +3009,7 @@ var CLF_DOM = (() => {
     channel.port2.postMessage(null);
   }
 
-  async function send({ acceptanceTimeoutMs = 30000, stillCurrent = () => true, stillCurrentAfterClick = null, matchesUser = null, observeEvidence = null, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null, receiptTimeoutMs = null, mention = null, explain = null, sentRequest = null, whileGenerating = false } = {}) {
+  async function send({ acceptanceTimeoutMs = 30000, stillCurrent = () => true, stillCurrentAfterClick = null, matchesUser = null, observeEvidence = null, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null, receiptTimeoutMs = null, mention = null, explain = null, sentRequest = null, whileGenerating = false, beforeClick = null } = {}) {
     // Why a Send ended without acceptance, as one short code for the caller's diagnostics (#820).
     // It names the first refusal only and never changes what Send does.
     const refused = (why) => { try { explain?.(why); } catch { /* Diagnostics never change Send. */ } return false; };
@@ -3186,6 +3186,7 @@ var CLF_DOM = (() => {
                 return;
               }
             }
+            if (beforeClick && !beforeClick()) return finish(false, 'model-unconfirmed');
             attempted = true;
             // The deadline bounds readiness, not an already-dispatched receipt.
             // Keep this same observer and exact send lifetime until the provider
@@ -3920,7 +3921,8 @@ var CLF_DOM = (() => {
     const shown = node => node && !node.closest('[hidden],[aria-hidden="true"],[inert]') && node.getClientRects().length > 0;
     const picker = () => document.querySelector(PICKER);
     const trigger = modelPickerTrigger;
-    let motion = null, openingRefusal = null;
+    let motion = null, openingRefusal = null, retainedRows = false;
+    const submenus = new Map();
     const openPicker = () => {
       const panel = picker();
       return panel && panel.closest('[role="menu"],[role="dialog"]')?.getAttribute('data-state') !== 'closed' ? panel : null;
@@ -3958,9 +3960,11 @@ var CLF_DOM = (() => {
         // that animation in a hidden window, retaining a closed picker and its
         // focus scope indefinitely. Suppress only this owned picker animation for
         // this operation; native state still closes/unmounts it and proves release.
-        motion = document.createElement('style');
-        motion.textContent = '[role="menu"]:has(> [data-testid="composer-intelligence-picker-content"]),[role="dialog"]:has([data-testid="composer-intelligence-picker-content"]),[role="menu"]:has([data-model-picker-view]),[role="menu"][data-model-picker-view]{animation:none!important}';
-        document.head.append(motion);
+        if (!motion?.isConnected) {
+          motion = document.createElement('style');
+          motion.textContent = '[role="menu"]:has(> [data-testid="composer-intelligence-picker-content"]),[role="dialog"]:has([data-testid="composer-intelligence-picker-content"]),[role="menu"]:has([data-model-picker-view]),[role="menu"][data-model-picker-view]{animation:none!important}';
+          document.head.append(motion);
+        }
         // The read-only helper identifies the exact native owner when another menu
         // shares the composer. Never select by translated captions or button order.
         // A cold home editor mounts before its native Chat/Work picker. Workers
@@ -4037,12 +4041,35 @@ var CLF_DOM = (() => {
       },
       // `home` is the version to come back to: with no row for it in the list there is no way back, so the
       // list is not used to leave it (#2305: a version in the "Older models" submenu has no row at all).
+      hasRetainedRows: () => retainedRows,
+      submenus,
       async version(version, home) {
         const before = await state(); if (!before || !stillCurrent()) return null;
-        const versionRows = () => [...(picker()?.querySelectorAll('[role="menuitemradio"]') || [])].filter(shown);
-        if (before.version === version && !versionRows().length) return before;
+        const subToggle = () => {
+          const nodes = [...(picker()?.querySelectorAll('[role="menuitem"][aria-haspopup="menu"]') || [])].filter(shown);
+          return nodes.length === 1 && nodes[0].getAttribute('aria-disabled') !== 'true' ? nodes[0] : null;
+        };
+        // Radix portals the older-model menu beside its parent. Only follow the
+        // native controller relationship, never an unrelated open menu.
+        const submenu = () => {
+          const button = subToggle(); if (button?.getAttribute('aria-expanded') !== 'true') return null;
+          const linked = button.getAttribute('aria-controls') && document.getElementById(button.getAttribute('aria-controls'));
+          const byLabel = button.id && [...document.querySelectorAll('[role="menu"][aria-labelledby]')].filter(n => n.getAttribute('aria-labelledby') === button.id && shown(n));
+          const menu = linked || (byLabel?.length === 1 && byLabel[0]);
+          return menu && menu.getAttribute('role') === 'menu' && shown(menu) ? menu : null;
+        };
+        const versionRows = () => [...new Set([picker(), submenu()].flatMap(root => [...(root?.querySelectorAll('[role="menuitemradio"]') || [])]))].filter(shown);
         const label = before.versions.find(v => v.id === version)?.label;
         if (!label) return null;
+        const rowProof = () => {
+          const rows = versionRows(), checked = rows.filter(node => node.getAttribute('aria-checked') === 'true');
+          if (!rows.length) return true; // legacy view transitioned to its slider
+          if (checked.length !== 1 || checked[0].getAttribute('aria-disabled') === 'true' ||
+              !pickerVersionNamed(checked[0], label)) return false;
+          retainedRows = true;
+          return true;
+        };
+        if (before.version === version && rowProof()) return before;
         // The picker may already show the version list (including a checked row).
         // Select that row to return to its effort view; never assume the slider is open.
         // A list that is already on screen has every row it will have: a version with none is not waited for
@@ -4055,14 +4082,78 @@ var CLF_DOM = (() => {
         }
         const homeLabel = home && home !== version ? before.versions.find(v => v.id === home)?.label : undefined;
         if (home && home !== version && !homeLabel) return null;
+        if (!listWasOpen && !await wait(() => versionRows().length > 0)) return null;
+        const matching = text => versionRows().filter(node => pickerVersionNamed(node, text));
+        if ((!matching(label).length || (homeLabel && !matching(homeLabel).length)) && subToggle() && !submenu()) {
+          if (!key(subToggle(), 'ArrowRight') || !await wait(submenu, 600)) return null;
+        }
         const option = await wait(() => {
           const rows = versionRows().filter(node => pickerVersionNamed(node, label) && node.getAttribute('aria-disabled') !== 'true');
           // The way back must be as usable as the way out: exactly one enabled row, as restoring requires.
           const back = homeLabel ? versionRows().filter(node => pickerVersionNamed(node, homeLabel) && node.getAttribute('aria-disabled') !== 'true') : [];
           return rows.length === 1 && (!homeLabel || back.length === 1) ? rows[0] : null;
         }, listWasOpen ? 600 : 3000);
+        const nested = submenu();
+        if (nested) {
+          const caption = String(subToggle()?.getAttribute('aria-label') || subToggle()?.textContent || 'Older models').trim().slice(0, 80);
+          for (const v of before.versions) {
+            const matches = versionRows().filter(node => pickerVersionNamed(node,v.label));
+            if (matches.length === 1 && nested.contains(matches[0])) submenus.set(v.id,caption || 'Older models');
+          }
+        }
+        // Some native row lists switch to the reasoning slider even for an
+        // explicit row. Remember row identity only when the checked source and
+        // the selected destination are both proven; a bare legacy list is not proof.
+        const checkedBefore = versionRows().filter(n => n.getAttribute('aria-checked') === 'true');
+        const originLabel = before.versions.find(v => v.id === before.version)?.label;
+        const identifiedList = originLabel && checkedBefore.length === 1 &&
+          checkedBefore[0].getAttribute('aria-disabled') !== 'true' && pickerVersionNamed(checkedBefore[0], originLabel);
         if (!key(option, 'Enter')) return null;
-        return state(next => next.version === version && !versionRows().length);
+        const selected = await state(next => next.version === version && rowProof());
+        if (selected && identifiedList && shown(picker()?.querySelector('[data-reasoning-slider] [role="slider"]')?.parentElement))
+          retainedRows = true;
+        return selected;
+      },
+      // Capture the website's own translated, currently visible lane name. Never use
+      // display text as an execution identity or touch a locked/unreadable step.
+      async laneCaptions(initial) {
+        const choices = initial.choices, order = initial.lanes ?? choices.map(c => c.bucket);
+        if (order.length < 2 || order.length !== choices.length || order.length > 12 || choices.some(c => !c.available)) return;
+        const caption = bucket => {
+          const panel = picker();
+          const control = panel?.querySelector('[role="menuitem"][data-reasoning-slider] [role="slider"]');
+          if (!control || Number(control.getAttribute('aria-valuemin')) !== 0 ||
+              Number(control.getAttribute('aria-valuemax')) !== order.length - 1 ||
+              Number(control.getAttribute('aria-valuenow')) !== order.indexOf(bucket)) return '';
+          const nodes = [...panel.querySelectorAll('[role="menuitem"][aria-label]')].filter(n =>
+            shown(n) && !n.hasAttribute('data-reasoning-slider') && !n.hasAttribute('aria-keyshortcuts') && !n.hasAttribute('aria-haspopup'));
+          if (nodes.length !== 1) return '';
+          const name = String(nodes[0].innerText ?? nodes[0].textContent ?? '').replace(/\s+/g,' ').trim();
+          return name && name.length <= 80 && name !== nodes[0].getAttribute('aria-label') ? name : '';
+        };
+        if (!caption(initial.currentBucket)) return; // Different layout: use observed model name + app effort translation.
+        const captions = new Map();
+        try {
+          for (const bucket of order) {
+            if (!stillCurrent()) throw new Error('inspection interrupted');
+            const state = await this.bucket(bucket);
+            const expected = choices.find(c => c.bucket === bucket);
+            const actual = state?.choices.find(c => c.bucket === state.currentBucket);
+            if (state?.version !== initial.version || actual?.bucket !== bucket || actual.id !== expected.id ||
+                actual.effort !== expected.effort || !actual.available) throw new Error('lane changed');
+            const name = caption(bucket);
+            if (!name) break;
+            captions.set(bucket,name);
+          }
+        } finally {
+          if (!stillCurrent()) throw new Error('inspection interrupted');
+          const restored = await this.bucket(initial.currentBucket);
+          if (restored?.version !== initial.version || restored.currentBucket !== initial.currentBucket)
+            throw new Error('lane restore failed');
+        }
+        // A stale header cannot label two different stops. Fall back instead of guessing.
+        if (captions.size === order.length && new Set(captions.values()).size === captions.size)
+          for (const c of choices) c.pickerCaption = captions.get(c.bucket);
       },
       async bucket(bucket) {
         let current = await state();
@@ -4078,7 +4169,17 @@ var CLF_DOM = (() => {
           if (from < 0 || to < 0) return null;
           const step = to > from ? 1 : -1, direction = step > 0 ? 'ArrowRight' : 'ArrowLeft';
           let at = from + step;
-          if (!press(direction)) return null;
+          if (!press(direction)) {
+            const panel = picker(), checked = [...(panel?.querySelectorAll('[role="menuitemradio"][aria-checked="true"]') || [])].filter(shown);
+            const label = current.versions.find(v => v.id === current.version)?.label;
+            if (checked.length !== 1 || !label || !pickerVersionNamed(checked[0], label) ||
+                checked[0].getAttribute('aria-disabled') === 'true' || !key(checked[0], 'Escape') ||
+                !await wait(() => !openPicker()) || !stillCurrent()) return null;
+            // Some direct rows have no effort slider at all. Never move a
+            // different control or infer an effort from a matching caption.
+            const reopened = await this.open();
+            if (reopened?.version !== current.version || reopened.currentBucket !== current.currentBucket || !press(direction)) return null;
+          }
           // On a lane it cannot read the picker reads as nothing: that proves the move, and the
           // next key goes on toward a lane it can read. Nothing is selected on the way.
           while (at !== to && !current.choices.some(c => c.bucket === order[at])) {
@@ -4094,12 +4195,15 @@ var CLF_DOM = (() => {
   }
   // The current native picker or closed trigger carries the MAIN-world snapshot.
   // The route stamp prevents a retained composer from lending another chat proof.
-  function visibleModelSelection() {
+  function visibleModelSelection(includeRow = false, refresh = false) {
+    // Don't trust an earlier passive stamp while the app was authorizing, inserting a
+    // mention, or opening an editor. The MAIN helper answers in this JS turn or fails closed.
+    if (refresh && window.dispatchEvent(new Event('clf-picker-check', { cancelable: true }))) return null;
     const node = document.querySelector(PICKER) || modelPickerTrigger();
     if (node?.getAttribute('data-clf-selected-route') !== location.pathname) return null;
     const model = node?.getAttribute('data-clf-selected-model'), reasoningEffort = node?.getAttribute('data-clf-selected-effort');
     return model && /^[a-zA-Z0-9._-]{1,80}$/.test(model) && ['none','minimal','low','medium','high','xhigh','max','ultra','pro'].includes(reasoningEffort)
-      ? { model, reasoningEffort } : null;
+      ? { model, reasoningEffort, ...(includeRow && node.getAttribute('data-clf-selected-row') ? { pickerRow: node.getAttribute('data-clf-selected-row') } : {}) } : null;
   }
   /**
    * Whether a borrowed chat can serve account model discovery. A chat still set to a model the
@@ -4141,11 +4245,77 @@ var CLF_DOM = (() => {
       before.chat.click(); check();
     });
   }
+  // This is a local picker-row key, never a provider slug. Resolve it only
+  // against the account's current native version IDs; collisions fail closed.
+  function pickerRowId(version) {
+    let n = 2166136261;
+    for (let i = 0; i < version.length; i++) n = Math.imul(n ^ version.charCodeAt(i), 16777619);
+    return 'cos-row-' + (n >>> 0).toString(16).padStart(8, '0');
+  }
+  function uniqueRow(state, key) {
+    const matches = state?.versions.filter(v => pickerRowId(v.id) === key.slice(0, 16));
+    return matches?.length === 1 ? matches[0] : null;
+  }
+  function rowCatalog(states, submenus, complete) {
+    const rows = [];
+    for (const state of states.values()) {
+      const key = pickerRowId(state.version), row = uniqueRow(state, key);
+      if (!row) continue;
+      const parent = submenus.get(state.version);
+      const section = parent ? {pickerSubmenu: parent} : {};
+      const available = state.choices.filter(c => c.available);
+      const describe = (lanes, efforts) => lanes.filter(c => efforts.includes(c.effort)).map(c => ({effort: c.effort, name: c.label, providerModel: c.id, ...(c.pickerCaption ? {caption: c.pickerCaption} : {}), order: (state.lanes ?? state.choices.map(x => x.bucket)).indexOf(c.bucket)}));
+      // A repeated effort under the same row cannot identify a unique lane.
+      if (state.choices.some(c => state.choices.some(other => other.effort === c.effort && other.id !== c.id))) {
+        for (const id of new Set(available.map(c => c.id))) {
+          const lanes = available.filter(c => c.id === id);
+          const efforts = lanes.filter(c => lanes.filter(other => other.effort === c.effort).length === 1).map(c => c.effort);
+          if (efforts.length) if (key.length + 1 + id.length <= 80) rows.push({...section, id: key + '-' + id, label: (row.label + ' · ' + lanes[0].familyLabel).slice(0, 80), efforts, aliases: [],
+            pickerLanes: describe(lanes, efforts)});
+        }
+        continue;
+      }
+      const efforts = available.filter(c => available.filter(other => other.effort === c.effort).length === 1).map(c => c.effort);
+      if (efforts.length) rows.push({...section, id: key, label: row.label, efforts, aliases: [], pickerLanes: describe(available, efforts)});
+    }
+    // A previous release recorded provider slugs, not row IDs. Only recover a slug
+    // when the COMPLETE native account (even its locked lanes) gives it one owner
+    // and that slug offers every effort exposed by the destination. Never equate
+    // Standard/Instant with the explicit Sol row just because the slugs agree.
+    if (complete) {
+      const owners = new Map(), modelIds = new Set(rows.map(r => r.id));
+      for (const state of states.values()) for (const c of state.choices) {
+        if (!owners.has(c.id)) owners.set(c.id,new Set());
+        owners.get(c.id).add(state.version);
+      }
+      for (const row of rows) {
+        const owner = [...states.values()].find(s => pickerRowId(s.version) === row.id.slice(0,16));
+        if (!owner) continue;
+        const offered = owner.choices.filter(c => c.available && (row.id.length === 16 || row.id.slice(17) === c.id));
+        const ids = new Set(offered.map(c => c.id));
+        if (ids.size !== 1) continue;
+        const id = offered[0].id;
+        if (!modelIds.has(id) && owners.get(id)?.size === 1 &&
+            row.efforts.every(e => offered.filter(c => c.effort === e).length === 1)) row.aliases = [id];
+      }
+    }
+    return rows;
+  }
   function collectModelChoices(result, state) {
+    // Legacy pickers still display families. Keep the specific native rows and
+    // lanes actually observed beneath them for restoring scoped selections.
+    const rows = rowCatalog(new Map([[state.version, state]]), new Map(), false);
     for (const choice of state.choices.filter(c => c.available)) {
       const entry = result.get(choice.familyId) || { id: choice.familyId, label: choice.familyLabel, efforts: [], aliases: [] };
       if (!entry.efforts.includes(choice.effort)) entry.efforts.push(choice.effort);
       if (!entry.aliases.includes(choice.id)) entry.aliases.push(choice.id);
+      for (const row of rows) {
+        if (!row.pickerLanes.some(l => l.providerModel === choice.id && l.effort === choice.effort)) continue;
+        const lanes = entry.legacyPickerRows ??= [];
+        if (lanes.length < 128 && !lanes.some(l => l.row === row.id && l.effort === choice.effort)) {
+          lanes.push({ row: row.id, label: row.label, providerModel: choice.id, effort: choice.effort });
+        }
+      }
       result.set(choice.familyId, entry);
     }
   }
@@ -4179,7 +4349,7 @@ var CLF_DOM = (() => {
     return !nativeOwned || !['none', 'low', 'medium', 'high'].includes(effort) ||
       (owned && native.getAttribute('data-selected-reasoning-effort') === effort);
   }
-  async function inspectModelSettings(stillCurrent = () => true, failure = () => {}, cleanupCurrent = stillCurrent) {
+  async function inspectModelSettings(stillCurrent = () => true, failure = () => {}, cleanupCurrent = stillCurrent, scopedCatalog = true) {
     let interrupted = false, cleaning = false, ownershipLost = false, inspectedPanel = null;
     const route = location.pathname;
     const interrupt = event => { if (event.isTrusted) ownershipLost = true; };
@@ -4202,16 +4372,26 @@ var CLF_DOM = (() => {
     if (!inspecting()) return null;
     let nativeOwned = nativeReasoningOwned();
     const ui = modelPickerAccess(canTouch, () => { nativeOwned = nativeOwned || nativeReasoningOwned(); });
-    const result = new Map();
+    const result = new Map(), observedRows = new Map();
     let original = null, previous = null, restored = false, closed = false, skipped = 0, fallback = false;
     const onFallback = () => { fallback = true; };
     document.addEventListener('pointerdown', interrupt, true);
     document.addEventListener('keydown', interrupt, true);
     try {
-      original = await ui.open();
+      // Opening the native picker can itself change a conversation's model.
+      // Capture the closed trigger first; never adopt that changed row as home.
+      const inExistingChat = /\/c\/[^/]+/.test(location.pathname);
+      const beforeOpen = inExistingChat ? await readPickerState() : null;
+      if (inExistingChat && !beforeOpen) { failure('picker_unavailable'); return null; }
+      original = beforeOpen;
+      previous = original?.choices.find(c => c.bucket === original.currentBucket);
+      const opened = await ui.open();
       inspectedPanel = document.querySelector(PICKER);
-      if (!original) { failure('picker_unavailable'); return null; }
-      previous = original.choices.find(c => c.bucket === original.currentBucket);
+      if (!opened) { failure(ui.openingRefusal() === 'changed' ? 'restore_failed' : 'picker_unavailable'); return null; }
+      if (!original) { original = opened; previous = original.choices.find(c => c.bucket === original.currentBucket); }
+      const entered = opened.choices.find(c => c.bucket === opened.currentBucket);
+      if (opened.version !== original.version || opened.currentBucket !== original.currentBucket ||
+          entered?.id !== previous?.id || entered?.effort !== previous?.effort) { failure('model_unconfirmed'); return null; }
       if (!nativeReasoningMatches(previous, nativeOwned, onFallback)) { failure('restore_failed'); return null; }
       // One observation per version, not one mutation per effort. Computed choices
       // include account/workspace denials which the raw global preset list does not prove.
@@ -4219,6 +4399,8 @@ var CLF_DOM = (() => {
       // version list) is skipped and named; one such version used to fail the whole catalog.
       // The version the picker opened on is read as it stands. Leaving it needs a row to come back to: a
       // current version with none (also in the submenu) is never left, so the picker is not moved off it.
+      await ui.laneCaptions(original);
+      observedRows.set(original.version, original);
       collectModelChoices(result, original);
       for (const version of original.versions) {
         if (!inspecting()) break;
@@ -4227,6 +4409,8 @@ var CLF_DOM = (() => {
         if (!inspecting()) break;
         if (!state) { skipped += 1; continue; }
         inspectedPanel = document.querySelector(PICKER);
+        await ui.laneCaptions(state);
+        observedRows.set(state.version, state);
         collectModelChoices(result, state);
       }
       if (!result.size) throw new Error('model_unconfirmed');
@@ -4272,7 +4456,7 @@ var CLF_DOM = (() => {
     if (skipped) failure('versions_skipped');
     // The catalog is the account's own: the Instant fallback only, named so the app logs why (#2571).
     if (fallback) failure('instant_fallback');
-    return [...result.values()];
+    return scopedCatalog && ui.hasRetainedRows() ? rowCatalog(observedRows, ui.submenus, !skipped && observedRows.size === original.versions.length) : [...result.values()];
   }
   /**
    * Why the last model/effort selection was not confirmed, in a few words for the log and the failure
@@ -4329,10 +4513,15 @@ var CLF_DOM = (() => {
       if (!stillCurrent()) return selectionFailed('the chat changed meanwhile', 'owner-lost');
       return after?.version === version && current?.available === true &&
         current.id === expected.id && current.familyId === expected.familyId &&
-        current.effort === expected.effort && nativeReasoningMatches(current, nativeOwned || nativeReasoningOwned(), onFallback) ||
+        current.effort === expected.effort && (!scoped || selectedModelMatches(after, current)) && nativeReasoningMatches(current, nativeOwned || nativeReasoningOwned(), onFallback) ||
         selectionFailed('the model or reasoning effort changed after closing the picker', 'changed');
     };
     let result = false, discovered = null;
+    const scoped = /^cos-row-[0-9a-f]{8}(?:-[a-zA-Z0-9._-]+)?$/.test(model || '');
+    const selectedModelMatches = (state, choice) => scoped
+      ? uniqueRow(state, model)?.id === state?.version && (!model.slice(17) || model.slice(17) === choice.id) &&
+        state.choices.filter(l => l.available && l.effort === choice.effort && (!model.slice(17) || l.id === model.slice(17))).length === 1
+      : !model || choice.id === model || choice.familyId === model;
     const choose = async () => {
       if (!model && !effort) return true;
       let nativeOwned = nativeReasoningOwned();
@@ -4345,7 +4534,7 @@ var CLF_DOM = (() => {
         const now = passive?.choices.find(choice => choice.bucket === passive.currentBucket);
         nativeOwned = nativeOwned || nativeReasoningOwned();
         if (!stillCurrent()) return selectionFailed('the chat changed meanwhile', 'owner-lost');
-        if (now?.available && (!model || now.id === model || now.familyId === model) &&
+        if (now?.available && selectedModelMatches(passive, now) &&
             (!effort || now.effort === effort) && nativeReasoningMatches(now, nativeOwned, onFallback)) {
           trace.resolved = pair(now); trace.selected = pair(now); return stillCurrent();
         }
@@ -4361,7 +4550,7 @@ var CLF_DOM = (() => {
           const passive = await readPickerState(); observe(passive);
           const now = passive?.choices.find(choice => choice.bucket === passive.currentBucket);
           nativeOwned = nativeOwned || nativeReasoningOwned();
-          if (stillCurrent() && now?.available && (!model || now.id === model || now.familyId === model) &&
+          if (stillCurrent() && now?.available && selectedModelMatches(passive, now) &&
               (!effort || now.effort === effort) && nativeReasoningMatches(now, nativeOwned, onFallback)) {
             trace.resolved = pair(now); trace.selected = pair(now);
             phase('close'); const closed = trace.closed = await ui.close();
@@ -4379,7 +4568,7 @@ var CLF_DOM = (() => {
       // versions can reset it or fail unnecessarily. Captions and denied choices
       // do not qualify, and native closure still has to succeed.
       const current = original.choices.find(choice => choice.bucket === original.currentBucket);
-      if (current?.available && (current.id === model || current.familyId === model) &&
+      if (current?.available && (model && selectedModelMatches(original, current)) &&
           (!effort || current.effort === effort)) {
         trace.resolved = pair(current); trace.selected = pair(current);
         phase('close'); const closed = trace.closed = await ui.close();
@@ -4392,10 +4581,12 @@ var CLF_DOM = (() => {
       try {
         // Exact provider slug is preferred. Existing saved display slugs may resolve
         // only to an actually observed, available pair; never to an account default.
+        const requestedRow = scoped ? uniqueRow(original, model) : null;
+        if (scoped && !requestedRow) return selectionFailed('the requested native model row is unavailable', 'not-offered');
         const name = normalizeModelLabel(model);
         // Effort only keeps the current model: its efforts, never another model's (CodeRabbit on #1972).
         // An unreadable current model offers nothing, so the request stays unconfirmed.
-        const modelRank = choice => !model ? (current?.familyId && choice.familyId === current.familyId ? 2 : 0)
+        const modelRank = choice => scoped ? (!model.slice(17) || choice.id === model.slice(17) ? 2 : 0) : !model ? (current?.familyId && choice.familyId === current.familyId ? 2 : 0)
           : choice.familyId === model || choice.id === model ? 2
           : name && normalizeModelLabel(choice.familyLabel) === name ? 1 : 0;
         // Every available choice of the requested model, read once across versions, so the effort
@@ -4409,7 +4600,7 @@ var CLF_DOM = (() => {
         // can leave the picker with no row to come back by (#2305), so it is only taken when the request needs it.
         // A model-only request takes the opening version's choices of that one model; the later rules still pick
         // among them (the current lane first) and keep the ambiguity checks.
-        const exactHere = original.choices.filter(choice => choice.available && modelRank(choice) === 2);
+        const exactHere = scoped && original.version !== requestedRow.id ? [] : original.choices.filter(choice => choice.available && modelRank(choice) === 2);
         const direct = effort ? exactHere.filter(choice => choice.effort === effort)
           : model && new Set(exactHere.map(choice => choice.familyId)).size === 1 ? exactHere : [];
         if (direct.length === 1 || (!effort && direct.length > 1)) {
@@ -4417,6 +4608,7 @@ var CLF_DOM = (() => {
           for (const choice of direct) offered.push({ version: original.version, choice, rank: 2 });
         } else
         for (const version of [original.versions.find(v => v.id === original.version), ...original.versions.filter(v => v.id !== original.version)].filter(Boolean)) {
+          if (scoped && version.id !== requestedRow.id) continue;
           phase('enumerate-version', version.id);
           // A version with no row to open (#2305: older models sit in a submenu) is skipped and named, not fatal.
           // The opening version is read as it stands, never opened: with no usable row for it there would be no way
@@ -4436,7 +4628,7 @@ var CLF_DOM = (() => {
           }
         }
         // A successful selection can still have read only part of the account catalog (#2305).
-        if (catalog && complete && !skipped.length && catalog.size) discovered = [...catalog.values()];
+        if (catalog && !scoped && !ui.hasRetainedRows() && complete && !skipped.length && catalog.size) discovered = [...catalog.values()];
         /*
          * An effort the account no longer offers resolves to the nearest one it does.
          *
@@ -4459,7 +4651,7 @@ var CLF_DOM = (() => {
         if (skipped.length && !offered.length) return unreadable();
         phase('resolve');
         let wantedEffort = effort;
-        if (effort && offered.length && !offered.some(entry => entry.choice.effort === effort)) {
+        if (!scoped && effort && offered.length && !offered.some(entry => entry.choice.effort === effort)) {
           if (skipped.length) return unreadable();
           const ladder = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
           const target = ladder.indexOf(effort);
@@ -4481,7 +4673,8 @@ var CLF_DOM = (() => {
         // An exact match may sit in a version that could not be read, and a display-name match must not stand in for it.
         if (model && skipped.length && rank < 2) return unreadable();
         if (!matches.length) return selectionFailed(`${model ? `model ${String(model).slice(0, 30)}` : 'the current model'}${wantedEffort ? ` with ${wantedEffort}` : ''} is not offered; the picker offers ${offeredSummary(seen) || 'nothing readable'}`, 'not-offered');
-        if (model && new Set(matches.map(candidate => candidate.choice.familyId)).size !== 1) return selectionFailed('more than one model matches the request', 'ambiguous-model');
+        if (scoped && matches.length !== 1 && wantedEffort) return selectionFailed('more than one lane matches the requested row and effort', 'ambiguous-choice');
+        if (!scoped && model && new Set(matches.map(candidate => candidate.choice.familyId)).size !== 1) return selectionFailed('more than one model matches the request', 'ambiguous-model');
         if (model && wantedEffort && new Set(matches.map(candidate => `${candidate.choice.id}\u0000${candidate.choice.effort}`)).size !== 1) return selectionFailed('more than one choice matches the request', 'ambiguous-choice');
         const wanted = matches.find(candidate => candidate.version === original.version && candidate.choice.bucket === original.currentBucket) || matches[0];
         const choice = wanted.choice; trace.resolved = pair(choice);
@@ -4493,7 +4686,7 @@ var CLF_DOM = (() => {
         const after = await ui.bucket(choice.bucket);
         const confirmed = after?.choices.find(c => c.bucket === after.currentBucket);
         trace.selected = pair(confirmed);
-        selected = stillCurrent() && confirmed?.available === true && confirmed.id === choice.id && confirmed.effort === choice.effort;
+        selected = stillCurrent() && after?.version === wanted.version && confirmed?.available === true && confirmed.id === choice.id && confirmed.effort === choice.effort;
         if (selected) { expectedChoice = choice; expectedVersion = wanted.version; }
         if (!selected) selectionFailed(!stillCurrent() ? 'the chat changed meanwhile'
           : `the picker showed ${confirmed ? `${String(confirmed.id).slice(0, 24)}/${confirmed.effort}` : 'nothing readable'} after choosing ${String(choice.id).slice(0, 24)}/${choice.effort}`, !stillCurrent() ? 'owner-lost' : 'mismatch');

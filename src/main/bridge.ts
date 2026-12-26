@@ -22,7 +22,7 @@ import { prepareSessionPrompt } from './session/prompt.js';
 import { NEW_CHAT, noteAutomaticReply } from './session/automatic-replies.js';
 import { pendingChatModelRequest, observeChatModels, requestChatModels, wantsSelectionCatalog, observeSelectionCatalog } from './chat-models.js';
 import { resumeModelSelection, wakeModelSelection } from './resume-model.js';
-import { isDeliberateEffort, isProModel } from '../shared/chat-models.js';
+import { isDeliberateEffort, isProModel, isPickerRow } from '../shared/chat-models.js';
 import { supportsFinishAutomation } from '../shared/finish.js';
 import { injectedUserMessage, recordedRequestTurn, responseTurnId, type TimelineTurns } from '../shared/chronology.js';
 import type { SessionSummary } from '../shared/session.js';
@@ -2285,8 +2285,10 @@ function parseObservations(input: unknown): ChatObservation[] {
     if (item['authoredNow'] === true && kind === 'user_message') observation.authoredNow = true;
     if (typeof item['activeNow'] === 'boolean' && (kind === 'assistant_message' || kind === 'page_tool')) observation.activeNow = item['activeNow'];
     if (kind === 'model_selection') {
-      if (typeof item['model'] !== 'string' || !/^[a-zA-Z0-9 ._-]{1,80}$/.test(item['model'])) continue;
+      if (typeof item['model'] !== 'string' || item['model'].startsWith('cos-row-') || !/^[a-zA-Z0-9 ._-]{1,80}$/.test(item['model'])) continue;
       observation.model = item['model'];
+      const pickerRow = item['pickerRow'];
+      if (isPickerRow(pickerRow)) observation.pickerRow = pickerRow;
       if (isReasoningEffort(item['reasoningEffort'])) {
         observation.reasoningEffort = item['reasoningEffort'];
       }
@@ -4197,9 +4199,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         await registerGoalDecisionChat(helperConversation, entry.decisionSourceSessionId);
       }
       if (route === '/input/answer') return json(res, 200, { ok: typeof body.response === 'string' && await completeBrowserDecision(body.id, body.owner, body.response, deliveredConversation) }, origin);
-      const acknowledged = await acknowledgeBrowserInput(body.id, body.owner, deliveredConversation, typeof body.messageId === 'string' ? body.messageId : undefined);
+      let proofStored = false;
+      const acknowledged = await acknowledgeBrowserInput(body.id, body.owner, deliveredConversation, typeof body.messageId === 'string' ? body.messageId : undefined, body.pickerProof, () => { proofStored = true; });
       if (acknowledged && deliveredConversation) await collectRecordedBrowserDecision(deliveredConversation);
-      return json(res, 200, { ok: acknowledged }, origin);
+      return json(res, 200, { ok: acknowledged, ...(body.pickerProof ? { pickerProofStored: proofStored } : {}) }, origin);
     }
     const target = body.conversationId === null ? null : conversationId(body.conversationId);
     if (body.conversationId !== null && !target) return json(res, 400, { error: 'bad_conversation_id' }, origin);
@@ -4297,7 +4300,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const collectSelectionCatalog = input && !target && input.requiresAuthorization === true && !input.branch && !input.lifetime &&
         input.purpose !== 'decision' && !input.recovery && (input.model || input.reasoningEffort) && wantsSelectionCatalog();
       if (collectSelectionCatalog) logInfo('model discovery selection observation offered reason=stale catalog');
-      return json(res, 200, { input, ...(ownUnsent.length ? { ownUnsent } : {}), ...(collectSelectionCatalog ? { collectSelectionCatalog: true } : {}) }, origin);
+      return json(res, 200, { input, ...(ownUnsent.length ? { ownUnsent } : {}), ...(collectSelectionCatalog ? { collectSelectionCatalog: true, catalogVersion: 2 } : {}) }, origin);
     } finally {
       claimsInProgress--;
     }
@@ -5267,7 +5270,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         : json(res, 409, { error: 'destination_send_not_available' }, origin);
     }
     if (body['destinationDispatch'] === true) {
-      const armed = await destinationTransition(() => dispatchContinuationDestinationSendNow(checkpointToken));
+      const armed = await destinationTransition(() => dispatchContinuationDestinationSendNow(checkpointToken, body.pickerProof));
       return json(
         res,
         armed ? 200 : 409,
@@ -6218,6 +6221,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // does nothing, which is the point: a stale marker must never type anything.
       return json(res, 404, { error: 'no_such_command' }, origin);
     }
+    // Both the page and its background relay must support the scoped pre-click fence.
+    // Check before persisting a lease or handing out the (possibly private) bootstrap.
+    const scopedModel = command.spec.type === 'worker' ? command.spec.model : commandModelSelection(command)?.model;
+    if (isPickerRow(scopedModel) && (!client || body.exactPickerDispatch !== true))
+      return json(res, 409, {error: 'companion_picker_update_required'}, origin);
     if (command.spec.type === 'stop') {
       if (!client || Date.now() - command.createdAt >= STOP_COMMAND_TIMEOUT_MS || reportedConversation !== command.spec.conversationId || !await stopCommandCurrent(command.spec))
         return json(res, 409, { error: 'stop_turn_changed' }, origin);
@@ -8493,7 +8501,7 @@ export function commandUrl(
   // A reasoning level rides alone: with a model param beside it ChatGPT reverts the level when the
   // picker closes (#2085, #2287). The page selects and verifies the model itself in the picker.
   if (reasoningEffort) params.push(`reasoning_effort=${encodeURIComponent(reasoningEffort)}`);
-  else if (model) params.push(`model=${encodeURIComponent(model)}`);
+  else if (model && !/^cos-row-[0-9a-f]{8}(?:-[a-zA-Z0-9._-]+)?$/.test(model)) params.push(`model=${encodeURIComponent(model)}`);
   const base = entry ? chatUrl(entry) : 'https://chatgpt.com/';
   return `${base}?${params.join('&')}#${marker}`;
 }

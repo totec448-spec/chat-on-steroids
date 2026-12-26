@@ -1,3 +1,4 @@
+import { isPickerRow } from '../../shared/chat-models.js';
 import type { InputEntry } from './input.js';
 import { estimateTokens } from '../../shared/session.js';
 import { authoredTextOf, browserInputModel } from '../../shared/input.js';
@@ -22,8 +23,12 @@ export async function recordDeliveredInput(entry: Readonly<InputEntry>, anchorCo
   // Only an explicit native picker request proves model selection. Finish tasks
   // inherit the page model, so their old queued settings cannot become evidence.
   const selection = browserInputModel(entry);
-  if (!messageId.startsWith('input:') && selection.model && entry.conversationId) {
-    await observeSessionModel(sessionId, entry.conversationId, selection.model, entry.deliveredAt!, selection.reasoningEffort ?? undefined);
+  const scoped = isPickerRow(selection.model);
+  const proof = scoped && entry.pickerProof?.row === selection.model ? entry.pickerProof : undefined;
+  const provider = scoped ? proof?.model : selection.model;
+  const effort = proof?.effort ?? selection.reasoningEffort;
+  if (!messageId.startsWith('input:') && provider && entry.conversationId) {
+    await observeSessionModel(sessionId, entry.conversationId, provider, entry.deliveredAt!, effort ?? undefined, proof?.row);
   }
   const message = {
     time, source: 'app' as const, kind: 'user_message' as const,
@@ -40,8 +45,8 @@ export async function recordDeliveredInput(entry: Readonly<InputEntry>, anchorCo
     ...(entry.attachments?.length && entry.transportIntent !== 'tool' ? { attachments: entry.attachments } : {}),
     // Injection does not change the running model. Only the native send path verifies
     // picker selection before delivery; a later sparse browser echo keeps this evidence.
-    ...(!messageId.startsWith('input:') && selection.model
-      ? { model: selection.model, ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}) }
+    ...(!messageId.startsWith('input:') && provider
+      ? { model: provider, ...(effort ? { reasoningEffort: effort } : {}) }
       : {}),
     message: { text, chars: text.length, truncated: false }
   };

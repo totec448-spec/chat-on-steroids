@@ -6046,13 +6046,16 @@ Send/Enter generates. In a chat with a turn running, the written plan is queued 
 Session finish at once; in a new chat, or one known to be idle (#1428), it is shown and Send/Enter
 starts it now (the choice is made again when it is sent). Queued and prepared plan stages show up to three lines. The model menu lists
 every observed model separately behind its model-name disclosure; the compact popover leads
-with the selected effort and the slider only adjusts that model. Closing the popover resets
+with the selected effort and the slider adjusts the selected native row, including its distinct execution lanes.
+Optional pickerSubmenu stores the native submenu caption; pickerLanes stores observed effort, order,
+name and optional localized caption. Row IDs are local picker intent, not provider slugs. Keep
+the execution model and proven pickerRow separate; Compact & Resume must confirm an exact row. Closing the popover resets
 the disclosure; Escape closes the list before the popover and returns focus to its trigger.
 The list expands/collapses through one CSS grid transition; hidden choices are inert immediately.
 Reduced motion makes the disclosure instantaneous. The model-name chevron uses the app's
 existing disclosure rotation, driven by that button's `aria-expanded` state.
 The lightning shortcut selects the current model's lowest observed effort; its brain icon
-then offers the highest observed effort, not the previous selection. It never switches models
+then offers the highest observed effort, not the previous selection. It never switches native rows
 to obtain Instant or Pro. The existing hidden effort select owns the choice, and slider,
 session and catalog changes repaint the next action. Without two observed efforts it is disabled.
 Selection changes immediately; a finite, interruptible 200ms icon transition supplies feedback,

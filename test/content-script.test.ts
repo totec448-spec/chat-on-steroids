@@ -711,6 +711,15 @@ describe('one synchronous page snapshot per observer turn', () => {
     readable.mockResolvedValue(true);
     expect(await live.runtimeMessage({ type: 'clf-model-catalog-state' })).toEqual({ ready: true, reason: null });
   });
+  it.each([undefined, 2])('uses only negotiated catalog fields (desktop format %s)', async catalogVersion => {
+    live = await harness(undefined, { model_catalog: () => ({ ok: true }) });
+    await settle();
+    const rich = [{id:'cos-row-00000001',label:'Example',efforts:['high'],pickerSubmenu:'Older'}];
+    const legacy = [{id:'example',label:'Example',efforts:['high'],legacyPickerRows:[]}];
+    vi.spyOn(live.window.CLF_DOM, 'inspectModelSettings').mockImplementation(async (...args: unknown[]) => args[3] ? rich : legacy);
+    await live.runtimeMessage({type:'clf-model-catalog', nonce:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', expiresAt:live.window.Date.now()+60000, catalogVersion});
+    expect(live.sent.find(m => m.type === 'model_catalog')?.models).toEqual(catalogVersion === 2 ? rich : [{id:'example',label:'Example',efforts:['high']}]);
+  });
   it.each(['tools', 'expiry', 'draft', 'composer replaced', 'navigation'])('separates catalog inspection from cleanup ownership (%s)', async kind => {
     live = await harness(undefined, { model_catalog: () => ({ ok: true }) });
     await settle();
@@ -788,6 +797,35 @@ describe('desktop input delivery and helper ownership', () => {
   const chatB = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
   const text = 'Inspect the exact requested task';
   const claimed = (extra: Record<string, unknown> = {}) => ({ id: inputId, owner: 'input-owner', text, model: null, reasoningEffort: null, purpose: 'user', images: [], ...extra });
+  it.each(['same', 'row', 'model', 'effort', 'unreadable', 'qualified-live', 'qualified-request', 'wrong-suffix'])('checks the scoped picker again at native Send (%s)', async change => {
+    const base = 'cos-row-01234567', provider = 'gpt-6-2';
+    const row = change === 'qualified-request' ? base + '-' + provider : base;
+    const ok = ['same','qualified-live','qualified-request'].includes(change);
+    let authorized = false;
+    live = await harness(`https://chatgpt.com/c/${chatA}`, { desktop_input: message => {
+      if (message.authorize) authorized = true;
+      return {ok:true, data:message.authorize || message.ack || message.fail ? {ok:true} :
+        {input:claimed({model:row,reasoningEffort:'none',coreMention:false})}};
+    }});
+    live.window.CLF_DOM.selectModelSettings = async (_m:any,_e:any,_owns:any,report:any) => {
+      report({outcome:'confirmed',resolved:{model:provider,effort:'none'}}); return true;
+    };
+    live.window.CLF_DOM.visibleModelSelection = (_row:boolean, refresh:boolean) => {
+      if (!refresh) return null;
+      expect(authorized).toBe(true);
+      return change === 'unreadable' ? null : {model:change==='model'?'other':provider,
+        reasoningEffort:change==='effort'?'high':'none', pickerRow:change==='row'?'cos-row-87654321':change==='qualified-live'?base+'-'+provider:change==='wrong-suffix'?base+'-other':base};
+    };
+    const sends = watchSend(live.document);
+    live.document.querySelector('[data-testid="send-button"]')!.addEventListener('click', () => {
+      userTurn(live!.document,'scoped-question',text,{sent:false}); live!.document.querySelector('#prompt-textarea')!.textContent='';
+    });
+    expect(await live.runtimeMessage({type:'clf-desktop-input',id:inputId,conversationId:chatA})).toEqual({ok});
+    expect(sends()).toBe(ok?1:0);
+    if (ok) expect(live.sent.find(m=>m.ack)?.pickerProof).toEqual({row,model:provider,effort:'none'});
+    else { expect(live.sent.some(m=>m.ack)).toBe(false); expect(live.sent.find(m=>m.fail)?.detail).toBe('model-unconfirmed'); }
+  });
+
   it('reports native Stop for a silence pickup without claiming or interrupting the turn', async () => {
     live = await harness();
     startGenerating(live.document); live.hook.observe(); await settle();
@@ -3684,7 +3722,7 @@ describe('desktop input delivery and helper ownership', () => {
   // verifies that choice; a failed native confirmation must never be reported as successful.
   it.each([
     ['revive', 'gpt-5.6-sol', 'high'], ['resume', 'gpt-5.6-sol', 'high'], ['worker', 'gpt-5.6-sol', 'high'],
-    ['revive', 'gpt-6-pro', 'pro'], ['resume', 'gpt-6-pro', 'pro'], ['worker', 'gpt-6-pro', 'pro']
+    ['revive', 'gpt-6-pro', 'pro'], ['resume', 'gpt-6-pro', 'pro'], ['worker', 'gpt-6-pro', 'pro'], ['revive', 'cos-row-01234567', 'none'], ['resume', 'cos-row-01234567', 'none']
   ] as const)('reports native model confirmation failure for %s with %s/%s', async (type, model, effort) => {
     const commandId = `cmd-wake-model-${type}-${model}`;
     const diagnostic = { phase: 'select-effort', outcome: 'pending' };
@@ -3705,7 +3743,7 @@ describe('desktop input delivery and helper ownership', () => {
     expect(live.sent.find(message => message.type === 'command_step' && message.step === 'model-diagnostic')?.modelSelection).toEqual({ ...diagnostic, attempt: 1 });
     const steps = live.sent.filter(message => message.type === 'command_step' && message.step !== 'model-diagnostic').map(message => message.step);
     const modelFailure = (message: Record<string, any>) => message.type === 'ack' && String(message.error ?? '').includes('model or reasoning');
-    if (type !== 'worker') {
+    if (type !== 'worker' && !model.startsWith('cos-row-')) {
       // On past the model, typed, not refused for it (this fixture page never shows the reply).
       expect(steps.slice(0, 5)).toEqual(['composer', 'model', 'model-unconfirmed', 'composer-after-model', 'inserting']);
       expect(live.sent.find(message => message.type === 'command_step' && message.step === 'model-unconfirmed')?.modelSelection).toEqual({ ...diagnostic, attempt: 1 });
@@ -3714,6 +3752,35 @@ describe('desktop input delivery and helper ownership', () => {
       expect(steps).toEqual(['composer', 'model']);
       expect(live.sent.some(modelFailure)).toBe(true);
     }
+  });
+
+  it.each([['worker',0],['revive',0],['resume',0],['resume',1]] as const)('rejects a scoped %s after %s fresh checks if its picker changes', async (type,goodChecks) => {
+    const id = 'cmd-scoped-' + type, token = '0123456789abcdef0123456789abcdef', model = 'cos-row-01234567';
+    let clicks = 0, checks = 0;
+    live = await harness(type === 'revive' ? `https://chatgpt.com/c/${chatA}?clf=${id}` : `https://chatgpt.com/?clf=${id}`, {
+      redeem: () => ({ok:true,command:{id,type,model,reasoningEffort:'none',agent:type==='resume'?null:'worker-1',
+        text:type==='resume'?`[[CLF-RESUME:${token}]]\n\nthe carried handoff`:'Perform task',...(type==='revive'?{conversationId:chatA}:{})}}),
+      compact: message => ({ok:true,data:message.destinationAttempt?{allowed:true}:message.destinationDispatch?{armed:true}:{released:true}}),
+      ack:()=>({ok:true})
+    }, doc => {
+      doc.addEventListener('click', event => { if ((event.target as Element)?.closest('[data-testid="send-button"]')) clicks++; });
+      let dom:any;
+      Object.defineProperty(doc.defaultView!, 'CLF_DOM', {configurable:true,get:()=>dom,set:value=>{
+        dom=value; dom.selectModelSettings=async (_m:any,_e:any,_owns:any,report:any)=>{
+          report({outcome:'confirmed',resolved:{model:'gpt-6-2',effort:'none'}}); return true;
+        };
+        dom.visibleModelSelection=(_row:boolean,fresh:boolean)=> {
+          if (fresh) checks++;
+          return {model:'gpt-6-2',reasoningEffort:'none',pickerRow:checks <= goodChecks ? model : 'cos-row-87654321'};
+        };
+      }});
+    });
+    await vi.waitFor(()=>expect(checks).toBe(goodChecks+1), { timeout: 5000 });
+    expect(clicks).toBe(0);
+    if(type==='resume') {
+      expect(live.sent.some(m=>m.destinationDispatch)).toBe(goodChecks===1);
+      await vi.waitFor(()=>expect(live!.sent.filter(m=>m.destinationLost)).toHaveLength(1), { timeout: 5000 });
+    } else await vi.waitFor(()=>expect(live!.sent.some(m=>m.type==='ack' && m.status==='failed')).toBe(true), { timeout: 5000 });
   });
 
   // CodeRabbit on #1972: text the person typed while a wake's model was being chosen stays theirs.
@@ -18938,7 +19005,8 @@ describe('the fresh chat the app opened', () => {
     ]);
   });
 
-  it.each([true, false])('journals the verified worker model only after successful bootstrap (%s)', async confirmed => {
+  it.each(['confirmed','unconfirmed','scoped'])('journals the verified worker model only after successful bootstrap (%s)', async mode => {
+    const confirmed = mode !== 'unconfirmed', scoped = mode === 'scoped', row = 'cos-row-01234567';
     let release!: (value: unknown) => void;
     const redeemed = new Promise(resolve => { release = resolve; });
     const workerChat = '22222222-3333-4444-5555-666666666666';
@@ -18951,12 +19019,18 @@ describe('the fresh chat the app opened', () => {
         userTurn(document, 'verified-worker-user', 'Worker task', { sent: false });
       });
     });
-    (live.window as any).CLF_DOM.selectModelSettings = vi.fn(async () => confirmed);
-    release({ ok: true, command: { id: 'cmd-model', type: 'worker', text: 'Worker task', agent: 'worker-1', model: 'gpt-5.6-sol', reasoningEffort: 'high' } });
+    const api = (live.window as any).CLF_DOM;
+    api.selectModelSettings = vi.fn(async (_m, _e, _owns, report) => {
+      if (scoped) report({outcome:'confirmed',resolved:{model:'gpt-5.6-sol',effort:'high'}});
+      return confirmed;
+    });
+    // Only the fresh pre-click read has a model. The new route has no passive model to read.
+    if (scoped) api.visibleModelSelection = (_row: boolean, fresh: boolean) => fresh ? {model:'gpt-5.6-sol',reasoningEffort:'high',pickerRow:row} : null;
+    release({ ok: true, command: { id: 'cmd-model', type: 'worker', text: 'Worker task', agent: 'worker-1', model: scoped ? row : 'gpt-5.6-sol', reasoningEffort: 'high' } });
     await settle(400); await live.hook.flush();
     const selections = live.sent.filter(message => message.type === 'events').flatMap(message => message.entries).filter(entry => entry.event.kind === 'model_selection');
     expect(selections).toEqual(confirmed ? [expect.objectContaining({ conversationId: workerChat,
-      event: expect.objectContaining({ model: 'gpt-5.6-sol', reasoningEffort: 'high' }) })] : []);
+      event: expect.objectContaining({ model: 'gpt-5.6-sol', ...(scoped ? {pickerRow:row} : {}), reasoningEffort: 'high' }) })] : []);
   });
 
   it.each(['sends', 'hangs choosing the model'])('reports each bootstrap step by name only (%s, #882)', async outcome => {
@@ -27597,11 +27671,11 @@ describe('edit and resubmit (#365)', () => {
   const edited = '6ad3a59b-2222-83eb-8bc4-8c84e68dd911';
   const text = 'Fix the login bug';
   const offer = () => ({ type: 'clf-desktop-input', id: inputId, conversationId: chat, edit: { messageId: question } });
-  async function editPage(options: { authorize?: boolean; failure?: string } = {}) {
+  async function editPage(options: { authorize?: boolean; failure?: string; model?: string } = {}) {
     const claims: Array<Record<string, any>> = [];
     live = await harness(`https://chatgpt.com/c/${chat}`, {
       desktop_input: message => { claims.push(message); return { ok: true, data: message.authorize ? { ok: options.authorize !== false }
-        : message.ack || message.fail ? { ok: true } : { input: { id: inputId, owner: 'input-owner', text, model: null, reasoningEffort: null, purpose: 'user', images: [] } } }; }
+        : message.ack || message.fail ? { ok: true } : { input: { id: inputId, owner: 'input-owner', text, model: options.model ?? null, reasoningEffort: options.model ? 'none' : null, purpose: 'user', images: [] } } }; }
     });
     live.hook.observe(); await settle();
     const row = (id: string, value: string) => { const node = live!.document.createElement('div'); node.textContent = value; live!.document.body.append(node); return { id, role: 'user', text: value, node }; };
@@ -27653,6 +27727,23 @@ describe('edit and resubmit (#365)', () => {
     expect(claims.some(message => message.authorize)).toBe(false);
   });
 
+  it.each([true,false])('requires current picker evidence after authorizing a scoped edit (changed=%s)', async changed => {
+    const row = 'cos-row-01234567', provider = 'gpt-6-2';
+    const { claims, editor } = await editPage({model:row});
+    live!.window.CLF_DOM.selectModelSettings = async (_m:any,_e:any,_owns:any,report:any) => {
+      report({outcome:'confirmed',resolved:{model:provider,effort:'none'}}); return true;
+    };
+    live!.window.CLF_DOM.visibleModelSelection = (_row:boolean, refresh:boolean) => {
+      if (!refresh) return null;
+      expect(claims.some(m=>m.authorize)).toBe(true);
+      return {model:provider,reasoningEffort:'none',pickerRow:changed?'cos-row-87654321':row};
+    };
+    expect(await live!.runtimeMessage(offer())).toEqual({ok:!changed});
+    expect(editor.submit).toHaveBeenCalledTimes(changed?0:1);
+    expect(editor.cancel).toHaveBeenCalledTimes(changed?1:0);
+    if(changed) { expect(claims.find(m=>m.fail)?.detail).toBe('model-unconfirmed'); expect(claims.some(m=>m.ack)).toBe(false); }
+    else expect(claims.find(m=>m.ack)?.pickerProof).toEqual({row,model:provider,effort:'none'});
+  });
   it('closes ChatGPT\'s editor, leaving the question as it was, when the app withdraws the send', async () => {
     const { claims, editor } = await editPage({ authorize: false });
     expect(await live!.runtimeMessage(offer())).toEqual({ ok: false });

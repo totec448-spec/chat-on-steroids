@@ -4,6 +4,7 @@ import { REASONING_EFFORTS, workSequence } from '../../shared/session.js';
  * Tool delivery repeats under a stable message id until a later request proves receipt.
  */
 import { z } from 'zod';
+import { getChatModels } from '../chat-models.js';
 import { noteAutomaticReply } from './automatic-replies.js';
 import { clearOwedContinue, type OwedAuthority } from '../owed-continue.js';
 import { authoredTextOf, browserInputModel, manualInput, queuedFollowup, MAX_INPUT_IMAGES, type InputImage } from '../../shared/input.js';
@@ -24,7 +25,7 @@ import os from 'node:os';
 import { logInfo, logWarn } from '../logger.js';
 import { noteChatOrigin } from './recorder.js';
 import { seedBranchHistory } from './branch-history.js';
-import { DEFAULT_HELPER_CHAT_MODEL, isAstraModel, isProModel } from '../../shared/chat-models.js';
+import { DEFAULT_HELPER_CHAT_MODEL, isAstraModel, isProModel, isPickerRow, isProviderSlug } from '../../shared/chat-models.js';
 import { inFlightToolCalls } from '../mcp/call-context.js';
 import { automaticPauseRefusal, automaticSendRefusal } from '../chats-at-once.js';
 import { automaticFinishEnabled, goalDrivingMode, consumeGoalReplyForInputNow } from '../goal.js';
@@ -87,7 +88,9 @@ export const inputArgs = z.object({
   via: z.literal('telegram').optional()
 });
 export type InputArgs = z.infer<typeof inputArgs>;
+const pickerProofSchema = z.object({row:z.string().refine(isPickerRow),model:z.string().refine(isProviderSlug),effort:z.enum(REASONING_EFFORTS)}).strict();
 const entrySchema = inputArgs.extend({
+  pickerProof: pickerProofSchema.optional(),
   /** A fresh-turn continue sent as an ordinary message after the app stopped the turn (`ui.rotateStopFallback`). */
   afterStop: z.literal(true).optional(),
   /** An edit of the chat's first question: its new version carries the chat's setup again. */
@@ -2958,9 +2961,19 @@ export function claimBrowserInput(id: string, owner: string, conversationId: str
          !inputArgs.shape.attachments.safeParse([...entry.attachments ?? [], ...companion.attachments ?? []]).success)) companion = undefined;
     const observed = session?.selectedModel?.conversationId === conversationId ? session?.selectedModel : null;
     const selection = browserInputModel(entry);
+    // The catalog is only a hint for pre-send presentation, never confirmation for history.
+    let provider: string | null | undefined = selection.model;
+    if (isPickerRow(selection.model)) {
+      const models = getChatModels().models;
+      const lanes = models.some(m => isPickerRow(m.id))
+        ? models.filter(m => m.id === selection.model).flatMap(m => m.pickerLanes ?? [])
+        : models.flatMap(m => m.legacyPickerRows ?? []).filter(l => l.row === selection.model);
+      const matching = lanes.filter(l => l.effort === selection.reasoningEffort);
+      provider = matching.length === 1 && isProviderSlug(matching[0]?.providerModel) ? matching[0].providerModel : undefined;
+    }
     const settings = getConfig().ui;
     const instruction = settings.finishTool && entry.purpose !== 'decision' && session?.origin?.kind !== 'worker' && session?.origin?.kind !== 'helper' &&
-      isAstraModel(selection.model ?? observed?.model, selection.model ? selection.reasoningEffort ?? undefined : observed?.reasoningEffort)
+      isAstraModel(selection.model ? provider : observed?.model, selection.model ? selection.reasoningEffort ?? undefined : observed?.reasoningEffort)
       ? finishInstruction(settings.finishLeadMinutes) : '';
     const suffix = instruction && !entry.text.includes(instruction) ? '\n\n' + instruction : '';
     let claimed: InputEntry;
@@ -3078,7 +3091,7 @@ export function bindBrowserInputProject(id: string, owner: string, conversationI
     return true;
   });
 }
-export function acknowledgeBrowserInput(id: string, owner: string, conversationId?: string | null, messageId?: string): Promise<boolean> {
+export function acknowledgeBrowserInput(id: string, owner: string, conversationId?: string | null, messageId?: string, proof?: unknown, proofStored?: () => void): Promise<boolean> {
   return serial(async () => {
     const current = await load();
     const entry = current.find((row) => row.id === id && row.owner === owner);
@@ -3092,7 +3105,20 @@ export function acknowledgeBrowserInput(id: string, owner: string, conversationI
     // Keep the authored sessionId unchanged so retrying the original enqueue is idempotent.
     if ((entry.opening || !entry.sessionId) && entry.purpose !== 'decision' && !conversationId && !entry.conversationId) return false;
     if (messageId !== undefined && (!messageId || messageId.length > 256)) return false;
-    if ((entry.state !== 'browser' && entry.state !== 'cancelled') || (entry.state === 'cancelled' && entry.deliveredAt !== undefined)) { await publishHistory(); return true; }
+    const parsed = pickerProofSchema.safeParse(proof);
+    const pickerProof = parsed.success && parsed.data.row === entry.model && (!entry.reasoningEffort || parsed.data.effort === entry.reasoningEffort) &&
+      (!parsed.data.row.slice(17) || parsed.data.row.slice(17) === parsed.data.model) ? parsed.data : undefined;
+    if ((entry.state !== 'browser' && entry.state !== 'cancelled') || (entry.state === 'cancelled' && entry.deliveredAt !== undefined)) {
+      // An older desktop may already have accepted the send but not its selection evidence.
+      // Only enrich the exact witnessed receipt, never redeliver or replace a first proof.
+      if (pickerProof && conversationId === entry.conversationId && messageId && messageId === entry.messageId && entry.deliveredAt !== undefined) {
+        if (!entry.pickerProof) {
+          await commit(current.map(row => row === entry ? {...row, pickerProof, historyRecorded:false} : row));
+          proofStored?.();
+        } else if (entry.pickerProof.row === pickerProof.row && entry.pickerProof.model === pickerProof.model && entry.pickerProof.effort === pickerProof.effort) proofStored?.();
+      }
+      await publishHistory(); return true;
+    }
     const deliveredConversation = conversationId ?? entry.conversationId;
     if (entry.opening && deliveredConversation) {
       if (entry.state === 'cancelled' && entry.requiresAuthorization && entry.sendAuthorizedAt === undefined) return false;
@@ -3104,7 +3130,7 @@ export function acknowledgeBrowserInput(id: string, owner: string, conversationI
     const delivered = entry.sessionId ? await getSession(entry.sessionId) : deliveredConversation
       ? await findSessionByConversation(deliveredConversation, { requireUnique: true }) : null;
     if (entry.purpose === 'decision' && entry.lifetime !== 'temporary-planner' && deliveredConversation) await deliveryHooks?.bindHelper?.(deliveredConversation, entry.decisionSourceSessionId ?? null);
-    const acknowledged: InputEntry = { ...entry, conversationId: deliveredConversation,
+    const acknowledged: InputEntry = { ...entry, ...(pickerProof && {pickerProof}), conversationId: deliveredConversation,
       deliveredSessionId: delivered?.id ?? null, state: entry.state === 'cancelled' ? 'cancelled' : entry.purpose === 'decision' ? 'decision' : 'sent',
       ...(entry.state === 'cancelled' ? { error: 'Cancelled locally; delivery was later confirmed in ChatGPT.' } : {}),
       ...(messageId ? { messageId } : {}), deliveredAt: Date.now() };
@@ -3112,6 +3138,7 @@ export function acknowledgeBrowserInput(id: string, owner: string, conversationI
       state: acknowledged.state, error: acknowledged.error, deliveredSessionId: acknowledged.deliveredSessionId,
       messageId: acknowledged.messageId, deliveredAt: acknowledged.deliveredAt } : row),
       entry.state !== 'cancelled' && (entry.opening || !entry.sessionId) && entry.automation && deliveredConversation && entry.purpose !== 'decision' ? [acknowledged] : [], 'after-send');
+    if (pickerProof) proofStored?.();
     if (entry.completedTurnId && entry.sessionId && deliveredConversation)
       await consumeGoalReplyForInputNow(deliveredConversation, entry.sessionId, entry.completedTurnId);
     if (messageId && deliveredConversation && entry.state !== 'cancelled') await rememberOwnSent(entry, current, deliveredConversation, messageId);
