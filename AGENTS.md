@@ -915,7 +915,13 @@ queued/claimed input. `until` is `providerHistoryBackoff`, read after the input 
 leaves Retry to the person. The word is bound to the chat it was asked for; a newly shown chat waits
 up to 60 s for its first answer (any reply, even a failure, counts); a Stop since the last word needs
 a newer one; a word older than 2 minutes, or an answer without it from an older app, keeps the page's
-own rule. The recorder writes a repeating history-limit notice (one
+own rule. That press without a fresh word (#2364) is said once in the app log: the page sends the
+owned message `page_note` with `note: 'history-retry'`, `basis` (`stale`, `no-reply`, `pull-failed` for a failed
+last `/activity` pull of that chat, or `no-word`), `ageSec` (age of the app's last word, or of the chat on this page
+when there is none; a whole number up to 31,536,000 s, a year, so an age above one day is kept, and the page note is refused beyond it) and `conversationId`; the worker forwards it to `POST /page-note` and the bridge logs `bridge: the
+page of <chat> pressed ChatGPT's history Retry without a fresh word from the app: <case> (<n> s)`. At most one line per
+change of case and then per five presses of one case; a press after a fresh word says nothing. Whether the page should
+press in these cases at all is a product decision not made here (#2364). The recorder writes a repeating history-limit notice (one
 that carries `retryAt`) once: an identical one within 30 minutes of the newest blocking `chat_error`
 is not appended again (a passing failure in between, such as a stream 404, does not repeat it), while the provider access dialog is still recorded again after 30 s. The bridge's
 provider-limit hold still follows every new Retry-After, because it reads the observations, not

@@ -551,6 +551,16 @@ const HELD_INPUT_REASONS: Record<string, string> = {
   'no-composer': 'the page shows no message box',
   'composer-hidden': 'its message box is covered or cannot be typed into'
 };
+/**
+ * Why a page pressed ChatGPT's history Retry without a fresh word from the app (#2364): the press itself is the
+ * deliberate fallback of the page's recovery; this only says in the log which case it was.
+ */
+const HISTORY_RETRY_BASES: Record<string, string> = {
+  'stale': 'its last word on this chat is stale',
+  'no-reply': 'the app has not answered about this chat yet',
+  'pull-failed': 'the last activity pull for this chat failed',
+  'no-word': 'the app answered without a word on Retry'
+};
 /** When each page-note was last logged, by chat and heading (see `/page-note`). */
 const pageNotesLogged = new Map<string, number>();
 /** Uninterrupted "question changed" refusals of one automatic Continue: since when, and the last one. */
@@ -6405,6 +6415,15 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     } catch (err) {
       if ((err as Error).message === 'body_too_large') return tooLarge(res, origin);
       return json(res, 400, { error: 'bad_request' }, origin);
+    }
+    // The page limits these itself (once per case change or five presses), so each one is logged.
+    if (body?.['note'] === 'history-retry') {
+      const basis = typeof body['basis'] === 'string' && Object.hasOwn(HISTORY_RETRY_BASES, body['basis']) ? body['basis'] : null;
+      const age = body['ageSec'];
+      if (!basis || typeof age !== 'number' || !Number.isInteger(age) || age < 0 || age > 31_536_000) return json(res, 400, { error: 'bad_request' }, origin);
+      const chat = conversationId(body['conversationId']);
+      logInfo(`bridge: ${chat ? `the page of ${chat}` : 'a ChatGPT page'} pressed ChatGPT's history Retry without a fresh word from the app: ${HISTORY_RETRY_BASES[basis]} (${age} s)`);
+      return json(res, 200, { ok: true }, origin);
     }
     if (body?.['note'] === 'input-held') {
       const reason = typeof body['reason'] === 'string' && Object.hasOwn(HELD_INPUT_REASONS, body['reason']) ? body['reason'] : null;
