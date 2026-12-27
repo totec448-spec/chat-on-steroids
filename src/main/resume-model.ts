@@ -47,6 +47,7 @@ export function wakeModelSelection(requested: { model: string | null; reasoningE
 function offeredSelection(requested: { model: string; reasoningEffort: ReasoningEffort | null } | null | undefined, which: string, what: string, target: string): Selection {
   key = which;
   if (!requested) return { model: null, reasoningEffort: null };
+  if (/^cos-row-[0-9a-f]{8}(?:-[a-zA-Z0-9._-]+)?$/.test(requested.model)) return { model: requested.model, reasoningEffort: requested.reasoningEffort };
   const catalog = getChatModels();
   const retainedAfterFailure = catalog.state === 'ready' && Boolean(catalog.error) && catalog.models.length > 0;
   if (catalog.state === 'unknown' || catalog.state === 'pending' || retainedAfterFailure) {

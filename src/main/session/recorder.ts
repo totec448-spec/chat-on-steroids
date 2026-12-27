@@ -2346,6 +2346,7 @@ export interface ChatObservation {
   traces?: import('./request-trace.js').RequestTrace[];
   /** Current native selection evidence, not a historical message or requested worker model. */
   model?: string;
+  pickerRow?: string;
   reasoningEffort?: import('../../shared/session.js').ReasoningEffort;
   /** True when `time` is ChatGPT's own authored create_time, not local observation time. */
   authoredTime?: boolean;
@@ -2848,7 +2849,7 @@ async function recordChatObservationsNow(
     };
     switch (item.kind) {
       case 'model_selection':
-        if (item.model) await observeSessionModel(sessionId, conversationId, item.model, item.time, item.reasoningEffort);
+        if (item.model) await observeSessionModel(sessionId, conversationId, item.model, item.time, item.reasoningEffort, item.pickerRow);
         break;
       case 'conversation_title':
         // Apply after canonical messages so legacy preview proof exists in either batch order.

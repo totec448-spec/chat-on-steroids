@@ -2125,6 +2125,24 @@ it('discovers both native versions, selects exact worker lanes and restores the 
   expect(f.doc.querySelector('[data-model-picker-view]')).toBeNull();
   expect(f.api.visibleModelSelection()).toEqual({ model: 'future-pro', reasoningEffort: 'pro' });
 });
+it('refreshes native row proof in the same turn instead of trusting a stale picker stamp', async () => {
+  const f = fixture();
+  await f.ask('clf-picker-ask');
+  const current = f.api.visibleModelSelection(true);
+  expect(current?.pickerRow).toMatch(/^cos-row-/);
+  const trigger = f.doc.querySelector('[data-clf-selected-row]')!;
+  trigger.setAttribute('data-clf-selected-row','cos-row-deadbeef');
+  expect(f.api.visibleModelSelection(true)?.pickerRow).toBe('cos-row-deadbeef');
+  expect(f.api.visibleModelSelection(true,true)).toEqual(current);
+  const second = f.selections[0]![1]!;
+  second.reasoningEffort = 'medium'; // now two available buckets match the formerly unique proof
+  expect(f.api.visibleModelSelection(true,true)).toBeNull();
+  second.reasoningEffort = 'high';
+  expect(f.api.visibleModelSelection(true,true)).toEqual(current);
+  const win = f.win as any;
+  win.removeEventListener('clf-picker-check',win.__clfFiberHelper.checkPicker);
+  expect(f.api.visibleModelSelection(true,true)).toBeNull();
+});
 it('maps native lane labels over transport effort values (Pro/Extra High lanes)', async () => {
   const f = fixture();
   // The live Pro and Extra High lanes report medium/max as transport reasoningEffort;
@@ -2146,7 +2164,14 @@ it('joins one model\'s Instant and thinking lanes into one family, and selects e
     { model: 'gpt-6-thinking', modelLabel: 'GPT-6', reasoningEffort: 'high', powerSettingIndex: 2 });
   f.props.selectedLabelCandidate = f.selections[0]![1];
   const models = await f.api.inspectModelSettings();
-  expect(models.find((m: any) => m.id === 'gpt-6')).toEqual({ id: 'gpt-6', label: 'GPT-6', efforts: ['none', 'medium', 'high'], aliases: ['gpt-6', 'gpt-6-thinking'] });
+  const row = { row: 'cos-row-c1e33084', label: 'GPT-5.6 Sol' }; // The fixture's unchanged native version row.
+  expect(models.find((m: any) => m.id === 'gpt-6')).toEqual({
+    id: 'gpt-6', label: 'GPT-6', efforts: ['none', 'medium', 'high'], aliases: ['gpt-6', 'gpt-6-thinking'],
+    legacyPickerRows: [
+      {...row, effort: 'none', providerModel: 'gpt-6'}, {...row, effort: 'medium', providerModel: 'gpt-6-thinking'},
+      {...row, effort: 'high', providerModel: 'gpt-6-thinking'}
+    ]
+  });
   // Each effort still selects its own lane, by the family or by the lane's exact id.
   expect(await f.api.selectModelSettings('gpt-6', 'none')).toBe(true);
   expect(f.api.visibleModelSelection()).toEqual({ model: 'gpt-6', reasoningEffort: 'none' });

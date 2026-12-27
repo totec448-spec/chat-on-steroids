@@ -4562,6 +4562,9 @@ select option::checkmark { order: 1; margin-inline-start: auto; color: var(--ink
 #composerModelOptions { display: grid; gap: 3px; border-top: 1px solid var(--edge); margin-top: 12px; padding-top: 8px; }
 @media (prefers-reduced-motion: reduce) { #composerModelChoices { transition: none; } }
 #composerModelChoices .model-choice { min-height: 40px; justify-content: space-between; padding: 10px 12px; }
+#composerModelOptions details .model-choice { width: 100%; }
+#composerModelOptions details button.model-choice { padding-inline-start: 24px; }
+#composerModelOptions summary { cursor: pointer; }
 #composerModelChoices .model-choice[aria-pressed=true] { background: var(--control-selected); }
 #composerModelChoices .model-choice .ico { visibility: hidden; }
 #composerModelChoices .model-choice[aria-pressed=true] .ico { visibility: visible; }

@@ -794,3 +794,89 @@ it('offers Off, the Goal chat\'s own model and this account\'s models for the st
   expect(reviewer.selectedOptions[0]!.disabled).toBe(true);
   expect(reviewer.selectedOptions[0]!.textContent).toBe('retired-model · not verified');
 });
+
+it('groups native versions and older models without merging execution choices', async () => {
+  dom = new JSDOM(await readFile('src/renderer/index.html', 'utf8'));
+  vi.stubGlobal('window',dom.window); vi.stubGlobal('document',dom.window.document);
+  const prefix='cos-row-1234abcd-', direct='cos-row-2345bcde';
+  const models=[
+    { id:direct,label:'GPT-6.2 Sol',efforts:['none'] },
+    ...[['a','6.2 Sol',['none']],['b','6.2 Sol',['medium','high']],['c','6.3 Astra',['low','medium']]].map(([id,name,efforts])=>({
+      id:prefix+id,label:'Standard · '+name,efforts
+    })),
+    {id:'cos-row-3456cdef',label:'Old model',efforts:['none'],pickerSubmenu:'Äldre modeller'}
+  ];
+  Object.assign(dom.window,{api:{getChatModels:async()=>({ok:true,data:{state:'ready',models}})}});
+  const {initChatModels,applyChatModels,composerSendModel}=await import('../src/renderer/chat-models.js');
+  initChatModels();applyChatModels({multiAgent:{},goal:{}} as Config);await Promise.resolve();
+  const doc=dom.window.document, choices=doc.getElementById('composerModelOptions')!;
+  expect([...choices.querySelectorAll(':scope > button')].map(b=>b.textContent)).toEqual(['Automatic','GPT-6.2 Sol','Standard']);
+  expect(choices.querySelector('details > summary')?.textContent).toBe('Äldre modeller');
+  expect(choices.querySelector('details > button')?.textContent).toBe('Old model');
+  choices.querySelector<HTMLButtonElement>('[data-model="'+prefix+'a"]')!.click();
+  const slider=doc.querySelector<HTMLInputElement>('#composerPowerChoices input')!;
+  expect(slider.max).toBe('4');
+  for(const [i,[id,effort]] of [['a','none'],['b','medium'],['b','high'],['c','low'],['c','medium']].entries()){
+    slider.value=String(i);slider.dispatchEvent(new dom.window.Event('input'));
+    expect(composerSendModel()).toEqual({model:prefix+id,reasoningEffort:effort});
+  }
+  choices.querySelector<HTMLButtonElement>('[data-model="'+direct+'"]')!.click();
+  expect(composerSendModel()).toEqual({model:direct,reasoningEffort:'none'});
+});
+
+it.each([false, true])('clears a stale scoped effort warning after explicit confirmation (single=%s)', async single => {
+  dom = new JSDOM(await readFile('src/renderer/index.html', 'utf8'));
+  vi.stubGlobal('window', dom.window); vi.stubGlobal('document', dom.window.document);
+  const row = 'cos-row-01234567', models = [{ id: row, label: 'Native', efforts: single ? ['low'] : ['low', 'high'] }];
+  Object.assign(dom.window, { api: { getChatModels: async () => ({ ok: true, data: { state: 'ready', models } }) } });
+  const { initChatModels, applyChatModels, applyComposerSessionModel, composerSendModel } = await import('../src/renderer/chat-models.js');
+  initChatModels(); applyChatModels({ multiAgent: {}, goal: {} } as Config); await Promise.resolve();
+  applyComposerSessionModel('existing', { model: row, reasoningEffort: 'medium', observedAt: 1 });
+  const doc = dom.window.document, status = doc.getElementById('composerModelStatus')!;
+  expect(status.hidden).toBe(false); expect(status.textContent).toContain('Previous selection unavailable');
+  expect(composerSendModel()).toBeNull();
+  if (single) doc.querySelector<HTMLButtonElement>('.power-single')!.click();
+  else {
+    const slider = doc.querySelector<HTMLInputElement>('#composerPowerChoices input')!;
+    slider.focus(); slider.value = '1'; slider.dispatchEvent(new dom.window.Event('input'));
+    expect(doc.activeElement).toBe(slider);
+    expect(doc.querySelector('#composerPowerChoices input')).toBe(slider);
+  }
+  expect(status.hidden).toBe(true); expect(status.textContent).not.toContain('Previous selection unavailable');
+  expect(composerSendModel()).toEqual({ model: row, reasoningEffort: single ? 'low' : 'high' });
+});
+
+it('sends an observed legacy row by its scoped ID only with unambiguous catalog evidence, and explains how to recover otherwise', async () => {
+  dom = new JSDOM(await readFile('src/renderer/index.html','utf8'));
+  vi.stubGlobal('window',dom.window); vi.stubGlobal('document',dom.window.document);
+  const row='cos-row-01234567', provider='gpt-test', effort='none' as const;
+  const legacy={id:provider,label:'Family',efforts:[effort]};
+  let changed!: (catalog: any)=>void;
+  Object.assign(dom.window,{api:{onChatModelsChanged:(fn:typeof changed)=>{changed=fn;},
+    getChatModels:async()=>({ok:true,data:{state:'ready',models:[legacy]}})}});
+  const {initChatModels,applyChatModels,applyComposerSessionModel,composerSendModel}=await import('../src/renderer/chat-models.js');
+  initChatModels();applyChatModels({multiAgent:{},goal:{}} as Config);await Promise.resolve();
+  applyComposerSessionModel('existing',{model:row,providerModel:provider,reasoningEffort:effort,observedAt:10});
+  const status=dom.window.document.getElementById('composerModelStatus')!;
+  expect(status.hidden).toBe(false);expect(status.textContent).toContain('Choose an available model and effort');
+  expect(composerSendModel()).toBeNull(); // Family exists but cannot stand in for the row.
+  const lane={row,label:'Actual native row',providerModel:provider,effort};
+  const publish=(models:unknown[])=>changed({state:'ready',requestedAt:1,observedAt:2,models});
+  publish([{...legacy,legacyPickerRows:[lane]}]);
+  expect(composerSendModel()).toEqual({model:row,reasoningEffort:effort});
+  expect(status.hidden).toBe(true);
+  for(const lanes of [[{...lane,providerModel:'different'}],[lane,{...lane,providerModel:'different'}],[]]){
+    publish([{...legacy,legacyPickerRows:lanes}]); expect(composerSendModel()).toBeNull();
+  }
+  publish([{id:'cos-row-aaaaaaaa',label:'One',aliases:[provider],efforts:[effort]},
+    {id:'cos-row-bbbbbbbb',label:'Two',aliases:[provider],efforts:[effort]}]);
+  applyComposerSessionModel('old-provider',{model:provider,reasoningEffort:effort,observedAt:11});
+  expect(composerSendModel()).toBeNull(); // One provider alias appears on two genuine rows.
+  applyComposerSessionModel('existing',{model:row,providerModel:provider,reasoningEffort:effort,observedAt:12});
+  publish([]); expect(composerSendModel()).toBeNull(); // No implicit Automatic.
+  publish([{...legacy,legacyPickerRows:[lane]},{id:'cos-row-ffffffff',label:'Another row',efforts:[effort]}]);
+  expect(composerSendModel()).toBeNull(); // A row-based catalog requires actual membership.
+  publish([{...legacy,id:row}]); expect(composerSendModel()).toEqual({model:row,reasoningEffort:effort});
+  publish([legacy]); dom.window.document.querySelector<HTMLButtonElement>('[data-model="gpt-test"]')!.click();
+  expect(composerSendModel()).toEqual({model:provider,reasoningEffort:effort});
+});

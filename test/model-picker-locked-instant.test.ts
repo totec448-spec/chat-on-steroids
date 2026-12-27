@@ -63,7 +63,7 @@ it('reads the reporter\'s exact trigger attributes after a picker read', async (
 it('discovers the Instant fallback instead of failing restore_failed, and names the decision', async () => {
   const f = lockedFixture(), failures: string[] = [];
   expect(await f.api.inspectModelSettings(() => true, (reason: string) => failures.push(reason)))
-    .toEqual([{ id: FALLBACK, label: 'Instant', efforts: ['none'], aliases: [FALLBACK] }]);
+    .toEqual([{ id: FALLBACK, label: 'Instant', efforts: ['none'], aliases: [FALLBACK], legacyPickerRows: [{row:'cos-row-41704246',label:'Current',effort:'none',providerModel:FALLBACK}] }]);
   expect(failures).toEqual(['instant_fallback']);
   expect(f.state.currentBucket).toBe(1);
   expect(panelOpen()).toBeNull();

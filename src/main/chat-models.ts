@@ -15,8 +15,15 @@ const observation = z.object({
     id: z.string().min(1).max(80).regex(/^[a-zA-Z0-9._-]+$/),
     label: z.string().trim().min(1).max(80),
     efforts: z.array(z.enum(REASONING_EFFORTS)).max(REASONING_EFFORTS.length),
+    legacyPickerRows: z.array(z.object({
+      row: z.string().max(80).regex(/^cos-row-[0-9a-f]{8}(?:-[a-zA-Z0-9._-]+)?$/),
+      label: z.string().trim().min(1).max(80), providerModel: z.string().max(80).regex(/^(?!cos-row-)[a-zA-Z0-9._-]+$/),
+      effort: z.enum(REASONING_EFFORTS)
+    }).strict()).max(128).optional(),
+    pickerSubmenu: z.string().trim().min(1).max(80).optional(),
+    pickerLanes: z.array(z.object({ effort: z.enum(REASONING_EFFORTS), name: z.string().trim().min(1).max(80), providerModel: z.string().max(80).regex(/^(?!cos-row-)[a-zA-Z0-9._-]+$/).optional(), caption: z.string().trim().min(1).max(80).optional(), order: z.number().int().min(0).max(127) }).strict()).max(REASONING_EFFORTS.length).optional(),
     aliases: z.array(z.string().min(1).max(80).regex(/^[a-zA-Z0-9._-]+$/)).max(20).optional()
-  }).strict()).min(1).max(20).nullable()
+  }).strict()).min(1).max(128).nullable()
 }).strict();
 const progress = z.object({
   nonce: z.string().uuid(),
@@ -47,7 +54,7 @@ let launch: { nonce: string; allowOpen: boolean; work: Promise<void> } | null = 
 let changed = (): void => {};
 let wake: ((nonce: string, allowOpen: boolean) => Promise<void>) | null = null;
 export async function restoreChatModels(): Promise<void> {
-  const saved = z.object({ observedAt: z.number().finite().positive(), models: observation.shape.models.unwrap() }).strict().safeParse(await readDurable('chat-models'));
+  const saved = z.object({ observedAt: z.number().finite().positive(), models: observation.shape.models.unwrap() }).strict().safeParse(await readDurable('chat-models-v2') ?? await readDurable('chat-models'));
   if (!saved.success || request || catalog.state !== 'unknown') return;
   const models = saved.data.models;
   if (new Set(models.map(model => model.id)).size !== models.length || models.some(model => new Set(model.efforts).size !== model.efforts.length)) return;
@@ -88,7 +95,7 @@ export function observeSelectionCatalog(raw: unknown): boolean {
     logInfo('model discovery selection observation skipped reason=invalid_catalog'); return false;
   }
   catalog = { ...catalog, state: 'ready', models, observedAt: Date.now(), waiting: undefined, error: undefined };
-  writeDurableSoon('chat-models', { observedAt: catalog.observedAt, models });
+  writeDurableSoon('chat-models-v2', { observedAt: catalog.observedAt, models });
   logInfo(`model discovery observed models=${models.length} reason=fresh chat selection`);
   changed(); return true;
 }
@@ -160,8 +167,8 @@ export function refreshForUnoffered(saved: string): void {
   unofferedAsked.add(saved);
   requestChatModels(false);
 }
-export function pendingChatModelRequest(): { nonce: string; expiresAt: number; allowOpen: boolean } | null {
-  expire(); return request ? { ...request } : null;
+export function pendingChatModelRequest(): { nonce: string; expiresAt: number; allowOpen: boolean; catalogVersion: 2 } | null {
+  expire(); return request ? { ...request, catalogVersion: 2 } : null;
 }
 export function observeChatModels(raw: unknown): boolean {
   expire();
@@ -190,7 +197,7 @@ export function observeChatModels(raw: unknown): boolean {
     : 'ChatGPT model choices could not be confirmed. Check the native picker in the selected browser, then retry.';
   if (models) {
     catalog = { ...catalog, state: 'ready', models, observedAt: Date.now(), waiting: undefined, error: undefined };
-    writeDurableSoon('chat-models', { observedAt: catalog.observedAt, models });
+    writeDurableSoon('chat-models-v2', { observedAt: catalog.observedAt, models });
   } else failed(error);
   request = null;
   if (deadline) clearTimeout(deadline); deadline = null;
