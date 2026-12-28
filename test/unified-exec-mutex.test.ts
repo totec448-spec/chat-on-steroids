@@ -56,7 +56,7 @@ it('does not let a lock attempt barge ahead of an already queued waiter', async 
   }
 });
 
-it('refuses new capacity without evicting a completed unread result', async () => {
+it('admits work after stream closure without evicting a completed unread result', async () => {
   const manager = new UnifiedExecProcessManager(DEFAULT_MAX_BACKGROUND_TERMINAL_TIMEOUT_MS);
   const unreadId = manager.allocateProcessId();
   const request = (processId: number, command: string, yieldTimeMs: number) => ({
@@ -85,6 +85,17 @@ it('refuses new capacity without evicting a completed unread result', async () =
     ]);
 
     while (fillerIds.length < MAX_UNIFIED_EXEC_PROCESSES - 1) fillerIds.push(manager.allocateProcessId());
+    // Exit may precede stream closure. Wait until the unread result is immutable.
+    const owned = new Set([unreadId]);
+    const publication = { completedAt: null, failed: false };
+    await expect.poll(async () => (await manager.offerCompletedOutput(owned, publication, 256))?.exitCode,
+      { timeout: 5_000 }).toBe(7);
+    publication.failed = true;
+    const admitted = await manager.execCommand(request(manager.allocateProcessId(), "console.log('admitted')", 5000));
+    expect(admitted.exitCode).toBe(0);
+    expect(admitted.rawOutput.toString('utf8')).toContain('admitted');
+    // 64 independent reservations still prevent another spawn.
+    fillerIds.push(manager.allocateProcessId());
     const refusedId = manager.allocateProcessId();
     await expect(manager.execCommand(request(refusedId, "console.log('must-not-run')", 100))).rejects.toThrow(
       `too many retained terminal sessions (limit ${MAX_UNIFIED_EXEC_PROCESSES})`
@@ -106,4 +117,32 @@ it('refuses new capacity without evicting a completed unread result', async () =
     for (const processId of fillerIds) manager.releaseProcessId(processId);
     await manager.terminateAllProcesses();
   }
+});
+
+it('counts starting and draining sessions and bounds the unread overflow', () => {
+  // Exercise the exact admission boundary without starting dozens of OS processes.
+  const manager = new UnifiedExecProcessManager(DEFAULT_MAX_BACKGROUND_TERMINAL_TIMEOUT_MS);
+  const entries = manager['processes'];
+  const incoming = manager.allocateProcessId();
+  const check = () => manager['ensureProcessCapacity'](incoming);
+  const closed = { hasExited: () => true, outputClosed: true };
+  function add(process: typeof closed, initialExecCommandActive = false) {
+    const processId = manager.allocateProcessId();
+    entries.set(processId, { processId, process, initialExecCommandActive } as NonNullable<ReturnType<typeof entries.get>>);
+    return processId;
+  }
+  for (let i = 1; i < MAX_UNIFIED_EXEC_PROCESSES; i++) manager.allocateProcessId();
+  for (const reserve of [
+    () => add({ ...closed, hasExited: () => false }),
+    () => add({ ...closed, outputClosed: false }),
+    () => add(closed, true)
+  ]) {
+    const id = reserve();
+    expect(check).toThrow('too many retained terminal sessions');
+    manager.releaseProcessId(id);
+  }
+  for (let i = 0; i < 64; i++) add(closed);
+  expect(check).not.toThrow();
+  add(closed);
+  expect(check).toThrow('too many retained terminal sessions');
 });
