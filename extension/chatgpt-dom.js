@@ -4204,6 +4204,16 @@ var CLF_DOM = (() => {
     const ui = modelPickerAccess(canTouch, () => { nativeOwned = nativeOwned || nativeReasoningOwned(); });
     const result = new Map();
     let original = null, previous = null, restored = false, closed = false, skipped = 0, fallback = false;
+    const skippedVersions = [];
+    const skippedVersionName = version => {
+      let name = null;
+      for (const value of [version?.label, version?.id]) {
+        if (typeof value !== 'string') continue;
+        const candidate = value.trim();
+        if (/^[\p{L}\p{N}._: -]{1,80}$/u.test(candidate)) { name = candidate; break; }
+      }
+      return name && skippedVersions.length < 20 && !skippedVersions.includes(name) ? name : null;
+    };
     const onFallback = () => { fallback = true; };
     document.addEventListener('pointerdown', interrupt, true);
     document.addEventListener('keydown', interrupt, true);
@@ -4225,7 +4235,12 @@ var CLF_DOM = (() => {
         if (version.id === original.version) continue;
         const state = await ui.version(version.id, original.version);
         if (!inspecting()) break;
-        if (!state) { skipped += 1; continue; }
+        if (!state) {
+          skipped += 1;
+          const name = skippedVersionName(version);
+          if (name) skippedVersions.push(name);
+          continue;
+        }
         inspectedPanel = document.querySelector(PICKER);
         collectModelChoices(result, state);
       }
@@ -4268,8 +4283,8 @@ var CLF_DOM = (() => {
     if (!restored) failure('restore_failed');
     if (!closed) failure('picker_close_failed');
     if (!inspecting()) { failure('inspection_failed'); return null; }
+    if (skipped) failure('versions_skipped', skippedVersions);
     if (!restored || !closed || !result.size) return null;
-    if (skipped) failure('versions_skipped');
     // The catalog is the account's own: the Instant fallback only, named so the app logs why (#2571).
     if (fallback) failure('instant_fallback');
     return [...result.values()];
