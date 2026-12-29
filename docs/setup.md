@@ -160,6 +160,29 @@ A read that waits on something the app cannot answer within 15 seconds gets `504
 Turning the switch off, or quitting, stops the listener and removes both files. A crash can leave
 them behind, so a caller should treat a refused connection as "not running".
 
+### Using the API with Hermes Agent
+
+Hermes Agent can call the local Control API as an external tool. CoS is not an OpenAI-compatible
+model endpoint: its event stream contains recorded chat events, not token deltas, and the model
+list is an account-observed picker snapshot, not a list of API model identifiers.
+
+For a local agent integration:
+
+1. Enable the Control API and, only if you want the agent to send messages, Allow actions.
+   Check `/v1/health` before using the action routes. Keep the endpoint and token on this machine.
+2. Read `/v1/models` and let the person choose one published model and effort pair. If the
+   catalog is not ready, refresh it in CoS. Do not substitute another model or effort when the
+   selected pair is refused.
+3. Send an ordinary message through `POST /v1/inputs` with a new UUID; follow the returned local
+   session, input receipt and turn events. A 202 is admission, not delivery or completion.
+4. Treat incomplete, stopped, failed or truncated results as such. A stream disconnect does not
+   authorize a second send. Stop a specific running turn by its `turnId`, or withdraw a pending
+   input when the API permits it. On a provider restriction, stop the affected workflow.
+
+This uses the same outbox, browser and permission controls as the app. It does not grant extra
+model availability, context length or usage allowance. Hermes' own Codex provider stays separate;
+CoS does not currently install a Hermes model-provider plugin.
+
 ## Projects on a server (SSH)
 
 A project can be a folder on another computer that you reach with SSH. Click **+** next to
