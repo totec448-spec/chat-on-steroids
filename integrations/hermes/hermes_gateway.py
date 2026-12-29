@@ -84,8 +84,10 @@ class Gateway:
                 raise GatewayError("Continuation requires a completed Hermes session")
             body["session_id"] = session
         reply = self.request("", body, request_id)
-        return {"task": self.handle(reply.get("run_id")), "status": reply.get("status"),
-                "replayed": reply.get("replayed")}
+        if not isinstance(reply.get("status"), str) or type(reply.get("replayed")) is not bool:
+            raise GatewayError("Unverified Hermes admission. Check Hermes before retrying")
+        return {"task": self.handle(reply.get("run_id")), "status": reply["status"],
+                "replayed": reply["replayed"]}
 
 
 @mcp.tool()

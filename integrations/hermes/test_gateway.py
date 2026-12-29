@@ -7,11 +7,23 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from unittest.mock import patch
+
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 
 class GatewayTests(unittest.IsolatedAsyncioTestCase):
+    def test_missing_replay_flag_does_not_resubmit(self):
+        from hermes_gateway import Gateway, GatewayError
+        with patch.dict("os.environ", {"COS_HERMES_KEY": uuid.uuid4().hex, "COS_HERMES_PORT": "8642"}):
+            gateway = Gateway()
+        reply = {"run_id": "run_" + uuid.uuid4().hex, "status": "queued"}
+        with patch.object(gateway, "request", return_value=reply) as request:
+            with self.assertRaisesRegex(GatewayError, "admission"):
+                gateway.start("test", str(uuid.uuid4()), "")
+            request.assert_called_once()
+
     async def test_stdio_lifecycle(self):
         key = uuid.uuid4().hex
         run = "run_" + uuid.uuid4().hex
@@ -29,11 +41,13 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
                 calls.append((self.command, self.path, body, self.headers.get("Idempotency-Key")))
                 reply = dict(state)
+                if self.path == "/v1/runs":
+                    reply = {"run_id": run, "status": "queued", "replayed": False}
                 if self.path.endswith("/steer"):
                     reply["accepted"] = True
                 if self.path.endswith("/stop"):
                     reply["status"] = "stopping"
-                self.send_response(200)
+                self.send_response(202 if self.path == "/v1/runs" else 200)
                 self.end_headers()
                 self.wfile.write(json.dumps(reply).encode())
 
@@ -57,7 +71,9 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                         return result.structuredContent
 
                     rid = str(uuid.uuid4())
-                    task = (await call("start", prompt="test", request_id=rid))["task"]
+                    admission = await call("start", prompt="test", request_id=rid)
+                    self.assertIs(admission["replayed"], False)
+                    task = admission["task"]
                     self.assertEqual(calls, [("POST", "/v1/runs", {"input": "test"}, "cos-" + rid)])
                     await call("stop", fail=True, task=task + "0")
                     self.assertEqual(len(calls), 1)

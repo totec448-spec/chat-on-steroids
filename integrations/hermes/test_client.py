@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 from types import ModuleType
 import importlib
+import importlib.util
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "cos_provider"))
 from client import CoSError, ControlClient, TurnRecord, compile_prompt
@@ -287,7 +288,24 @@ class LoopbackTests(unittest.TestCase):
 
 
 class ProfileContractTests(unittest.TestCase):
-    """SDK declaration shape only; not a live Hermes runtime test."""
+    """Use the installed SDK when available, with a separate offline contract check."""
+
+    @unittest.skipUnless(importlib.util.find_spec("hermes_sdk"), "Hermes SDK unavailable")
+    def test_real_sdk_registration(self):
+        from hermes_sdk.providers import ProviderProfile
+        import cos_provider
+        profile, = cos_provider.plugin.providers
+        self.assertIsInstance(profile, ProviderProfile)
+        self.assertEqual(profile.name, "cos")
+        self.assertTrue(profile.process_runs_own_tools)
+        with patch.object(cos_provider, "ControlClient") as api:
+            api.return_value.discover.return_value = [
+                cos_provider.client.ModelChoice("fixture", "none", "Fixture")]
+            self.assertEqual(profile.fetch_models(), ["cos/fixture/none"])
+            self.assertEqual(profile.discover_models()[0]["id"], "cos/fixture/none")
+        client = profile.create_client()
+        client.close()
+        self.assertTrue(client.is_closed)
 
     def test_profile_registration_chooses_explicit_delegation(self):
         sdk = ModuleType("hermes_sdk")
@@ -305,8 +323,9 @@ class ProfileContractTests(unittest.TestCase):
         sdk.Plugin = Plugin
         provider_module.ProviderProfile = Profile
         with patch.dict(sys.modules, {"hermes_sdk": sdk, "hermes_sdk.providers": provider_module}):
+            sys.modules.pop("cos_provider", None)
+            sys.modules.pop("cos_provider.client", None)
             module = importlib.import_module("cos_provider")
-            self.addCleanup(sys.modules.pop, "cos_provider", None)
             p = profiles[0]
             self.assertEqual(p.name, "cos")
             self.assertEqual(p.auth_type, "external_process")
