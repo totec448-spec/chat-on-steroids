@@ -115,6 +115,8 @@ class CatalogTests(unittest.TestCase):
 class LoopbackTests(unittest.TestCase):
     def setUp(self):
         self.posts = []
+        self.long_reply = False
+        self.expired = False
         self.catalog = {"state": "ready", "models": [{"id": "model-a", "label": "A", "efforts": ["none"]}]}
         self.token = "fixture-not-a-real-token"
         self.listener = "test-generation"
@@ -151,7 +153,12 @@ class LoopbackTests(unittest.TestCase):
                 if "/events?" in self.path:
                     entries = [event(1, "user_message", inputId=case.receipt["id"], inputDelivery="confirmed",
                                      turnId="turn"), event(2, "turn_start", turnId="turn")]
-                    if case.cancel_on_read:
+                    if case.long_reply and "expandFinal=1" in self.path:
+                        return self.reply({"events": [answer(3, "x"*9000)], "nextFrom": 4})
+                    if case.long_reply:
+                        entries += [dict(answer(3), message=dict(text="x"*4000, chars=9000, truncated=True)),
+                                    event(4, "turn_end", turnId="turn", outcome="completed")]
+                    elif case.cancel_on_read:
                         case.cancel.set()
                     else:
                         entries += [answer(3), event(4, "turn_end", turnId="turn", outcome="completed")]
@@ -195,6 +202,26 @@ class LoopbackTests(unittest.TestCase):
         self.assertEqual(path, "/v1/inputs")
         self.assertEqual((body["model"], body["reasoningEffort"]), ("model-a", "none"))
         self.assertNotIn("sessionId", body)
+
+    def test_long_final_read_without_resend(self):
+        self.long_reply = True
+        self.assertEqual(self.client.run("cos/model-a/none", "test", timeout=3), "x"*9000)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_deadline_stops_bound_running_turn(self):
+        original = self.client.request
+        def request(method, path, **kwargs):
+            page = original(method, path, **kwargs)
+            if "/events?" in path:
+                page["events"] = page["events"][:2]
+                self.expired = True
+            return page
+        with patch.object(self.client, "request", side_effect=lambda method, path, *args, **kw:
+                          original(method, path, *args, **kw) if args else request(method, path, **kw)), \
+                patch("client.time.monotonic", side_effect=lambda: 10 if self.expired else 0):
+            with self.assertRaisesRegex(CoSError, "expired"):
+                self.client.run("cos/model-a/none", "test", timeout=3)
+        self.assertEqual(self.posts[-1], (f"/v1/sessions/{self.posts[0][1]['id']}/stop", {"turnId": "turn"}))
 
     def test_missing_selected_model_does_not_send(self):
         with self.assertRaises(CoSError):
@@ -271,6 +298,41 @@ class ProfileContractTests(unittest.TestCase):
             delegated = p.create_client()
             with self.assertRaises(module.CoSError):
                 delegated.chat.completions.create(model="cos/model-a/none", messages=[], stream=True)
+
+
+class RegressionTests(unittest.TestCase):
+    def test_old_turn_cannot_supply_answer_or_stop_target(self):
+        r = TurnRecord("mine")
+        for item in [event(1, "turn_start", turnId="turn"), answer(2),
+                     event(3, "turn_end", turnId="turn", outcome="completed"),
+                     event(4, "user_message", inputId="mine", inputDelivery="confirmed")]:
+            r.add(item)
+        with self.assertRaises(CoSError):
+            r.turn()
+
+    def test_required_tool_rejected_before_send(self):
+        from client import DelegatedClient
+        with patch("client.ControlClient") as api:
+            for choice in ("required", {"type": "function", "function": {"name": "example"}}):
+                with self.assertRaises(CoSError):
+                    DelegatedClient().create(messages=[dict(role="user", content="test")], tool_choice=choice)
+            api.assert_not_called()
+
+    def test_cancel_is_request_scoped(self):
+        from client import DelegatedClient
+        client = DelegatedClient()
+        with patch("client.ControlClient") as api:
+            def cancel(*args, **kwargs):
+                client.cancel()
+                self.assertTrue(kwargs["cancelled"].is_set())
+                raise CoSError("cancelled")
+            api.return_value.run.side_effect = cancel
+            with self.assertRaises(CoSError):
+                client.create(messages=[dict(role="user", content="test")])
+            api.return_value.run.side_effect = None
+            api.return_value.run.return_value = "next"
+            result = client.create(messages=[dict(role="user", content="next")])
+            self.assertEqual(result.choices[0].message.content, "next")
 
 
 if __name__ == "__main__":

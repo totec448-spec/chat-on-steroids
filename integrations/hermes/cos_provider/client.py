@@ -102,7 +102,26 @@ class TurnRecord:
             raise CoSError("Multiple turns in the delegated chat; cannot attribute the answer")
         if not turns:
             return None
-        return next(iter(turns))
+        turn = next(iter(turns))
+        if not bound:
+            starts = [e["position"] for e in events if e["kind"] == "turn_start" and e.get("turnId") == turn]
+            if not starts:
+                return None
+            if min(starts) <= users[0]["position"] or any(
+                    e["position"] <= users[0]["position"] for e in events if e.get("turnId") == turn):
+                raise CoSError("CoS turn predates the confirmed input")
+        return turn
+
+    def stop_target(self):
+        turn = self.turn()
+        if not turn or not any(e["kind"] == "user_message" and e.get("turnId") == turn
+                               for e in self.events.values()):
+            return None
+        boundaries = [e for e in self.events.values() if e.get("turnId") == turn
+                      and e["kind"] in ("turn_start", "turn_end")]
+        if boundaries and max(boundaries, key=lambda e: e["seq"])["kind"] == "turn_start":
+            return turn
+        return None
 
     def result(self):
         turn = self.turn()
@@ -250,37 +269,53 @@ class ControlClient:
             raise CoSError(f"CoS input {input_id}: admission not verified; check the app before retrying") from None
         record = TurnRecord(input_id)
         cursor, delivered = 0, reply["input"].get("delivery") == "sent"
-        while True:
-            if cancelled.is_set():
-                # The initial send cannot be withdrawn by API. Stop only a positively owned turn.
-                turn = record.turn()
-                if turn:
-                    try:
+        try:
+            while not cancelled.is_set():
+                if not delivered:
+                    rows = self.request("GET", "/v1/inputs?limit=50", timeout=remaining()).get("inputs", [])
+                    for row in rows:
+                        if row.get("id") == input_id:
+                            self.check_receipt(row, input_id, choice)
+                            delivered = row.get("delivery") == "sent"
+                            break
+                page = self.request("GET", f"/v1/sessions/{input_id}/events?from={cursor}&limit=100&kinds=user_message,turn_start,turn_end,assistant_message,chat_error", timeout=remaining())
+                events, next_cursor = page.get("events"), page.get("nextFrom")
+                if (not isinstance(events, list) or type(next_cursor) is not int or next_cursor < cursor
+                        or (events and next_cursor <= cursor)):
+                    raise CoSError("CoS event cursor is invalid")
+                for item in events:
+                    if (item.get("kind") == "assistant_message" and item.get("final") is True
+                            and item.get("message", {}).get("truncated") is True):
+                        seq = item.get("seq")
+                        if type(seq) is not int or not 0 <= seq <= 10_000_000:
+                            raise CoSError("Invalid CoS sequence")
+                        expanded = self.request("GET", f"/v1/sessions/{input_id}/events?from={seq}"
+                                                "&limit=1&kinds=assistant_message&expandFinal=1",
+                                                timeout=remaining()).get("events")
+                        if (not isinstance(expanded, list) or len(expanded) != 1
+                                or any(expanded[0].get(key) != item.get(key) for key in
+                                       ("seq", "position", "kind", "turnId", "messageId", "final"))):
+                            raise CoSError("CoS answer changed during expanded read")
+                        item = expanded[0]
+                    record.add(item)
+                cursor = next_cursor
+                # The input receipt may outlive the limited outbox via the confirmed event.
+                remaining()
+                result = record.result()
+                if not cancelled.is_set() and result is not None and len(events) < 100:
+                    return result
+                if len(events) < 100:
+                    cancelled.wait(min(1.0, remaining()))
+            raise CoSError(f"CoS input {input_id}: cancelled locally. Verify Stop in CoS")
+        finally:
+            if cancelled.is_set() or time.monotonic() >= deadline:
+                try:
+                    turn = record.stop_target()
+                    if turn:
                         self.request("POST", f"/v1/sessions/{input_id}/stop", {"turnId": turn}, timeout=3)
-                    except CoSError:
-                        pass  # No claim of a completed stop; the app remains authoritative.
-                raise CoSError(f"CoS input {input_id}: cancellation requested; verify its state in the app")
-            if not delivered:
-                rows = self.request("GET", "/v1/inputs?limit=50", timeout=remaining()).get("inputs", [])
-                for row in rows:
-                    if row.get("id") == input_id:
-                        self.check_receipt(row, input_id, choice)
-                        delivered = row.get("delivery") == "sent"
-                        break
-            page = self.request("GET", f"/v1/sessions/{input_id}/events?from={cursor}&limit=100&kinds=user_message,turn_start,turn_end,assistant_message,chat_error", timeout=remaining())
-            events, next_cursor = page.get("events"), page.get("nextFrom")
-            if (not isinstance(events, list) or type(next_cursor) is not int or next_cursor < cursor
-                    or (events and next_cursor <= cursor)):
-                raise CoSError("CoS event cursor is invalid")
-            for item in events:
-                record.add(item)
-            cursor = next_cursor
-            # The input receipt may outlive the limited outbox via the confirmed event.
-            result = record.result()
-            if not cancelled.is_set() and result is not None and len(events) < 100:
-                return result
-            if len(events) < 100:
-                cancelled.wait(min(1.0, remaining()))
+                except CoSError:
+                    pass  # Local termination never proves a remote stop.
+
 
 
 class DelegatedClient:
@@ -292,12 +327,14 @@ class DelegatedClient:
         self.base_url = "process://cos"
         self.api_key = "cos"
         self.is_closed = False
-        self._cancelled = threading.Event()
+        self._active = None
         self._lock = threading.Lock()
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
 
     def cancel(self):
-        self._cancelled.set()
+        with self._lock:
+            if self._active is not None:
+                self._active.set()
 
     def close(self):
         self.is_closed = True
@@ -306,17 +343,20 @@ class DelegatedClient:
     def create(self, *, model=None, messages=None, stream=False, timeout=None, **kwargs):
         if stream:
             raise CoSError("CoS records complete events, not native token streaming")
-        if self.is_closed or self._cancelled.is_set():
-            raise CoSError("CoS client is closed or cancelled")
-        if not self._lock.acquire(blocking=False):
-            raise CoSError("CoS client already owns an active request")
+        if kwargs.get("tool_choice") not in (None, "auto", "none") or kwargs.get("function_call") not in (None, "none"):
+            raise CoSError("CoS cannot satisfy required Hermes tool calls")
+        with self._lock:
+            if self.is_closed or self._active is not None:
+                raise CoSError("CoS client is closed or busy")
+            self._active = cancelled = threading.Event()
         try:
             text = compile_prompt(messages)
             seconds = min(1800, timeout) if isinstance(timeout, (int, float)) and timeout > 0 else 120
-            result = ControlClient().run(model, text, timeout=seconds, cancelled=self._cancelled)
+            result = ControlClient().run(model, text, timeout=seconds, cancelled=cancelled)
             message = SimpleNamespace(content=result, tool_calls=None, reasoning=None,
                                       reasoning_content=None, reasoning_details=None)
             return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")],
                                    usage=None, model=model)
         finally:
-            self._lock.release()
+            with self._lock:
+                self._active = None

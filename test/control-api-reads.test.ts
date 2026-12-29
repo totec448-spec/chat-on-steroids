@@ -482,6 +482,17 @@ describe('sessions', () => {
 });
 
 describe('session events', () => {
+  it('expands only a single requested final assistant message', async () => {
+    const route = `/v1/sessions/${sessionId}/events?expandFinal=1`;
+    for (const suffix of ['', '&limit=1', '&limit=2&kinds=assistant_message', '&limit=1&kinds=user_message']) {
+      expect((await call(route + suffix)).status).toBe(400);
+    }
+    const expanded = await call(route + '&limit=1&kinds=assistant_message&from=0');
+    expect(expanded.status).toBe(200);
+    expect(expanded.body.events).toHaveLength(1);
+    expect(expanded.body.events[0].message).toEqual({ text: 'x'.repeat(9_000), chars: 9_000, truncated: false });
+  });
+
   it('projects each kind through its allowlist and cuts long text', async () => {
     const { body } = await call(`/v1/sessions/${sessionId}/events`);
     expect(body.events.map((event: { kind: string }) => event.kind)).toEqual(['user_message', 'assistant_message', 'tool_call', 'note', 'turn_end']);

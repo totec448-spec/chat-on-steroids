@@ -6751,7 +6751,7 @@ one per read, cleared when the request is answered.
 
 The read routes (`control-reads.ts`) are `GET /v1/sessions`, `/v1/sessions/{id}`,
 `/v1/sessions/{id}/events`, `/v1/inputs`, `/v1/agents`, `/v1/log` and `/v1/models` (the saved
-model catalog; reading it never starts discovery). Each asks the owner that
+model catalog; reading it never starts discovery). The paged events route accepts `expandFinal=1` only with `limit=1&kinds=assistant_message`. It returns up to 256,000 UTF-16 units of a recorded final message after masking. Stored truncation remains visible. Other messages and SSE keep their existing limits. Each asks the owner that
 already feeds the renderer (`session/read-model.ts`, `listInputs`, `swarmState`, `getLog`, `getChatModels`) and
 projects the answer through an allowlist, so a field an owner grows later stays private until
 it is named there. `/v1/agents` mirrors the broker's `retainedHistory` boolean so a watcher can

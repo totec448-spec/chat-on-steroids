@@ -32,11 +32,14 @@ provider context guarantee). No attachments, images, Hermes function-call replay
 system role transport, persistent remote chat mapping, token deltas or reasoning trace are
 claimed. The adapter polls the recorded events with a deadline and returns only a completed
 turn attributed to its own confirmed input. CoS projects/redacts event text and caps messages
-at 4,000 characters. A truncated final is an error, not a successful result.
+at 4,000 characters by default. For a clipped final the adapter requests the same revision
+with expandFinal=1 (requires the accompanying CoS change, up to 256,000 UTF-16 units).
+A changed revision, an older server rejecting expansion or persistent truncation fails the call.
+Required Hermes tool calls are refused. Optional tool schemas are not forwarded.
 
 An unconfirmed admission, blocking provider error, foreign turn, unavailable model, changed
 listener or expired wait requires a human check. The adapter never repeats a POST or chooses
-a fallback model. A cancellation requests Stop only when the exact own turn is known; it
+a fallback model. Cancellation or deadline expiry requests Stop only for an explicitly bound, running turn; it
 does not prove the browser stopped, and an opening chat may need to be stopped in CoS.
 No provider usage estimates or additional allowances are asserted.
 
