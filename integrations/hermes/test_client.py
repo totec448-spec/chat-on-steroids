@@ -47,6 +47,17 @@ class TurnTests(unittest.TestCase):
                     event(6, "turn_end", turnId="turn", outcome="completed"))
         self.assertEqual(self.r.result(), "new\n\nsecond")
 
+    def test_conflicting_revision_fails(self):
+        self.record(answer(3))
+        with self.assertRaises(CoSError):
+            self.record(answer(3, "different"))
+
+    def test_malformed_event_fails_closed(self):
+        for bad in (None, {}, answer(-1), dict(answer(3), turnId=[]),
+                    dict(answer(3), message=None)):
+            with self.subTest(bad=bad), self.assertRaises(CoSError):
+                self.record(bad)
+
     def test_unrelated_turn_fails(self):
         self.record(self.confirmed(), event(2, "turn_start", turnId="other"))
         with self.assertRaises(CoSError):
@@ -206,6 +217,21 @@ class LoopbackTests(unittest.TestCase):
     def test_long_final_read_without_resend(self):
         self.long_reply = True
         self.assertEqual(self.client.run("cos/model-a/none", "test", timeout=3), "x"*9000)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_mismatched_expanded_message_never_replayed(self):
+        self.long_reply = True
+        original = self.client.request
+
+        def request(method, path, *args, **kwargs):
+            page = original(method, path, *args, **kwargs)
+            if "expandFinal=1" in path:
+                page["events"][0]["messageId"] = "other"
+            return page
+
+        with patch.object(self.client, "request", side_effect=request):
+            with self.assertRaisesRegex(CoSError, "changed"):
+                self.client.run("cos/model-a/none", "test", timeout=3)
         self.assertEqual(len(self.posts), 1)
 
     def test_deadline_stops_bound_running_turn(self):

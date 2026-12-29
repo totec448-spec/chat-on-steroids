@@ -72,12 +72,22 @@ class TurnRecord:
         self.input_id = input_id
         self.events = {}
 
-    def add(self, event):
+    @staticmethod
+    def validate(event):
+        if (not isinstance(event, dict) or not isinstance(event.get("kind"), str)
+                or (event.get("turnId") is not None and not isinstance(event["turnId"], str))
+                or (event["kind"] == "assistant_message" and not isinstance(event.get("message"), dict))):
+            raise CoSError("Malformed CoS event; result is unverified")
         if (type(event.get("position")) is not int or type(event.get("seq")) is not int
-                or event.get("unreadable")):
+                or event["position"] < 0 or event["seq"] < 0 or event.get("unreadable")):
             raise CoSError("Unreadable CoS event; result is unverified")
+
+    def add(self, event):
+        self.validate(event)
         position = event["position"]
         previous = self.events.get(position)
+        if previous is not None and previous["seq"] == event["seq"] and previous != event:
+            raise CoSError("Conflicting CoS event revision")
         if previous is None or previous["seq"] < event["seq"]:
             self.events[position] = event
         if len(self.events) > MAX_EVENTS:
@@ -234,7 +244,7 @@ class ControlClient:
 
     @staticmethod
     def check_receipt(row, input_id, choice):
-        if (row.get("id") != input_id or row.get("sessionId") != input_id
+        if (not isinstance(row, dict) or row.get("id") != input_id or row.get("sessionId") != input_id
                 or row.get("model") != choice.model or row.get("reasoningEffort") != choice.effort):
             raise CoSError("CoS receipt does not match this input, session and picker selection")
         if row.get("delivery") in ("not_sent", "unconfirmed") or row.get("state") in ("cancelled", "failed"):
@@ -273,6 +283,8 @@ class ControlClient:
             while not cancelled.is_set():
                 if not delivered:
                     rows = self.request("GET", "/v1/inputs?limit=50", timeout=remaining()).get("inputs", [])
+                    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                        raise CoSError("Malformed CoS input list")
                     for row in rows:
                         if row.get("id") == input_id:
                             self.check_receipt(row, input_id, choice)
@@ -284,6 +296,7 @@ class ControlClient:
                         or (events and next_cursor <= cursor)):
                     raise CoSError("CoS event cursor is invalid")
                 for item in events:
+                    record.validate(item)
                     if (item.get("kind") == "assistant_message" and item.get("final") is True
                             and item.get("message", {}).get("truncated") is True):
                         seq = item.get("seq")
@@ -292,7 +305,7 @@ class ControlClient:
                         expanded = self.request("GET", f"/v1/sessions/{input_id}/events?from={seq}"
                                                 "&limit=1&kinds=assistant_message&expandFinal=1",
                                                 timeout=remaining()).get("events")
-                        if (not isinstance(expanded, list) or len(expanded) != 1
+                        if (not isinstance(expanded, list) or len(expanded) != 1 or not isinstance(expanded[0], dict)
                                 or any(expanded[0].get(key) != item.get(key) for key in
                                        ("seq", "position", "kind", "turnId", "messageId", "final"))):
                             raise CoSError("CoS answer changed during expanded read")
