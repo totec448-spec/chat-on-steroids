@@ -178,7 +178,11 @@ called directly. Each connector has its own `exec`, limited to its own tools.
 ### Browser tools (all platforms)
 
 `browser_tabs` lists and opens tabs in the user's existing Chrome, Edge or Brave through the
-companion extension and attaches or releases them. `browser_snapshot` reads a tab's DOM without
+companion extension and attaches or releases them. Set `ownedOnly:true` on a list to return only
+tabs held by the exact session/request and its proved request aliases, before text filtering,
+pagination and counts. Anonymous callers and older extensions that do not confirm the filter
+are refused. This is a discovery filter, not an independent browser profile or a restriction on
+the existing general inspection permissions. `browser_snapshot` reads a tab's DOM without
 attaching, including protected ChatGPT tabs. An attached tab also accepts `browser_screenshot`,
 `browser_navigate`, `browser_action` (click, hover, fill, type, select, key, scroll, drag and
 dialogs), `browser_evaluate`, `browser_console` and `browser_network`. Input works in the
