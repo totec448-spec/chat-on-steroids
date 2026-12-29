@@ -181,7 +181,8 @@ For a local agent integration:
 
 This uses the same outbox, browser and permission controls as the app. It does not grant extra
 model availability, context length or usage allowance. Hermes' own Codex provider stays separate;
-CoS does not currently install a Hermes model-provider plugin.
+CoS does not automatically install a Hermes model-provider plugin. See the
+[experimental optional adapter](../integrations/hermes/README.md) for the delegated-text draft.
 
 ## Projects on a server (SSH)
 

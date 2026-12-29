@@ -1,0 +1,4 @@
+name: cos
+kind: model-provider
+version: 0.1.0
+description: Experimental delegated text provider for Chat On Steroids
