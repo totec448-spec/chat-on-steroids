@@ -2,6 +2,7 @@ import type { TurnTrace } from '../shared/turn-trace.js';
 import { ui, t, tn } from './i18n.js';
 import type { AgentInfo, SessionSummary, SessionEvent } from '../shared/session.js';
 import type { MultiAgentSettings } from '../shared/types.js';
+import { chatUsesProModel } from '../shared/chat-models.js';
 import { workerReportedFinish } from '../shared/session-activity.js';
 import { evaluateWorkerOverviewHealth } from '../shared/agent-health.js';
 import { workerOwnTask } from '../shared/worker-brief.js';
@@ -292,7 +293,9 @@ export function createAgentPanel(options: {
       if (pane.hidden) return;
       const latest = workers.find(worker => worker.id === selected);
       if (!selected || !latest) list();
-      else if (latest.updatedAt !== previous?.updatedAt) void open(latest.id, true);
+      // A model-only observation keeps updatedAt, yet an open notice reads whether the model is Pro
+      // (the maximum-length card's advice), so that classification is part of what refreshes the view.
+      else if (latest.updatedAt !== previous?.updatedAt || chatUsesProModel(latest) !== chatUsesProModel(previous)) void open(latest.id, true);
     }
   };
 }

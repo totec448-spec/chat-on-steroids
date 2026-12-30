@@ -45,7 +45,15 @@ var CLF_DOM = (() => {
   const STOP =
     'button[data-testid="stop-button"], button[data-testid="composer-stop-button"], ' +
     'button[aria-label="Stop streaming"], button[aria-label="Stop generating"], button[aria-label="Stop answering"]';
-  const SEND = 'button[data-testid="send-button"], form button[aria-label^="Send" i], form[data-chatgpt-composer] button[type="submit"]';
+  /**
+   * ChatGPT's current composer (measured on a Russian page, #2631) marks its Send control with
+   * `data-composer-primary-action` and `type="submit"`, on a form without `data-chatgpt-composer`
+   * and with a translated label. Neither the label nor the form mark is needed: the control is
+   * identified by what it is. `sendControls` keeps Stop out of it, and voice is `type="button"`.
+   */
+  const SEND_PRIMARY = 'form button[type="submit"][data-composer-primary-action]';
+  const SEND = 'button[data-testid="send-button"], form button[aria-label^="Send" i], form[data-chatgpt-composer] button[type="submit"], ' +
+    SEND_PRIMARY;
   /** The composer's own trailing controls, where the send and dictation buttons live. */
   const TRAILING =
     '[data-testid="composer-trailing-actions"], [data-testid="composer-footer-actions"], ' +
@@ -222,6 +230,15 @@ var CLF_DOM = (() => {
 
   /** How an accessible page hides a live region from sight while keeping it announced. */
   const SCREEN_READER_ONLY = '.sr-only, .visually-hidden, [data-testid="visually-hidden"]';
+  // Both native renderers use one of these shapes for authored assistant prose.
+  // Keep message extraction and Retry-card exclusion on the same selector contract.
+  const AUTHORED_ASSISTANT_PROSE = '.markdown, [data-markdown-text-style="assistant-message"]';
+
+  function authoredAssistantProse(node) {
+    return [...node.querySelectorAll(AUTHORED_ASSISTANT_PROSE)]
+      .filter(part => !(part.closest && part.closest('[data-interrupted]')))
+      .filter(part => !(part.closest && part.closest(TOOL)));
+  }
 
   /**
    * Whether a node is rendered for a person to read, rather than only announced.
@@ -285,9 +302,7 @@ var CLF_DOM = (() => {
         if (parts.length > 0) return parts.join('\n');
       }
       if (role === 'assistant') {
-        const parts = [...node.querySelectorAll('.markdown, [data-markdown-text-style="assistant-message"]')]
-          .filter((part) => !(part.closest && part.closest('[data-interrupted]')))
-          .filter((part) => !(part.closest && part.closest(TOOL)))
+        const parts = authoredAssistantProse(node)
           .map((part) => text(part))
           .filter(Boolean);
         if (parts.length > 0) return parts.join('\n\n');
@@ -377,13 +392,24 @@ var CLF_DOM = (() => {
   // The newer shell's wording, measured live after failed stream recovery: "A network error
   // occurred. Please check your connection and try again.", "Resume stream unavailable", and
   // "Stream cache expired" (2026-10-05).
-  function transportFailure(value) {
+  function turkishTransportFailure(value) {
+    const line = String(value || '').replace(/\s+/g, ' ').trim();
+    return /^mesaj akışında hata oluştu\.?$/.test(line.normalize('NFKC').toLocaleLowerCase('tr-TR'));
+  }
+
+  function transportFailure(value, surface = 'authored') {
     const line = String(value || '').replace(/\s+/g, ' ').trim();
     // The same failures on a pt-BR account, as measured 2026-10-12 (a send that never reached the
     // model, and its dropped answer). Only observed wording; other languages stay unrecognised.
     if (/^(?:a entrega da mensagem atingiu o tempo limite(?:\. tente novamente\.?)?|conexão interrompida\.? aguardando a resposta completa\.?)(?: tentar novamente)?$/i.test(line)) return true;
     // The same two on a German account, as measured 2026-10-14 after a long answer's stream broke.
     if (/^(?:zeitüberschreitung bei der übermittlung der nachricht(?:\. bitte versuche es erneut\.?)?|verbindung unterbrochen\.? warten auf die vollständige antwort\.?)(?: erneut versuchen)?$/i.test(line)) return true;
+    // Turkish stream-error notice reported by an operator. Turkish casing maps I/ı
+    // differently from default Unicode lowercasing; normalize the whole line first
+    // while keeping the exact wording separate from account-change/access-limit notices.
+    // This exact Turkish sentence is also ordinary assistant prose (for example, a
+    // translation request). Only classify it when read from a provider notice surface.
+    if (surface === 'provider-notice' && turkishTransportFailure(line)) return true;
     return /^(?:message delivery timed out(?:\. please try again\.?)?|connection interrupted\.? waiting for the complete answer\.?|chatgpt stream recovery polling timed out\.?|stream cache expired\.?|unknown error occurred\.?|there was an error generating (?:a|the) response\.?|error in message stream\.?|network error\.?|a network error occurred\.?(?: please check your connection and try again\.?)?|resume stream unavailable\.?|something went wrong\.?|something went wrong while generating the response(?:\. if this issue persists please contact us through our help center at help\.openai\.com\.?)?\.?)(?: retry)?$/i.test(line);
   }
 
@@ -411,6 +437,8 @@ var CLF_DOM = (() => {
       const english = /^retry$/i.test(label);
       if (!label || !displayed(button)) return null;
       if (!english && button.closest(`${OWN_SURFACES}, .markdown, [data-message-author-role], [hidden], [inert]`)) return null;
+      const authoredMarkdownHasNotice = (candidate, notice) => authoredAssistantProse(candidate).some(prose =>
+        (prose.innerText || prose.textContent || '').replace(/\s+/g, ' ').trim() === notice);
       let node = button.parentElement;
       for (let up = 0; node && up < 8 && node !== document.body; up++, node = node.parentElement) {
         if (node.closest && node.closest(OWN_SURFACES)) return null;
@@ -420,12 +448,16 @@ var CLF_DOM = (() => {
         if (value.length >= 500) return null;
         if (!displayed(node)) continue;
         if (english) {
-          if (transportFailure(value)) return { text: value, node };
+          if (transportFailure(value, 'provider-notice')) return { text: value, node };
+          // The generic English matcher has always accepted its own Retry suffix. Turkish is
+          // exact, so strip this English control label before trying only that new wording.
+          const notice = value.endsWith(label) ? value.slice(0, -label.length).trim() : '';
+          if (notice && !authoredMarkdownHasNotice(node, notice) && turkishTransportFailure(notice)) return { text: notice, node };
           continue;
         }
         if (!value.endsWith(label) || [...node.querySelectorAll('button')].filter(displayed).length !== 1) continue;
         const notice = value.slice(0, -label.length).trim();
-        if (notice && transportFailure(notice)) return { text: notice, node };
+        if (notice && !authoredMarkdownHasNotice(node, notice) && transportFailure(notice, 'provider-notice')) return { text: notice, node };
       }
       return null;
     }, null);
@@ -1322,7 +1354,11 @@ var CLF_DOM = (() => {
   }
 
   function sendControls() {
-    const labelled = nativeComposerControls(SEND);
+    // The structural control is never Stop or voice, whatever its label says: a Stop control that
+    // happened to share its marks must refuse here rather than be clicked as Send.
+    const stops = new Set(stopControls());
+    const labelled = nativeComposerControls(SEND).filter(button =>
+      !(button.matches(SEND_PRIMARY) && (stops.has(button) || isStopSquare(button) || button.matches(SPEECH))));
     return labelled.length > 0 ? labelled : localeFreeSendControls();
   }
 
@@ -2047,7 +2083,7 @@ var CLF_DOM = (() => {
         // Provider live regions also announce successful settings/actions changes. Only the
         // existing transport classifier makes an announcement a chat error. A failed send
         // can precede an assistant section, so recognized failures still need no turn id.
-        if (!transportFailure(value)) continue;
+        if (!transportFailure(value, 'provider-notice')) continue;
         out.push({ text: value, node, turnId: null, recoverable: true });
         texts.add(value);
       }
@@ -4124,14 +4160,27 @@ var CLF_DOM = (() => {
     return trigger?.getAttribute('data-composer-navigation-target') === 'reasoning' &&
       trigger.getAttribute('data-clf-picker-route') === location.pathname;
   }
-  function nativeReasoningMatches(effort, nativeOwned) {
+  // With the shared allowance used up, ChatGPT forces the account onto its Instant fallback and shows it
+  // locked. The native reasoning control then keeps the saved preference (Medium) instead of the effective
+  // effort, so its value says nothing about this lane (#2571: model slug gpt-instant-fallback, effort none,
+  // native medium). Only this one slug on the Instant lane is excused from the value comparison, and only
+  // while the control is still route-owned. Elsewhere nothing changes: the comparison still runs for none/low/
+  // medium/high on a route-owned control, and still passes without one for legacy layouts and other efforts.
+  const INSTANT_FALLBACK_MODEL = /^gpt-instant-fallback$/;
+  function nativeReasoningMatches(choice, nativeOwned, onFallback) {
     // Fiber can retain High while the separate native control says Medium or
     // disappears. Preserve the old layout and non-standard effort mappings.
+    const effort = choice?.effort;
     const native = nativeOwned ? modelPickerTrigger() : null;
+    const owned = native?.getAttribute('data-composer-navigation-target') === 'reasoning' &&
+      native.getAttribute('data-clf-picker-route') === location.pathname;
+    if (owned && effort === 'none' && INSTANT_FALLBACK_MODEL.test(choice.id || '') &&
+        native.getAttribute('data-selected-reasoning-effort') !== 'none') {
+      if (typeof onFallback === 'function') onFallback();
+      return true;
+    }
     return !nativeOwned || !['none', 'low', 'medium', 'high'].includes(effort) ||
-      (native?.getAttribute('data-composer-navigation-target') === 'reasoning' &&
-        native.getAttribute('data-clf-picker-route') === location.pathname &&
-        native.getAttribute('data-selected-reasoning-effort') === effort);
+      (owned && native.getAttribute('data-selected-reasoning-effort') === effort);
   }
   async function inspectModelSettings(stillCurrent = () => true, failure = () => {}, cleanupCurrent = stillCurrent) {
     let interrupted = false, cleaning = false, ownershipLost = false, inspectedPanel = null;
@@ -4157,7 +4206,18 @@ var CLF_DOM = (() => {
     let nativeOwned = nativeReasoningOwned();
     const ui = modelPickerAccess(canTouch, () => { nativeOwned = nativeOwned || nativeReasoningOwned(); });
     const result = new Map();
-    let original = null, previous = null, restored = false, closed = false, skipped = 0;
+    let original = null, previous = null, restored = false, closed = false, skipped = 0, fallback = false;
+    const skippedVersions = [];
+    const skippedVersionName = version => {
+      let name = null;
+      for (const value of [version?.label, version?.id]) {
+        if (typeof value !== 'string') continue;
+        const candidate = value.trim();
+        if (/^[\p{L}\p{N}._: -]{1,80}$/u.test(candidate)) { name = candidate; break; }
+      }
+      return name && skippedVersions.length < 20 && !skippedVersions.includes(name) ? name : null;
+    };
+    const onFallback = () => { fallback = true; };
     document.addEventListener('pointerdown', interrupt, true);
     document.addEventListener('keydown', interrupt, true);
     try {
@@ -4165,7 +4225,7 @@ var CLF_DOM = (() => {
       inspectedPanel = document.querySelector(PICKER);
       if (!original) { failure('picker_unavailable'); return null; }
       previous = original.choices.find(c => c.bucket === original.currentBucket);
-      if (!nativeReasoningMatches(previous.effort, nativeOwned)) { failure('restore_failed'); return null; }
+      if (!nativeReasoningMatches(previous, nativeOwned, onFallback)) { failure('restore_failed'); return null; }
       // One observation per version, not one mutation per effort. Computed choices
       // include account/workspace denials which the raw global preset list does not prove.
       // A version that cannot be read (#2305: ChatGPT's older models sit in a submenu with no row in the
@@ -4178,7 +4238,12 @@ var CLF_DOM = (() => {
         if (version.id === original.version) continue;
         const state = await ui.version(version.id, original.version);
         if (!inspecting()) break;
-        if (!state) { skipped += 1; continue; }
+        if (!state) {
+          skipped += 1;
+          const name = skippedVersionName(version);
+          if (name) skippedVersions.push(name);
+          continue;
+        }
         inspectedPanel = document.querySelector(PICKER);
         collectModelChoices(result, state);
       }
@@ -4210,7 +4275,7 @@ var CLF_DOM = (() => {
           // Escape itself can change the selection (#2085). Verify the closed
           // native state before allowing any catalog to replace the saved one.
           if (restored && closed) restored = Boolean(canTouch() && matchesOriginal(await readPickerState()) && canTouch() &&
-            nativeReasoningMatches(previous.effort, nativeOwned || nativeReasoningOwned()));
+            nativeReasoningMatches(previous, nativeOwned || nativeReasoningOwned(), onFallback));
         } catch { restored = false; }
         finally {
           document.removeEventListener('pointerdown', interrupt, true);
@@ -4221,8 +4286,10 @@ var CLF_DOM = (() => {
     if (!restored) failure('restore_failed');
     if (!closed) failure('picker_close_failed');
     if (!inspecting()) { failure('inspection_failed'); return null; }
+    if (skipped) failure('versions_skipped', skippedVersions);
     if (!restored || !closed || !result.size) return null;
-    if (skipped) failure('versions_skipped');
+    // The catalog is the account's own: the Instant fallback only, named so the app logs why (#2571).
+    if (fallback) failure('instant_fallback');
     return [...result.values()];
   }
   /**
@@ -4271,6 +4338,8 @@ var CLF_DOM = (() => {
       if (trace.failedPhase === null) { trace.failedPhase = trace.phase; trace.failedVersion = trace.targetVersion; trace.failure = !stillCurrent() ? 'owner-lost' : code || 'unknown'; }
       return false;
     };
+    // The shown Instant fallback was accepted although the native control kept another value (#2571).
+    const onFallback = () => { trace.lockedFallback = true; };
     const confirmAfterClose = async (expected, version, nativeOwned) => {
       if (!stillCurrent()) return selectionFailed('the chat changed meanwhile', 'owner-lost');
       const after = await readPickerState(); observe(after);
@@ -4278,7 +4347,7 @@ var CLF_DOM = (() => {
       if (!stillCurrent()) return selectionFailed('the chat changed meanwhile', 'owner-lost');
       return after?.version === version && current?.available === true &&
         current.id === expected.id && current.familyId === expected.familyId &&
-        current.effort === expected.effort && nativeReasoningMatches(current.effort, nativeOwned || nativeReasoningOwned()) ||
+        current.effort === expected.effort && nativeReasoningMatches(current, nativeOwned || nativeReasoningOwned(), onFallback) ||
         selectionFailed('the model or reasoning effort changed after closing the picker', 'changed');
     };
     let result = false, discovered = null;
@@ -4295,7 +4364,7 @@ var CLF_DOM = (() => {
         nativeOwned = nativeOwned || nativeReasoningOwned();
         if (!stillCurrent()) return selectionFailed('the chat changed meanwhile', 'owner-lost');
         if (now?.available && (!model || now.id === model || now.familyId === model) &&
-            (!effort || now.effort === effort) && nativeReasoningMatches(now.effort, nativeOwned)) {
+            (!effort || now.effort === effort) && nativeReasoningMatches(now, nativeOwned, onFallback)) {
           trace.resolved = pair(now); trace.selected = pair(now); return stillCurrent();
         }
       }
@@ -4311,7 +4380,7 @@ var CLF_DOM = (() => {
           const now = passive?.choices.find(choice => choice.bucket === passive.currentBucket);
           nativeOwned = nativeOwned || nativeReasoningOwned();
           if (stillCurrent() && now?.available && (!model || now.id === model || now.familyId === model) &&
-              (!effort || now.effort === effort) && nativeReasoningMatches(now.effort, nativeOwned)) {
+              (!effort || now.effort === effort) && nativeReasoningMatches(now, nativeOwned, onFallback)) {
             trace.resolved = pair(now); trace.selected = pair(now);
             phase('close'); const closed = trace.closed = await ui.close();
             if (!closed) return selectionFailed('the picker did not close', 'close-failed');

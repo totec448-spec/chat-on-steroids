@@ -184,7 +184,8 @@ function renderInstalled(): void {
     const open = button('', () => showPlugin(plugin)); open.className = 'plugin-entry';
     const title = el('div', 'plugin-card-title');
     title.append(el('h2', '', plugin.name));
-    ui(open, 'aria-label', () => t("Open {0}", [plugin.name]));
+    // No aria-label: the name is what the card shows (name, status, tool count), so "Open Memory" cannot
+    // leave out words a person sees on it (WCAG 2.5.3).
     const status = () => plugin.status === 'error' ? t("Needs attention") : plugin.status === 'needs-auth' ? t("Sign in needed") : plugin.status === 'authenticating' ? t("Signing in…") : plugin.status === 'ready' && plugin.tools.length ? t("Ready") : plugin.status === 'ready' ? t("Connected · no tools") : plugin.status === 'connecting' ? t("Connecting…") : plugin.status === 'disabled' ? t("Disabled") : t("Check connection");
     const count = plugin.tools.filter(tool => tool.enabled).length;
     const foot = el('div', 'plugin-card-foot');

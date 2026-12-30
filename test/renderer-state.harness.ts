@@ -39,14 +39,22 @@ export function closeRowMenus(doc: Document): void {
 }
 
 export let dom: JSDOM | null = null;
+// These browser namespaces are not Node globals. Restore only our additions;
+// individual tests also use vi.stubGlobal/unstubAllGlobals for other APIs.
+const browserGlobals = (['CSS', 'NodeFilter'] as const).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
 /** Keeps a window a test booted itself, so the shared cleanup closes it. */
 export function setDom(next: JSDOM): JSDOM {
   dom = next;
+  Object.assign(globalThis, { CSS: next.window.CSS, NodeFilter: next.window.NodeFilter });
   return next;
 }
 afterEach(() => {
   dom?.window.close();
   dom = null;
+  for (const [name, descriptor] of browserGlobals) {
+    if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+    else Reflect.deleteProperty(globalThis, name);
+  }
   vi.resetModules();
 });
 
@@ -74,7 +82,7 @@ export async function mountChat(
   initialGoal: Record<string, unknown> = {}
 ): Promise<GoalMount> {
   const html = await fs.readFile(path.join(process.cwd(), 'src', 'renderer', 'index.html'), 'utf8');
-  dom = new JSDOM(html, { url: 'https://local.test/', pretendToBeVisual: true });
+  dom = setDom(new JSDOM(html, { url: 'https://local.test/', pretendToBeVisual: true }));
   installDialog(dom.window);
   const w = dom.window;
   w.HTMLElement.prototype.animate = vi.fn() as any;

@@ -644,7 +644,9 @@ it('gives twenty rapid New Chat sends independent visible local chats before any
   expect(new Set(rows.map(row => row.sessionId)).size).toBe(20);
   expect(rows.every(row => row.state === 'queued' && row.deliveredAt === undefined)).toBe(true);
   expect(sendInput.mock.calls.every(([request]) => request.sessionId === null)).toBe(true);
-});
+  // Twenty full send cycles in a growing page; the Intel macOS release runner needed more than the 30 s
+  // default in all three attempts (v2.1.61 publish), so the test gets a limit that matches its size.
+}, 120_000);
 
 it('shows the frozen Auto-selected Skill receipt for an accepted ordinary send', async () => {
   const rows: any[] = [], summaries: any[] = [];

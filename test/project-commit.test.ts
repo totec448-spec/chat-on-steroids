@@ -177,6 +177,28 @@ describe('commit', () => {
     await expect(fs.stat(path.join(root, '.git', 'index.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it.skipIf(process.platform === 'win32')('runs a commit hook with Git messages in English under a non-English system language', async () => {
+    const { root, id } = await project();
+    await change(root);
+    const seen = path.join(directory, 'hook-language');
+    await fs.writeFile(path.join(root, '.git', 'hooks', 'pre-commit'),
+      `#!/bin/sh\nprintf "%s|%s" "$LC_ALL" "$LANGUAGE" > "${seen}"\n`, { mode: 0o755 });
+    const keys = ['LC_ALL', 'LC_MESSAGES', 'LANG', 'LANGUAGE'];
+    const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+    delete process.env['LC_ALL']; delete process.env['LC_MESSAGES'];
+    process.env['LANG'] = 'ru_RU.UTF-8';
+    process.env['LANGUAGE'] = 'ru';
+    try {
+      await commitProjectChanges(id, { message: 'Language of the hook', paths: ['kept.ts'], expectedToken: await revision(id) });
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+    expect(await fs.readFile(seen, 'utf8')).toBe('C|C');
+  });
+
   it('preserves the sparse index and excluded directory when committing an included path', async () => {
     const { root, id } = await project();
     await fs.mkdir(path.join(root, 'included')); await fs.mkdir(path.join(root, 'excluded'));

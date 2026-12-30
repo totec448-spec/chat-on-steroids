@@ -14,6 +14,8 @@ h1 { margin: 0; font-size: 13px; font-weight: 650; line-height: 1.35; }
 .step, .chat { margin: 3px 0 0; overflow: hidden; font-size: 12.5px; line-height: 1.4; }
 /* The step wraps: its end names the app it goes to, the part a cut line would lose (Haz on #1864). */
 .step { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow-wrap: anywhere; }
+/* Observed input also names the read that follows the action. Keep that disclosure visible. */
+:root[data-observe="true"] .step { -webkit-line-clamp: 5; }
 .chat { color: var(--soft); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .chat[hidden] { display: none; }
 .desktop-ask-actions { display: flex; justify-content: flex-end; gap: 8px; }

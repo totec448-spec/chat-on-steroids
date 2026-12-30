@@ -1368,7 +1368,7 @@ describe('surface boundaries', () => {
     // usage reads nothing that belongs to a chat. It answers before the page's evidence for its
     // request arrives, so it always looked unattributed, and the notice reached the model each time.
     const usage = JSON.stringify((await core('tools/call', { name: 'usage', arguments: {} })).body.result?.content);
-    expect(usage).toContain('ChatGPT limits');
+    expect(usage).toContain('ChatGPT model and feature limits');
     expect(usage).not.toContain('Identity notice');
     // The same harness still marks chat-bound tools, so the call above really was unattributed.
     const read = JSON.stringify((await core('tools/call', { name: 'read', arguments: { paths: ['/workspace'] } })).body.result?.content);
@@ -1461,7 +1461,9 @@ describe('surface boundaries', () => {
     const coreBytes = Buffer.byteLength(JSON.stringify(coreTools), 'utf8');
     const desktopBytes = Buffer.byteLength(JSON.stringify(desktopTools), 'utf8');
     expect(coreBytes, `core tools/list is ${coreBytes} bytes`).toBeLessThan(20_500);
-    expect(desktopBytes, `desktop tools/list is ${desktopBytes} bytes`).toBeLessThan(IS_WINDOWS ? 24_000 : 24_500);
+    // Windows advertises the full bounded observe object on eight input tools.
+    // Measured discovery grew from 22,871 to 27,735 bytes to avoid an opaque schema.
+    expect(desktopBytes, `desktop tools/list is ${desktopBytes} bytes`).toBeLessThan(IS_WINDOWS ? 28_000 : 24_500);
 
     // Per tool as well as per surface, so one schema cannot quietly eat the whole budget
     // while the total stays under it. `computer` is the largest by design: sixteen
@@ -1489,8 +1491,9 @@ describe('surface boundaries', () => {
         (BROWSER_TOOLS as readonly string[]).includes(tool.name)
           ? (tool.name === 'browser_action' ? 4_300 : 2_300)
           : IS_WINDOWS && desktopTools.includes(tool)
-          // Largest Window2 method is click at 882 bytes; composition is 1458 bytes.
-          ? (tool.name === 'exec' ? 1_500 : 950)
+          // Observed inputs measure 1,247–1,551 bytes; unaffected declarations keep their budgets.
+          ? (tool.name === 'exec' ? 1_500 : tool.name === 'get_window_state' ? 1_300 :
+            ['click', 'press_key', 'type_text', 'scroll', 'set_value', 'drag', 'perform_secondary_action', 'activate_window'].includes(tool.name) ? 1_600 : 950)
           : tool.name === 'computer'
           // Retain the existing legacy schema allowance on macOS.
           ? 7_400
@@ -2119,6 +2122,20 @@ describe('desktop capabilities', () => {
     expect(click.properties.element_index.type).toBe('integer');
     expect(click.properties.screenshotId.type).toBe('string');
     expect(click.properties.mouse_button.enum).toEqual(['left', 'right', 'middle', 'l', 'r', 'm']);
+    const wait = tools.find(t => t.name === 'get_window_state')!.inputSchema;
+    expect(wait.properties.wait).toMatchObject({
+      type: 'object', required: ['until'], additionalProperties: false,
+      properties: { until: { enum: ['foreground', 'ui_appears', 'ui_disappears'] },
+        query: { type: 'string', minLength: 1, maxLength: 256 },
+        timeout_ms: { type: 'integer', minimum: 0, maximum: 10000 } }
+    });
+    expect(JSON.stringify(wait)).not.toMatch(/"(if|then|anyOf|oneOf)":/);
+    for (const name of ['click', 'press_key', 'type_text', 'scroll', 'set_value', 'drag', 'perform_secondary_action', 'activate_window']) {
+      const schema = tools.find(t => t.name === name)!.inputSchema;
+      expect(schema.properties.observe).toMatchObject({ type: 'object', additionalProperties: false,
+        properties: { query: { type: 'string' }, role: { type: 'string' }, max_elements: { type: 'integer', maximum: 100 }, wait: wait.properties.wait } });
+      expect(JSON.stringify(schema)).not.toMatch(/"(if|then|anyOf|oneOf)":/);
+    }
     const scroll = tools.find(t => t.name === 'scroll')!.inputSchema;
     expect(scroll.properties.scrollY.minimum).toBe(-1_200_000);
     expect(scroll.properties.scrollY.maximum).toBe(1_200_000);
@@ -2127,6 +2144,33 @@ describe('desktop capabilities', () => {
     }
     for (const name of ['observe', 'computer']) {
       expect(failed(await desktop('tools/call', { name, arguments: {} })), name).toBe(true);
+    }
+  });
+
+  it.skipIf(!IS_WINDOWS)('omits observe from a control-only surface and rejects cached observed input', async () => {
+    ctx.readOnly = false;
+    ctx.caps = withCaps({ control: true });
+    const tools = toolList(await desktop('tools/list'));
+    for (const name of ['click', 'press_key', 'type_text', 'scroll', 'set_value', 'drag', 'perform_secondary_action', 'activate_window']) {
+      const tool = tools.find(t => t.name === name)!;
+      expect(tool.inputSchema.properties).not.toHaveProperty('observe');
+      expect(tool.inputSchema.additionalProperties).toBe(false);
+    }
+    const args = { window: { app: 'fixture.exe', id: 1 }, text: 'not sent', observe: {} };
+    const direct = await desktop('tools/call', { name: 'type_text', arguments: args });
+    expect(failed(direct)).toBe(true);
+    expect(JSON.stringify(direct.body)).toMatch(/observe/);
+    const config = getConfig();
+    const previousAllowance = config.multiAgent.allowUnattributedCalls;
+    try {
+      // The HTTP fixture has no chat identity; reach nested schema validation.
+      config.multiAgent.allowUnattributedCalls = true;
+      const nested = await desktop('tools/call', { name: 'exec', arguments: { code: `const r = await tools.type_text(${JSON.stringify(args)}); text(r);` } });
+      expect(JSON.stringify(nested.body)).toContain('INVALID_ARGUMENTS');
+      expect(JSON.stringify(nested.body)).toMatch(/observe/);
+      expect(JSON.stringify(nested.body)).not.toContain('input accepted');
+    } finally {
+      config.multiAgent.allowUnattributedCalls = previousAllowance;
     }
   });
 
@@ -2139,7 +2183,14 @@ describe('desktop capabilities', () => {
       ['click', { window, element_index: -1 }],
       ['click', { window, mouse_button: 'invalid', x: 1, y: 1 }],
       ['scroll', { window, x: 1, y: 1, scrollX: 0, scrollY: 1_200_001 }],
-      ['get_window_state', { window, include_screenshot: false, include_text: false }]
+      ['get_window_state', { window, include_screenshot: false, include_text: false }],
+      ['get_window_state', { window, include_screenshot: true, wait: { until: 'foreground' } }],
+      ['get_window_state', { window, include_text: false, wait: { until: 'foreground' } }],
+      ['get_window_state', { window, wait: { until: 'ui_appears' } }],
+      ['get_window_state', { window, wait: { until: 'foreground', query: 'unexpected' } }],
+      ['get_window_state', { window, wait: { until: 'foreground', role: 'Button' } }],
+      ['type_text', { window, text: 'not sent', observe: { wait: { until: 'ui_appears' } } }],
+      ['press_key', { window, key: 'a', observe: { include_screenshot: true } }]
     ] as const) {
       const reply = await desktop('tools/call', { name, arguments: args });
       expect(failed(reply), `${name}: ${textOf(reply)}`).toBe(true);
@@ -4824,8 +4875,9 @@ describe('exec sessions belong to the chat that opened them', () => {
   });
 
   it('restarts the unattended clock when the owner polls, rather than reminding it of what it just did', async () => {
-    expect(prove('wfr_background_attended', 'conv-background-attended')).toBe('stored');
-    const started = await asChat('wfr_background_attended', 'exec_command', {
+    const requestId = 'wfr_background_attended_' + randomBytes(8).toString('hex');
+    expect(prove(requestId, 'conv-background-attended')).toBe('stored');
+    const started = await asChat(requestId, 'exec_command', {
       cmd: IS_WINDOWS
         ? "while ($true) { Write-Output 'tick'; Start-Sleep -Milliseconds 200 }"
         : "while true; do printf '%s\n' tick; sleep 0.2; done",
@@ -4837,16 +4889,18 @@ describe('exec sessions belong to the chat that opened them', () => {
 
     try {
       backdateExecAttendanceForTests(sessionId, UNATTENDED_EXEC_NOTICE_MS + 60_000);
-      const polled = await asChat('wfr_background_attended', 'write_stdin', {
+      const polled = await asChat(requestId, 'write_stdin', {
         session_id: sessionId,
-        chars: ''
+        // A cold PowerShell can take longer than the default poll to produce its first tick.
+        chars: '',
+        yield_time_ms: 10_000
       });
       expect(failed(polled), textOf(polled)).toBe(false);
       expect(textOf(polled)).toContain('tick');
       // The mark lands before the wait, so the poll cannot report the session it is attending.
       expect(textOf(polled)).not.toContain('has been running unpolled');
 
-      const after = await asChat('wfr_background_attended', 'read', { paths: ['/workspace/src/app.ts'] });
+      const after = await asChat(requestId, 'read', { paths: ['/workspace/src/app.ts'] });
       expect(textOf(after)).not.toContain(`Background session ${sessionId}`);
     } finally {
       await unifiedExecManager.terminateProcess(sessionId);

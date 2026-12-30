@@ -167,6 +167,19 @@ describe('single-file search', () => {
     expect(out.hits).toEqual([]);
   });
 
+  it('never cuts an emoji in half when it shortens a long matching line', async () => {
+    const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    for (let shift = 0; shift < 2; shift++) {
+      const file = path.join(dir, 'src', `emoji-${shift}.txt`);
+      await fs.writeFile(file, `needle ${'x'.repeat(shift)}${'\u{1F600}'.repeat(400)}\n`);
+      const out = await searchOneFile(file, `/root/src/emoji-${shift}.txt`, { query: 'needle', mode: 'content', caseSensitive: false, maxResults: 5 });
+      expect(out.hits).toHaveLength(1);
+      const text = out.hits[0]?.text ?? '';
+      expect(text.endsWith('\u2026')).toBe(true);
+      expect(lone.test(text), `a lone surrogate with ${shift} characters before the emoji`).toBe(false);
+    }
+  });
+
   it('reports that an oversized explicit content file was not searched instead of claiming no matches', async () => {
     const oversized = path.join(dir, 'src', 'oversized.log');
     const handle = await fs.open(oversized, 'w');

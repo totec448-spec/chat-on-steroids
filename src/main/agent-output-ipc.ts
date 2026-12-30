@@ -18,7 +18,15 @@ const MAX_VIEWS = 8;
 export function registerAgentOutputIpc(getWindow: () => BrowserWindow | null): void {
   let owner: WebContents | null = null;
   const views = new Map<string, { stop: () => void }>();
-  const closeAll = (): void => { for (const view of views.values()) view.stop(); views.clear(); owner = null; };
+  const closeAll = (): void => {
+    // Whichever event fires, retire its sibling too. A reloading WebContents
+    // can otherwise accumulate one destroyed listener per navigation.
+    owner?.removeListener('destroyed', closeAll);
+    owner?.removeListener('did-start-loading', closeAll);
+    owner = null;
+    for (const view of views.values()) view.stop();
+    views.clear();
+  };
   app.on('before-quit', closeAll);
   const request = z.discriminatedUnion('action', [
     z.object({ action: z.literal('open'), id: z.string().uuid(), sessionId: z.string().min(8).max(64).regex(/^[0-9a-z-]+$/i),
@@ -41,9 +49,8 @@ export function registerAgentOutputIpc(getWindow: () => BrowserWindow | null): v
       what = args.action === 'open' ? 'to open a view' : 'to close a view';
       if (owner !== event.sender) {
         closeAll(); owner = event.sender;
-        const current = owner;
-        const retire = (): void => { if (owner === current) closeAll(); };
-        current.once('destroyed', retire); current.once('did-start-loading', retire);
+        owner.once('destroyed', closeAll);
+        owner.once('did-start-loading', closeAll);
       }
       if (args.action === 'close') { views.get(args.id)?.stop(); views.delete(args.id); return { ok: true, data: true }; }
       if (views.has(args.id)) return { ok: true, data: true };
@@ -53,7 +60,7 @@ export function registerAgentOutputIpc(getWindow: () => BrowserWindow | null): v
       }
       // The slot is taken before the wait below, so a close that arrives meanwhile finds it and
       // nothing is watched for a tab already gone (CodeRabbit on #2052).
-      const reservation = { stop: () => undefined };
+      const reservation: { stop: () => void } = { stop: () => undefined };
       views.set(args.id, reservation);
       held = { id: args.id, entry: reservation };
       const reserved = (): boolean => views.get(args.id) === reservation;
@@ -65,25 +72,53 @@ export function registerAgentOutputIpc(getWindow: () => BrowserWindow | null): v
       }
       if (!reserved()) return { ok: true, data: true };
       const sender = owner!;
-      const send = (value: AgentOutputEvent): void => { if (owner === sender && !sender.isDestroyed()) sender.send('agentOutput:event', value); };
+      const send = (value: AgentOutputEvent): void => {
+        if (reserved() && owner === sender && !sender.isDestroyed()) sender.send('agentOutput:event', value);
+      };
       const stream = new AgentOutputStream(shield, text => send({ id: args.id, data: text }),
         reason => logInfo(`agent output: command ${args.processId}: ${reason}`));
       let timer: NodeJS.Timeout | null = null;
+      let stopped = false;
       const finish = (): void => { if (timer) clearInterval(timer); timer = null; };
-      const watched = unifiedExecManager.watchOutput(args.processId, args.incarnation, chunk => stream.push(chunk), completion => {
-        stream.flush(Date.now(), true);
-        finish();
-        send({ id: args.id, exit: exitSummary(completion.exitCode, completion.durationMs) });
+      // Keep batching at the existing cadence while there is text to flush.
+      // Silent processes need no recurring wakeup.
+      const schedule = (): void => {
+        if (timer || stopped || !stream.needsFlush) return;
+        timer = setInterval(() => {
+          stream.flush();
+          if (!stream.needsFlush) finish();
+        }, AGENT_OUTPUT_FLUSH_MS);
+      };
+      const watched = unifiedExecManager.watchOutput(args.processId, args.incarnation, chunk => {
+        if (stopped) return;
+        stream.push(chunk);
+        schedule();
+      }, completion => {
+        if (stopped) return;
+        try {
+          stream.flush(Date.now(), true);
+          send({ id: args.id, exit: exitSummary(completion.exitCode, completion.durationMs) });
+        } finally { reservation.stop(); }
       });
-      if (!watched) { views.delete(args.id); throw new Refusal('This command is no longer running', 'the command is no longer running'); }
+      if (!watched) throw new Refusal('This command is no longer running', 'the command is no longer running');
+      reservation.stop = () => {
+        if (stopped) return;
+        stopped = true;
+        finish();
+        watched.unsubscribe();
+        // A completed view keeps its slot until closed, without its output buffers.
+        reservation.stop = () => undefined;
+      };
       stream.start(watched.history);
-      timer = setInterval(() => stream.flush(), AGENT_OUTPUT_FLUSH_MS);
-      views.set(args.id, { stop: () => { finish(); watched.unsubscribe(); } });
+      schedule();
       logInfo(`agent output: the person opened command ${args.processId}'s output read-only${shield ? '' : ' (secrets shield off)'}`);
       return { ok: true, data: true };
     } catch (error) {
       // Any failure after the slot was taken gives it back.
-      if (held && views.get(held.id) === held.entry) views.delete(held.id);
+      if (held && views.get(held.id) === held.entry) {
+        views.delete(held.id);
+        held.entry.stop();
+      }
       logInfo(`agent output: refused ${what}: ${error instanceof Refusal ? error.reason : 'it failed'}`);
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }

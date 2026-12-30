@@ -95,6 +95,7 @@ import {
 import type { GoalMode, GoalProviderKind, GoalReasoning } from '../shared/types.js';
 import { parseGoalModelReasoning, type GoalModel } from '../shared/goal-reasoning.js';
 import { APP_NOTES } from '../shared/app-notes.js';
+import { textBefore, textFrom } from '../shared/text-cut.js';
 export type { GoalModel } from '../shared/goal-reasoning.js';
 
 /** Where OpenRouter lives. One host, both routes. */
@@ -1527,6 +1528,8 @@ export function goalBackendFor(mode: GoalMode): GoalBackend {
   const settings = getConfig().goal;
   return mode === 'loop' ? settings.loopBackend ?? 'chatgpt' : settings.backend ?? 'chatgpt';
 }
+/** The offline templates call no model, so nothing else may be named as the one that wrote a step (#2591). */
+const OFFLINE_TEMPLATES_LABEL = 'Offline templates';
 /** Progress names the active draft, or the configured driver before a draft exists. */
 export function goalProgressFor(mode: GoalMode, draft?: GoalDraftView | null): {
   backend: GoalBackend; model: string; provider: GoalEndpoint['kind'];
@@ -1536,7 +1539,7 @@ export function goalProgressFor(mode: GoalMode, draft?: GoalDraftView | null): {
   return {
     backend,
     model: draft?.model ?? (backend === 'chatgpt' ? helperModelLabel()
-      : backend === 'templates' ? 'Offline templates' : settings.model),
+      : backend === 'templates' ? OFFLINE_TEMPLATES_LABEL : settings.model),
     provider: settings.provider.kind
   };
 }
@@ -1956,7 +1959,7 @@ export function startGoalDraft(input: StartGoalDraftInput): GoalDraftView {
     clientId,
     turnId: input.turnId,
     stage: 'sending',
-    model: helper ? helperModelLabel(helper) : settings.model,
+    model: helper ? helperModelLabel(helper) : backend === 'templates' ? OFFLINE_TEMPLATES_LABEL : settings.model,
     text: '',
     reply: '',
     error: null,
@@ -2413,7 +2416,11 @@ async function run(draft: GoalDraft): Promise<void> {
   const { goalPlanContext, goalUserRequestsContext } = await import('./goal-user-requests.js');
   // The chat's own plan counts for Goal only: Loop repeats its message whatever the plan says (#2346).
   const planContext = draft.mode === 'goal' ? await goalPlanContext(draft.sessionId) : [];
-  if (planContext.length) logInfo(`goal: the chat's plan in ${draft.conversationId} has unfinished steps; ${draft.model} is told the request is not complete`);
+  if (planContext.length) {
+    logInfo(draft.backend === 'templates'
+      ? `goal: the chat's plan in ${draft.conversationId} has unfinished steps; the offline templates do not read it, so only a stop is checked against it`
+      : `goal: the chat's plan in ${draft.conversationId} has unfinished steps; ${draft.model} is told the request is not complete`);
+  }
   const stepsContext = [...await goalUserRequestsContext(draft.sessionId), ...planContext];
   if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
 
@@ -2636,7 +2643,7 @@ export async function draftFastFollowup(sessionId: string, signal: AbortSignal =
     // Open update_plan steps are put to the chat first, within the same bound as a drafted Goal step.
     // The caller (`onCloseout`) counts the ask once it has queued the question, ends the count once it accepts the stop,
     // and gives back what preparing held when it drops the result.
-    const ask = await planCloseoutAsk(sessionId, session.conversationId, settings.model);
+    const ask = await planCloseoutAsk(sessionId, session.conversationId, backend === 'templates' ? OFFLINE_TEMPLATES_LABEL : settings.model);
     onCloseout?.(ask);
     return ask.text === null ? null : ask.text + (backend === 'templates' ? GOAL_MARKER_INSTRUCTION : '');
   }
@@ -3286,15 +3293,30 @@ export async function conversationMessages(sessionId: string, deliveredInput: re
     .sort((left, right) => ('origin' in left ? left.origin ?? left.seq : left.seq) - ('origin' in right ? right.origin ?? right.seq : right.seq));
   const ordered: ChatMessage[] = [];
   const byStableMessage = new Map<string, number>();
+  // The chat's first message, by identity. A full read may or may not still contain it (exactly
+  // 120 user messages include it), so the position in the read proves nothing.
+  const saturated = recent.length >= recentLimit || userReferences.length >= MAX_CONTEXT_MESSAGES;
+  const openingEvent = saturated
+    ? (await readEvents(sessionId, { kinds: ['user_message'], limit: MAX_CONTEXT_MESSAGES }))
+      .find(event => event.kind === 'user_message' && (!event.inputId || !automaticIds.has(event.inputId)))
+    : events.find(event => event.kind === 'user_message' && !(event.inputId && excludedInputIds.has(event.inputId)));
+  const identity = (item: (typeof events)[number]): number => 'origin' in item ? item.origin ?? item.seq : item.seq;
+  let pageTyped = 0;
   for (const event of foldProgress(events)) {
     let next: ChatMessage | null = null;
     if (event.kind === 'user_message') {
+      // The first message is the request, even when the page typed it (a Goal opening, #1655).
+      // Same-kind revisions keep their origin but get a new seq, so compare origins.
+      const opening = !!openingEvent && identity(event) === identity(openingEvent);
       // ChatGPT may keep a page-inserted message with its Markdown escaped.
       if (event.message.text.replace(/\\(.)/g, '$1').includes(rotationMessage())) rotationSeqs.push(event.seq);
       if (event.inputId && excludedInputIds.has(event.inputId)) continue;
       // The helper judges the user's work, not the executor's transport guidance.
       const content = clip(event.authoredText ?? userPromptText(event.message.text) ?? event.message.text, MAX_USER_MESSAGE_CHARS);
-      if (content) next = event.inputId && automaticIds.has(event.inputId)
+      // A follow-up the page typed for Goal or Loop is the app's message (#2598), like a queued finish input.
+      const typedByPage = event.automatic === true && !opening && !(event.inputId && automaticIds.has(event.inputId));
+      if (content && typedByPage) pageTyped++;
+      if (content) next = (event.inputId && automaticIds.has(event.inputId)) || typedByPage
         ? { role: 'user', origin: 'automatic', content: '[Automatic continuation; not a new human requirement]\n' + content }
         : { role: 'user', content };
     } else if ((event.kind === 'assistant_message' && (event.final || event.messageId)) || (event.kind === 'progress' && event.source === 'extension')) {
@@ -3325,6 +3347,7 @@ export async function conversationMessages(sessionId: string, deliveredInput: re
       if (callsByTurn.has(turn)) lastAnswerOfTurn.set(turn, at);
     }
   }
+  if (pageTyped) logInfo(`goal: ${pageTyped} follow-ups the page typed in ${sessionId} are read as automatic, not as the person's requests`);
   // A fresh turn (#1402) continues the turn it replaced, which ends without an answer. Its calls
   // belong to the answer that finished the work: the first one after the app's own continue.
   // Only across that continue, so the calls of an unrelated unanswered turn are never borrowed.
@@ -3364,7 +3387,7 @@ export async function conversationMessages(sessionId: string, deliveredInput: re
   // once in that case, while keeping everything sent to the provider bounded below.
   let firstUserAt = ordered.findIndex((message) => message.role === 'user' && message.origin !== 'automatic');
   let firstUser = firstUserAt >= 0 ? ordered[firstUserAt]! : null;
-  if (recent.length >= recentLimit || userReferences.length >= MAX_CONTEXT_MESSAGES) {
+  if (saturated) {
     const original = await firstUserMessage(sessionId, automaticIds);
     if (original) {
       firstUser = original;
@@ -3633,7 +3656,7 @@ function clip(text: string, limit = MAX_MESSAGE_CHARS): string {
   const contentBudget = limit - marker.length;
   const head = Math.ceil(contentBudget / 2);
   const tail = contentBudget - head;
-  return `${trimmed.slice(0, head)}${marker}${trimmed.slice(-tail)}`;
+  return `${textBefore(trimmed, head)}${marker}${textFrom(trimmed, trimmed.length - tail)}`;
 }
 
 let modelCache: { at: number; keyScope: string; models: GoalModel[] } | null = null;

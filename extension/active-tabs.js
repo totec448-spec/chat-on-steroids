@@ -13,8 +13,22 @@ export function createActiveTabs(chrome) {
   let syncing = null, again = false;
   const valid = tab => Number.isInteger(tab?.id) && tab.id > 0 && typeof tab.url === 'string' &&
     tab.url.length <= 4096 && /^https:\/\/(chatgpt\.com|chat\.openai\.com)\//.test(tab.url) && !tab.pendingUrl;
-  const save = () => chrome.storage.session.set({ [KEY]: [...states.values(), ...retiring]
-    .filter(s => s.attached || s.failed).map(s => ({ id: s.id, url: s.url, attached: s.attached, failed: s.failed === true })) });
+  // sync() serializes all writers. Compare only with a successful write by
+  // this worker. Startup and a failed write must both publish the next snapshot.
+  let saved = null;
+  async function save() {
+    const rows = [...states.values(), ...retiring]
+      .filter(s => s.attached || s.failed).map(s => ({ id: s.id, url: s.url, attached: s.attached, failed: s.failed === true }));
+    if (saved?.length === rows.length && rows.every((row, i) => row.id === saved[i].id &&
+        row.url === saved[i].url && row.attached === saved[i].attached && row.failed === saved[i].failed)) return;
+    saved = null;
+    await chrome.storage.session.set({ [KEY]: rows });
+    saved = rows;
+  }
+  function retiringTab(id, attachedOnly = false) {
+    for (const state of retiring) if (state.id === id && (!attachedOnly || state.attached)) return state;
+    return null;
+  }
   const loaded = (async () => {
     // Persisted attachment custody permits cleanup only. Fresh policy must earn a new lease.
     const stored = (await chrome.storage.session.get(KEY))[KEY];
@@ -82,7 +96,7 @@ export function createActiveTabs(chrome) {
         // No DOM, Runtime, Network, screenshots, artificial input or polling domains. A tab whose previous
         // lease is still being released waits for it: a second attach would fail and mark it failed for
         // good (CodeRabbit on #2027).
-        for (const state of states.values()) if (![...retiring].some(old => old.id === state.id)) await attach(state);
+        for (const state of states.values()) if (!retiringTab(state.id)) await attach(state);
         await save();
       } while (again);
       if (pending) throw pending;
@@ -108,14 +122,16 @@ export function createActiveTabs(chrome) {
       else scopes.delete(scope);
       return project();
     },
-    owns(id) { return states.has(id) || [...retiring].some(s => s.id === id); },
+    owns(id) { return states.has(id) || retiringTab(id) !== null; },
     revoke() { scopes.clear(); return project(); },
     navigation(id, tab = null) {
-      if (!states.has(id) && ![...retiring].some(s => s.id === id)) return Promise.resolve();
+      if (!states.has(id) && !retiringTab(id)) return Promise.resolve();
       let retained = false;
       for (const scope of scopes.values()) {
-        const keep = scope.tabs.some(previous => previous.id === id) && tab?.id === id && valid(tab) && scope.eligible?.(tab) === true;
-        scope.tabs = scope.tabs.flatMap(previous => previous.id !== id ? [previous] : keep ? [tab] : []);
+        if (!scope.tabs.some(previous => previous.id === id)) continue;
+        const keep = tab?.id === id && valid(tab) && scope.eligible?.(tab) === true;
+        scope.tabs = keep ? scope.tabs.map(previous => previous.id === id ? tab : previous)
+          : scope.tabs.filter(previous => previous.id !== id);
         retained ||= keep;
       }
       // SPA routing keeps the browser document. Its existing owner can approve
@@ -131,7 +147,7 @@ export function createActiveTabs(chrome) {
     detached({ tabId }) {
       // Our own release can notify before its promise settles. It belongs to the retired
       // attachment, never a freshly projected successor at the same tab id.
-      const old = [...retiring].find(s => s.id === tabId && s.attached);
+      const old = retiringTab(tabId, true);
       if (old) { old.attached = false; return sync(); }
       // Chrome/user cancellation lasts until this activity scope ends. No attach loop.
       const state = states.get(tabId);

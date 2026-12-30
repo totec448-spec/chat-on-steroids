@@ -5,6 +5,7 @@
 
 import { promises as fs } from 'node:fs';
 import http from 'node:http';
+import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { makeTempDir, removeTempDir } from './helpers.js';
@@ -233,4 +234,56 @@ describe('GET /v1/sessions/{id}/events/stream', () => {
     }));
     expect(health.routes).toContain('/v1/sessions/{id}/events/stream');
   });
+});
+
+it('stops writing the first page as soon as one frame exceeds the stream budget', async () => {
+  const write = vi.fn();
+  const end = vi.fn();
+  const response = Object.assign(new EventEmitter(), {
+    writeHead: vi.fn(), headersSent: true, write, end
+  });
+  Object.defineProperty(response, 'writableLength', { get: () => write.mock.calls.length >= 2 ? 2 ** 21 : 0 });
+  await stream.serveEventStream({ headers: {} } as http.IncomingMessage,
+    response as unknown as http.ServerResponse, sessionId, new URLSearchParams('from=0'));
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(end).toHaveBeenCalledWith(expect.stringContaining('slow_consumer'));
+});
+
+it('stops before sending headers if the client leaves during the initial read', async () => {
+  const response = Object.assign(new EventEmitter(), {
+    writeHead: vi.fn(), write: vi.fn(), destroy: vi.fn(), end: vi.fn()
+  });
+  await stream.serveEventStream({ headers: {} } as http.IncomingMessage,
+    response as unknown as http.ServerResponse, sessionId, new URLSearchParams(), async start => {
+      const first = await start();
+      response.emit('close');
+      return first;
+    });
+  expect(response.writeHead).not.toHaveBeenCalled();
+});
+
+it('queues a change during the initial read and catches up without a poll', async () => {
+  const reads = await import('../src/main/control-reads.js');
+  const { getLog } = await import('../src/main/logger.js');
+  const calls = vi.spyOn(reads, 'streamEvents');
+  const response = Object.assign(new EventEmitter(), {
+    writeHead: vi.fn(), write: vi.fn(), destroy: vi.fn(), end: vi.fn(), writableLength: 0
+  });
+  const reason = 'control stream: change during initial read, deferring catch-up';
+  const count = () => getLog().filter(row => row.message === reason).length;
+  stream.setStreamTimingForTests({ pollMs: 60_000 });
+  try {
+    await stream.serveEventStream({ headers: {} } as http.IncomingMessage,
+      response as unknown as http.ServerResponse, sessionId, new URLSearchParams(), async start => {
+        const first = await start();
+        const before = count();
+        await add('note', 'arrived during first read');
+        await vi.waitFor(() => expect(count()).toBe(before + 1), { timeout: 5_000 });
+        expect(calls).toHaveBeenCalledTimes(1);
+        expect(response.writeHead).not.toHaveBeenCalled();
+        return first;
+      });
+    await vi.waitFor(() => expect(response.write).toHaveBeenCalledWith(expect.stringContaining('arrived during first read')), { timeout: 5_000 });
+    expect(calls).toHaveBeenCalledTimes(2);
+  } finally { response.emit('close'); calls.mockRestore(); }
 });

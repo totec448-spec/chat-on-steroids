@@ -11,6 +11,8 @@
  * to read itself through Core.
  */
 
+import { textBefore } from '../shared/text-cut.js';
+
 /** The reviewer's opening message (or next-step message), at most. Well under a ChatGPT message. */
 export const REVIEW_BRIEF_CHARS = 24_000;
 const TEXT_CHARS = 1_500;
@@ -40,7 +42,7 @@ export interface ReviewBriefInput {
   more: number;
 }
 
-const clip = (text: string, max: number): string => text.length > max ? `${text.slice(0, max - 1)}…` : text;
+const clip = (text: string, max: number): string => text.length > max ? `${textBefore(text, max - 1)}…` : text;
 const oneLine = (path: string): string => clip(path.replace(/[\r\n\t]+/g, ' '), PATH_CHARS);
 
 function counts(file: ReviewFile): string {
@@ -85,7 +87,7 @@ export function reviewBrief(input: ReviewBriefInput): string {
     used += block.length + 1;
   }
   let left = leftOut.length ? `Diffs not included, read them through Core: ${leftOut.join(', ')}` : '';
-  if (left.length > LEFT_OUT_CHARS) left = `${left.slice(0, LEFT_OUT_CHARS - 40)}… and the other files listed above`;
+  if (left.length > LEFT_OUT_CHARS) left = `${textBefore(left, LEFT_OUT_CHARS - 40)}… and the other files listed above`;
   const brief = [head, ...(diffs.length ? ['', 'Net diffs (before this step, after it):', ...diffs] : []), ...(left ? ['', left] : [])].join('\n');
   return brief.length > REVIEW_BRIEF_CHARS ? brief.slice(0, brief.lastIndexOf('\n', REVIEW_BRIEF_CHARS)) : brief;
 }

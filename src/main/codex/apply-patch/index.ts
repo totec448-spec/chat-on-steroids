@@ -15,6 +15,7 @@ import nodePath from 'node:path';
 
 import { invalidInput } from '../filesystem.js';
 import { localFs, type ProjectFs } from '../../remote/project-fs.js';
+import { logInfo, logWarn } from '../../logger.js';
 import { ApplyPatchError, PatchParseError } from './errors.js';
 import { deriveNewContentsFromChunks } from './file-update.js';
 import { hunkPath, type Hunk } from './hunk.js';
@@ -111,6 +112,8 @@ export interface AppliedPatchChange {
 /** `AppliedPatchDelta`: the textual file changes actually committed while applying a patch. */
 export interface AppliedPatchDelta {
   changes: AppliedPatchChange[];
+  /** Primary failed operation, independent of any changes subsequently rolled back. */
+  failedPath?: string;
   /** False once a partial write means the recorded changes may not describe what is on disk. */
   exact: boolean;
 }
@@ -218,8 +221,12 @@ export async function applyHunksWithMode(
   fs: ProjectFs = localFs
 ): Promise<AppliedPatchDelta> {
   const delta = emptyDelta();
+  let activePath: string | undefined;
   try {
-    const affectedPaths = await applyHunksToFiles(hunks, updateFileMode, cwd, resolvePath, delta, fs);
+    const affectedPaths = await applyHunksToFiles(hunks, updateFileMode, cwd, resolvePath, delta, fs, path => {
+      activePath = path;
+    });
+    activePath = undefined;
     printSummary(affectedPaths, stdout);
     return delta;
   } catch (error) {
@@ -227,6 +234,7 @@ export async function applyHunksWithMode(
     writeLine(stderr, message);
     const applyPatchError =
       error instanceof ApplyPatchError ? error : ApplyPatchError.io('I/O error', error);
+    if (activePath !== undefined) delta.failedPath = activePath;
     throw new ApplyPatchFailure(applyPatchError, delta);
   }
 }
@@ -241,7 +249,8 @@ async function applyHunksToFiles(
   cwd: string,
   resolvePath: PatchPathResolver,
   delta: AppliedPatchDelta,
-  fs: ProjectFs
+  fs: ProjectFs,
+  setActivePath: (path: string | undefined) => void
 ): Promise<AffectedPaths> {
   if (hunks.length === 0) throw new Error('No files were modified.');
 
@@ -261,8 +270,10 @@ async function applyHunksToFiles(
   };
 
   for (const hunk of hunks) {
+    setActivePath(undefined);
     const affectedPath = hunkPath(hunk);
     const resolved = resolveHunkPath(hunk, cwd, resolvePath);
+    setActivePath(resolved);
 
     if (hunk.kind === 'add_file') {
       await ensurePatchSourceWithinBudget(fs, resolved, true);
@@ -314,9 +325,13 @@ async function applyHunksToFiles(
     );
 
     if (hunk.movePath !== null) {
+      setActivePath(undefined);
       const destination = resolvePath(hunk.movePath, cwd);
+      setActivePath(destination);
       const overwrittenMoveContent = await readOptionalFileTextForDelta(fs, destination, delta);
+      const destinationPreimage = await captureMoveDestinationPreimage(fs, destination, overwrittenMoveContent);
       await tryWrite(writeFileWithMissingParentRetry(fs, destination, newContents));
+      setActivePath(resolved);
       const destinationChangeIndex = delta.changes.length;
       delta.changes.push({
         path: destination,
@@ -351,10 +366,12 @@ async function applyHunksToFiles(
             throw error;
           }
           try {
-            if (overwrittenMoveContent === null) {
+            if (destinationPreimage === null) {
+              logInfo(`apply_patch: move rollback removes ${destination}; it did not exist before the move`);
               await fs.remove(destination, { recursive: false, force: true });
             } else {
-              await fs.writeFile(destination, overwrittenMoveContent);
+              logInfo(`apply_patch: move rollback restores ${destination} to its ${destinationPreimage.length} original bytes`);
+              await fs.writeFile(destination, destinationPreimage);
             }
             delta.changes.splice(destinationChangeIndex, 1);
           } catch {
@@ -429,6 +446,46 @@ async function readOptionalFileTextForDelta(fs: ProjectFs, path: string, delta: 
     delta.exact = false;
     return null;
   }
+}
+
+/** The most a move will hold in memory to be able to restore a destination it overwrites. */
+const MOVE_DESTINATION_BACKUP_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
+ * The destination's exact bytes before a move overwrites it, or null when it did not exist.
+ *
+ * `overwrittenText` is what the text read already found. A destination that exists but is not
+ * UTF-8 text (an image, a binary) reads as null there, the same as a missing one, so the rollback
+ * used to delete it. Here such a file is read as bytes, and when it cannot be read at all the move
+ * is refused before anything is written: restoring it would be impossible.
+ */
+async function captureMoveDestinationPreimage(
+  fs: ProjectFs,
+  destination: string,
+  overwrittenText: string | null
+): Promise<Buffer | null> {
+  if (overwrittenText !== null) {
+    // The text read allows far larger files than a backup should hold in memory.
+    const bytes = Buffer.byteLength(overwrittenText, 'utf8');
+    if (bytes > MOVE_DESTINATION_BACKUP_MAX_BYTES) {
+      throw refuseMoveWithoutBackup(destination, `it is larger than ${MOVE_DESTINATION_BACKUP_MAX_BYTES} bytes (${bytes})`);
+    }
+    return Buffer.from(overwrittenText, 'utf8');
+  }
+  try {
+    return await fs.readFile(destination, MOVE_DESTINATION_BACKUP_MAX_BYTES);
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return null;
+    throw refuseMoveWithoutBackup(destination, `it could not be read (${errorCode(error) ?? 'unknown error'})`, error);
+  }
+}
+
+function refuseMoveWithoutBackup(destination: string, reason: string, cause?: unknown): Error {
+  logWarn(`apply_patch: move refused because ${destination} exists and ${reason}, so it could not be restored on a rollback`);
+  return new Error(
+    `Failed to move onto ${destination}: it exists but ${reason}, so it could not be restored if the move failed. This move changed neither its source nor its destination.`,
+    { cause }
+  );
 }
 
 async function noteExistingPathDeltaSupport(fs: ProjectFs, path: string, delta: AppliedPatchDelta): Promise<void> {
@@ -593,7 +650,9 @@ export async function verifyApplyPatchArgs(
   cwd: string,
   updateFileMode: ApplyPatchFileUpdateMode,
   resolvePath: PatchPathResolver = defaultPathResolver,
-  fs: ProjectFs = localFs
+  fs: ProjectFs = localFs,
+  /** Reports the resolved target before each sequential check, including move destinations. */
+  onVerifyTarget?: (path: string) => void
 ): Promise<ApplyPatchAction> {
   const effectiveCwd = args.workdir === null ? cwd : resolvePath(args.workdir, cwd);
   const changes = new Map<string, ApplyPatchFileChange>();
@@ -601,6 +660,7 @@ export async function verifyApplyPatchArgs(
 
   for (const hunk of args.hunks) {
     const path = resolveHunkPath(hunk, effectiveCwd, resolvePath);
+    onVerifyTarget?.(path);
     const before = pending.get(path);
     // The budget guards a file this call is about to read off disk. A path an earlier hunk in
     // this patch already wrote has no such read: its content is the patch's own text, which the
@@ -647,7 +707,10 @@ export async function verifyApplyPatchArgs(
     // destination now, while the dry run can still refuse the *whole* patch. A destination an
     // earlier hunk already created/removed is represented by `pending` and must use that
     // simulated state instead of re-reading stale disk state.
-    if (movePath !== null && !pending.has(movePath)) await verifyPatchFileTarget(fs, movePath, true);
+    if (movePath !== null && !pending.has(movePath)) {
+      onVerifyTarget?.(movePath);
+      await verifyPatchFileTarget(fs, movePath, true);
+    }
     changes.set(path, { kind: 'update', movePath, newContent: newContents });
     if (movePath === null) {
       pending.set(path, { present: true, content: newContents });

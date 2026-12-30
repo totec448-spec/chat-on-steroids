@@ -36,10 +36,17 @@ export const waitFor = <T>(check: () => T | Promise<T>, options: { timeout?: num
  */
 
 export let dom: JSDOM | null = null;
+// Restore just the browser namespaces supplied by this harness, without
+// interfering with per-test vi.stubGlobal/unstubAllGlobals calls.
+const browserGlobals = (['CSS', 'NodeFilter'] as const).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
 /** Closes the booted window, for a test that boots a second one. */
 export function closeDom(): void {
   dom?.window.close();
   dom = null;
+  for (const [name, descriptor] of browserGlobals) {
+    if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+    else Reflect.deleteProperty(globalThis, name);
+  }
 }
 afterEach(() => {
   closeDom();
@@ -184,6 +191,8 @@ export async function boot(events: SessionEvent[], selectExisting = true, paused
     HTMLElement: w.HTMLElement,
     Element: w.Element,
     Node: w.Node,
+    CSS: w.CSS,
+    NodeFilter: w.NodeFilter,
     DocumentFragment: w.DocumentFragment,
     HTMLInputElement: w.HTMLInputElement,
     HTMLSelectElement: w.HTMLSelectElement,

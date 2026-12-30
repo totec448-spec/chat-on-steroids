@@ -2,6 +2,7 @@ import type { SessionSummary } from '../shared/session.js';
 import { providerEntitiesAsMarkdown } from '../shared/content-reference.js';
 import { markdownVisibleText } from '../shared/markdown-text.js';
 import { mainText } from './main-texts.js';
+import { textBefore } from '../shared/text-cut.js';
 
 /**
  * A notification when a chat finishes a turn while the window is in the background, like Codex's
@@ -24,7 +25,7 @@ export function noticeText(answer: string | null): string {
   const plain = markdownVisibleText(providerEntitiesAsMarkdown(answer ?? ''), { codeBlocks: false })
     .split(/\n\s*\n/).map(part => part.replace(/\s+/g, ' ').trim()).find(Boolean) ?? '';
   if (!plain) return mainText('ChatGPT finished.');
-  return plain.length <= MAX_BODY ? plain : `${plain.slice(0, MAX_BODY - 1).trimEnd()}…`;
+  return plain.length <= MAX_BODY ? plain : `${textBefore(plain, MAX_BODY - 1).trimEnd()}…`;
 }
 
 export interface TurnNotifierDeps {

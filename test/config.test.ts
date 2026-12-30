@@ -6,6 +6,7 @@ import {
   DEFAULT_GOAL_MODEL,
   defaultConfig,
   initConfigPath,
+  getDesktopPermissionEpoch,
   loadConfig,
   saveConfig,
   settingsRecovered,
@@ -23,6 +24,37 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await removeTempDir(dir);
+});
+
+describe('Desktop permission epochs', () => {
+  it.each(['screen', 'control', 'clipboardWrite'] as const)('advances %s on committed revocation and stays advanced after re-enabling', async capability => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const config = defaultConfig();
+      await saveConfig({ ...config, capabilities: { ...config.capabilities, [capability]: true } });
+      const before = getDesktopPermissionEpoch(capability);
+      await updateConfig(latest => ({ ...latest, capabilities: { ...latest.capabilities, [capability]: false } }));
+      expect(getDesktopPermissionEpoch(capability)).toBe(before + 1);
+      await updateConfig(latest => ({ ...latest, capabilities: { ...latest.capabilities, [capability]: true } }));
+      expect(getDesktopPermissionEpoch(capability)).toBe(before + 1);
+      await updateConfig(latest => ({ ...latest, ui: { ...latest.ui, announceTurns: !latest.ui.announceTurns } }));
+      expect(getDesktopPermissionEpoch(capability)).toBe(before + 1);
+    } finally { Object.defineProperty(process, 'platform', platform); }
+  });
+  it('fences write permissions when Read-only is enabled then disabled', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const config = defaultConfig();
+      await saveConfig({ ...config, capabilities: { ...config.capabilities, screen: true, control: true, clipboardWrite: true } });
+      const before = (['screen', 'control', 'clipboardWrite'] as const).map(getDesktopPermissionEpoch);
+      await updateConfig(latest => ({ ...latest, readOnly: true }));
+      await updateConfig(latest => ({ ...latest, readOnly: false }));
+      expect((['screen', 'control', 'clipboardWrite'] as const).map(getDesktopPermissionEpoch))
+        .toEqual([before[0], before[1]! + 1, before[2]! + 1]);
+    } finally { Object.defineProperty(process, 'platform', platform); }
+  });
 });
 
 describe('browser bridge port config', () => {
@@ -305,6 +337,16 @@ describe('settings migration', () => {
     expect((await loadConfig()).ui.localAppUsage).toBe(true);
     await saveConfig({ ...defaultConfig(), ui: { ...defaultConfig().ui, localAppUsage: false } });
     expect((await loadConfig()).ui.localAppUsage).toBe(false);
+  });
+  it('keeps the composer usage chip off for fresh, legacy and damaged settings until it is switched on', async () => {
+    expect(defaultConfig().ui.composerUsageChip).toBe(false);
+    const legacy = defaultConfig(); delete legacy.ui.composerUsageChip;
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify(legacy), 'utf8');
+    expect((await loadConfig()).ui.composerUsageChip).toBe(false);
+    await fs.writeFile(path.join(dir, 'config.json'), JSON.stringify({ ...defaultConfig(), ui: { ...defaultConfig().ui, composerUsageChip: 'yes' } }), 'utf8');
+    expect((await loadConfig()).ui.composerUsageChip).toBe(false);
+    await saveConfig({ ...defaultConfig(), ui: { ...defaultConfig().ui, composerUsageChip: true } });
+    expect((await loadConfig()).ui.composerUsageChip).toBe(true);
   });
   it('keeps Code checkpoints off for fresh, legacy and malformed configs while preserving explicit opt-in', async () => {
     expect(defaultConfig().projects).toEqual({ codeCheckpoints: false });

@@ -14,7 +14,7 @@ export const CODE_MODE_LIMITS = Object.freeze({
 export const codeModeSchema = z.object({ code: z.string().min(1).max(CODE_MODE_LIMITS.codeChars)
   .describe('Raw JavaScript source with top-level await. Emit results with text(...) or image(...).') }).strict();
 export type CodeModeTool = { name: string; description: string };
-export type CodeModeOptions = { windowsDesktop?: boolean; surface?: import('./surfaces.js').SurfaceId };
+export type CodeModeOptions = { windowsDesktop?: boolean; surface?: import('./surfaces.js').SurfaceId; onStop?: () => void };
 const requireRuntime = createRequire(typeof __filename === 'string' ? __filename : import.meta.url);
 let activeRuns = 0;
 
@@ -63,6 +63,7 @@ export async function runCodeMode(
       const finish = (reason: string | null) => {
         if (ended) return;
         ended = true; clearTimeout(timer);
+        options.onStop?.();
         void worker?.terminate();
         resolve(reason);
       };
@@ -150,6 +151,7 @@ export async function runCodeMode(
     return { content: [...diagnostics, ...content], ...(status || pending.size ? { isError: true } : {}) };
   } finally {
     ended = true;
+    options.onStop?.();
     await worker?.terminate();
     // Do not allow fire-and-forget scripts to evade the global host-work bound.
     if (pending.size) void Promise.allSettled([...pending]).then(() => { activeRuns--; });

@@ -57,13 +57,28 @@ async function readWorkingBytes(projectId: string, relative: string, limit: numb
   } finally { await handle.close(); }
 }
 
+let englishMessagesAnnounced = false;
+export function resetEnglishMessagesNoticeForTests(): void { englishMessagesAnnounced = false; }
+/** Says once, when the system language is not English, that Git is asked for English messages. */
+function announceEnglishMessages(environment: NodeJS.ProcessEnv): void {
+  if (englishMessagesAnnounced) return;
+  const language = [environment['LC_ALL'], environment['LC_MESSAGES'], environment['LANG']].find(value => value) ?? '';
+  if (!language || /^(?:C|POSIX|en)(?:[._@-]|$)/i.test(language)) return;
+  englishMessagesAnnounced = true;
+  logInfo('git: reading Git messages in English, whatever the system language is');
+}
+
 function cleanGitEnvironment(): NodeJS.ProcessEnv {
   const environment = { ...process.env };
   // Git's inherited repository/index/object overrides could redirect this read outside
   // the approved project even when rev-parse reports an otherwise valid worktree.
   for (const key of Object.keys(environment)) if (/^GIT_/i.test(key)) delete environment[key];
+  announceEnglishMessages(environment);
   return {
     ...environment,
+    // The app reads Git's refusals as English ("not a git repository", "Author identity unknown", a rejected push);
+    // a translated Git would be taken for a failure it does not mean.
+    LC_ALL: 'C', LANGUAGE: 'C',
     GIT_OPTIONAL_LOCKS: '0',
     GIT_CONFIG_COUNT: '5',
     GIT_CONFIG_KEY_0: 'core.pager', GIT_CONFIG_VALUE_0: 'cat',

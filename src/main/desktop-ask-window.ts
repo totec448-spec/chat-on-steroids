@@ -44,7 +44,8 @@ export function answerDesktopAsk(id: string, choice: 'go' | 'not-now'): boolean 
   return true;
 }
 
-export function showDesktopAskPrompt(prompt: DesktopAskPrompt): Promise<'go' | 'not-now' | 'timeout'> {
+export function showDesktopAskPrompt(prompt: DesktopAskPrompt, signal?: AbortSignal): Promise<'go' | 'not-now' | 'timeout' | 'cancelled'> {
+  if (signal?.aborted) return Promise.resolve('cancelled');
   const ui = getConfig().ui;
   // Same as system (#1914) is the theme the system shows now.
   const theme = shownTheme(ui.theme);
@@ -65,15 +66,17 @@ export function showDesktopAskPrompt(prompt: DesktopAskPrompt): Promise<'go' | '
   win.webContents.on('will-navigate', event => event.preventDefault());
   return new Promise(resolve => {
     let settled = false;
-    const finish = (answer: 'go' | 'not-now' | 'timeout'): void => {
+    const finish = (answer: 'go' | 'not-now' | 'timeout' | 'cancelled'): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       ipcMain.removeListener('desktop-ask:answer', onAnswer);
       if (waiting?.pending.id === pending.id) { waiting = null; mirror(null); }
       if (!win.isDestroyed()) win.destroy();
       resolve(answer);
     };
+    const onAbort = () => finish('cancelled');
     const onAnswer = (event: Electron.IpcMainEvent, choice: unknown): void => {
       if (win.isDestroyed() || event.sender !== win.webContents) return;
       finish(choice === 'go' ? 'go' : 'not-now');
@@ -96,9 +99,13 @@ export function showDesktopAskPrompt(prompt: DesktopAskPrompt): Promise<'go' | '
     const pending: DesktopAskPending = { id: randomUUID(), title: mainText('Chat On Steroids wants to use your mouse and keyboard'),
       step: stepLine(prompt, mainText), chat: (prompt.chat ?? '').slice(0, 120) };
     waiting = { pending, answer: finish };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) { onAbort(); return; }
     mirror(pending);
+    if (settled) return;
     const query = {
       title: pending.title, step: pending.step, chat: pending.chat,
+      observe: prompt.observe ? '1' : '',
       go: mainText('Go ahead'), notNow: mainText('Not now'),
       theme, background: palette.background, accent: palette.accent, ink: palette.ink, soft: palette.soft, edge: palette.edge,
       hover: palette.hover, lang: ui.language ?? 'en'
@@ -143,14 +150,14 @@ const desktopAsk = (): ReturnType<typeof createDesktopAsk> => gate ??= createDes
  * Before a desktop step that takes the real mouse or keyboard: null when it may run, else the
  * refusal to return instead. Call desktopStepEnded() once the step is over.
  */
-export function askBeforeDesktopStep(words: DesktopStepWords, app: string | null, provenCaller?: DesktopAskCaller): Promise<string | null> {
+export function askBeforeDesktopStep(words: DesktopStepWords, app: string | null, provenCaller?: DesktopAskCaller, observe?: boolean, signal?: AbortSignal): Promise<string | null> {
   // Linux refs resolve request-id proof separately from the asynchronous call context.
   // Forward that exact proven owner rather than falling back to a shared transport key.
   const caller = provenCaller ?? currentCaller();
-  return desktopAsk().admit({ words, app }, {
+  return desktopAsk().admit({ words, app, ...(observe ? { observe } : {}) }, {
     sessionId: caller.sessionId ?? null, conversationId: caller.conversationId,
     transportKey: caller.transportKey, scopedPrincipal: provenCaller?.scopedPrincipal
-  });
+  }, signal);
 }
 
 export function desktopStepEnded(): void {

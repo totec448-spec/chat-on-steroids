@@ -32,7 +32,7 @@ import type {
 } from '../../shared/session.js';
 import { CHAT_ACTIVE_MS, estimateTokens, isUnattributedSession, originTitle, UNATTRIBUTED_SESSION_TITLE } from '../../shared/session.js';
 import { isProModel } from '../../shared/chat-models.js';
-import { chatErrorMessageKey } from '../../shared/chat-error.js';
+import { chatErrorMessageKey, MAXIMUM_LENGTH_NOTICE } from '../../shared/chat-error.js';
 import { continuedRequestTurn, effectiveFinalTurnId, overlappingRequestTurns, recordedRequestTurn, responseTurnId, turnOpenAt } from '../../shared/chronology.js';
 import { getConfig } from '../config.js';
 import { logInfo, logWarn } from '../logger.js';
@@ -1407,6 +1407,8 @@ export interface ToolContentPart {
 }
 
 export interface ToolCallInput {
+  /** Local dispatch timing only. Never serialized. */
+  recordPhase?: (phase: 'queue' | 'resolve' | 'write') => void;
   /** Provenance captured at admission, retained if native proof changes during execution. */
   providerSessionAnchor?: string;
   /** Captured before the handler. Presentation only; never binds caller or agent identity. */
@@ -1588,7 +1590,10 @@ export function recordToolCall(input: ToolCallInput): Promise<ToolCallRecord | n
     // Cold/historical owners use the existing targetSession authority, never a guessed chat.
     const sessionId = owner ?? await targetSession(target);
     if (!sessionId) return null;
-    return serializeRecording(sessionRecordings, sessionId, () => fileToolCall(input, target));
+    return serializeRecording(sessionRecordings, sessionId, () => {
+      input.recordPhase?.('queue');
+      return fileToolCall(input, target);
+    });
   };
   const filed = (input.requestId ? serializeRecording(requestRecordings, input.requestId, file) : file())
     .catch((err: Error) => { logWarn(`session recorder could not admit a tool call: ${err.message}`); return null; });
@@ -1682,6 +1687,7 @@ async function fileToolCall(input: ToolCallInput, target: Target): Promise<ToolC
       }
     }
 
+    input.recordPhase?.('resolve');
     const textParts = input.content.filter((part) => part.type === 'text').map((part) => part.text ?? '');
     // Scrub before summarisation too. A failed tool may put the first line of its
     // result into ActivitySummary.detail; scrubbing only in storeText would keep the
@@ -1813,6 +1819,7 @@ async function fileToolCall(input: ToolCallInput, target: Target): Promise<ToolC
           sessionId: proof?.sessionId ?? null, attribution: proof ? 'request_id' : 'unattributed', turnId: null });
       }
     } else await (call.process ? recordProcessCall : appendEvent)(sessionId, event);
+    input.recordPhase?.('write');
     if (call.process && evidence.processCompletion) {
       // Bind once to the recorded call, never look up a reusable numeric process id.
       // A process that exited during recorder admission resolves this same promise.
@@ -3180,6 +3187,9 @@ async function recordChatObservationsNow(
             item.retryAt! - item.time <= 24 * 60 * 60_000 ? { retryAt: item.retryAt } : {}),
           message: await storeText(sessionId, item.text ?? '', 2000)
         });
+        // The context meter is the app's estimate; ChatGPT's own length limit can come first (#2513).
+        if (MAXIMUM_LENGTH_NOTICE.test((item.text ?? '').trim()))
+          logInfo(`session ${sessionId}: ChatGPT reported its own maximum conversation length; the context meter is an estimate and does not know that limit`);
         activity.meaningful = true;
         break;
       }

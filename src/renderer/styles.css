@@ -170,7 +170,7 @@
 .plugin-dialog { width: min(620px, calc(100vw - 40px)); max-height: calc(100dvh - 40px); margin: auto; padding: 0; overflow-y: auto; color: var(--ink); background: var(--card); border: 1px solid var(--edge); border-radius: var(--r-xl); box-shadow: 0 24px 90px #0006; }
 .plugin-dialog::backdrop { background: #0007; backdrop-filter: blur(3px); }
 .plugin-dialog-head { position: sticky; top: 0; z-index: 1; display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 20px 24px; border-bottom: 1px solid var(--line); background: var(--card); }
-.plugin-dialog-head h2 { min-width: 0; margin: 0; font-size: calc(17px * var(--text-scale, 1)); font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-dialog-head h2 { min-width: 0; margin: 0; font-size: calc(17px * var(--text-scale, 1)); font-weight: 550; overflow-wrap: anywhere; }
 .plugin-dialog-head .btn { color: var(--soft); }
 .plugin-dialog-body { padding: 24px; font-size: calc(13px * var(--text-scale, 1)); line-height: 1.6; }
 .plugin-dialog-body > p:first-child { margin-top: 0; }
@@ -1482,7 +1482,10 @@ main {
   transform: rotate(90deg);
 }
 
-.perm.is-locked {
+.perm.is-locked .perm-main > i.ico,
+.perm.is-locked .perm-main b,
+.perm.is-locked .perm-main .chev,
+.perm.is-locked .sw {
   opacity: 0.55;
 }
 
@@ -3381,6 +3384,8 @@ input[readonly] {
   border: 0;
   border-radius: 0;
 }
+/* The block clips its own outline, so the ring is drawn inside, in the accent: 3:1 on the block and its surround in both themes. */
+.msg.rich .markdown-code pre:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 
 /* Copy, Wrap and Save sit together at the header's end. */
 .msg.rich .markdown-code .tool-copy + .tool-copy { margin-left: 0; }
@@ -5222,7 +5227,16 @@ select option::checkmark { order: 1; margin-inline-start: auto; color: var(--ink
 #activeGoalRow .queue-label.goal-action-label { white-space: normal; overflow: visible; overflow-wrap: anywhere; line-height: 1.45; }
 .goal-live-preview { max-height: 120px; overflow: auto; white-space: pre-wrap; margin: 6px 0 0; font: inherit; color: var(--soft); }
 
-.context-meter { position: relative; flex: 0 0 auto; }
+.context-meter { position: relative; display: flex; align-items: center; flex: 0 0 auto; }
+/* The opt-in usage chip (2026-12-16): read-only, beside the context meter. Muted when the reading is old. */
+.usage-chip { display: inline-flex; align-items: center; box-sizing: border-box; height: 32px; max-width: 230px; padding: 0 6px; border: 0; border-radius: 8px; background: transparent; color: var(--soft); font: inherit; font-size: calc(12px * var(--text-scale, 1)); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
+.usage-chip[hidden] { display: none; }
+.usage-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.usage-chip[data-stale] { color: var(--faint); }
+.usage-chip:hover { background: var(--hover); color: var(--ink); }
+.usage-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* Too narrow a chat column to spare the room: the model name would be cut first. */
+@container chat-session (max-width: 640px) { .usage-chip { display: none; } }
 #contextMeterButton { display: flex; align-items: center; gap: 5px; height: 32px; padding: 0 5px; border: 0; border-radius: 8px; background: transparent; color: var(--soft); cursor: pointer; }
 /* A Compact & Resume waiting too long for its summary: a dot says the popover has a way on (2026-11-01). */
 #contextMeter[data-attention] #contextMeterButton { position: relative; }

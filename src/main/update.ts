@@ -48,6 +48,7 @@ import { pipeline } from 'node:stream/promises';
 import { app } from 'electron';
 import { logInfo, logWarn } from './logger.js';
 import { APP_VERSION } from './version.js';
+import { powershellLiteral } from './powershell-quote.js';
 import { isNewer, type UpdateStatus } from '../shared/types.js';
 
 const REPO = 'totec448-spec/chat-on-steroids';
@@ -618,10 +619,9 @@ export function setInstallFolderAccessForTests(probe: (folder: string) => Promis
 export const ELEVATION_ANSWER_MS = 10 * 60_000;
 
 function startElevated(file: string, args: string[]): Promise<boolean> {
-  const quoted = (value: string) => `'${value.replaceAll("'", "''")}'`;
   return new Promise(resolve => {
     const prompt = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command',
-      `Start-Process -FilePath ${quoted(file)} -ArgumentList ${args.map(quoted).join(',')} -Verb RunAs`],
+      `Start-Process -FilePath ${powershellLiteral(file)} -ArgumentList ${args.map(powershellLiteral).join(',')} -Verb RunAs`],
       { stdio: 'ignore', windowsHide: true });
     const timer = setTimeout(() => { prompt.kill(); resolve(false); }, ELEVATION_ANSWER_MS);
     const settle = (started: boolean) => { clearTimeout(timer); resolve(started); };

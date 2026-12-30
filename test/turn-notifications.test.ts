@@ -94,3 +94,12 @@ it('hands every finished chat to the phone with how long it worked, even while t
   expect(shown).toEqual([]);
   expect(phone).toEqual([{ sessionId: 'a', chatTitle: 'Chat a', conversationId: 'conv-a', workedMs: 12 * 60_000, detail: 'All tests pass.' }]);
 });
+
+it('never cuts an emoji in half when it shortens the answer for the notification', () => {
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  for (let shift = 0; shift < 3; shift++) {
+    const text = noticeText('x'.repeat(shift) + '\u{1F600}'.repeat(300));
+    expect(text.endsWith('\u2026')).toBe(true);
+    expect(lone.test(text), `a lone surrogate with ${shift} characters before the emoji`).toBe(false);
+  }
+});

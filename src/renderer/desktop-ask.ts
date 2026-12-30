@@ -6,6 +6,7 @@ const query = new URLSearchParams(location.search);
 const hex = (value: string | null, fallback: string): string => value && /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
 const root = document.documentElement;
 root.dataset.theme = query.get('theme') === 'dark' ? 'dark' : 'light';
+if (query.get('observe') === '1') root.dataset.observe = 'true';
 root.lang = /^[a-z]{2}(-[A-Z]{2})?$/.test(query.get('lang') ?? '') ? query.get('lang')! : 'en';
 root.style.setProperty('--page', hex(query.get('background'), root.dataset.theme === 'dark' ? '#181818' : '#f4f4f5'));
 root.style.setProperty('--accent', hex(query.get('accent'), root.dataset.theme === 'dark' ? '#b0cbed' : '#486f9d'));

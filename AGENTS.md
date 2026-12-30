@@ -516,9 +516,10 @@ final; the browser's `/activity` stream carries `endsActivity: true` on the dura
 Neither a sleeping broker slot nor a completed tool row authorizes a wake while ChatGPT is
 generating, waiting for approval or still executing work. The browser emits the existing
 `turn_end` without a synthetic assistant message and keeps the existing pre-redeem flush.
-While model discovery is pending, its retained catalog is display data, not a fresh denial:
+While model discovery is pending or a refresh fails with retained choices, those old choices
+are display data, not a fresh denial:
 `resume-model.ts` carries the requested model/effort to native confirmation unchanged, even when
-the old list lacks that model or effort. Completed discovery retains the existing availability
+the old list lacks that model or effort. Successful discovery retains the existing availability
 fallback, including no readable picker; no extra discovery or Send is started by this resolver.
 Unlike a new worker, a wake whose model the picker cannot confirm is still typed: the page reports
 step `model-unconfirmed` and the bridge logs which model it could not confirm. A Compact & Resume does the
@@ -914,7 +915,13 @@ queued/claimed input. `until` is `providerHistoryBackoff`, read after the input 
 leaves Retry to the person. The word is bound to the chat it was asked for; a newly shown chat waits
 up to 60 s for its first answer (any reply, even a failure, counts); a Stop since the last word needs
 a newer one; a word older than 2 minutes, or an answer without it from an older app, keeps the page's
-own rule. The recorder writes a repeating history-limit notice (one
+own rule. That press without a fresh word (#2364) is said once in the app log: the page sends the
+owned message `page_note` with `note: 'history-retry'`, `basis` (`stale`, `no-reply`, `pull-failed` for a failed
+last `/activity` pull of that chat, or `no-word`), `ageSec` (age of the app's last word, or of the chat on this page
+when there is none; a whole number up to 31,536,000 s, a year, so an age above one day is kept, and the page note is refused beyond it) and `conversationId`; the worker forwards it to `POST /page-note` and the bridge logs `bridge: the
+page of <chat> pressed ChatGPT's history Retry without a fresh word from the app: <case> (<n> s)`. At most one line per
+change of case and then per five presses of one case; a press after a fresh word says nothing. Whether the page should
+press in these cases at all is a product decision not made here (#2364). The recorder writes a repeating history-limit notice (one
 that carries `retryAt`) once: an identical one within 30 minutes of the newest blocking `chat_error`
 is not appended again (a passing failure in between, such as a stream 404, does not repeat it), while the provider access dialog is still recorded again after 30 s. The bridge's
 provider-limit hold still follows every new Retry-After, because it reads the observations, not
@@ -1983,6 +1990,14 @@ plain names. ChatGPT records a connector's calls under the exact name typed (cal
 and renderer. A native upload converted from `auto` to `after-turn` retains `requestedMode=auto`:
 show its pending delivery and Cancel control, never a task editor that main would reject.
 
+**Why a queued message waits.** `shared/queue-wait.ts` is the closed list of reasons. `session/input.ts`
+`offerWait` names one at every gate `queuedInputOfferWait` checks (`queuedInputOfferBlocker` is its text
+alone); it only reports, the gates still decide when anything is sent. `pendingBrowserInputs` records
+the reason of each queued row it did not offer (read-only: the archive gate is only looked at, never asked
+to restore), and `listInputs`, a plain read, adds it as an unsaved `waitReason` for the reasons that have
+no line of their own. The queue row says it in the interface language (`queueGateText`, renderer). Each decision's log line carries the same code in
+brackets (`input <id> waits: [turn-running] …`; slot and send-check holds are told where they are decided).
+
 Browser delivery elects one exact tab/document/epoch and checks the right existing conversation
 or fresh-chat ownership. New-chat reuse requires a visible composer before election and after
 native preparation; unavailable surfaces are skipped so the first send can open one clean chat.
@@ -2820,10 +2835,12 @@ safe nesting identities. Usage cache version 9 retains the distinction on record
 already available state; it does not retain raw account payloads. App `session/usage.ts` accepts
 one fresh validated snapshot, replaces rather than merges accounts/tabs, and distinguishes
 model, feature and `codex` pools. Missing/expired values mean unreported, never zero/full.
-`codex` rows come from `/backend-api/wham/usage`, which is **Codex's** usage (the 5-hour and weekly
-windows Codex's /status and ChatGPT's sidebar panel show), never a limit on ChatGPT chat messages;
-the Usage tab and the `usage` tool label them as Codex. An extension before 2.1.40 sends them as
-`shared`, which the app reads as `codex`.
+`codex` rows come from `/backend-api/wham/usage` (the 5-hour and weekly windows ChatGPT's usage
+panel and Codex's /status show). They were Codex's alone; since 2026-12-14 OpenAI combines the Chat
+and Codex limits for many accounts, and no post-merge payload is recorded here, so `codex` is only
+the stored scope name. The Usage tab says "Usage limits shown by ChatGPT (shared with Codex on many
+accounts)" and the `usage` tool uses the same neutral wording; neither says the windows are or are
+not chat limits. An extension before 2.1.40 sends them as `shared`, which the app reads as `codex`.
 
 Daily work/cost charts use a **local estimate**: cap final frontend context, then / 2 per unique
 recorded tool call, with editable divisor, multiplier and per-model comparison rates. If the
@@ -2913,6 +2930,23 @@ reading permission is on, like `read`) answers with ChatGPT's reported limits
 (`session/usage.ts` `reportedUsageLimits`), Codex's reported limits and both apps' counted tokens,
 each with its source and age; `src/main/usage-tool.ts` writes that text. Its answer depends on no chat, so the kernel never appends the Unattributed identity notice to it (`IDENTITY_FREE_TOOLS`): it answers before the page's evidence for its request arrives. Tests:
 `provider-usage-parse`, `provider-usage`, `usage-tool`, `renderer-usage`.
+
+**Composer usage chip** (`ui.composerUsageChip`, missing means off; Settings > Usage > Messages and
+limits). A read-only button inside `#contextMeter` showing the base `wham/usage` windows
+(`scope: 'codex'`, model "Codex") the app already holds: "5 h: N% left, resets <time>" and
+"Weekly: N% left, resets <time>", shortest window first. It makes no request to ChatGPT and
+reads no new field: IPC `usage:limits` / preload `getUsageLimits()` return `reportedUsageLimits()`
+(rows of any age, a local in-memory read) and `src/shared/usage-chip.ts` `usageChipState` decides
+what may be shown. Fresh (observed within 10 minutes, like the Usage tab) shows the value; an
+older reading, or a window whose reset has passed, shows only "Last seen <age>" with no percent;
+nothing known hides it. A window that reset while another is still current is left out. The
+renderer (`src/renderer/usage-chip.ts`) re-reads every 30 seconds while the setting is on and when
+the window is shown again; a new reading appears on the next tick. The main process logs each
+change of what the chip may show once (`usage chip: ...`), not each poll. The toolbar shows
+the percentages only ("5 h: 72% left · Weekly: 41% left"): the reset times are in the chip's
+accessible name and title, because the composer has no room for them beside the model name. Below
+a 640 px chat column the chip is hidden. Click opens Settings > Usage. Tests: `usage-chip`, `usage-chip-renderer`,
+`ipc` (`usage:limits`), `config`.
 
 ## 13. Extension, account models and browser preferences
 
@@ -3167,6 +3201,12 @@ Compact & Resume. Unknown requests and anonymous leases cannot be adopted by gue
 policy and caller attachment are checked at handout and before page input, including late proof.
 Active executor/orchestration pages are protected from competing browser actions.
 
+`browser_tabs` list accepts optional `ownedOnly:true`. The extension uses its existing lease
+predicate, including only exact proved request aliases, before title/URL filtering and pagination.
+It rechecks read permission after querying tabs. The broker refuses anonymous principals and
+unconfirmed scoped replies from older extensions or replies containing foreign-owned rows.
+Ordinary lists and inspection permissions are unchanged; this is not browser-profile isolation.
+
 `browser_snapshot` can review any chosen HTTP(S) tab without acquiring a debugger, including
 active ChatGPT pages and tabs attached by another caller. This fixed isolated-world reader returns
 `inspectionOnly`, Chrome's opaque `documentId` and a `document:` frame handle, without actionable
@@ -3383,6 +3423,15 @@ submenu) is skipped, not fatal: `selectModelSettings` and `inspectModelSettings`
 read, and name the others in the optional `skippedVersions` of the diagnostic (absent when none) and as the
 catalog observation's `error: 'versions_skipped'` beside its models. A model or effort found nowhere while a
 version was skipped is refused as `unreadable`, never as absent, and an effort is never rounded then.
+With the shared ChatGPT allowance used up the account is forced onto the locked Instant fallback and the
+native reasoning control keeps the saved preference instead of `none` (#2571: slug `gpt-instant-fallback`,
+effort `none`, native `medium`). `nativeReasoningMatches` excuses only that exact slug on the Instant lane,
+and only while the trigger is route-owned; discovery names it as `instantFallback: true` beside its models (a note independent of `error`, so a skipped version's `versions_skipped` reaches the app too)
+and a selection reports `lockedFallback: true` in the diagnostic. The bridge logs a confirmed selection with that
+mark at info when the resolved effort equals the requested one, and at warning when they differ (a request for `low`
+on the fallback resolves to `none`). Everywhere else the native comparison is unchanged: it still runs for the
+efforts `none`, `low`, `medium` and `high` on a route-owned reasoning control, and it still does not run for
+legacy layouts without that control or for efforts outside those four, which pass without a comparison.
 Unreadable reads retain the last observed pair/version. The service worker authorizes reports in
 the existing tab queue, but sends telemetry outside it: one HTTP flight and one coalesced successor
 per tab. It preserves attempt/final ordering and rechecks document, navigation and connection
@@ -6691,6 +6740,9 @@ The local control API (`control-api.ts`, Settings → General → For developers
 below to a trusted local caller, typically an agent's MCP server watching the app from outside
 its process. It binds 127.0.0.1 on an ephemeral port
 and writes a per-launch token to `userData/control-api/`. The token is never issued over HTTP.
+The endpoint's `startedAt` identifies listener creation; the authenticated health response
+also publishes the same value as `listenerStartedAt`. Health's existing `startedAt` remains
+the estimated app process startup time. Older builds omit `listenerStartedAt`.
 It refuses any Origin and requires its own Host. Reads are GET only, without a body. Status is an
 allowlisted projection of the connection, bridge, plugin, updater and call-context owners.
 Its `toolCalls.active` lists up to 100 oldest running dispatches, including unattributed ones:
@@ -7119,6 +7171,36 @@ accepts bounded `query` (name/automation id), `role` and `max_elements` search o
 text unless explicitly disabled and filter during traversal, rather than slicing the first 100
 controls. Filtered results issue fresh indexes. Zero-bounds controls with advertised UIA actions
 remain semantically targetable; they never receive image coordinates or supply document text.
+Windows `get_window_state.wait` is a bounded, text-only read of an exact window/app/PID
+and helper generation. The global Desktop lock covers each probe and its confirmation,
+not the polling delay. Recheck Screen permission, cancellation and pending caller state
+before dispatch and publication; a committed Screen revocation invalidates the original
+permission epoch even if re-enabled. Conflicting request APIs after exact identity proof
+invalidate pending and retained observations instead of selecting ambiguous indexes.
+If two request-only turns resolve to one session, indexed input fails closed until a fresh observation.
+Incomplete UIA scans cannot prove disappearance.
+Only elements returned by the normal bounds/action filter count as matches. Intermediate
+probes retain no refs; host refs are registered only at successful result publication.
+At most one wait per caller and four globally; a Windows exec worker exit cancels its
+pending waits, not dispatched input. Log one wait outcome with a process-keyed caller
+HMAC, snapshot and poll counts, retry counts by reason and the last unsatisfied reason,
+never query text or raw identity.
+Foreground confirmation can return an accessibility error; UI predicates require UIA evidence. The deadline bounds admission of
+native calls, not an already dispatched provider request. Calls without wait retain
+their original contract. The published wait schema is a plain object with runtime
+validation of conditional fields; keep provider discovery free of conditional/union schemas.
+Windows input tools except launch_app accept optional `observe` (query, role, max_elements,
+and the same bounded wait). Return `{completed_count,completed_routes,observation}` with the
+normal text-only state; without observe the input acknowledgement is unchanged. Input and
+the first probe share the exclusive lock; wait delays do not. Check live Control, Screen
+and applicable ClipboardWrite permission epochs captured at handler entry (before any native
+browser-chord probe) and pending caller state before input and
+publication; revocation followed by re-enabling still invalidates pending observation.
+Pin indexed/coordinate state before Desktop Ask; Ask discloses the subsequent read and
+does not occupy a wait admission slot. Recheck caller and pinned state after Ask;
+cancelled observed calls return promptly, skip queued questions or close an open prompt and its mirror.
+Publish refs only after transport validation. A failed post-action read preserves completion
+evidence; do not retry completed input. Share wait admission limits and pseudonymous aggregate logs.
 Operational Desktop errors expose their original code, nullable completion evidence and a concrete
 recovery step. Recovery never dispatches another input or treats a target failure as global
 read-only mode. Preserve exact identity, generation, geometry, clipboard and browser policy checks.
@@ -7329,6 +7411,7 @@ job still runs changed tests against base code: platform-skipped native tests ar
 later attempt of the same run (read-only through the GitHub API; `node scripts/ci-flakes.mjs [days]` by hand with
 `GH_TOKEN` and `GITHUB_REPOSITORY`). The weekly digest prints it as one more section (its job has `actions: read`); a failure to
 read it only skips that section. `flaky-reporter.mjs` names tests that needed a retry; this names whole jobs.
+`rerun-lost-runners.yml` (2026-12-15) reruns the failed jobs of a finished CI run once, through the rerun-failed-jobs API (what `gh run rerun <id> --failed` does), when every job that did not pass was lost on the runner side: `cancelled`, no step ever started, no runner assigned, and queued at least 14 minutes before the cancel, and the job's check run carries GitHub's "not acquired by Runner" annotation (the job object does not say who cancelled it; a hand cancel or a newer push writes another message). It never reruns a second attempt, a run that has any real failure, timeout or job with a started step (a person's cancel), a job cancelled sooner than that (a newer push cancels the older run through the concurrency group), or a run that a newer run of the same branch and head repository replaced, or a run that is already on a later attempt when the rerun would be requested. A failed or unreadable API read, or a job or newer-run page that does not match its `total_count`, rejects the step and reruns nothing; a newer-run search that 10 pages cannot finish skips the rerun. It runs in the base repository after CI (`workflow_run`, with `actions: write`), also for fork pull requests, checks out the default branch only and never runs pull-request code; `scripts/rerun-lost-runners.mjs` (`decideRerun`, tested in `test/rerun-lost-runners.test.ts`) decides and logs one line with the run, the jobs examined and why.
 
 When delegation is authorized, reuse a suitable worker. Give each assignment the project,
 concrete task, evidence, allowed files, ownership boundaries, checks and expected handoff.

@@ -56,6 +56,7 @@
  */
 
 import { isWindowsPowerShell5, type ShellType } from './codex/shell.js';
+import { powershellLiteral } from './powershell-quote.js';
 
 /**
  * Programs whose exit code 1 means "found nothing", not "went wrong".
@@ -861,7 +862,7 @@ export function repairPowerShellQuoting(cmd: string, shellType: ShellType): Norm
     const body = regexPattern ? region.body.replace(/\\"/g, '\\x22') : region.body;
     regexQuotes ||= regexPattern;
     out += cmd.slice(cursor, region.open);
-    out += `'${body.replace(/'/g, "''")}'`;
+    out += powershellLiteral(body);
     cursor = region.close + 1;
     repaired++;
   }
@@ -1142,7 +1143,7 @@ function globLocation(pattern: string): GlobLocation | null {
 
 /** Re-quotes an expanded name for the shell, so it reaches the program verbatim. */
 function quoteArgument(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
+  return powershellLiteral(value);
 }
 
 /**

@@ -423,11 +423,11 @@
 .usage-message-surface .usage-limits > .usage-limit { padding-inline: 0; }
 .usage-message-surface .usage-limits > .usage-limit:last-child { padding-bottom: 0; }
 /* Other apps: the switch on its own row, the readings under it across the full width. */
-.usage-other-apps .usage-message-surface > .setting { grid-column: 1 / -1; padding: 0; }
+:is(.usage-other-apps, .usage-messages) .usage-message-surface > .setting { grid-column: 1 / -1; padding: 0; }
 .usage-other-apps .usage-message-surface > #otherAppsUsage { grid-column: 1 / -1; min-width: 0; border-top: 1px solid var(--line); }
 .usage-other-apps #otherAppsUsage > p { margin: 12px 0 0; }
 /* Usage's number fields are wide; its one switch keeps the switch size at every width. */
-.usage-panel .usage-other-apps .setting > input[type='checkbox'] { flex: 0 0 34px; width: 34px; max-width: none; }
+.usage-panel :is(.usage-other-apps, .usage-messages) .setting > input[type='checkbox'] { flex: 0 0 34px; width: 34px; max-width: none; }
 .usage-panel #modelUsage:has(> .usage-limits:empty) { display: none; }
 @container settings-content (max-width: 540px) {
   .usage-panel .usage-message-surface { grid-template-columns: minmax(0, 1fr); }
@@ -491,3 +491,17 @@ details.connector[open] > summary .connector-chevron { transform: rotate(90deg);
 .is-found { animation: setting-found 1600ms ease-out; }
 @keyframes setting-found { from, 35% { background-color: var(--accent-wash); box-shadow: 0 0 0 8px var(--accent-wash); } }
 @media (prefers-reduced-motion: reduce) { .is-found { animation: none; background-color: var(--accent-wash); box-shadow: 0 0 0 8px var(--accent-wash); } }
+
+/* A narrow window at high zoom (the smallest window at 150% is about 365 px wide, half of it the sidebar):
+   long German and Russian words cannot break and ran out of their box. Only below 520 px, so wider
+   layouts keep exactly the sizes they have. */
+@media (max-width: 520px) {
+  .settings-page-head :is(h1, p), .settings-section-head :is(h2, p), .setting-text :is(b, em), .hint,
+  .perm-main :is(b, em), .big span, .step-lead, .ready-hero :is(h2, div), .ready-check,
+  .update-readiness :is(strong, p, summary, .btn), .settings-section-head .btn, .workspace-section-actions .btn,
+  .agent .chip { overflow-wrap: anywhere; }
+  .workspace-section-actions { flex-wrap: wrap; max-width: 100%; }
+  .settings-section-head > .btn, .update-readiness-header > #updateAll { max-width: 100%; text-align: left; }
+  .update-readiness-header { flex-wrap: wrap; }
+  .perm-main > span { min-width: 0; }
+}

@@ -351,6 +351,57 @@ it.runIf(process.platform === 'win32').each([true, false])('routes sky through D
   }
 });
 
+it.runIf(process.platform === 'win32')('returns observed input as native text state through sky and direct MCP', async () => {
+  const who = await identity();
+  const window = { id: 77, app: 'fixture.exe', title: 'Fixture', process: 'fixture', x: 0, y: 0, width: 2, height: 2 };
+  const observed = vi.spyOn(desktopBackend, 'actAndObserve').mockImplementation(async (_action, _input, opts, beforeInput, done) => {
+    opts.check?.();
+    beforeInput();
+    done?.();
+    return { result: { completedCount: 1, routes: ['uia'], cursor: null, clipboard: [] },
+      observation: { window, screenshot: null, snapshotId: 1, uiUnavailable: null,
+        elements: [{ ref: 'new-ref', name: 'Completed', role: 'Text', bounds: { x: 0, y: 0, width: 2, height: 2 } }] } as never };
+  });
+  const args = { window: { app: window.app, id: window.id }, text: 'hello', observe: {} };
+  const direct = await rpc('tools/call', { name: 'type_text', arguments: args }, who.requestId, 'desktop');
+  expect(direct.result.isError, text(direct)).not.toBe(true);
+  expect(direct.result.structuredContent.value).toMatchObject({ completed_count: 1, observation: { screenshots: [], accessibility: { tree: expect.stringContaining('Completed') } } });
+  const sky = await rpc('tools/call', { name: 'exec', arguments: { code: `const r = await sky.type_text(${JSON.stringify(args)}); text(r);` } }, who.requestId, 'desktop');
+  expect(sky.result.isError, text(sky)).not.toBe(true);
+  expect(text(sky)).toContain('Completed');
+  expect(text(sky)).toContain('completed_count');
+  expect(sky.result.content.filter((part: any) => part.type === 'image')).toHaveLength(0);
+  expect(observed).toHaveBeenCalledTimes(2);
+});
+
+it.runIf(process.platform === 'win32')('cancels a pending Windows wait when the code-mode worker exits', async () => {
+  const who = await identity();
+  let started!: () => void;
+  const admitted = new Promise<void>(resolve => { started = resolve; });
+  let cancelled = false;
+  const nativeWait = vi.spyOn(desktopBackend, 'getWindowState').mockImplementation(async opts => {
+    const signal = currentCall()?.signal;
+    expect(opts.wait).toMatchObject({ until: 'foreground' });
+    expect(signal).toBeDefined();
+    started();
+    if (!signal!.aborted) await new Promise<void>(resolve => signal!.addEventListener('abort', () => resolve(), { once: true }));
+    cancelled = true;
+    opts.check?.();
+    throw new Error('cancelled wait unexpectedly continued');
+  });
+  vi.spyOn(desktopBackend, 'listWindows').mockImplementation(async () => {
+    await admitted;
+    return { windows: [], screen: { x: 0, y: 0, width: 10, height: 10 } };
+  });
+  const result = await rpc('tools/call', { name: 'exec', arguments: {
+    code: 'sky.get_window_state({window:{id:77,app:"fixture.exe"},wait:{until:"foreground",timeout_ms:10000}}); await sky.list_windows(); exit();'
+  } }, who.requestId, 'desktop');
+  expect(result.result.isError).toBe(true);
+  expect(text(result)).toContain('CODE_MODE_UNAWAITED_CALLS');
+  await vi.waitFor(() => expect(cancelled).toBe(true), { timeout: 2000 });
+  expect(nativeWait).toHaveBeenCalledOnce();
+});
+
 it.runIf(process.platform === 'win32')('prints a complete Desktop state without serializing screenshot bytes as text or losing its images', async () => {
   const who = await identity();
   const window = { id: 78, app: 'fixture.exe', title: 'Observation fixture', process: 'fixture', state: 'open', x: 0, y: 0, width: 320, height: 200, dpi: 96 };

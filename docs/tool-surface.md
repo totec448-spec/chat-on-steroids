@@ -178,7 +178,11 @@ called directly. Each connector has its own `exec`, limited to its own tools.
 ### Browser tools (all platforms)
 
 `browser_tabs` lists and opens tabs in the user's existing Chrome, Edge or Brave through the
-companion extension and attaches or releases them. `browser_snapshot` reads a tab's DOM without
+companion extension and attaches or releases them. Set `ownedOnly:true` on a list to return only
+tabs held by the exact session/request and its proved request aliases, before text filtering,
+pagination and counts. Anonymous callers and older extensions that do not confirm the filter
+are refused. This is a discovery filter, not an independent browser profile or a restriction on
+the existing general inspection permissions. `browser_snapshot` reads a tab's DOM without
 attaching, including protected ChatGPT tabs. An attached tab also accepts `browser_screenshot`,
 `browser_navigate`, `browser_action` (click, hover, fill, type, select, key, scroll, drag and
 dialogs), `browser_evaluate`, `browser_console` and `browser_network`. Input works in the
@@ -225,6 +229,69 @@ Linux does not advertise or execute these schemas. Windows publishes one tool pe
 `press_key`, `type_text`, `scroll`, `set_value`, `drag`, `perform_secondary_action` and
 `activate_window` act; `read_clipboard` and `write_clipboard` follow the clipboard permissions.
 macOS publishes `observe` and `computer`, described below.
+
+Windows `get_window_state` supports an optional text-only `wait`:
+
+```js
+const state = await sky.get_window_state({
+  window, wait: { until: 'ui_appears', query: 'Saved', role: 'Text', timeout_ms: 5000 }
+});
+text(state.accessibility.tree);
+```
+
+Wait for `foreground`, `ui_appears` or `ui_disappears` without activating the
+window. UI conditions require a nonempty name/automation-id query (max 256
+characters) and accept an optional role. Timeout is 0–10000 ms (default 2000).
+Zero performs one probe and, on success, a fresh confirmation. A positive
+deadline includes lock/queue time; it bounds admission of native calls, not an
+already dispatched provider request. The desktop lock covers each probe and
+its confirmation, but is released between polls so other callers can act.
+A changed window/app/PID/helper or superseded caller state fails the wait. Conflicting
+request identities invalidate ambiguous observations; read again before indexed input.
+A committed Screen revocation terminates pending waits even after re-enabling.
+Live Screen permission and cancellation are checked before dispatch and
+publication. Only controls that ordinary text observation would include (bounds or advertised
+actions) count as matches. Intermediate probes return no refs to the model;
+host refs are registered only when publishing a successful result. Incomplete
+scans never prove disappearance. At most one wait per caller and four overall
+are admitted; excess requests return VERIFY_BUSY. Exiting Windows exec cancels
+pending waits, not already dispatched input. Foreground confirmation can succeed even
+if UIA is unavailable, returning the normal accessibility error. UI predicates still require
+UIA evidence. Diagnostics aggregate poll counts, retry counts by reason and the last
+unsatisfied reason in one log per wait.
+A successful response includes the usual
+text state and `verification: {until, elapsed_ms, satisfied:true}`.
+By default the UI wait query supplies the result filter; explicit top-level
+filters may request a different view after a successful probe. When the
+filters match, the final snapshot also confirms the condition. No input,
+clipboard or screenshot is sent by this operation. Existing calls without
+`wait` are unchanged.
+
+Windows input tools except `launch_app` also support optional text-only `observe`:
+
+```js
+const result = await sky.click({
+  window, element_index: 0,
+  observe: { wait: { until: 'ui_appears', query: 'Saved', timeout_ms: 5000 } }
+});
+text(result.observation.accessibility.tree);
+```
+
+`observe: {}` returns the immediate post-action state; optional `query`, `role`,
+`max_elements` and `wait` use the same text options as `get_window_state`.
+The result includes `completed_count`, `completed_routes` and `observation`
+(fresh text state and indexes, no pixels). Input and the first probe share the
+desktop lock; later polls release it. The wait timeout starts after input.
+Observe is advertised only when Screen is exposed; a control-only surface rejects
+an unexpected observe argument rather than silently executing ordinary input.
+Observe requires unchanged live Screen, Control and any applicable clipboard permission;
+revocation invalidates the pending observation even if re-enabled between polls.
+Desktop Ask discloses the subsequent read before acquiring a wait slot; cancellation
+returns promptly, skips a queued question or closes an open question without input.
+If observation fails after input,
+completion evidence is retained: read again rather than repeat completed input.
+The same bounded wait admission and publication rules apply. Without observe,
+the original input acknowledgement is unchanged.
 
 ### `linux_observe` (read-only screenshots and semantic observation, Linux)
 

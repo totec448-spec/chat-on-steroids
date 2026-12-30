@@ -7,6 +7,7 @@ import { promises as fs } from 'node:fs';
 import { BOOKMARK_EXCERPT_MAX, type SessionBookmark } from '../../shared/session.js';
 import { logInfo } from '../logger.js';
 import { sessionBookmarksPath } from './store.js';
+import { textBefore } from '../../shared/text-cut.js';
 
 export const MAX_BOOKMARKS = 200;
 const NATIVE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -24,7 +25,7 @@ function serial<T>(id: string, work: () => Promise<T>): Promise<T> {
 
 function oneLine(text: string): string {
   const plain = text.replace(/\s+/g, ' ').trim();
-  return plain.length <= BOOKMARK_EXCERPT_MAX ? plain : `${plain.slice(0, BOOKMARK_EXCERPT_MAX - 1).trimEnd()}…`;
+  return plain.length <= BOOKMARK_EXCERPT_MAX ? plain : `${textBefore(plain, BOOKMARK_EXCERPT_MAX - 1).trimEnd()}…`;
 }
 
 async function read(id: string): Promise<SessionBookmark[]> {

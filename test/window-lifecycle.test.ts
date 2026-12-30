@@ -293,7 +293,8 @@ describe('native window activation', () => {
     const source = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8');
 
     expect(source).toContain("const WINDOW_BOUNDS_STATE = 'window-bounds';");
-    expect(source).toContain('savedWindowBounds = await readDurable<unknown>(WINDOW_BOUNDS_STATE);');
+    expect(source).toMatch(/const \[savedTiming, bounds, translations\] = await Promise\.all\(\[\s*readDurable<unknown>\(STARTUP_STATE\),\s*readDurable<unknown>\(WINDOW_BOUNDS_STATE\),\s*readDurable<unknown>\(MAIN_TEXTS_STATE\)/);
+    expect(source).toContain('savedWindowBounds = bounds;');
     expect(source).toContain('const restoreMaximized = windowPlacementWasMaximized(savedWindowBounds);');
     expect(source).toContain('trackNormalWindowBounds(owner, (placement) => {');
     expect(source).toContain('writeDurableSoon(WINDOW_BOUNDS_STATE, placement);');

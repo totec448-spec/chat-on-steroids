@@ -1696,6 +1696,10 @@ describe('an answer while ChatGPT writes it', () => {
     expect(blocks(w).map(block => block.textContent)).toEqual(['Alpha one.', 'Beta two.']);
     expect(selection.anchorNode).toBe(first!.firstChild);
     expect(selection.toString()).toBe('Alpha');
+    // The renderer's quote reader must be able to traverse the actual preserved range.
+    expect(globalThis.NodeFilter).toBe(w.NodeFilter);
+    const { selectedText } = await import('../src/renderer/quote-selection.js');
+    expect(selectedText(selection.getRangeAt(0))).toBe('Alpha');
   });
 
   it('fades in only the blocks a revision adds, not the one that grew', async () => {
@@ -1730,6 +1734,26 @@ describe('an answer while ChatGPT writes it', () => {
     expect(blocks(w)[0]).toBe(alpha);
     expect(blocks(w)[1]).toBe(code);
     expect(fading(w)).toEqual(['Beta.']);
+  });
+
+  it('keeps a focused code block when the language changed after it was drawn and the answer grows', async () => {
+    const body = '```\nnpm test\n```';
+    const { w, append } = await boot([answer(1, body)]);
+    const { setLanguage, t } = await import('../src/renderer/i18n.js');
+    try {
+      const [code] = blocks(w);
+      const pre = code!.querySelector<HTMLElement>('pre')!;
+      pre.focus();
+      expect(w.document.activeElement).toBe(pre);
+      setLanguage('ru');
+      // The block's labels follow the language in place; only a snapshot of its markup would still show English.
+      expect(pre.getAttribute('aria-label')).toBe(t('Code'));
+      expect(t('Code')).not.toBe('Code');
+      await append([answer(2, `${body}\n\nBeta.`)]);
+      expect(blocks(w)[0]).toBe(code);
+      expect(w.document.activeElement).toBe(pre);
+      expect(fading(w)).toEqual(['Beta.']);
+    } finally { setLanguage('en'); }
   });
 
   it('opens a chat with a streaming answer without fading its blocks', async () => {
@@ -2035,4 +2059,17 @@ it('heads the chats list and each project list by date, with pinned chats above 
   (row('yesterday').querySelector('[data-row-menu]') as HTMLButtonElement).click();
   menuItem(w, 'pin').click(); await settle();
   expect(order()).toEqual(['yesterday', '# Today', 'today-a', 'today-b', `# ${year}`, 'old']);
+  expect(w.document.activeElement).toBe(row('yesterday').querySelector('[data-row-menu]'));
+});
+
+it('restores pin-menu focus through the actual jsdom CSS selector escape', async () => {
+  const id = 'pin: "quoted"';
+  const sessions = [{ ...summary([]), id, conversationId: 'chat-escaped-pin' }];
+  const { w } = await boot([], false, [], [], { sessions });
+  expect(globalThis.CSS).toBe(w.CSS);
+  const row = () => w.document.querySelector<HTMLElement>(`.sess[data-id="${w.CSS.escape(id)}"]`)!;
+  expect(row()).not.toBeNull();
+  (row().querySelector('[data-row-menu]') as HTMLButtonElement).click();
+  menuItem(w, 'pin').click(); await settle();
+  expect(w.document.activeElement).toBe(row().querySelector('[data-row-menu]'));
 });

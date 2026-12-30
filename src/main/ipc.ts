@@ -39,7 +39,8 @@ import { stageInputAttachment, stageInputAttachments, type AttachmentSource } fr
 import { recordDeliveredInput, recordedInputImage } from './session/input-history.js';
 import { UI_BASE_ZOOM } from './window-layout.js';
 import { paintWindowTheme } from './theme.js';
-import { usageOverview } from './session/usage.js';
+import { reportedUsageLimits, usageOverview } from './session/usage.js';
+import { usageChipState } from '../shared/usage-chip.js';
 import { exportUsageCsv } from './session/usage-export.js';
 import { readProviderUsage } from './provider-usage.js';
 import { inputArgs, deliveryProof, enqueueInput, listInputs, outboxRetainsAttachment, editQueuedInput, sendQueuedInputNow, reorderQueuedInputs, setInputAutomation, configureInputDelivery, pausedBrowserHelpers, cancelFinishInputs, forgetOwnSent, type InputEntry } from './session/input.js';
@@ -311,6 +312,7 @@ const settingsPatch = z.object({
     idlePageCloseMinutes: z.number().int().min(0).max(1440).optional(),
     rotateStopFallback: z.boolean().optional(),
     localAppUsage: z.boolean().optional(),
+    composerUsageChip: z.boolean().optional(),
     keepAwake: z.boolean().optional(),
     keepScreenAwake: z.boolean().optional(),
     privacyScreenshots: z.boolean(),
@@ -572,6 +574,7 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
       // On unless false (2.1.49): a missing value is the default, on.
       rotateStopFallback: pick(current.ui.rotateStopFallback !== false, base.ui.rotateStopFallback !== false, wanted.ui.rotateStopFallback ?? current.ui.rotateStopFallback !== false),
       localAppUsage: pick(current.ui.localAppUsage, base.ui.localAppUsage, wanted.ui.localAppUsage),
+      composerUsageChip: pick(current.ui.composerUsageChip === true, base.ui.composerUsageChip === true, wanted.ui.composerUsageChip ?? current.ui.composerUsageChip === true),
       keepAwake: pick(current.ui.keepAwake, base.ui.keepAwake, wanted.ui.keepAwake),
       keepScreenAwake: pick(current.ui.keepScreenAwake, base.ui.keepScreenAwake, wanted.ui.keepScreenAwake),
       privacyScreenshots: pick(
@@ -894,6 +897,21 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     return buildState();
   });
   handle('usage:get', () => usageOverview());
+  // The composer chip's read: the rows already held, no request to ChatGPT. The decision of what
+  // the chip may show is logged once per change, not once per poll.
+  let chipLogged = '';
+  handle('usage:limits', async () => {
+    const rows = reportedUsageLimits();
+    const state = usageChipState(rows, Date.now());
+    const key = state.kind === 'fresh' ? `fresh:${state.windows.length}` : state.kind;
+    if (key !== chipLogged) {
+      chipLogged = key;
+      logInfo(state.kind === 'fresh' ? `usage chip: showing ${state.windows.length} window(s) from ChatGPT's reading`
+        : state.kind === 'stale' ? 'usage chip: showing only when it was last seen, no percentage, because the reading is older than 10 minutes or its window has reset'
+          : "usage chip: hidden, ChatGPT's page has not reported a percentage window");
+    }
+    return rows;
+  });
   handle('usage:providers', (payload) => readProviderUsage({ fresh: z.object({ fresh: z.boolean() }).parse(payload).fresh }));
   // The page sends only its divisor, so the file's tokens match the page; main reads the numbers.
   handle('usage:export', (payload) => {

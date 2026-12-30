@@ -41,6 +41,7 @@ export const API_CHANNEL = 'cos-browser:api';
 /** Events waiting for a worker. A worker that never comes back must not grow memory without bound. */
 export const PENDING_EVENT_LIMIT = 1000;
 const WAKE_RETRY_MS = 1000;
+const WAKE_TIMEOUT_MS = 10_000;
 
 export class ExtensionWorkerLink {
   private readonly workers = new Map<number, WorkerLike>();
@@ -51,6 +52,7 @@ export class ExtensionWorkerLink {
   private readonly pending: Array<[string, unknown[]]> = [];
   private dropped = 0;
   private closed = false;
+  private waking?: ReturnType<typeof setTimeout>;
 
   constructor(
     private readonly registry: WorkerRegistry,
@@ -90,6 +92,7 @@ export class ExtensionWorkerLink {
   /** Releases every worker the link holds alive. The browser is stopping. */
   close(): void {
     this.closed = true;
+    this.cancelWake();
     for (const task of this.keepAlive.values()) {
       try { task.end(); } catch { /* the worker is already gone */ }
     }
@@ -104,6 +107,7 @@ export class ExtensionWorkerLink {
     const worker = this.registry.getWorkerFromVersionID(versionId);
     if (!worker || worker.isDestroyed() || worker.scope !== this.scope) return;
     if (this.workers.get(versionId) !== worker) {
+      this.cancelWake();
       this.workers.set(versionId, worker);
       // A worker that outlived an earlier link still holds that link's handler.
       worker.ipc.removeHandler(API_CHANNEL);
@@ -141,16 +145,31 @@ export class ExtensionWorkerLink {
     for (const [name, args] of this.pending.splice(0)) for (const worker of live) worker.send(EVENT_CHANNEL, name, args);
   }
 
-  /**
-   * Starts the worker. A start that races Electron's own (right after the extension loads) is
-   * refused although a worker is on its way, so a refusal only counts once a second attempt,
-   * made while still no worker has appeared, fails too.
-   */
-  private wake(retried = false): void {
-    void this.registry.startWorkerForScope(this.scope).catch(error => {
-      if (this.closed || this.workers.size > 0) return;
-      if (!retried) { setTimeout(() => { if (!this.closed && this.workers.size === 0) this.wake(true); }, WAKE_RETRY_MS); return; }
-      this.warn(`cos browser: could not start the extension worker: ${error instanceof Error ? error.message : String(error)}`);
-    });
+  private cancelWake(): void {
+    clearTimeout(this.waking);
+    delete this.waking;
+  }
+
+  /** Electron can race our start or leave it pending. Retry once, keeping the queue for a later wake. */
+  private wake(retry = false): void {
+    if (this.waking || this.closed || this.workers.size) return;
+    const failed = (error: unknown) => {
+      if (this.waking !== owner) return;
+      this.cancelWake();
+      if (retry) {
+        this.warn(`cos browser: could not start the extension worker: ${error instanceof Error ? error.message : String(error)}`);
+        return;
+      }
+      this.waking = setTimeout(() => {
+        delete this.waking;
+        this.wake(true);
+      }, WAKE_RETRY_MS);
+    };
+    const owner = this.waking = setTimeout(() => failed(new Error('start timed out')), WAKE_TIMEOUT_MS);
+    try {
+      void this.registry.startWorkerForScope(this.scope).then(() => {
+        if (this.waking === owner) this.cancelWake();
+      }, failed);
+    } catch (error) { failed(error); }
   }
 }

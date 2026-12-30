@@ -35,7 +35,7 @@ const pausedQueueRead = vi.hoisted(() => ({ hold: null as Promise<void> | null, 
 const withheldInput = vi.hoisted(() => ({ id: null as string | null, reason: '' }));
 vi.mock('../src/main/session/input.js', async original => {
   const real = await original<typeof import('../src/main/session/input.js')>();
-  return { ...real, queuedInputOfferBlocker: async (id: string) => id === withheldInput.id ? withheldInput.reason : real.queuedInputOfferBlocker(id),
+  return { ...real, queuedInputOfferWait: async (id: string) => id === withheldInput.id ? { reason: 'earlier-message' as const, text: withheldInput.reason } : real.queuedInputOfferWait(id),
     // Holds the next read of the queue open, as a slow disk does while the browser policy is being decided (#2303).
     listInputs: async () => {
       const rows = await real.listInputs();
@@ -1022,6 +1022,156 @@ describe('who is allowed to talk to it', () => {
     expect(browserPickupContext()).toMatch(/^wake channel (not )?connected; ChatGPT tabs 5 open, 1 discarded, 1 frozen, 0 loading, 0 in the background window, reported \d+ s ago$/);
     resetBridgeForTests();
     expect(browserPickupContext()).toMatch(/^wake channel (not )?connected; no tab report from the browser yet$/);
+  });
+
+  // #2592: the report showed the idle external Chrome's snapshot while the built-in browser was chosen.
+  describe('which browser the diagnostics report describes (#2592)', () => {
+    const snapshot = (name: string, open: number) => ({ capturedAt: Date.now(), status: { connected: true, paired: true },
+      preferences: { overwrite: true, durations: false }, tab: null, environment: { browser: { name, version: '154.0.7400.12' },
+        tabs: { open, discarded: 0, frozen: 0, loading: 0, grouped: 0, inBackgroundWindow: 0 },
+        page: { composer: true, sendArea: true, modelMenu: true, plusMenu: true, language: 'en' } } });
+    const cos = (open = 3) => request('POST', '/diagnostics', { host: 'cos', browser: 'cosbrowser1234567890', body: snapshot('CoS browser', open) });
+    const external = (open = 1) => request('POST', '/diagnostics', { host: 'browser', browser: 'chromebrowser1234567', body: snapshot('Google Chrome', open) });
+    it('reports the built-in browser when it is chosen, even when an idle Chrome answers last', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await request('GET', '/cos-browser/sign-in', { host: 'cos', browser: 'cosbrowser1234567890' })).status).toBe(200);
+      const pending = companionDiagnostics();
+      expect((await external()).status).toBe(200);
+      expect((await cos()).status).toBe(200);
+      expect((await external(2)).status).toBe(200);
+      expect((await pending)?.environment?.browser?.name).toBe('CoS browser');
+      expect(browserPickupContext()).toContain('ChatGPT tabs 3 open');
+    });
+    it('reports Chrome when Chrome is chosen, even when the built-in browser answers last', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'chrome' } });
+      const pending = companionDiagnostics();
+      expect((await cos()).status).toBe(200);
+      expect((await external()).status).toBe(200);
+      expect((await pending)?.environment?.browser?.name).toBe('Google Chrome');
+    });
+    it('waits for the chosen browser instead of settling for the first one that answers', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await cos(3)).status).toBe(200);
+      let settled = false;
+      const pending = companionDiagnostics().then(value => { settled = true; return value; });
+      expect((await external()).status).toBe(200);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(settled).toBe(false);
+      expect((await cos(4)).status).toBe(200);
+      expect((await pending)?.environment?.tabs?.open).toBe(4);
+    });
+    it('falls back to the other browser when the chosen one never answers, and says so', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      // The built-in browser is there (its extension polls) but has sent no snapshot.
+      expect((await request('GET', '/cos-browser/sign-in', { host: 'cos', browser: 'cosbrowser1234567890' })).status).toBe(200);
+      const logger = await import('../src/main/logger.js');
+      const info = vi.spyOn(logger, 'logInfo');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const pending = companionDiagnostics();
+        expect((await external()).status).toBe(200);
+        await vi.advanceTimersByTimeAsync(COMPANION_DIAGNOSTICS_WAIT_MS);
+        expect((await pending)?.environment?.browser?.name).toBe('Google Chrome');
+      } finally { vi.useRealTimers(); }
+      expect(info.mock.calls.map(call => String(call[0])).filter(line => line.includes('sent no new snapshot')))
+        .toEqual(["bridge: the diagnostics report describes the external browser: the built-in one sent no new snapshot within 10 s"]);
+      info.mockRestore();
+    });
+    it('prefers a newer snapshot of the other browser over an older one of the chosen browser when the wait times out', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await cos(3)).status).toBe(200);
+      expect((await external(7)).status).toBe(200);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const pending = companionDiagnostics();
+        await vi.advanceTimersByTimeAsync(COMPANION_DIAGNOSTICS_WAIT_MS);
+        expect((await pending)?.environment?.tabs?.open).toBe(7);
+      } finally { vi.useRealTimers(); }
+      // A report that was not waiting still describes the chosen browser, and so does the pickup line.
+      expect(browserPickupContext()).toContain('ChatGPT tabs 3 open');
+    });
+    it('settles a wait with nothing when the bridge is reset, but ignores an ordinary reply of the other browser', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await request('GET', '/cos-browser/sign-in', { host: 'cos', browser: 'cosbrowser1234567890' })).status).toBe(200);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        let settled = false;
+        const pending = companionDiagnostics().then(value => { settled = true; return value; });
+        expect((await external()).status).toBe(200);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(false);
+        resetBridgeForTests();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
+        expect(await pending).toBeNull();
+      } finally { vi.useRealTimers(); }
+    });
+    it('reports the browser the wait began with when the selection changes during the wait', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'chrome' } });
+      expect((await cos(3)).status).toBe(200);
+      const logger = await import('../src/main/logger.js');
+      const info = vi.spyOn(logger, 'logInfo');
+      const pending = companionDiagnostics();
+      // The person switches to the built-in browser, whose older snapshot is still stored, before Chrome replies.
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await external(7)).status).toBe(200);
+      const report = await pending;
+      expect(report?.environment?.browser?.name).toBe('Google Chrome');
+      expect(report?.environment?.tabs?.open).toBe(7);
+      expect(info.mock.calls.map(call => String(call[0])).filter(line => line.includes('just sent')))
+        .toEqual(['bridge: the diagnostics report uses the snapshot the external browser just sent']);
+      info.mockRestore();
+    });
+    it('does not wait for the deadline when the built-in browser is chosen but absent', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        let settled = false;
+        const pending = companionDiagnostics().then(value => { settled = true; return value; });
+        expect((await external(5)).status).toBe(200);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
+        expect((await pending)?.environment?.tabs?.open).toBe(5);
+      } finally { vi.useRealTimers(); }
+    });
+    it('keeps one snapshot per host for extensions that send no browser id', async () => {
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await request('POST', '/diagnostics', { host: 'cos', body: snapshot('CoS browser', 3) })).status).toBe(200);
+      expect((await request('POST', '/diagnostics', { host: 'browser', body: snapshot('Google Chrome', 1) })).status).toBe(200);
+      expect(browserPickupContext()).toContain('ChatGPT tabs 3 open');
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'chrome' } });
+      expect(browserPickupContext()).toContain('ChatGPT tabs 1 open');
+    });
+    it('says in one line each what a report waits for, what it skips and when nothing is present', async () => {
+      const logger = await import('../src/main/logger.js');
+      const info = vi.spyOn(logger, 'logInfo');
+      const lines = () => info.mock.calls.map(call => String(call[0])).filter(line => line.includes('diagnostics report'));
+      resetBridgeForTests();
+      await companionDiagnostics();
+      expect(lines()).toEqual(['bridge: the diagnostics report was asked for with no browser present; it uses the newest stored snapshot (none)']);
+      info.mockClear();
+      await pair();
+      await saveConfig({ ...getConfig(), ui: { ...getConfig().ui, chatBrowser: 'cos' } });
+      expect((await request('GET', '/cos-browser/sign-in', { host: 'cos', browser: 'cosbrowser1234567890' })).status).toBe(200);
+      const pending = companionDiagnostics();
+      expect((await external()).status).toBe(200);
+      expect((await cos()).status).toBe(200);
+      await pending;
+      expect(lines()).toEqual([
+        'bridge: the diagnostics report waits for a snapshot of the built-in browser',
+        'bridge: the diagnostics report skipped a snapshot of the external browser while it waits for the built-in one',
+        'bridge: the diagnostics report uses the snapshot the built-in browser just sent']);
+      info.mockRestore();
+    });
   });
 
   // The page re-reads a missing model picker after five seconds before it calls it changed, so the report must
@@ -11737,6 +11887,20 @@ describe('a command that runs out of time says how far its page got', () => {
     expect(lines[0]!.message).toContain('"skippedVersions":["6.1 Sol"]');
   });
 
+  // #2571: the shown Instant fallback was accepted although the native reasoning control kept another value.
+  it('logs a confirmed model selection that accepted the locked Instant fallback', async () => {
+    await pair();
+    spawn({ workers: [{ task: 'write the audit' }], caller: { conversationId: PRIME_CHAT } });
+    const bootstrap = await redeem(); await step(bootstrap.id, 'model');
+    const fallback = { model: 'gpt-instant-fallback', effort: 'none' };
+    const confirmed = pickerTrace({ phase: 'close', outcome: 'confirmed', closed: true, lockedFallback: true,
+      selected: fallback, after: fallback, resolved: fallback });
+    expect((await request('POST', '/commands/step', { body: { id: bootstrap.id, client: 'tab-1', step: 'model-diagnostic', modelSelection: confirmed } })).body.ok).toBe(true);
+    const lines = getLog().filter(entry => entry.message.includes(`model selection command=${bootstrap.id}`));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.message).toContain('"lockedFallback":true');
+  });
+
   // #1086 (2.1.41, Windows VM under load): pages reported "sending the task" and the app gave the workers
   // up at the ordinary deadline anyway, while their chats received the task: workers ran that the app had
   // written off. A page that says it is sending gets a bounded window for its receipt, and is told so.
@@ -15202,6 +15366,30 @@ describe('unattributed activity recovery', () => {
       for (const inputId of fresh) await note({ note: 'input-held', reason: 'no-composer', inputId, conversationId: null });
       expect(held().slice(heldBefore + 1)).toEqual(fresh.map(id => `bridge: a ChatGPT page held queued message ${id} back: the page shows no message box`));
     } finally { vi.useRealTimers(); }
+  });
+
+  // #2364: a page pressed ChatGPT's history Retry without a fresh word from the app: one log line per call, said plainly.
+  it('logs a history Retry pressed without a fresh word, with its case and age, and refuses a made-up case', async () => {
+    await pair();
+    const lines = () => getLog().filter(entry => entry.message.includes('pressed ChatGPT\'s history Retry')).map(entry => entry.message);
+    const before = lines().length;
+    const note = (body: unknown) => request('POST', '/page-note', { body });
+    expect((await note({ note: 'history-retry', basis: 'stale', ageSec: 200, conversationId: PRIME })).body).toEqual({ ok: true });
+    expect((await note({ note: 'history-retry', basis: 'pull-failed', ageSec: 7, conversationId: PRIME })).body).toEqual({ ok: true });
+    expect(lines().slice(before)).toEqual([
+      `bridge: the page of ${PRIME} pressed ChatGPT's history Retry without a fresh word from the app: its last word on this chat is stale (200 s)`,
+      `bridge: the page of ${PRIME} pressed ChatGPT's history Retry without a fresh word from the app: the last activity pull for this chat failed (7 s)`
+    ]);
+    expect((await note({ note: 'history-retry', basis: 'made-up', ageSec: 1, conversationId: PRIME })).status).toBe(400);
+    expect((await note({ note: 'history-retry', basis: 'stale', ageSec: -1, conversationId: PRIME })).status).toBe(400);
+    // An age above one day is logged as it is; only more than a year is refused.
+    expect((await note({ note: 'history-retry', basis: 'no-word', ageSec: 200_000, conversationId: PRIME })).body).toEqual({ ok: true });
+    expect((await note({ note: 'history-retry', basis: 'no-word', ageSec: 31_536_000, conversationId: PRIME })).body).toEqual({ ok: true });
+    expect((await note({ note: 'history-retry', basis: 'no-word', ageSec: 31_536_001, conversationId: PRIME })).status).toBe(400);
+    expect(lines().slice(before).slice(-2)).toEqual([
+      `bridge: the page of ${PRIME} pressed ChatGPT's history Retry without a fresh word from the app: the app answered without a word on Retry (200000 s)`,
+      `bridge: the page of ${PRIME} pressed ChatGPT's history Retry without a fresh word from the app: the app answered without a word on Retry (31536000 s)`
+    ]);
   });
 
   // CodeRabbit on #1947: a key logged again moves to the newest end, so a full map evicts the oldest log.
@@ -20539,7 +20727,7 @@ describe('the goal loop over the bridge', () => {
         expect((await request('GET', '/status')).body.repairs?.some((repair: { conversationId: string }) => repair.conversationId === chat) ?? false).toBe(false);
       }
       expect(getLog().filter(entry => entry.message.includes(`next automation/input step in ${chat} is not offered to the page`)).map(entry => entry.message)).toEqual([
-        `bridge: next automation/input step in ${chat} is not offered to the page — an earlier queued message of this chat (x) goes first; no reload is spent on it`
+        `bridge: next automation/input step in ${chat} is not offered to the page — [earlier-message] an earlier queued message of this chat (x) goes first; no reload is spent on it`
       ]);
       expect((await input.listInputs()).find(entry => entry.id === id)?.pickupRecovery).toBeUndefined();
       // Once the gate opens, the ordinary pickup schedule takes over again.
@@ -22528,7 +22716,7 @@ describe('a message the send check holds', () => {
       expect((await claim()).body.input).toBeNull();
       expect((await claim()).body.input).toBeNull();
       const lines = info.mock.calls.map(call => String(call[0])).filter(line => line.includes(row.id));
-      expect(lines).toEqual([`send check: fresh-turn ${row.id} attempt 1 still held until ${new Date(nextAt).toISOString()} (one at a time); a page asked to send it`]);
+      expect(lines).toEqual([`input ${row.id} waits: [send-check] fresh-turn attempt 1 still held until ${new Date(nextAt).toISOString()} (one at a time); a page asked to send it`]);
     } finally {
       info.mockRestore();
       await saveConfig(suiteConfig);
