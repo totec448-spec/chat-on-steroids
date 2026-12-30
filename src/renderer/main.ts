@@ -3120,7 +3120,6 @@ $('takeTour').addEventListener('click', () => {
 $('showCosBrowser').addEventListener('click', event => void run(
   (event.currentTarget as HTMLElement).dataset.signedIn === 'true' ? api.signOutChatGpt() : api.showCosBrowser()));
 $('chromeProfile').addEventListener('focus', () => void refreshChromeProfileChoices());
-$('chromeProfile').addEventListener('change', () => void save());
 /** Setup's browser choice is the same save as choosing it in Settings, so both share one rule. */
 function chooseChatBrowser(browser: ChatBrowser): void {
   const choice = $<HTMLSelectElement>('chatBrowser');
