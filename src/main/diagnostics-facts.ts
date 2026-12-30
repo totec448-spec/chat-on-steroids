@@ -8,6 +8,7 @@
 import { spokenAge, spokenDuration } from '../shared/age.js';
 import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { logInfo } from './logger.js';
 
 const DAY = 86_400_000;
 
@@ -91,8 +92,11 @@ export function errorKindsForTests(): number { return errorKinds.size; }
 const runtimeEvents = new Map<string, number>();
 
 /** A page or helper process that ended, or the computer going to sleep, this run. */
-export function noteRuntimeEvent(what: string): void {
+export function noteRuntimeEvent(what: string, exitCode?: number): void {
   runtimeEvents.set(what, (runtimeEvents.get(what) ?? 0) + 1);
+  // Keep these fixed lifecycle facts in the existing bounded log too. The
+  // in-memory report alone loses them on restart, precisely when needed.
+  logInfo(`runtime: ${what}${Number.isInteger(exitCode) ? ` (exitCode=${exitCode})` : ''}`);
 }
 
 async function crashReportTimes(dir: string, depth = 0): Promise<number[]> {

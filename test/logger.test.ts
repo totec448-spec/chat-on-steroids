@@ -7,12 +7,14 @@ import {
   onLog, resetLoggerForTests, snapshotLogOnCrash
 } from '../src/main/logger.js';
 import { runShutdownSequence } from '../src/main/shutdown.js';
+import { crashLines, noteRuntimeEvent, resetDiagnosticsFactsForTests } from '../src/main/diagnostics-facts.js';
 
 const cleanup: string[] = [];
 afterEach(async () => {
   await flushLogFile().catch(() => undefined);
   vi.restoreAllMocks();
   resetLoggerForTests();
+  resetDiagnosticsFactsForTests();
   for (const dir of cleanup.splice(0)) await fs.rm(dir, { recursive: true, force: true });
 });
 async function logFile(): Promise<string> {
@@ -24,6 +26,38 @@ async function logFile(): Promise<string> {
 }
 
 describe('bounded asynchronous diagnostic mirror', () => {
+  it('preserves runtime exit reasons and codes in the existing app log across a restart', async () => {
+    const file = await logFile();
+    // A pre-update log is the same plain text format; appending must preserve it.
+    const oldLine = '2000-01-01T00:00:00.000Z  info   earlier application run\n';
+    await fs.writeFile(file, oldLine);
+    initLogFile(file);
+    noteRuntimeEvent('page process gone: crashed', 7);
+    noteRuntimeEvent('GPU process gone: killed', -1);
+    noteRuntimeEvent('page process gone: clean-exit', 0);
+    noteRuntimeEvent('sleep');
+    expect((await crashLines(null)).slice(1)).toEqual([
+      'This run: page process gone: crashed ×1, GPU process gone: killed ×1, page process gone: clean-exit ×1, sleep ×1'
+    ]);
+    await flushLogFile();
+    resetDiagnosticsFactsForTests();
+    resetLoggerForTests();
+    initLogFile(file);
+    logInfo('next application run');
+    await flushLogFile();
+    expect((await crashLines(null)).slice(1)).toEqual(['This run: no restarts or sleep recorded']);
+    const persisted = await fs.readFile(file, 'utf8');
+    expect(persisted.startsWith(oldLine)).toBe(true);
+    expect(persisted.split('\n').filter(line => line.includes('runtime:')).map(line => line.slice(line.indexOf('runtime:'))))
+      .toEqual([
+        'runtime: page process gone: crashed (exitCode=7)',
+        'runtime: GPU process gone: killed (exitCode=-1)',
+        'runtime: page process gone: clean-exit (exitCode=0)',
+        'runtime: sleep'
+      ]);
+    expect(persisted).toContain('next application run');
+  });
+
   it('returns immediately during slow IO, preserving file order and listeners', async () => {
     const file = await logFile();
     let release!: () => void;
