@@ -38,6 +38,34 @@ it('rereads an immediately completed command without executing it again or accep
   expect((await poll(m, id)).rawOutput.equals(first.rawOutput)).toBe(true);
 });
 
+it('keeps an exited command pollable until delayed output streams close', async () => {
+  const m = manager();
+  // Exercise a real child, injecting the exit/stream-closure ordering: the OS
+  // can close inherited handles immediately on Windows, so don't rely on that
+  // platform-dependent behavior to reproduce a delayed pipe.
+  const first = await start(m, "setTimeout(() => console.log('leader'), 650)", 250);
+  expect(first.processId).not.toBeNull();
+  const id = first.processId!;
+  const child = (m as any).processes.get(id).process;
+  const close = child.closeOutput.bind(child);
+  child.closeOutput = () => {};
+  await expect(first.completion).resolves.toMatchObject({ exitCode: 0 });
+  const pending = await poll(m, id);
+  expect(pending.processId).toBe(id);
+  child.pushChunk(Buffer.from('late\n'));
+  close();
+  let output = first.rawOutput.toString() + pending.rawOutput.toString();
+  const deadline = Date.now() + 10_000;
+  let next = first;
+  while (next.processId !== null && Date.now() < deadline) {
+    next = await poll(m, id);
+    output += next.rawOutput.toString();
+  }
+  expect(next.processId).toBeNull();
+  expect(output).toBe('leader\nlate\n');
+  expect((await poll(m, id)).rawOutput.toString()).toBe(output);
+});
+
 it('rereads all retained output after automatic delivery and a later receipt', async () => {
   const m = manager();
   const first = await start(m, "console.log('early'); setTimeout(()=>console.log('late'), 700)", 250);

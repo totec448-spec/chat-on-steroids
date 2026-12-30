@@ -518,6 +518,13 @@ class UnifiedExecProcess {
       ? (this.displayBuffer ?? this.buffer).toBytesWithOmissionMarker() : null;
   }
 
+  /** The leader's exit alone does not settle an inherited pipe or buffered output. */
+  outputDrained(): boolean {
+    const empty = (buffer: HeadTailBuffer) => buffer.retainedBytes() === 0 && buffer.omittedBytes() === 0;
+    return this.hasExited() && this.outputClosed && empty(this.buffer) &&
+      (!this.displayBuffer || empty(this.displayBuffer));
+  }
+
   /** Independent of the unread cursor: explicit rereads include earlier delivered chunks. */
   retainedOutput(): Buffer {
     return this.history.toBytesWithOmissionMarker();
@@ -875,8 +882,8 @@ export class UnifiedExecProcessManager {
     const incarnation = this.nextProcessIncarnation++;
     const wallStart = performance.now();
     // Stored before the yield wait, so interrupting the call cannot drop the session.
-    const processStartedAlive = !process.hasExited() && process.exitCode() === null;
-    if (processStartedAlive) {
+    const processNeedsTracking = !process.hasExited() || !process.outputClosed;
+    if (processNeedsTracking) {
       this.processes.set(request.processId, {
         process,
         processId: request.processId,
@@ -912,7 +919,7 @@ export class UnifiedExecProcessManager {
 
     let responseProcessId: number | null;
     let exitCode: number | null;
-    if (processStartedAlive) {
+    if (processNeedsTracking) {
       const status = this.refreshProcessState(request.processId);
       if (status.kind === 'alive') {
         responseProcessId = status.processId;
@@ -985,7 +992,6 @@ export class UnifiedExecProcessManager {
       if (!current || current.process !== locked) throw UnifiedExecError.unknownProcessId(request.processId);
       const { process, tty } = { process: current.process, tty: current.tty };
 
-      let statusAfterWrite: ProcessStatus | null = null;
       if (request.input !== '') {
         if (process.hasExited()) throw UnifiedExecError.processFailed('Process already completed; no input was sent. Use empty chars to read its retained output.');
         if (!tty) {
@@ -1000,9 +1006,9 @@ export class UnifiedExecProcessManager {
             // A brief window so the child's reaction is more likely to land in the poll below.
             await sleep(100);
           } catch (error) {
-            const status = this.refreshProcessState(request.processId);
-            if (status.kind === 'exited') {
-              statusAfterWrite = status;
+            if (process.hasExited()) {
+              // The exit raced the write; keep custody until the collection below
+              // has drained available output rather than retiring before reading it.
             } else if (error instanceof UnifiedExecError && error.kind === 'process_failed') {
               await process.terminate();
               this.releaseProcessId(request.processId);
@@ -1050,7 +1056,7 @@ export class UnifiedExecProcessManager {
         throw UnifiedExecError.processFailed(failure);
       }
 
-      const status = statusAfterWrite ?? this.refreshProcessState(request.processId);
+      const status = this.refreshProcessState(request.processId);
       let responseProcessId: number | null;
       let exitCode: number | null;
       if (status.kind === 'alive') {
@@ -1258,11 +1264,13 @@ export class UnifiedExecProcessManager {
     const entry = this.processes.get(processId);
     if (!entry) return { kind: 'unknown' };
     const exitCode = entry.process.exitCode();
-    if (entry.process.hasExited()) {
+    if (entry.process.outputDrained()) {
       this.retainCompleted(entry);
       return { kind: 'exited', exitCode };
     }
-    return { kind: 'alive', exitCode, processId: entry.processId };
+    // While the leader is gone but output is still owed, preserve the session
+    // id and withhold its final status; a caller can drain it or acknowledge it.
+    return { kind: 'alive', exitCode: null, processId: entry.processId };
   }
 
   /** Capacity is admission, never garbage collection: every retained row still owes output. */
@@ -1351,7 +1359,7 @@ async function collectOutputUntilDeadline(
     }
 
     collected.pushBuffer(drained.raw);
-    if (returnOnFirstOutput) break;
+    if (returnOnFirstOutput && !process.hasExited()) break;
     exitSignalReceived ||= process.cancelled;
     if (Date.now() >= deadline) break;
   }

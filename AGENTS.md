@@ -1632,6 +1632,11 @@ retains the latest 64 completed results for this app lifetime, with 256 KiB of r
 output each (and delimiter-free batch presentation). Completed rereads have no unread debt,
 live-process capacity charge or automatic reoffer. Eviction/shutdown drops their existing
 custody entries; retained ids cannot be reallocated. Unread results keep their separate bounds.
+The child exit alone cannot retire output: the pipe or PTY must close and the unread
+raw/display buffers must be drained (or the final automatic page acknowledged). Until
+then the terminal retains its polling id and withholds final status from the caller.
+Exact acknowledgment frees admission capacity while preserving bounded rereads;
+`exec-completed-results.test.ts` and `unified-exec-mutex.test.ts` exercise these boundaries.
 Tool descriptions and result markers say what a tool does, never how its output should be treated or
 that a call is harmless: ChatGPT's safety check flagged `write_stdin`'s "including automatic delivery;
 never reruns work" as a Suspicious Instruction and held a long run on an approval card (2026-10-15), and
