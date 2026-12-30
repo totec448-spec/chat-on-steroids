@@ -15199,7 +15199,7 @@
       }
       if (message.type === 'clf-model-catalog-state') {
         const reason = modelCatalogBusy ? 'inspection_busy' : catalogPageBlocker();
-        const ready = !modelCatalogBusy && (!reason || (reason === 'composer_missing' && catalogHelper()));
+        const ready = !modelCatalogBusy && (!reason || (['composer_missing', 'composer_hidden'].includes(reason) && catalogHelper()));
         // A borrowed chat must also have a picker the reader accepts; an owned helper is a fresh home page.
         if (!ready || catalogHelper()) { sendResponse({ ready, reason }); return false; }
         void CLF_DOM.modelPickerReadable().catch(() => false)

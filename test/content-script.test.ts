@@ -689,15 +689,18 @@ describe('one synchronous page snapshot per observer turn', () => {
     expect(new URL(live.window.location.href).searchParams.has('cos-input')).toBe(false);
     expect(live.sent.filter(message => message.type === 'desktop_input')).toEqual([]);
   });
-  it('permits retiring a hydrated empty catalog home with the real close proof', async () => {
+  it.each(['aria-hidden', 'css-hidden'])('allows hydration of a mounted hidden catalog helper (%s) before safe retirement', async hidden => {
     live = await harness('https://chatgpt.com/?cos-model-catalog=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
     await settle();
     const composer = live.document.querySelector('#prompt-textarea')!;
     Object.defineProperty(composer, 'getClientRects', { value: () => [{ width: 400, height: 60 }] });
     expect(await live.runtimeMessage({ type: 'clf-model-catalog-state' })).toMatchObject({ ready: true });
-    composer.setAttribute('aria-hidden', 'true');
-    expect(await live.runtimeMessage({ type: 'clf-model-catalog-state' })).toMatchObject({ ready: false });
-    composer.removeAttribute('aria-hidden');
+    if (hidden === 'css-hidden') composer.setAttribute('style', 'display:none');
+    else composer.setAttribute('aria-hidden', 'true');
+    // This grants hydration eligibility; retirement still needs a usable editor.
+    expect(await live.runtimeMessage({ type: 'clf-model-catalog-state' })).toEqual({ ready: true, reason: 'composer_hidden' });
+    expect(await live.runtimeMessage({ type: 'clf-tab-close-check', conversationId: null })).toMatchObject({ safe: false });
+    composer.removeAttribute(hidden === 'css-hidden' ? 'style' : 'aria-hidden');
     expect(await live.runtimeMessage({ type: 'clf-model-catalog-state' })).toMatchObject({ ready: true });
     expect(await live.runtimeMessage({ type: 'clf-tab-close-check', conversationId: null })).toMatchObject({ safe: true, conversationId: null });
   });
@@ -710,6 +713,8 @@ describe('one synchronous page snapshot per observer turn', () => {
     expect(await live.runtimeMessage({ type: 'clf-model-catalog-state' })).toEqual({ ready: false, reason: 'picker_unreadable' });
     readable.mockResolvedValue(true);
     expect(await live.runtimeMessage({ type: 'clf-model-catalog-state' })).toEqual({ ready: true, reason: null });
+    composer.setAttribute('aria-hidden', 'true');
+    expect(await live.runtimeMessage({ type: 'clf-model-catalog-state' })).toEqual({ ready: false, reason: 'composer_hidden' });
   });
   it.each(['tools', 'expiry', 'draft', 'composer replaced', 'navigation'])('separates catalog inspection from cleanup ownership (%s)', async kind => {
     live = await harness(undefined, { model_catalog: () => ({ ok: true }) });
