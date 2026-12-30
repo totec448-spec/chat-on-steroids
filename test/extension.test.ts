@@ -2841,6 +2841,39 @@ describe('active agent tab discard protection', () => {
     ]);
   });
 
+  // #2364: a history Retry pressed without a fresh word names its case and the word's age, nothing else.
+  it('forwards the case and age of a history Retry pressed without a fresh word, and nothing else', async () => {
+    const notes: Array<Record<string, unknown>> = [];
+    const worker = loadWorker({
+      local: new FakeStorageArea(paired),
+      session: new FakeStorageArea(),
+      fetch: vi.fn(async (input: string, init?: Record<string, unknown>) => {
+        const url = new URL(input);
+        if (url.pathname === '/hello') return response(200, { app: 'chat-on-steroids', paired: true });
+        if (url.pathname === '/page-note') { notes.push(JSON.parse(String(init?.body || '{}'))); return response(200, { ok: true }); }
+        return response(200, { ok: true, repairs: [] });
+      })
+    });
+    await worker.createTab({ id: 42, url: 'https://chatgpt.com/c/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' });
+    await worker.registerTab(42);
+    const conversationId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const send = (extra: Record<string, unknown>) => worker.send({ type: 'page_note', note: 'history-retry', conversationId, text: 'never forwarded', ...extra }, 42);
+    await send({ basis: 'stale', ageSec: 200.7 });
+    await send({ basis: 'made-up', ageSec: 5 });
+    await send({ basis: 'no-reply', ageSec: -1 });
+    await send({ basis: 'pull-failed', ageSec: 1e9 });
+    // An age above one day is kept as it is (a fallback press can follow a word that old); a year is the bound.
+    await send({ basis: 'no-word', ageSec: 200_000.9 });
+    await send({ basis: 'no-word', ageSec: 31_536_000 });
+    await send({ basis: 'no-word', ageSec: 31_536_001 });
+    await vi.waitFor(() => expect(notes).toHaveLength(3), { timeout: 10_000 });
+    expect(notes).toEqual([
+      { note: 'history-retry', basis: 'stale', ageSec: 200, conversationId },
+      { note: 'history-retry', basis: 'no-word', ageSec: 200_000, conversationId },
+      { note: 'history-retry', basis: 'no-word', ageSec: 31_536_000, conversationId }
+    ]);
+  });
+
   it('relays a page bootstrap step to the app by name and id only (#882)', async () => {
     const steps: unknown[] = [];
     const worker = loadWorker({

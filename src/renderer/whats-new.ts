@@ -14,6 +14,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.1.61': {
+    lead: () => t("Compact & Resume works again in the new ChatGPT sidebar, queued messages say why they wait, and an optional chip shows your ChatGPT usage."),
+    highlights: [
+      { icon: 'i-retry', title: () => t("Compact & Resume enters Projects again"), text: () => t("The handoff finds its Project from ChatGPT's new sidebar.") },
+      { icon: 'i-clock', title: () => t("Waiting messages say why"), text: () => t("A queued message now says what it is waiting for.") },
+      { icon: 'i-chart', title: () => t("Usage limits in the composer"), text: () => t("An optional chip beside the message box shows your ChatGPT usage limits.") }
+    ]
+  },
   '2.1.60': {
     lead: () => t("Search by pasted address and Prime chats only, chats open in a browser tab marked, undelivered messages shown as such, and a fuller Compact & Resume."),
     highlights: [

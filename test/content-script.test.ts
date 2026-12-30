@@ -11001,7 +11001,12 @@ describe('a stop button that goes missing while the turn is still running', () =
   it.each([
     'A network error occurred. Please check your connection and try again.',
     'Resume stream unavailable',
-    'Stream cache expired'
+    'Stream cache expired',
+    'Mesaj akışında hata oluştu',
+    'Mesaj ak\u0131s\u0327\u0131nda hata olus\u0327tu',
+    'Mesaj akışında hata oluştu.',
+    'MESAJ akışında HATA oluştu',
+    'MESAJ AKIŞINDA HATA OLUŞTU'
   ])(
     'classifies the newer shell failure %s as a recoverable transport failure', async (wording) => {
     live = await harness();
@@ -11018,6 +11023,47 @@ describe('a stop button that goes missing while the turn is still running', () =
     await settle();
     expect(emitted(live.sent, 'chat_error').map((entry) => entry.event)).toContainEqual(
       expect.objectContaining({ text: wording, recoverable: true }));
+  });
+
+  it.each([
+    ['account-change notice', 'Hesabınız değiştirildi. Lütfen yeniden giriş yapın.'],
+    ['access-limit notice', 'Verilerinizi korumak için konuşmalara erişim geçici olarak sınırlandırıldı.'],
+    ['different Turkish stream notice', 'Mesaj akışı kullanılamıyor. Lütfen tekrar deneyin.'],
+    ['ASCII-I spelling of the stream notice', 'MESAJ AKISINDA HATA OLUŞTU'],
+    ['exclamation punctuation', 'Mesaj akışında hata oluştu!'],
+    ['repeated punctuation and retry wording', 'Mesaj akışında hata oluştu.. Tekrar deneyin.'],
+    ['appended retry wording', 'Mesaj akışında hata oluştu ve tekrar deneyin']
+  ])('does not classify a nearby Turkish %s as a recoverable transport failure', async (_kind, wording) => {
+    live = await harness();
+    startGenerating(live.document);
+    assistantTurn(live.document, 'turn-unrelated-turkish-notice', []);
+    live.hook.observe();
+    await settle();
+    alertBanner(live.document, wording);
+    live.hook.observe();
+    await settle();
+
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
+  });
+
+  it('keeps the exact Turkish stream-error wording when it is authored assistant prose', async () => {
+    live = await harness();
+    userTurn(live.document, 'turkish-authored-answer-user', 'Translate this Turkish sentence.');
+    startGenerating(live.document);
+    const section = assistantTurn(live.document, 'turkish-authored-answer-turn', []);
+    const markdown = live.document.createElement('div');
+    markdown.className = 'markdown'; // The renderer's authored-prose fallback has no data-message-id.
+    markdown.textContent = 'Mesaj akışında hata oluştu';
+    section.append(markdown);
+    live.hook.observe();
+    await settle();
+    const dom = (live.window as any).CLF_DOM;
+    const turn = dom.turns().find((candidate: { id: string }) => candidate.id === 'turkish-authored-answer-turn');
+    expect(dom.messagesIn(turn)).toContainEqual(expect.objectContaining({
+      id: 'assistant:turkish-authored-answer-turn', role: 'assistant', text: 'Mesaj akışında hata oluştu'
+    }));
+    expect(dom.errors()).toEqual([]);
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
   });
 
   it('records an assistant-turn interruption under the local generation that owns the timeline', async () => {
@@ -13282,7 +13328,8 @@ describe('how a turn is recorded as having ended', () => {
    */
   it.each([
     ['Reintentar', 'Resume stream unavailable'],
-    ['Erneut versuchen', 'A network error occurred. Please check your connection and try again.']
+    ['Erneut versuchen', 'A network error occurred. Please check your connection and try again.'],
+    ['Retry', 'Mesaj akışında hata oluştu']
   ])('records the non-alert failure card whose button reads %s', async (label, message) => {
     live = await harness();
     startGenerating(live.document);
@@ -13322,6 +13369,144 @@ describe('how a turn is recorded as having ended', () => {
     await settle();
 
     expect(emitted(live.sent, 'chat_error')).toEqual([]);
+  });
+
+  it.each(['.markdown', '[data-markdown-text-style="assistant-message"]'])('keeps authored Turkish prose rendered as %s beside a sibling Retry button', async selector => {
+    live = await harness();
+    userTurn(live.document, 'turkish-authored-copy-user', 'Translate this Turkish sentence.');
+    startGenerating(live.document);
+    const section = assistantTurn(live.document, 'turkish-authored-copy-turn', []);
+    const message = live.document.createElement('div');
+    message.setAttribute('data-message-id', 'turkish-authored-copy-message');
+    message.setAttribute('data-message-author-role', 'assistant');
+    const prose = live.document.createElement('div');
+    if (selector === '.markdown') prose.className = 'markdown';
+    else prose.setAttribute('data-markdown-text-style', 'assistant-message');
+    prose.textContent = 'Mesaj akışında hata oluştu';
+    message.append(prose);
+    section.append(message);
+    const wrapper = live.document.createElement('div');
+    section.replaceWith(wrapper);
+    wrapper.append(section);
+    const retry = live.document.createElement('button');
+    retry.textContent = 'Retry';
+    wrapper.append(retry);
+
+    live.hook.observe();
+    await settle();
+    const dom = (live.window as any).CLF_DOM;
+    const turn = dom.turns().find((candidate: { id: string }) => candidate.id === 'turkish-authored-copy-turn');
+    expect(dom.messagesIn(turn)).toContainEqual(expect.objectContaining({
+      id: 'turkish-authored-copy-message', role: 'assistant', text: 'Mesaj akışında hata oluştu'
+    }));
+    expect(dom.errors()).toEqual([]);
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
+  });
+
+  it.each(['.markdown', '[data-markdown-text-style="assistant-message"]'])('keeps authored Turkish prose rendered as %s when sibling Copy response and Retry buttons share its wrapper', async selector => {
+    live = await harness();
+    userTurn(live.document, 'turkish-authored-controls-user', 'Translate this Turkish sentence.');
+    startGenerating(live.document);
+    const section = assistantTurn(live.document, 'turkish-authored-controls-turn', []);
+    const message = live.document.createElement('div');
+    message.setAttribute('data-message-id', 'turkish-authored-controls-message');
+    message.setAttribute('data-message-author-role', 'assistant');
+    const prose = live.document.createElement('div');
+    if (selector === '.markdown') prose.className = 'markdown';
+    else prose.setAttribute('data-markdown-text-style', 'assistant-message');
+    prose.textContent = 'Mesaj akışında hata oluştu';
+    message.append(prose);
+    section.append(message);
+    const wrapper = live.document.createElement('div');
+    section.replaceWith(wrapper);
+    wrapper.append(section);
+    const copy = live.document.createElement('button');
+    copy.textContent = 'Copy response';
+    const retry = live.document.createElement('button');
+    retry.textContent = 'Retry';
+    wrapper.append(copy, retry);
+
+    live.hook.observe();
+    await settle();
+    const dom = (live.window as any).CLF_DOM;
+    const turn = dom.turns().find((candidate: { id: string }) => candidate.id === 'turkish-authored-controls-turn');
+    expect(dom.messagesIn(turn)).toContainEqual(expect.objectContaining({
+      id: 'turkish-authored-controls-message', role: 'assistant', text: 'Mesaj akışında hata oluştu'
+    }));
+    expect(dom.errors()).toEqual([]);
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
+  });
+
+  it.each(['.markdown', '[data-markdown-text-style="assistant-message"]'])('keeps authored Turkish prose rendered as %s out of Retry classification', async selector => {
+    live = await harness();
+    userTurn(live.document, 'turkish-authored-retry-user', 'Translate this Turkish sentence.');
+    startGenerating(live.document);
+    const section = assistantTurn(live.document, 'turkish-authored-retry-turn', []);
+    const message = live.document.createElement('div');
+    message.setAttribute('data-message-id', 'turkish-authored-retry-message');
+    message.setAttribute('data-message-author-role', 'assistant');
+    const prose = live.document.createElement('div');
+    if (selector === '.markdown') prose.className = 'markdown';
+    else prose.setAttribute('data-markdown-text-style', 'assistant-message');
+    prose.textContent = 'Mesaj akışında hata oluştu';
+    message.append(prose);
+    section.append(message);
+    const wrapper = live.document.createElement('div');
+    section.replaceWith(wrapper);
+    wrapper.append(section);
+    const retry = live.document.createElement('button');
+    retry.textContent = 'Retry';
+    wrapper.append(retry);
+
+    live.hook.observe();
+    await settle();
+    const dom = (live.window as any).CLF_DOM;
+    const turn = dom.turns().find((candidate: { id: string }) => candidate.id === 'turkish-authored-retry-turn');
+    expect(dom.messagesIn(turn)).toContainEqual(expect.objectContaining({
+      id: 'turkish-authored-retry-message', role: 'assistant', text: 'Mesaj akışında hata oluştu'
+    }));
+    expect(dom.errors()).toEqual([]);
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
+  });
+
+  it('keeps paragraph-separated authored Turkish prose out of Retry classification', async () => {
+    live = await harness();
+    userTurn(live.document, 'turkish-authored-paragraph-user', 'Translate this Turkish sentence.');
+    startGenerating(live.document);
+    const section = assistantTurn(live.document, 'turkish-authored-paragraph-turn', []);
+    const message = live.document.createElement('div');
+    message.setAttribute('data-message-id', 'turkish-authored-paragraph-message');
+    message.setAttribute('data-message-author-role', 'assistant');
+    const prose = live.document.createElement('div');
+    prose.setAttribute('data-markdown-text-style', 'assistant-message');
+    const first = live.document.createElement('p');
+    first.textContent = 'Mesaj akışında';
+    const second = live.document.createElement('p');
+    second.textContent = 'hata oluştu';
+    prose.append(first, second);
+    // jsdom has no layout engine; model the browser's rendered paragraph separators explicitly.
+    Object.defineProperty(prose, 'innerText', { configurable: true, value: 'Mesaj akışında\nhata oluştu' });
+    message.append(prose);
+    section.append(message);
+    const wrapper = live.document.createElement('div');
+    section.replaceWith(wrapper);
+    wrapper.append(section);
+    const retry = live.document.createElement('button');
+    retry.textContent = 'Retry';
+    wrapper.append(retry);
+    Object.defineProperty(wrapper, 'innerText', {
+      configurable: true, value: 'Mesaj akışında\nhata oluştu\nRetry'
+    });
+
+    live.hook.observe();
+    await settle();
+    const dom = (live.window as any).CLF_DOM;
+    const turn = dom.turns().find((candidate: { id: string }) => candidate.id === 'turkish-authored-paragraph-turn');
+    const captured = dom.messagesIn(turn).find((message: { id: string }) => message.id === 'turkish-authored-paragraph-message');
+    expect(captured).toEqual(expect.objectContaining({ role: 'assistant', text: expect.stringContaining('Mesaj akışında') }));
+    expect(captured.text).toContain('hata oluştu');
+    expect(dom.errors()).toEqual([]);
+    expect(emitted(live.sent, 'chat_error')).toHaveLength(0);
   });
 
   it('keeps a generating transport failure open through reload and records the recovered final under its original identity', async () => {
@@ -14549,6 +14734,106 @@ describe('evidence from the page context', () => {
     await live.hook.pullActivity();
     expect(live.hook.recoverConversationLoad(live.window.Date.now() + 10_000)).toBe(true);
     expect(clicks).toBe(1);
+  });
+
+  // #2364: the page presses Retry without a fresh word from the app (stale, none, or a failed pull) as a
+  // deliberate fallback; that is said once in the app log, per case, with the age of the last word.
+  describe('history Retry pressed without a fresh word from the app (#2364)', () => {
+    const notes = (page: Harness) => page.sent.filter(message => message.type === 'page_note' && message.note === 'history-retry');
+    const setup = async () => {
+      const page = await harness(undefined, { page_note: () => ({ ok: true }) });
+      let clicks = 0;
+      const retry = page.document.createElement('button');
+      retry.addEventListener('click', () => { clicks++; });
+      (page.window as any).CLF_DOM.conversationLoadFailure = () => retry;
+      const word = async (historyRetry: unknown) => {
+        page.reply.set('activity', () => historyRetry === 'fail' ? { ok: false } : ({ ok: true, data: { stream: [], entries: [], pendingTools: 0, ...(historyRetry ? { historyRetry } : {}) } }));
+        await page.hook.pullActivity();
+      };
+      return { page, word, clicks: () => clicks, start: page.window.Date.now() };
+    };
+
+    it('says nothing when the press follows a fresh positive word', async () => {
+      const { page, word, clicks, start } = await setup();
+      live = page;
+      await word({ wanted: true });
+      expect(page.hook.recoverConversationLoad(start)).toBe(false);
+      expect(page.hook.recoverConversationLoad(start + 80_000)).toBe(true);
+      expect(page.hook.recoverConversationLoad(start + 100_000)).toBe(true);
+      await settle();
+      expect(clicks()).toBe(2);
+      expect(notes(page)).toEqual([]);
+    });
+
+    it('says which case: a stale word, a failed pull, an app that has not answered, an answer with no word', async () => {
+      const { page, word, clicks, start } = await setup();
+      live = page;
+      const route = (page.window as any).CLF_DOM.conversationId();
+      await word({ wanted: true });
+      // The word is three minutes old by the time of this press.
+      expect(page.hook.recoverConversationLoad(start)).toBe(false);
+      expect(page.hook.recoverConversationLoad(start + 200_000)).toBe(true);
+      await settle();
+      expect(notes(page)).toEqual([expect.objectContaining({ type: 'page_note', note: 'history-retry', basis: 'stale', ageSec: expect.any(Number), conversationId: route })]);
+      expect(Math.abs((notes(page)[0]!.ageSec as number) - 200)).toBeLessThanOrEqual(2);
+      // The next pull fails: the case changes, so it is said again.
+      await word('fail');
+      expect(page.hook.recoverConversationLoad(start + 500_000)).toBe(true);
+      await settle();
+      expect(notes(page).map(note => note.basis)).toEqual(['stale', 'pull-failed']);
+      // An answer without any word (an older app).
+      await word(null);
+      expect(page.hook.recoverConversationLoad(start + 800_000)).toBe(true);
+      await settle();
+      expect(notes(page).map(note => note.basis)).toEqual(['stale', 'pull-failed', 'no-word']);
+      expect(clicks()).toBe(3);
+    });
+
+    it('says an app that never answered about this chat', async () => {
+      const { page, clicks, start } = await setup();
+      live = page;
+      // The tab moves to a chat whose first answer never comes.
+      page.reply.set('activity', () => new Promise(() => undefined));
+      page.dom.reconfigure({ url: 'https://chatgpt.com/c/11111111-2222-3333-4444-555555555555' });
+      expect(page.hook.recoverConversationLoad(start)).toBe(false);
+      expect(page.hook.recoverConversationLoad(start + 61_000)).toBe(true);
+      await settle();
+      expect(clicks()).toBe(1);
+      expect(notes(page).map(note => note.basis)).toEqual(['no-reply']);
+    });
+
+    it('does not let a pull that finished after A to B to A mark the current visit as pull-failed', async () => {
+      const { page, word, start } = await setup();
+      live = page;
+      const route = (page.window as any).CLF_DOM.conversationId();
+      await word({ wanted: true });
+      let release!: (value: unknown) => void;
+      page.reply.set('activity', () => new Promise(resolve => { release = resolve; }));
+      const pending = page.hook.pullActivity();
+      await settle();
+      page.window.history.pushState({}, '', 'https://chatgpt.com/c/bbbbbbbb-cccc-dddd-eeee-ffffffffffff');
+      page.hook.observe();
+      page.window.history.pushState({}, '', `https://chatgpt.com/c/${route}`);
+      page.hook.observe();
+      release({ ok: false });
+      await pending;
+      expect(page.hook.recoverConversationLoad(start)).toBe(false);
+      expect(page.hook.recoverConversationLoad(start + 200_000)).toBe(true);
+      await settle();
+      expect(notes(page).map(note => note.basis)).toEqual(['stale']);
+    });
+
+    it('does not repeat the line for a press loop in one case: at most once per case change or five presses', async () => {
+      const { page, word, clicks, start } = await setup();
+      live = page;
+      await word({ wanted: true });
+      expect(page.hook.recoverConversationLoad(start)).toBe(false);
+      for (let press = 1; press <= 11; press++) expect(page.hook.recoverConversationLoad(start + 200_000 + press * 300_000)).toBe(true);
+      await settle();
+      expect(clicks()).toBe(11);
+      // Presses 1, 6 and 11.
+      expect(notes(page).map(note => note.basis)).toEqual(['stale', 'stale', 'stale']);
+    });
   });
 
   it('keeps its history Retry backoff across a reload of the same chat (#1882, 2026-11-05)', async () => {

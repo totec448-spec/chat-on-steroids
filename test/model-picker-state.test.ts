@@ -1064,6 +1064,133 @@ it('discovers the models of the readable versions and names the version it skipp
   expect(failures).toEqual(['versions_skipped']);
   expect(f.state.selectedVersionEntry.id).toBe('latest'); expect(f.state.currentBucket).toBe(2);
 });
+it('names the version row it could not read in the skipped-versions failure (#2571)', async () => {
+  vi.useFakeTimers();
+  const f = withOlderVersion(), failures: string[] = [], skipped: string[][] = [];
+  const result = f.api.inspectModelSettings(() => true, (reason: string, versions?: string[]) => {
+    failures.push(reason); if (versions) skipped.push(versions);
+  });
+  await vi.runAllTimersAsync();
+  expect(await result).toHaveLength(2);
+  expect(failures).toEqual(['versions_skipped']);
+  expect(skipped).toEqual([['6.1 Sol']]);
+});
+it('names every distinct unreadable version once, in picker order, while keeping the current version\'s models (#2571)', async () => {
+  vi.useFakeTimers();
+  const f = withOlderVersion(); f.unreachable.add('future');
+  const failures: string[] = [], skipped: string[][] = [];
+  const result = f.api.inspectModelSettings(() => true, (reason: string, versions?: string[]) => {
+    failures.push(reason); if (versions) skipped.push(versions);
+  });
+  await vi.runAllTimersAsync();
+  expect(await result).toEqual([{ id: 'gpt-5-6-thinking', label: 'GPT-5.6 Sol', efforts: ['medium', 'high'], aliases: ['gpt-5-6-thinking'] }]);
+  expect(failures).toEqual(['versions_skipped']);
+  expect(skipped).toEqual([['Neues Modell', '6.1 Sol']]);
+});
+it('collapses duplicate skipped labels without falling back to version ids (#2571)', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.versions.push({ id: 'old-a', displayTextForIntelligence: 'Legacy', enabled: true },
+    { id: 'old-b', displayTextForIntelligence: 'Legacy', enabled: true });
+  f.selections.push([], []);
+  for (const id of ['future', 'old-a', 'old-b']) f.unreachable.add(id);
+  const failures: string[] = [], skipped: string[][] = [];
+  const result = f.api.inspectModelSettings(() => true, (reason: string, versions?: string[]) => {
+    failures.push(reason); if (versions) skipped.push(versions);
+  });
+  await vi.runAllTimersAsync();
+  expect(await result).toHaveLength(1);
+  expect(failures).toEqual(['versions_skipped']);
+  expect(skipped).toEqual([['Neues Modell', 'Legacy']]);
+});
+it('caps skipped version names at 20 while still counting every unreadable version (#2571)', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  for (let i = 0; i < 25; i++) f.versions.push({ id: `old-${i}`, displayTextForIntelligence: `Legacy ${i}`, enabled: true });
+  for (let i = 0; i < 25; i++) f.selections.push([]);
+  f.unreachable.add('future');
+  for (let i = 0; i < 25; i++) f.unreachable.add(`old-${i}`);
+  const failures: string[] = [], skipped: string[][] = [];
+  const result = f.api.inspectModelSettings(() => true, (reason: string, versions?: string[]) => {
+    failures.push(reason); if (versions) skipped.push(versions);
+  });
+  await vi.runAllTimersAsync();
+  expect(await result).toHaveLength(1);
+  expect(failures).toEqual(['versions_skipped']);
+  expect(skipped).toEqual([['Neues Modell', ...Array.from({ length: 19 }, (_, i) => `Legacy ${i}`)]]);
+  expect(skipped[0]).toHaveLength(20);
+});
+it('reports skipped version names even when the picker fails to close (#2571)', async () => {
+  vi.useFakeTimers();
+  const f = fixture('', null);
+  f.versions.push({ id: 'older', displayTextForIntelligence: '6.1 Sol', enabled: true });
+  f.selections.push([]); f.unreachable.add('older');
+  const failures: string[] = [], skipped: string[][] = [];
+  const result = f.api.inspectModelSettings(() => true, (reason: string, versions?: string[]) => {
+    failures.push(reason); if (versions) skipped.push(versions);
+  });
+  await vi.runAllTimersAsync();
+  expect(await result).toBeNull();
+  expect(failures).toEqual(['picker_close_failed', 'versions_skipped']);
+  expect(skipped).toEqual([['6.1 Sol']]);
+});
+it('uses the version id for an unsafe label while the native fiber helper drops blank labels, still reporting versions_skipped (#2571)', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.versions.push({ id: 'old-unsafe', displayTextForIntelligence: 'Legacy\nInjected chat text', enabled: true },
+    { id: 'old-blank', displayTextForIntelligence: '   ', enabled: true },
+    { id: 'old-safe', displayTextForIntelligence: '6.1 Sol', enabled: true });
+  f.selections.push([], [], []);
+  for (const id of ['old-unsafe', 'old-blank', 'old-safe']) f.unreachable.add(id);
+  const failures: string[] = [], skipped: string[][] = [];
+  const result = f.api.inspectModelSettings(() => true, (reason: string, versions?: string[]) => {
+    failures.push(reason); if (versions) skipped.push(versions);
+  });
+  await vi.runAllTimersAsync();
+  expect(await result).toHaveLength(2);
+  expect(failures).toEqual(['versions_skipped']);
+  expect(skipped).toEqual([['old-unsafe', '6.1 Sol']]);
+});
+it('falls back to the version id when label is undefined and omits rows whose label and id are both unsafe (#2571)', () => {
+  const match = domSource.match(/const skippedVersionName = (version => \{[\s\S]*?\n    \});/);
+  expect(match).not.toBeNull();
+  const skippedVersions: string[] = [];
+  const name = new Function('skippedVersions', `return ${match![1]}`)(skippedVersions) as (version: any) => string | null;
+  expect(name({ id: 'old-7' })).toBe('old-7');
+  expect(name({ label: '   ', id: 'old-8' })).toBe('old-8');
+  expect(name({ label: 'Legacy\nInjected chat text', id: 'old/with/slash' })).toBeNull();
+  expect(name({ label: '6.1 Sol', id: 'old-9' })).toBe('6.1 Sol');
+  skippedVersions.push('6.1 Sol');
+  expect(name({ label: '6.1 Sol', id: 'old-10' })).toBeNull();
+});
+it('reports skipped version names when restoring the original selection fails (#2571)', async () => {
+  vi.useFakeTimers();
+  const f = withOlderVersion();
+  page.window.document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { f.state.currentBucket = 1; f.state.currentSelection = f.selections[0]![0]!; }
+  });
+  const failures: string[] = [], skipped: string[][] = [];
+  const result = f.api.inspectModelSettings(() => true, (reason: string, versions?: string[]) => {
+    failures.push(reason); if (versions) skipped.push(versions);
+  });
+  await vi.runAllTimersAsync();
+  expect(await result).toBeNull();
+  expect(failures).toEqual(['restore_failed', 'versions_skipped']);
+  expect(skipped).toEqual([['6.1 Sol']]);
+});
+it('emits only inspection_failed when inspection is interrupted after a version row was skipped (#2571)', async () => {
+  vi.useFakeTimers();
+  const f = withOlderVersion(), doc = page.window.document, failures: string[] = [], skipped: string[][] = [];
+  let inspecting = true;
+  doc.addEventListener('keydown', event => { if (event.key === 'Escape' && !event.isTrusted) inspecting = false; });
+  const result = f.api.inspectModelSettings(() => inspecting, (reason: string, versions?: string[]) => {
+    failures.push(reason); if (versions) skipped.push(versions);
+  }, () => true);
+  await vi.runAllTimersAsync();
+  expect(await result).toBeNull();
+  expect(failures).toEqual(['inspection_failed']);
+  expect(skipped).toEqual([]);
+});
 it('keeps the current version\'s models when every other version has no row (#2305)', async () => {
   vi.useFakeTimers();
   const f = fixture(), failures: string[] = [];

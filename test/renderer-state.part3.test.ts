@@ -644,7 +644,9 @@ it('gives twenty rapid New Chat sends independent visible local chats before any
   expect(new Set(rows.map(row => row.sessionId)).size).toBe(20);
   expect(rows.every(row => row.state === 'queued' && row.deliveredAt === undefined)).toBe(true);
   expect(sendInput.mock.calls.every(([request]) => request.sessionId === null)).toBe(true);
-});
+  // Twenty full send cycles in a growing page; the Intel macOS release runner needed more than the 30 s
+  // default in all three attempts (v2.1.61 publish), so the test gets a limit that matches its size.
+}, 120_000);
 
 it('shows the frozen Auto-selected Skill receipt for an accepted ordinary send', async () => {
   const rows: any[] = [], summaries: any[] = [];
@@ -1016,6 +1018,38 @@ it('offers where the built-in browser minimizes to, only while it is the chosen 
   expect(mounted.calls.at(-1)?.ui.cosBrowserMinimize).toBe('tray');
 });
 
+it('selects and preserves a Windows Chrome startup profile without changing other browsers or the localized default', async () => {
+  let profiles = ['Default', 'Profile 3'];
+  const mounted = await mountChat({ platform: { family: 'windows', name: 'Windows', desktopAutomation: true } }, [], {
+    listChromeProfileDirectories: async () => ({ ok: true, data: profiles })
+  });
+  const w = mounted.window;
+  const choice = w.document.getElementById('chromeProfile') as HTMLSelectElement;
+  const row = choice.closest('.setting')!;
+  expect(row.hasAttribute('hidden')).toBe(false);
+  await waitFor(() => expect([...choice.options].map(option => option.value)).toEqual(['', 'Default', 'Profile 3']));
+  const { setLanguage } = await import('../src/renderer/i18n.js');
+  setLanguage('de');
+  expect(choice.options[0]?.textContent).toBe('Chrome-Standard');
+  choice.value = 'Profile 3';
+  choice.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await waitFor(() => expect(mounted.calls.at(-1)?.ui.chromeProfile).toBe('Profile 3'));
+  // Discovery may now report the saved folder missing. Never silently change the saved profile.
+  profiles = ['Default'];
+  choice.dispatchEvent(new w.Event('focus'));
+  await settle();
+  expect(choice.value).toBe('Profile 3');
+  expect(choice.options[0]?.textContent).toBe('Chrome-Standard');
+  const state = structuredClone(mounted.state);
+  state.config.ui = { ...state.config.ui, chatBrowser: 'edge' };
+  mounted.push(state);
+  expect(row.hasAttribute('hidden')).toBe(true);
+  state.config.ui = { ...state.config.ui, chatBrowser: 'chrome' };
+  state.platform = { family: 'macos', name: 'macOS', desktopAutomation: true };
+  mounted.push(state);
+  expect(row.hasAttribute('hidden')).toBe(true);
+  setLanguage('en');
+});
 // #1804 (Haz's review): the choice sits right under the permission to control the mouse and keyboard.
 it('offers to ask before using the mouse and keyboard, off by default, under the control permission, and saves it', async () => {
   const mounted = await mountChat({});

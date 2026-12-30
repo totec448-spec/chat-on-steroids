@@ -1481,6 +1481,18 @@ describe('bounded IPC identities and OS launch results', () => {
 });
 
 describe('ChatGPT browser settings', () => {
+  it('persists a Chrome startup profile, preserves stale saves, and clears only an explicit selection', async () => {
+    const base = defaultConfig();
+    await saveConfig(base);
+    expect((await save({ ...base, ui: { ...base.ui, chromeProfile: 'Profile 3' } }, base)).ok).toBe(true);
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'config.json'), 'utf8')).ui.chromeProfile).toBe('Profile 3');
+    const legacy = { ...base, ui: { ...base.ui, chromeProfile: undefined } };
+    expect((await save({ ...legacy, ui: { ...legacy.ui, theme: 'light' } }, legacy)).ok).toBe(true);
+    expect(getConfig().ui).toMatchObject({ chromeProfile: 'Profile 3', theme: 'light' });
+    const current = getConfig();
+    expect((await save({ ...current, ui: { ...current.ui, chromeProfile: null } }, current)).ok).toBe(true);
+    expect(getConfig().ui.chromeProfile).toBeNull();
+  });
   it('persists Edge and keeps it through an unrelated stale renderer save', async () => {
     const base = defaultConfig();
     await saveConfig(base);
@@ -3373,6 +3385,24 @@ it.runIf(process.platform !== 'win32')('writes through a symlink chosen in the s
   expect((await fs.readdir(folder)).sort()).toEqual(['dangling.ts', 'link.ts', 'real.ts']);
   const { getLog } = await import('../src/main/logger.js');
   expect(getLog().at(-1)).toMatchObject({ level: 'warn', message: 'code save: refused, the chosen file could not be resolved (ENOENT)' });
+});
+
+it('answers the composer chip with the held ChatGPT rows and logs each change of what it may show once', async () => {
+  const { getLog } = await import('../src/main/logger.js');
+  const { observeUsage } = await import('../src/main/session/usage.js');
+  const chipLines = (from: number) => getLog().slice(from).filter(entry => entry.message.startsWith('usage chip:')).map(entry => entry.message);
+  const start = getLog().length;
+  const read = async () => (await handlers.get('usage:limits')!(null, undefined) as { ok: true; data: unknown[] }).data;
+  observeUsage([], Date.now());
+  expect(await read()).toEqual([]);
+  await read();
+  observeUsage([{ model: 'Codex', scope: 'codex', remaining: null, remainingPercent: 60, resetAt: Date.now() + 3_600_000, windowSeconds: 18000 }], Date.now());
+  expect(await read()).toEqual([expect.objectContaining({ model: 'Codex', remainingPercent: 60 })]);
+  await read();
+  expect(chipLines(start)).toEqual([
+    "usage chip: hidden, ChatGPT's page has not reported a percentage window",
+    "usage chip: showing 1 window(s) from ChatGPT's reading"
+  ]);
 });
 
 it('refuses a usage export without a positive, finite divisor, and logs why', async () => {

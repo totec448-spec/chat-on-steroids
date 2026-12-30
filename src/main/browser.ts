@@ -99,6 +99,8 @@ export async function isPreferredBrowserRunning(
 export interface PreferredBrowserOpenOptions {
   /** Defaults to the saved ChatGPT browser choice. */
   browser?: ChatBrowser;
+  /** Explicit Windows Chrome folder, supplied only by the proven cold-start owner. */
+  chromeProfile?: string | null;
   /** Start the owned helper without activating its Windows startup window. */
   backgroundStartup?: boolean;
   /**
@@ -301,7 +303,7 @@ export async function openInPreferredBrowser(
     await cosBrowser.open(url, { reveal: options.reveal === true });
     return 'cos';
   }
-  const profile = selected === 'chrome' && platform === 'win32' ? getConfig().ui.chromeProfile : null;
+  const profile = selected === 'chrome' && platform === 'win32' ? options.chromeProfile : null;
   if (profile && !listChromeProfileDirectories(platform, env).includes(profile)) {
     logWarn('browser launch: selected Chrome profile unavailable, launch skipped');
     throw new Error(mainText(CHROME_PROFILE_UNAVAILABLE));

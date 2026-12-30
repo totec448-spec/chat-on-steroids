@@ -92,3 +92,23 @@ it('does not chase journal growth while a scan is in flight', async () => {
   const later = await readEvents(session.id, { kinds: ['note'] });
   expect(later.map(event => event.kind === 'note' ? event.message.text : '')).toEqual(['before scan', 'after scan started']);
 });
+
+it('keeps only page candidates for a bounded cursor and still accepts a later lower sequence', async () => {
+  const session = await createSession({ title: 'Cursor' });
+  await flushSessions();
+  const file = path.join(sessionsRoot(), session.id, 'events.jsonl');
+  const rows = [10, 11, ...Array.from({ length: 64 }, (_, n) => n + 12), 9];
+  await fs.appendFile(file, rows.map(seq => JSON.stringify({
+    seq, time: seq, kind: 'note', source: 'app', message: { text: 'page', chars: 4, truncated: false }
+  })).join('\n') + '\n');
+  resetSessionStoreForTests();
+  initSessionStore(directory);
+  const sort = vi.spyOn(Array.prototype, 'sort');
+  try {
+    const page = await readEvents(session.id, { from: 9, limit: 2, kinds: ['note'] });
+    const lengths = sort.mock.contexts.flatMap(rows => Array.isArray(rows) && rows[0]?.kind === 'note' ? [rows.length] : []);
+    expect(lengths.length).toBeGreaterThan(0);
+    expect(page.map(event => event.seq)).toEqual([9, 10]);
+    expect(Math.max(...lengths)).toBeLessThanOrEqual(3);
+  } finally { sort.mockRestore(); }
+});

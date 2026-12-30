@@ -100,6 +100,28 @@ it('keeps recorded DIL surfaces on CoS tokens across themes and high-contrast pa
   }
 });
 
+// The ring on a focused code block must be seen (WCAG 1.4.11, 3:1) on the block itself and on the surface around it.
+it('draws the focus ring of a code block in a colour with 3:1 on the block and its surround, in both themes', () => {
+  const block = css.match(/\.msg\.rich \.markdown-code pre:focus-visible \{([^}]*)\}/)?.[1] ?? '';
+  expect(block).toMatch(/outline:\s*1px solid var\(--accent\)/);
+  const tokens = (opening: string): Record<string, string> => {
+    const start = css.indexOf(opening + ' {');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const body = css.slice(start, css.indexOf('\n}', start));
+    const long = (hex: string): string => hex.length === 4 ? '#' + [...hex.slice(1)].map(digit => digit + digit).join('') : hex;
+    return Object.fromEntries([...body.matchAll(/(--[\w-]+):\s*(#(?:[0-9a-f]{3}|[0-9a-f]{6}))\s*;/gi)].map(match => [match[1]!, long(match[2]!)]));
+  };
+  for (const [theme, set] of [['light', tokens(':root')], ['dark', tokens(":root[data-theme='dark']")]] as const) {
+    // The block paints --wash (`.msg.rich pre`); it sits on the card or, in a dark chat, on the page.
+    expect(css, theme).toMatch(/\.msg\.rich pre \{[^}]*background: var\(--wash\)/);
+    for (const surface of ['--wash', '--card', '--page']) {
+      expect(contrastRatio(set['--accent']!, set[surface]!), `${theme} ${surface}`).toBeGreaterThanOrEqual(3);
+    }
+    // The old ring colour was under 3:1, which is why it was replaced.
+    expect(contrastRatio(set['--accent-edge']!, set['--wash']!), `${theme} old ring`).toBeLessThan(3);
+  }
+});
+
 it('finds settings on every settings page by name, description and section, never a row its page hides', () => {
   const entries = collectSettings(document);
   expect(new Set(entries.map(entry => entry.tab))).toEqual(new Set(['home', 'setup', 'general', 'appearance', 'agents-goal', 'agents-models', 'agents-workers', 'agents-tools', 'agents-browser', 'usage']));

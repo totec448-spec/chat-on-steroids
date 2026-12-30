@@ -79,17 +79,17 @@ it('launches Windows Chrome only in the explicitly selected existing profile', a
   const url = 'https://chatgpt.com/';
   const launch = vi.fn(async (_command: string, _args: readonly string[], _cwd: string) => ({ pid: 1 }));
   const env = { LOCALAPPDATA: local };
-  await openInPreferredBrowser(url, { platform: 'win32', env, usable: () => true, launch });
+  await openInPreferredBrowser(url, { platform: 'win32', env, usable: () => true, launch, chromeProfile: 'Profile 3' });
   expect(launch.mock.calls).toEqual([[expect.any(String), [
     '--disable-renderer-backgrounding', '--disable-background-timer-throttling',
     '--profile-directory=Profile 3', url
   ], expect.any(String)]]);
   const powershell = vi.fn(async () => ({ stdout: '', stderr: '', exitCode: 0, timedOut: false, truncated: false, durationMs: 1 }));
-  await openInPreferredBrowser(url, { platform: 'win32', env, usable: () => true, launch, powershell, backgroundStartup: true });
+  await openInPreferredBrowser(url, { platform: 'win32', env, usable: () => true, launch, powershell, backgroundStartup: true, chromeProfile: 'Profile 3' });
   expect(powershell).toHaveBeenCalledWith(expect.stringContaining('"--profile-directory=Profile 3"'), expect.any(String), 10_000);
   await fs.rmdir(path.join(root, 'Profile 3'));
   launch.mockClear();
-  await expect(openInPreferredBrowser(url, { platform: 'win32', env, usable: () => true, launch }))
+  await expect(openInPreferredBrowser(url, { platform: 'win32', env, usable: () => true, launch, chromeProfile: 'Profile 3' }))
     .rejects.toThrow(/profile.*no longer exists/i);
   expect(launch).not.toHaveBeenCalled();
 });
@@ -109,4 +109,17 @@ it('omits the profile flag for the Chrome default and other browser families', a
   expect(launch.mock.calls[1]).toEqual([expect.stringContaining('msedge.exe'), [
     '--disable-renderer-backgrounding', '--disable-background-timer-throttling', url
   ], expect.any(String)]);
+});
+
+it('does not retarget an ordinary manual browser open to the saved cold-start profile', async () => {
+  const local = path.join(dir, 'manual-launch');
+  await fs.mkdir(path.join(local, 'Google', 'Chrome', 'User Data', 'Profile 3'), { recursive: true });
+  const config = defaultConfig();
+  await saveConfig({ ...config, ui: { ...config.ui, chatBrowser: 'chrome', chromeProfile: 'Profile 3' } });
+  const launch = vi.fn(async (_command: string, _args: readonly string[], _cwd: string) => ({ pid: 1 }));
+  const url = 'https://chatgpt.com/auth/logout';
+  await openInPreferredBrowser(url, { platform: 'win32', env: { LOCALAPPDATA: local }, usable: () => true, launch, reveal: true });
+  expect(launch.mock.calls[0]?.[1]).toEqual([
+    '--disable-renderer-backgrounding', '--disable-background-timer-throttling', url
+  ]);
 });

@@ -75,6 +75,7 @@ import {
   WRITE_CAPABILITIES
 } from '../shared/types.js';
 import type { SwarmState } from '../shared/session.js';
+import { factRow } from './fact-row.js';
 import { $, ago, disclosureChevron, el, elapsedDurationText, icon, paintWhenShown, run, shortAgo, toast } from './dom.js';
 import { chatApply, chatSettingsPatch, chatVisible, initChat, openChatSearch, openChatView, openFeedback, openScheduledChat } from './chat.js';
 import { publishStopNoticeTexts } from './stop-notices.js';
@@ -212,6 +213,13 @@ let updateAllError: string | null = null;
 /** Guards against saving while we are writing values into the controls. */
 let applying = false;
 
+function appendChromeProfileOption(select: HTMLSelectElement, value: string): void {
+  const option = select.ownerDocument.createElement('option');
+  option.value = value;
+  option.textContent = value;
+  select.add(option);
+}
+
 async function refreshChromeProfileChoices(): Promise<void> {
   const select = $<HTMLSelectElement>('chromeProfile');
   try {
@@ -224,7 +232,7 @@ async function refreshChromeProfileChoices(): Promise<void> {
         options.every((value, index) => select.options[index]?.value === value)) return;
     // Keep the static default option and its live language binding.
     while (select.options.length > 1) select.remove(1);
-    for (const value of values) select.add(new Option(value, value));
+    for (const value of values) appendChromeProfileOption(select, value);
     select.value = current;
   } catch {
     // The default and any saved choice remain available if discovery is unavailable.
@@ -732,6 +740,7 @@ function buildGroups(): void {
     box.type = 'checkbox';
     box.className = 'group-box';
     ui(box, 'title', () => t("Turn everything in \"{0}\" on or off", [t(group.title)]));
+    ui(box, 'aria-label', () => t("Turn everything in \"{0}\" on or off", [t(group.title)]));
     box.addEventListener('change', () => {
       for (const cap of group.caps) {
         const input = capInput(cap);
@@ -766,6 +775,7 @@ function buildGroups(): void {
   enabled.type = 'checkbox';
   enabled.id = 'homeMaEnabled';
   ui(enabled, 'title', () => t("Expose or hide the sub-agent tools in ChatGPT"));
+  ui(enabled, 'aria-label', () => t("Expose or hide the sub-agent tools in ChatGPT"));
   // The only multi-agent exposure control there is. Chat settings used to carry a second
   // checkbox for the same flag, which this one had to mirror by hand.
   enabled.addEventListener('change', () => void save());
@@ -988,6 +998,7 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
       turnNotifications: $<HTMLInputElement>('turnNotifications').checked,
       sounds: $<HTMLInputElement>('soundCues').checked,
       localAppUsage: $<HTMLInputElement>('localAppUsage').checked,
+      composerUsageChip: $<HTMLInputElement>('composerUsageChip').checked,
       keepAwake: $<HTMLSelectElement>('keepAwake').value !== 'off',
       keepScreenAwake: $<HTMLSelectElement>('keepAwake').value === 'screen',
       minimizeToTray: $<HTMLInputElement>('minimizeToTray').checked,
@@ -1105,6 +1116,11 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config'], 
     // A focused checkbox must roll back too, unless a newer save still owns the choice.
     if (state && !requestedSettings) {
       $<HTMLInputElement>('showTrayIcon').checked = state.config.ui.showTrayIcon !== false;
+    }
+    // And the usage chip: a keyboard user's ticked box stays focused through the refresh, and left on it would show a
+    // chip that is off and be sent again by the next unrelated save.
+    if (state && (!requestedSettings || requestedSettings.ui.composerUsageChip === patch.ui.composerUsageChip)) {
+      $<HTMLInputElement>('composerUsageChip').checked = state.config.ui.composerUsageChip === true;
     }
     // And message times: a switch left on after a failed save would show what the setting hides.
     if (state && (!requestedSettings || requestedSettings.ui.showMessageTimes === patch.ui.showMessageTimes)) {
@@ -1970,7 +1986,7 @@ function apply(next: AppState): void {
   const chromeProfile = $<HTMLSelectElement>('chromeProfile');
   const savedChromeProfile = config.ui.chromeProfile ?? '';
   if (savedChromeProfile && !Array.from(chromeProfile.options).some(option => option.value === savedChromeProfile)) {
-    chromeProfile.add(new Option(savedChromeProfile, savedChromeProfile));
+    appendChromeProfileOption(chromeProfile, savedChromeProfile);
   }
   applyValue(chromeProfile, savedChromeProfile, previousState?.config.ui.chromeProfile ?? '');
   const showChromeProfile = next.platform?.family === 'windows' && (config.ui.chatBrowser ?? 'chrome') === 'chrome';
@@ -2039,6 +2055,10 @@ function apply(next: AppState): void {
   applyChecked($<HTMLInputElement>('startAtLogin'), config.ui.startAtLogin === true, previousState?.config.ui.startAtLogin);
   applyChecked($<HTMLInputElement>('turnNotifications'), config.ui.turnNotifications !== false, previousState ? previousState.config.ui.turnNotifications !== false : undefined);
   applyChecked($<HTMLInputElement>('soundCues'), config.ui.sounds === true, previousState?.config.ui.sounds);
+  // While a save is queued the box shows the newest choice, not the older save's answer: a box turned on and
+  // off again before the first reply must not flip back on when that reply lands.
+  if (requestedSettings) $<HTMLInputElement>('composerUsageChip').checked = requestedSettings.ui.composerUsageChip === true;
+  else applyChecked($<HTMLInputElement>('composerUsageChip'), config.ui.composerUsageChip === true, previousState ? previousState.config.ui.composerUsageChip === true : undefined);
   applyChecked($<HTMLInputElement>('localAppUsage'), config.ui.localAppUsage !== false, previousState ? previousState.config.ui.localAppUsage !== false : undefined);
   // The saved switch, not the click, decides what the main process reads.
   if (previousState && (previousState.config.ui.localAppUsage !== false) !== (config.ui.localAppUsage !== false)) void refreshOtherApps(true);
@@ -2489,14 +2509,7 @@ function facts(next: AppState): HTMLElement[] {
     () => t(config.roots.length === 1 ? '{0} total · {1} folder' : '{0} total · {1} folders', [toolsOn(next), config.roots.length])
   ]);
 
-  return rows.map(([label, value, bad]) => {
-    const row = el('div', 'fact');
-    const code = el('code', bad ? 'is-bad' : '', value);
-    // The row is cut to fit, so the full value has to stay reachable somehow.
-    ui(code, 'title', value);
-    row.append(el('span', '', () => t(label)), code);
-    return row;
-  });
+  return rows.map(([label, value, bad]) => factRow(label, value, bad));
 }
 
 /**

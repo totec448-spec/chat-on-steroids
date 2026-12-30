@@ -147,5 +147,5 @@ it('does not retarget an in-flight browser wake after the user changes Chrome pr
   await wakeBrowserUrl('https://chatgpt.com/?cos-input=old');
   expect(open).not.toHaveBeenCalled();
   await wakeBrowserUrl('https://chatgpt.com/?cos-input=new');
-  expect(open).toHaveBeenCalledExactlyOnceWith('https://chatgpt.com/?cos-input=new');
+  expect(open).toHaveBeenCalledExactlyOnceWith('https://chatgpt.com/?cos-input=new', { chromeProfile: 'Profile 3' });
 });

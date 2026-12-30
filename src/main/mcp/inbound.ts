@@ -16,7 +16,9 @@ import type { OutputPublication } from '../codex/unified-exec.js';
  * the tool dispatch reads it back.
  */
 export type InboundPhase = 'identity' | 'handler' | 'delivery' | 'recorder';
+type RecorderPhase = 'queue' | 'resolve' | 'write' | 'reconcile' | 'hold';
 export interface InboundTiming {
+  recorder?: Record<RecorderPhase, number>;
   startedAt: number;
   dispatchedAt: number | null;
   completedAt: number | null;
@@ -46,6 +48,19 @@ export function beginToolTiming(): (phase: InboundPhase, complete?: boolean) => 
   };
 }
 
+/** Subtotals of recorder_ms on the synchronous response path. Each call owns its cursor. */
+export function beginRecorderTiming(): ((phase: RecorderPhase) => void) | undefined {
+  const timing = store.getStore()?.timing;
+  if (!timing) return undefined;
+  const totals = timing.recorder ??= { queue: 0, resolve: 0, write: 0, reconcile: 0, hold: 0 };
+  let previous = performance.now();
+  return phase => {
+    const now = performance.now();
+    totals[phase] += Math.max(0, now - previous);
+    previous = now;
+  };
+}
+
 /** Aggregated call time may exceed HTTP wall time for concurrent calls; response_tail is
  * local SDK serialization/socket completion, never evidence of remote model receipt. */
 export function formatInboundTiming(timing: InboundTiming): string {
@@ -53,7 +68,8 @@ export function formatInboundTiming(timing: InboundTiming): string {
   const ms = (value: number) => Math.max(0, Math.round(value));
   return ` calls=${timing.calls} ingress_ms=${ms((timing.dispatchedAt ?? timing.startedAt) - timing.startedAt)}` +
     Object.entries(timing.phases).map(([phase, value]) => ` ${phase}_ms=${ms(value)}`).join('') +
-    ` response_tail_ms=${timing.completedAt === null ? 'pending' : ms(performance.now() - timing.completedAt)}`;
+    ` response_tail_ms=${timing.completedAt === null ? 'pending' : ms(performance.now() - timing.completedAt)}` +
+    (timing.recorder ? Object.entries(timing.recorder).map(([key, value]) => ` rec_${key}_ms=${ms(value)}`).join('') : '');
 }
 
 /** Runs `body` with the request id of the HTTP request currently being served. */

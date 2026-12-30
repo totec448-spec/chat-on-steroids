@@ -46,6 +46,14 @@ describe('what a settings backup carries', () => {
     expect(JSON.stringify(backup)).not.toContain('/Users/someone');
   });
 
+  it('keeps the automatic Chrome startup profile local across settings backups', async () => {
+    const profileSchema = z.object({ ui: z.object({ theme: z.string(), chromeProfile: z.string().nullable() }) });
+    const current = { ui: { theme: 'dark', chromeProfile: 'Profile 3' } };
+    const backup = readBackup(await buildBackup({ settings: current, appVersion: '2.1.61', now }));
+    expect(backup.settings).toEqual({ ui: { theme: 'dark' } });
+    expect(overlaySettings(profileSchema, current, { ui: { theme: 'light', chromeProfile: 'Default' } }))
+      .toEqual({ ui: { theme: 'light', chromeProfile: 'Profile 3' } });
+  });
   it.each([
     ['openaiApiKey', true], ['openRouterApiKey', true], ['customProviderApiKey', true], ['plugin:github:token', true],
     // Phone notifications' access token (#1800): the topic travels in the settings, so its token must too.

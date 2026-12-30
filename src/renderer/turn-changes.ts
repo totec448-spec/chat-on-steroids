@@ -16,10 +16,32 @@ import { t, tn, ui } from './i18n.js';
 
 const WORKER = /^worker-\d+$/;
 
-/** How many of the chat's own calls in this turn recorded a successful edit, as loaded; a worker's do not count. */
+function editedFiles(event: SessionEvent): boolean {
+  return event.kind === 'tool_call' && !(event.agent && WORKER.test(event.agent)) &&
+    event.call.outcome === 'ok' && (event.call.changes?.length ?? 0) > 0;
+}
+
+/** One pass over the loaded page for all completed answers. A reopening
+ * never proves that the original start is loaded. Zero is a valid start. */
+export function loadedTurnChanges(events: readonly SessionEvent[]) {
+  const turns = new Map<string, { edits: number; from?: number }>();
+  for (const event of events) {
+    if (!event.turnId) continue;
+    const start = event.kind === 'turn_start' && !event.detail;
+    if (!start && !editedFiles(event)) continue;
+    let turn = turns.get(event.turnId);
+    if (!turn) turns.set(event.turnId, turn = { edits: 0 });
+    if (start) turn.from ??= event.seq;
+    else turn.edits++;
+  }
+  return turns;
+}
+
+/** How many of the chat's own calls in this turn recorded a successful edit. */
 export function turnEditCount(events: readonly SessionEvent[], turnId: string): number {
-  return events.filter(event => event.kind === 'tool_call' && event.turnId === turnId && !(event.agent && WORKER.test(event.agent)) &&
-    event.call.outcome === 'ok' && (event.call.changes?.length ?? 0) > 0).length;
+  let count = 0;
+  for (const event of events) if (event.turnId === turnId && editedFiles(event)) count++;
+  return count;
 }
 
 /**

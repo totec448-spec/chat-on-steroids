@@ -45,7 +45,8 @@ import { pendingBrowserPreferenceRequest, acknowledgeBrowserPreferences } from '
 import { acceptWebChatTitle, authorizeWebChatRename, offerWebChatTitleCheck } from './web-chat-title.js';
 import { sessionFinishHeld, releaseSessionFinish, getSessionFinishDraft, sessionFinishWaiting } from './session/finish.js';
 import { observeUsage } from './session/usage.js';
-import { inBrowserDelivery, deliveryProof, automaticSendKind, heldBySendCheck, holdInputForSendCheck, pendingBrowserInputs, claimBrowserInput, acknowledgeBrowserInput, bindBrowserInputProject, failBrowserInput, lostBrowserOpening, completeBrowserDecision, listInputs, fileSilenceInput, fileRecoveryInput, advanceRecoveryInput, hasQueuedAfterTurnInput, inputBeforeGoal, pendingQueuedPickups, queuedInputOfferBlocker, continueAsOrdinaryMessage, recordQueuedPickupAttemptNow, syncQueuedPickupRecoveryNow, deferSilenceInput, revokeSilenceInputs, withdrawOwnContinuesAfterStop, endRecoveryInput, failBranchInput, retryUnclaimedInput, failInputsForDeletedConversation, ownUnsentTexts, ownSentResidue, retireMismatchedRecoveryInput, noteInputHeld } from './session/input.js';
+import { inBrowserDelivery, deliveryProof, automaticSendKind, heldBySendCheck, holdInputForSendCheck, pendingBrowserInputs, claimBrowserInput, acknowledgeBrowserInput, bindBrowserInputProject, failBrowserInput, lostBrowserOpening, completeBrowserDecision, listInputs, fileSilenceInput, fileRecoveryInput, advanceRecoveryInput, hasQueuedAfterTurnInput, inputBeforeGoal, pendingQueuedPickups, queuedInputOfferWait, continueAsOrdinaryMessage, recordQueuedPickupAttemptNow, syncQueuedPickupRecoveryNow, deferSilenceInput, revokeSilenceInputs, withdrawOwnContinuesAfterStop, endRecoveryInput, failBranchInput, retryUnclaimedInput, failInputsForDeletedConversation, ownUnsentTexts, ownSentResidue, retireMismatchedRecoveryInput, noteInputHeld } from './session/input.js';
+import { queueWaitLogText } from '../shared/queue-wait.js';
 /**
  * The local bridge between the Chrome extension and this app.
  *
@@ -549,6 +550,16 @@ const HELD_INPUT_REASONS: Record<string, string> = {
   'recovery-not-ready': 'the page could not yet prove the turn this automatic Continue answers is unfinished',
   'no-composer': 'the page shows no message box',
   'composer-hidden': 'its message box is covered or cannot be typed into'
+};
+/**
+ * Why a page pressed ChatGPT's history Retry without a fresh word from the app (#2364): the press itself is the
+ * deliberate fallback of the page's recovery; this only says in the log which case it was.
+ */
+const HISTORY_RETRY_BASES: Record<string, string> = {
+  'stale': 'its last word on this chat is stale',
+  'no-reply': 'the app has not answered about this chat yet',
+  'pull-failed': 'the last activity pull for this chat failed',
+  'no-word': 'the app answered without a word on Retry'
 };
 /** When each page-note was last logged, by chat and heading (see `/page-note`). */
 const pageNotesLogged = new Map<string, number>();
@@ -4270,7 +4281,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           if (heldClaimsLogged.get(automatic.id) !== hold.attempt) {
             heldClaimsLogged.set(automatic.id, hold.attempt);
             if (heldClaimsLogged.size > 256) heldClaimsLogged.delete(heldClaimsLogged.keys().next().value!);
-            logInfo(`send check: ${kind} ${automatic.id} attempt ${hold.attempt} still held until ${new Date(hold.nextAt).toISOString()} (${hold.reason}); a page asked to send it`);
+            logInfo(`input ${automatic.id} waits: ${queueWaitLogText('send-check', `${kind} attempt ${hold.attempt} still held until ${new Date(hold.nextAt).toISOString()} (${hold.reason}); a page asked to send it`)}`);
           }
           return json(res, 200, { input: null }, origin);
         }
@@ -6405,6 +6416,15 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       if ((err as Error).message === 'body_too_large') return tooLarge(res, origin);
       return json(res, 400, { error: 'bad_request' }, origin);
     }
+    // The page limits these itself (once per case change or five presses), so each one is logged.
+    if (body?.['note'] === 'history-retry') {
+      const basis = typeof body['basis'] === 'string' && Object.hasOwn(HISTORY_RETRY_BASES, body['basis']) ? body['basis'] : null;
+      const age = body['ageSec'];
+      if (!basis || typeof age !== 'number' || !Number.isInteger(age) || age < 0 || age > 31_536_000) return json(res, 400, { error: 'bad_request' }, origin);
+      const chat = conversationId(body['conversationId']);
+      logInfo(`bridge: ${chat ? `the page of ${chat}` : 'a ChatGPT page'} pressed ChatGPT's history Retry without a fresh word from the app: ${HISTORY_RETRY_BASES[basis]} (${age} s)`);
+      return json(res, 200, { ok: true }, origin);
+    }
     if (body?.['note'] === 'input-held') {
       const reason = typeof body['reason'] === 'string' && Object.hasOwn(HELD_INPUT_REASONS, body['reason']) ? body['reason'] : null;
       const inputId = typeof body['inputId'] === 'string' && UUID_SHAPE.test(body['inputId']) ? body['inputId'] : null;
@@ -6420,10 +6440,21 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // A page that keeps showing another last question will not stop: after half an hour of it without a
       // break, the automatic Continue would only answer the wrong question, so it ends (2026-11-02).
       // Any other reason in between means the page saw something else: the run starts over (CodeRabbit on #2030).
+      // Except an unreadable question (#2593): a page that has just reloaded reads no user message yet and says so,
+      // which shows nothing about the chat. It neither counts as a refusal nor ends the run, so it keeps the 5-minute gap rule.
       // A page holding it until its own turn ends has it: the queue says so, and it is not failed as
       // never picked up a minute later (2026-11-03: the person's Continue, while ChatGPT still answered).
       if (await noteInputHeld(inputId, reason, chat).catch(() => null) === 'new') changed();
-      if (reason !== 'recovery-question-changed') recoveryQuestionChanged.delete(inputId);
+      if (reason === 'recovery-question-unreadable') {
+        const run = recoveryQuestionChanged.get(inputId);
+        if (run && now - run.last <= QUESTION_CHANGED_GAP_MS) {
+          const key = `unreadable-kept|${inputId}`;
+          if (now - (pageNotesLogged.get(key) ?? 0) >= 60_000) {
+            notePageNoteLogged(key, now);
+            logInfo(`bridge: the page of ${chat ?? `input:${inputId}`} could not read its last question; the run of "question changed" refusals of message ${inputId} (${Math.round((now - run.since) / 1000)} s) goes on`);
+          }
+        }
+      } else if (reason !== 'recovery-question-changed') recoveryQuestionChanged.delete(inputId);
       if (reason === 'recovery-question-changed' && chat) {
         const run = recoveryQuestionChanged.get(inputId);
         const since = run && now - run.last <= QUESTION_CHANGED_GAP_MS ? run.since : now;
@@ -11613,7 +11644,7 @@ async function inspectOwedPickups(now: number, focus?: PickupFocus): Promise<boo
     // Not while its pages refuse it because the chat shows another last question: as an ordinary message it
     // would lose that check and answer the wrong question (CodeRabbit on #2030).
     if (reply.queued && reply.inputId && now - reply.acceptedAt >= RECOVERY_ORDINARY_AFTER_MS && !questionChangedRefusalActive(reply.inputId, now)) {
-      const stuck = watch.stoppedAt || watch.attempts >= 1 ? `not claimed after ${watch.attempts} reload(s)` : await queuedInputOfferBlocker(reply.inputId);
+      const stuck = watch.stoppedAt || watch.attempts >= 1 ? `not claimed after ${watch.attempts} reload(s)` : await queuedInputOfferWait(reply.inputId).then(wait => wait ? queueWaitLogText(wait.reason, wait.text) : null);
       if (stuck) {
         const outcome = await continueAsOrdinaryMessage(reply.inputId, stuck, RECOVERY_ORDINARY_AFTER_MS);
         if ('row' in outcome) {
@@ -11662,7 +11693,8 @@ async function inspectOwedPickups(now: number, focus?: PickupFocus): Promise<boo
     // only spends the budget (2026-10-31: three reloads for an automatic Continue the app withheld,
     // then a stop, and no word of why). Say which gate holds it, once per chat and reason.
     if (reply.queued && reply.inputId) {
-      const blocker = await queuedInputOfferBlocker(reply.inputId);
+      const wait = await queuedInputOfferWait(reply.inputId);
+      const blocker = wait ? queueWaitLogText(wait.reason, wait.text) : null;
       if (blocker) {
         const key = `${reply.conversationId}|${reply.inputId}|${blocker}`;
         if (!pickupWithheldLogged.has(key)) {

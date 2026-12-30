@@ -134,6 +134,52 @@ it("does not report a start that raced Electron's own, and reports one that keep
   expect(failing.warn).toHaveBeenCalledWith(expect.stringContaining('could not start the extension worker'));
 });
 
+it('shares one start and one retry across a burst while the worker is absent', async () => {
+  vi.useFakeTimers();
+  const start = vi.fn(async () => { throw new Error('not ready'); });
+  const pending = link({
+    getWorkerFromVersionID: () => undefined, getAllRunning: () => ({}), startWorkerForScope: start
+  });
+  const send = () => pending.link.send('runtime.onStartup', []);
+  send();
+  send();
+  await vi.advanceTimersByTimeAsync(0);
+  send();
+  expect(start).toHaveBeenCalledTimes(1);
+  await vi.runAllTimersAsync();
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(pending.warn).toHaveBeenCalledTimes(1);
+  send();
+  expect(start).toHaveBeenCalledTimes(3);
+  pending.link.close();
+  await vi.runAllTimersAsync();
+  expect(start).toHaveBeenCalledTimes(3);
+});
+
+it('allows a new burst after a stuck start and retry, ignoring late completion', async () => {
+  vi.useFakeTimers();
+  let finish!: () => void;
+  const first = new Promise<void>(resolve => { finish = resolve; });
+  const start = vi.fn(() => new Promise<void>(() => {})).mockReturnValueOnce(first);
+  const pending = link({
+    getWorkerFromVersionID: () => undefined, getAllRunning: () => ({}), startWorkerForScope: start
+  });
+  const send = () => pending.link.send('runtime.onStartup', []);
+  send();
+  send();
+  await vi.advanceTimersByTimeAsync(11_000);
+  expect(start).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(pending.warn).toHaveBeenCalledTimes(1);
+  send();
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  send();
+  expect(start).toHaveBeenCalledTimes(3);
+  pending.link.close();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 describe('the worker instance proof (#2356)', () => {
   afterEach(() => resetWorkerInstances());
   const ask = (w: ReturnType<typeof worker>) => w.handlers.get(API_CHANNEL)!({}, WORKER_INSTANCE_CALL, []) as Promise<{ ok: true; value: string }>;

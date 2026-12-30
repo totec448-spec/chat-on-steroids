@@ -477,3 +477,15 @@ it.each(['before', 'after'] as const)('shows no load error for a plugin refresh 
   if (order === 'after') await fail();
   expect(document.querySelectorAll('#pluginsInstalled .plugin-card')).toHaveLength(1);
 });
+
+// WCAG 2.5.3: the card is one button, so a person who says the words they see ("Memory", "Ready") or a
+// screen reader that reads the name must find them in its accessible name. "Open Memory" left out the
+// status and the tool count that the card shows.
+it('names a plugin card button with everything the card shows', async () => {
+  await refreshPlugins();
+  const entry = document.querySelector<HTMLButtonElement>('.plugin-entry')!;
+  const shown = (entry.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const name = (entry.getAttribute('aria-label') ?? shown).replace(/\s+/g, ' ').trim();
+  expect(shown.length).toBeGreaterThan(0);
+  expect(name.toLowerCase()).toContain(shown.toLowerCase());
+});

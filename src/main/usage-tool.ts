@@ -17,19 +17,21 @@ export function usageReport(chatgpt: ModelUsage[], other: ProviderUsage, now: nu
   const left = (row: ModelUsage) => row.resetAt !== null && row.resetAt <= now ? 'reset since this reading'
     : row.remaining !== null ? `${tokens(row.remaining)} remaining` : row.remainingPercent !== null ? `${Math.round(row.remainingPercent)}% remaining` : 'not reported';
   const resets = (row: ModelUsage) => row.resetAt && row.resetAt > now ? `, resets ${iso(row.resetAt)}` : '';
-  // ChatGPT's page also reports Codex's windows (wham/usage); they never limit chat messages.
+  // ChatGPT's page also reports the windows of its own usage panel (wham/usage). They were Codex's
+  // alone; since 2026-12-14 many accounts share them with chat, so the text claims neither. The
+  // two groups are named for what they are, so one being empty never reads as "no ChatGPT limit".
   const codex = chatgpt.filter(row => row.scope === 'codex');
   chatgpt = chatgpt.filter(row => row.scope !== 'codex');
-  if (!chatgpt.length) lines.push('ChatGPT limits: not reported yet (they are read when the ChatGPT page shows them).');
+  if (!chatgpt.length) lines.push('ChatGPT model and feature limits: not reported yet (they are read when the ChatGPT page shows them).');
   else {
-    lines.push(`ChatGPT (reported by ChatGPT, ${ago(Math.max(...chatgpt.map(row => row.observedAt)), now)}):`);
+    lines.push(`ChatGPT model and feature limits (reported by ChatGPT, ${ago(Math.max(...chatgpt.map(row => row.observedAt)), now)}):`);
     for (const row of chatgpt) {
       const name = row.model;
       lines.push(`- ${name}: ${left(row)}${resets(row)}`);
     }
   }
   if (codex.length) {
-    lines.push(`Codex (reported by ChatGPT, ${ago(Math.max(...codex.map(row => row.observedAt)), now)}; Codex usage, not ChatGPT chat messages):`);
+    lines.push(`Usage limits shown by ChatGPT (reported by ChatGPT, ${ago(Math.max(...codex.map(row => row.observedAt)), now)}; shared with Codex on many accounts):`);
     for (const row of codex) {
       const window = row.windowSeconds === 604800 ? 'weekly limit' : row.windowSeconds ? `${windowName(row.windowSeconds)} limit` : 'limit';
       lines.push(`- ${row.model === 'Codex' ? '' : `${row.model} `}${window}: ${left(row)}${resets(row)}`);

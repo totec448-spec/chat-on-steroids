@@ -1,7 +1,26 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { beginToolTiming, createInboundTiming, formatInboundTiming, inboundRequestId, withInboundRequestId } from '../src/main/mcp/inbound.js';
+import { beginRecorderTiming, beginToolTiming, createInboundTiming, formatInboundTiming, inboundRequestId, withInboundRequestId } from '../src/main/mcp/inbound.js';
 
 afterEach(() => vi.restoreAllMocks());
+
+it('adds recorder subtotals after the existing HTTP fields without disturbing the dispatch cursor', () => {
+  let now = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const timing = createInboundTiming();
+  expect(beginRecorderTiming()).toBeUndefined();
+  withInboundRequestId('private', () => {
+    const dispatch = beginToolTiming();
+    const phase = beginRecorderTiming()!;
+    now = 1; phase('queue');
+    now = 3; phase('resolve');
+    now = 7; phase('write');
+    now = 15; phase('reconcile');
+    now = 31; phase('hold');
+    dispatch('recorder', true);
+  }, timing);
+  expect(formatInboundTiming(timing)).toContain('recorder_ms=31 response_tail_ms=0 rec_queue_ms=1 rec_resolve_ms=2 rec_write_ms=4 rec_reconcile_ms=8 rec_hold_ms=16');
+  expect(JSON.stringify(timing)).not.toContain('private');
+});
 
 it('separates local ingress, dispatch phases, and HTTP completion without retaining identities', async () => {
   let now = 10;

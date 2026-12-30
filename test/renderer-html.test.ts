@@ -119,6 +119,18 @@ describe('captured ChatGPT rendered HTML', () => {
     expect(plain.querySelector('.markdown-writing .tool-output-header strong')?.textContent).toBe('Text');
   });
 
+  // axe "scrollable-region-focusable": a long line scrolls sideways, and without focus a keyboard user cannot reach the rest.
+  it('lets the keyboard scroll a code block, as it does a table, and names the region by its language', () => {
+    const rendered = renderedMarkdown('```typescript\nconst answer = 42;\n```\n\n```\nplain words\n```');
+    const [typed, plain] = [...rendered.querySelectorAll<HTMLPreElement>('.markdown-code pre')];
+    for (const pre of [typed!, plain!]) {
+      expect(pre.tabIndex).toBe(0);
+      expect(pre.getAttribute('role')).toBe('region');
+    }
+    expect(typed!.getAttribute('aria-label')).toBe('typescript');
+    expect(plain!.getAttribute('aria-label')).toBe('Code');
+  });
+
   it('names a code block by its language, wraps its long lines on request and saves it with that language\'s extension', async () => {
     const saveCode = vi.fn(async () => ({ ok: true, data: { done: 'saved', name: 'snippet.ts' } }));
     Object.assign((dom.window as unknown as { api: object }).api, { saveCode });

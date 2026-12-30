@@ -82,6 +82,15 @@ it.each([[['versions_skipped', 'instant_fallback']], [['instant_fallback', 'vers
   expect(await f.run()).toBe(true);
   expect(f.ask).toHaveBeenCalledWith({ type: 'model_catalog', nonce, models: [{ id: 'gpt-instant-fallback', label: 'Instant', efforts: ['none'] }], error: 'versions_skipped', instantFallback: true });
 });
+it('forwards the skipped version names to the app without changing the failure reason (#2571)', async () => {
+  const f = fixture('', false, 'existing-chat');
+  f.inspect.mockImplementation(async (_current: () => boolean, failure?: (reason: string, versions?: string[]) => void) => {
+    failure?.('versions_skipped', ['6.1 Sol']);
+    return [{ id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol', efforts: ['high'] }] as never;
+  });
+  expect(await f.run()).toBe(true);
+  expect(f.ask).toHaveBeenCalledWith({ type: 'model_catalog', nonce, models: [{ id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol', efforts: ['high'] }], error: 'versions_skipped', skippedVersions: ['6.1 Sol'] });
+});
 it('sends no fallback note when discovery did not accept the fallback', async () => {
   const f = fixture('', false, 'existing-chat');
   expect(await f.run()).toBe(true);

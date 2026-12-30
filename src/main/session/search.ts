@@ -85,7 +85,8 @@ async function storedIndex(id: string, stamp: string, visit?: (text: string) => 
   const header = `${stamp}\n`;
   let prefix = '', checked = false;
   try {
-    for await (const chunk of createReadStream(sessionSearchIndexPath(id), { encoding: 'utf8', highWaterMark: INDEX_READ_BYTES })) {
+    const end = visit ? undefined : Buffer.byteLength(header) - 1;
+    for await (const chunk of createReadStream(sessionSearchIndexPath(id), { encoding: 'utf8', highWaterMark: INDEX_READ_BYTES, end })) {
       let text = chunk as string;
       if (!checked) {
         prefix += text;
@@ -118,13 +119,25 @@ async function indexOne(summary: SessionSummary): Promise<void> {
     // leaving another full-transcript temporary behind under a different process id.
     const temporary = `${file}.tmp`;
     try {
-      await fs.writeFile(temporary, `${stamp}\n`, 'utf8');
-      const handle = await fs.open(temporary, 'a');
+      const handle = await fs.open(temporary, 'w');
       try {
+        // Batch short paragraphs without assembling an entire transcript.
+        // Write a large overflow message directly, without copying it to add a newline.
+        let pending = `${stamp}\n`;
         for await (const text of transcriptText(summary.id)) {
-          await handle.writeFile(text, 'utf8');
-          await handle.writeFile('\n', 'utf8');
+          if (text.length >= INDEX_READ_BYTES) {
+            if (pending) await fs.writeFile(handle, pending, 'utf8');
+            await fs.writeFile(handle, text, 'utf8');
+            pending = '\n';
+          } else {
+            pending += text + '\n';
+            if (pending.length >= INDEX_READ_BYTES) {
+              await fs.writeFile(handle, pending, 'utf8');
+              pending = '';
+            }
+          }
         }
+        if (pending) await fs.writeFile(handle, pending, 'utf8');
       } finally { await handle.close(); }
       await fs.rename(temporary, file);
     } catch (error) {

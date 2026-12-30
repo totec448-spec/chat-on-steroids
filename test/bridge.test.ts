@@ -35,7 +35,7 @@ const pausedQueueRead = vi.hoisted(() => ({ hold: null as Promise<void> | null, 
 const withheldInput = vi.hoisted(() => ({ id: null as string | null, reason: '' }));
 vi.mock('../src/main/session/input.js', async original => {
   const real = await original<typeof import('../src/main/session/input.js')>();
-  return { ...real, queuedInputOfferBlocker: async (id: string) => id === withheldInput.id ? withheldInput.reason : real.queuedInputOfferBlocker(id),
+  return { ...real, queuedInputOfferWait: async (id: string) => id === withheldInput.id ? { reason: 'earlier-message' as const, text: withheldInput.reason } : real.queuedInputOfferWait(id),
     // Holds the next read of the queue open, as a slow disk does while the browser policy is being decided (#2303).
     listInputs: async () => {
       const rows = await real.listInputs();
@@ -15368,6 +15368,30 @@ describe('unattributed activity recovery', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  // #2364: a page pressed ChatGPT's history Retry without a fresh word from the app: one log line per call, said plainly.
+  it('logs a history Retry pressed without a fresh word, with its case and age, and refuses a made-up case', async () => {
+    await pair();
+    const lines = () => getLog().filter(entry => entry.message.includes('pressed ChatGPT\'s history Retry')).map(entry => entry.message);
+    const before = lines().length;
+    const note = (body: unknown) => request('POST', '/page-note', { body });
+    expect((await note({ note: 'history-retry', basis: 'stale', ageSec: 200, conversationId: PRIME })).body).toEqual({ ok: true });
+    expect((await note({ note: 'history-retry', basis: 'pull-failed', ageSec: 7, conversationId: PRIME })).body).toEqual({ ok: true });
+    expect(lines().slice(before)).toEqual([
+      `bridge: the page of ${PRIME} pressed ChatGPT's history Retry without a fresh word from the app: its last word on this chat is stale (200 s)`,
+      `bridge: the page of ${PRIME} pressed ChatGPT's history Retry without a fresh word from the app: the last activity pull for this chat failed (7 s)`
+    ]);
+    expect((await note({ note: 'history-retry', basis: 'made-up', ageSec: 1, conversationId: PRIME })).status).toBe(400);
+    expect((await note({ note: 'history-retry', basis: 'stale', ageSec: -1, conversationId: PRIME })).status).toBe(400);
+    // An age above one day is logged as it is; only more than a year is refused.
+    expect((await note({ note: 'history-retry', basis: 'no-word', ageSec: 200_000, conversationId: PRIME })).body).toEqual({ ok: true });
+    expect((await note({ note: 'history-retry', basis: 'no-word', ageSec: 31_536_000, conversationId: PRIME })).body).toEqual({ ok: true });
+    expect((await note({ note: 'history-retry', basis: 'no-word', ageSec: 31_536_001, conversationId: PRIME })).status).toBe(400);
+    expect(lines().slice(before).slice(-2)).toEqual([
+      `bridge: the page of ${PRIME} pressed ChatGPT's history Retry without a fresh word from the app: the app answered without a word on Retry (200000 s)`,
+      `bridge: the page of ${PRIME} pressed ChatGPT's history Retry without a fresh word from the app: the app answered without a word on Retry (31536000 s)`
+    ]);
+  });
+
   // CodeRabbit on #1947: a key logged again moves to the newest end, so a full map evicts the oldest log.
   it('keeps a page note just logged again when the full log map evicts its oldest key', async () => {
     vi.useFakeTimers();
@@ -20703,7 +20727,7 @@ describe('the goal loop over the bridge', () => {
         expect((await request('GET', '/status')).body.repairs?.some((repair: { conversationId: string }) => repair.conversationId === chat) ?? false).toBe(false);
       }
       expect(getLog().filter(entry => entry.message.includes(`next automation/input step in ${chat} is not offered to the page`)).map(entry => entry.message)).toEqual([
-        `bridge: next automation/input step in ${chat} is not offered to the page — an earlier queued message of this chat (x) goes first; no reload is spent on it`
+        `bridge: next automation/input step in ${chat} is not offered to the page — [earlier-message] an earlier queued message of this chat (x) goes first; no reload is spent on it`
       ]);
       expect((await input.listInputs()).find(entry => entry.id === id)?.pickupRecovery).toBeUndefined();
       // Once the gate opens, the ordinary pickup schedule takes over again.
@@ -22692,7 +22716,7 @@ describe('a message the send check holds', () => {
       expect((await claim()).body.input).toBeNull();
       expect((await claim()).body.input).toBeNull();
       const lines = info.mock.calls.map(call => String(call[0])).filter(line => line.includes(row.id));
-      expect(lines).toEqual([`send check: fresh-turn ${row.id} attempt 1 still held until ${new Date(nextAt).toISOString()} (one at a time); a page asked to send it`]);
+      expect(lines).toEqual([`input ${row.id} waits: [send-check] fresh-turn attempt 1 still held until ${new Date(nextAt).toISOString()} (one at a time); a page asked to send it`]);
     } finally {
       info.mockRestore();
       await saveConfig(suiteConfig);

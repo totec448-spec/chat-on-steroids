@@ -1974,9 +1974,41 @@
     }
     return [];
   }
+  // Several mounted turns can share a mapping. Index only request ids and row
+  // references for this synchronous scan. A turn still gets only its own requests
+  // in mapping order, and stopping at 50 sightings never publishes a partial index.
+  function* shellRequestRows(mapping, requests, scanRows) {
+    const indexed = scanRows.get(mapping);
+    if (indexed) {
+      const rows = [];
+      for (const id of requests) {
+        const matches = indexed.get(id);
+        if (matches) rows.push(...matches);
+      }
+      if (requests.size > 1) rows.sort((a, b) => a.order - b.order);
+      for (const row of rows) yield row.message;
+      return;
+    }
+    const byRequest = new Map();
+    let visited = 0;
+    for (const key in mapping) {
+      if (++visited > 5000) break;
+      if (!own.call(mapping, key)) continue;
+      const message = Object.getOwnPropertyDescriptor(mapping, key)?.value?.message;
+      const id = str(message?.metadata?.request_id);
+      if (!id) continue;
+      const row = { message, order: visited };
+      const held = byRequest.get(id);
+      if (held) held.push(row);
+      else byRequest.set(id, [row]);
+      if (requests.has(id)) yield message;
+    }
+    scanRows.set(mapping, byRequest);
+  }
+
   /** #318 identified the history cache. Both sources project only explicitly named
    * messages. Typed public items own presentation; cache text cannot supply a final. */
-  function shellRequestMetadata(fiber, queries, shell, conversation, sightings = []) {
+  function shellRequestMetadata(fiber, queries, shell, conversation, sightings, scanRows) {
     if (conversation.conflict) return [];
     const entry = shell.entry;
     const ids = entry.turn.messageIds;
@@ -2068,16 +2100,12 @@
     for (const entry of out) if (entry.metadata.request_id) turnRequests.add(entry.metadata.request_id);
     if (turnRequests.size && sightings.length < 50) {
       const known = new Set(sightings.map(sighting => `${sighting.requestId} ${sighting.appId}`));
-      let visited = 0;
-      for (const key in mapping) {
-        if (++visited > 5000 || sightings.length >= 50) break;
-        if (!own.call(mapping, key)) continue;
-        const message = Object.getOwnPropertyDescriptor(mapping, key)?.value?.message;
-        if (!message || !turnRequests.has(str(message.metadata?.request_id))) continue;
+      for (const message of shellRequestRows(mapping, turnRequests, scanRows)) {
         for (const sighting of sightingsOf([message])) {
           const seen = `${sighting.requestId} ${sighting.appId}`;
           if (!known.has(seen)) { known.add(seen); sightings.push(sighting); }
         }
+        if (sightings.length >= 50) break;
       }
     }
     return out;
@@ -2551,6 +2579,7 @@
       }
     }
     for (let at = groups.length - 1; at >= 0 && selected.size < MAX_TURNS; at--) selected.add(at);
+    const scanRows = new WeakMap();
     const responseBudget = { remaining: MAX_RESPONSE_TEXT };
     for (const at of [...selected].sort((a, b) => a - b)) {
       const group = groups[at];
@@ -2573,7 +2602,7 @@
         const queries = shell ? shellQueries(fiber) : [];
         const conversation = shell ? shellConversation(queries, shell.entry.conversationId, conversationEvidenceOf(fiber)) : conversationEvidenceOf(fiber);
         const shellSightings = [];
-        const metadata = shell ? shellRequestMetadata(fiber, queries, shell, conversation, shellSightings) : messages;
+        const metadata = shell ? shellRequestMetadata(fiber, queries, shell, conversation, shellSightings, scanRows) : messages;
         const requests = requestIdsOf(metadata);
         if (shell) for (const call of calls) {
           const invocation = metadata.find(message => message.id === call.messageId);

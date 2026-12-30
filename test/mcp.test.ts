@@ -1368,7 +1368,7 @@ describe('surface boundaries', () => {
     // usage reads nothing that belongs to a chat. It answers before the page's evidence for its
     // request arrives, so it always looked unattributed, and the notice reached the model each time.
     const usage = JSON.stringify((await core('tools/call', { name: 'usage', arguments: {} })).body.result?.content);
-    expect(usage).toContain('ChatGPT limits');
+    expect(usage).toContain('ChatGPT model and feature limits');
     expect(usage).not.toContain('Identity notice');
     // The same harness still marks chat-bound tools, so the call above really was unattributed.
     const read = JSON.stringify((await core('tools/call', { name: 'read', arguments: { paths: ['/workspace'] } })).body.result?.content);
@@ -4875,8 +4875,9 @@ describe('exec sessions belong to the chat that opened them', () => {
   });
 
   it('restarts the unattended clock when the owner polls, rather than reminding it of what it just did', async () => {
-    expect(prove('wfr_background_attended', 'conv-background-attended')).toBe('stored');
-    const started = await asChat('wfr_background_attended', 'exec_command', {
+    const requestId = 'wfr_background_attended_' + randomBytes(8).toString('hex');
+    expect(prove(requestId, 'conv-background-attended')).toBe('stored');
+    const started = await asChat(requestId, 'exec_command', {
       cmd: IS_WINDOWS
         ? "while ($true) { Write-Output 'tick'; Start-Sleep -Milliseconds 200 }"
         : "while true; do printf '%s\n' tick; sleep 0.2; done",
@@ -4888,16 +4889,18 @@ describe('exec sessions belong to the chat that opened them', () => {
 
     try {
       backdateExecAttendanceForTests(sessionId, UNATTENDED_EXEC_NOTICE_MS + 60_000);
-      const polled = await asChat('wfr_background_attended', 'write_stdin', {
+      const polled = await asChat(requestId, 'write_stdin', {
         session_id: sessionId,
-        chars: ''
+        // A cold PowerShell can take longer than the default poll to produce its first tick.
+        chars: '',
+        yield_time_ms: 10_000
       });
       expect(failed(polled), textOf(polled)).toBe(false);
       expect(textOf(polled)).toContain('tick');
       // The mark lands before the wait, so the poll cannot report the session it is attending.
       expect(textOf(polled)).not.toContain('has been running unpolled');
 
-      const after = await asChat('wfr_background_attended', 'read', { paths: ['/workspace/src/app.ts'] });
+      const after = await asChat(requestId, 'read', { paths: ['/workspace/src/app.ts'] });
       expect(textOf(after)).not.toContain(`Background session ${sessionId}`);
     } finally {
       await unifiedExecManager.terminateProcess(sessionId);

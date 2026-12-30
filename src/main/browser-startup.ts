@@ -32,7 +32,10 @@ export async function wakeBrowserUrl(url: string, retry = false, backgroundStart
   // A changed browser choice starts a distinct attempt without adopting the old family.
   if (waking?.lastSeenAt === browser.lastSeenAt && waking.selected === selected && waking.profile === profile) return waking.work;
   const work = (async () => {
-    await (backgroundStartup ? openInPreferredBrowser(url, { backgroundStartup: true }) : openInPreferredBrowser(url));
+    await (backgroundStartup || profile ? openInPreferredBrowser(url, {
+      ...(backgroundStartup ? { backgroundStartup: true } : {}),
+      ...(profile ? { chromeProfile: profile } : {})
+    }) : openInPreferredBrowser(url));
   })();
   const attempt = { lastSeenAt: browser.lastSeenAt, selected, profile, work, failed: false, finished: false };
   waking = attempt;

@@ -1975,15 +1975,22 @@ it('keeps a quick Disconnecting on screen long enough to read, then shows the re
   const mounted = await mountChat({ hasApiKey: true });
   const doc = mounted.window.document;
   const title = () => doc.getElementById('connectionPopoverTitle')!.textContent;
-  mounted.push({ ...mounted.state, status: { ...mounted.state.status, state: 'connected' } });
-  mounted.push({ ...mounted.state, status: { ...mounted.state.status, state: 'disconnecting' } });
-  expect(title()).toBe('Disconnecting');
-  // Over in a blink: the window still says Disconnecting for a moment.
-  mounted.push({ ...mounted.state, status: { ...mounted.state.status, state: 'disconnected' } });
-  expect(title()).toBe('Disconnecting');
-  await waitFor(() => expect(title()).toBe('Not connected'), { timeout: 2500 });
-  expect(doc.getElementById('sidebarConnectionLabel')!.textContent).toBe('Connect');
-});
+  // The window holds Disconnecting for a wall-clock minimum. On a slow runner (the Intel macOS release
+  // runner, v2.1.61 publish) two pushes can be more than that apart, so the clock is held still between them.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    mounted.push({ ...mounted.state, status: { ...mounted.state.status, state: 'connected' } });
+    mounted.push({ ...mounted.state, status: { ...mounted.state.status, state: 'disconnecting' } });
+    expect(title()).toBe('Disconnecting');
+    // Over in a blink: the window still says Disconnecting for a moment.
+    mounted.push({ ...mounted.state, status: { ...mounted.state.status, state: 'disconnected' } });
+    expect(title()).toBe('Disconnecting');
+    // The minimum is over: the real state is painted when the pending timer fires.
+    vi.setSystemTime(Date.now() + 1200);
+    await waitFor(() => expect(title()).toBe('Not connected'), { timeout: 5000 });
+    expect(doc.getElementById('sidebarConnectionLabel')!.textContent).toBe('Connect');
+  } finally { vi.useRealTimers(); }
+}, 60_000);
 
 it('keeps the Settings footer action visible while settings are open', async () => {
   const mounted = await mountChat({ hasApiKey: true });

@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { faultGate } from './helpers.js';
 import { flushDurable, initDurableStore, readDurable, resetDurableForTests, writeDurableNow } from '../src/main/durable.js';
 import {
-  fileSilenceInput, deferSilenceInput, revokeSilenceInputs, pendingQueuedPickups, inputBeforeGoal, inputArgs, acknowledgeBrowserInput, cancelInput, claimBrowserInput, completeBrowserDecision, deliveryProof, enqueueInput, queuedInputOfferBlocker,
+  fileSilenceInput, deferSilenceInput, revokeSilenceInputs, pendingQueuedPickups, inputBeforeGoal, inputArgs, acknowledgeBrowserInput, cancelInput, claimBrowserInput, completeBrowserDecision, deliveryProof, enqueueInput, queuedInputOfferBlocker, queuedInputOfferWait,
   failBrowserInput, listInputs, offerToolInput as offerToolInputBatch, acknowledgeToolInput, pendingBrowserInputs, requestBrowserDecision, resetInputForTests, configureInputDelivery,
   authorizeBrowserHelperRetry, pausedBrowserHelpers, hasEligibleToolInput, editQueuedInput, reorderQueuedInputs, setInputAutomation, authorizeBrowserInput, sessionInputPolicy, retryUnclaimedInput,
   noteInputStartupError, fileRotationInput, failBranchInput, BRANCH_ERRORS, holdInputForSendCheck, ownUnsentTexts, noteInputHeld, withdrawOwnContinuesAfterStop, fileRotationContinueAfterStop
@@ -15,6 +15,8 @@ import {
 import type { InputArgs, InputEntry } from '../src/main/session/input.js';
 import { editReplacement } from '../src/main/session/edits.js';
 import * as logger from '../src/main/logger.js';
+import * as slots from '../src/main/chats-at-once.js';
+import * as archive from '../src/main/worker-archive.js';
 import { noteChatOrigin } from '../src/main/session/recorder.js';
 import { resetAutomaticRepliesForTests, takeAutomaticReply } from '../src/main/session/automatic-replies.js';
 import { stageInputAttachment } from '../src/main/session/input-attachments.js';
@@ -26,7 +28,7 @@ const offerToolInput = async (...args: Parameters<typeof offerToolInputBatch>) =
 vi.mock('../src/main/session/recorder.js', () => ({ noteChatOrigin: vi.fn(async () => undefined) }));
 
 const openings = vi.hoisted(() => new Map<string, { id: string; conversationId: string | null; origin: { kind: string } }>());
-const binding = vi.hoisted(() => ({ origin: 'desktop', conversationId: 'conversation-a', blocked: false, recorded: true, activeTurnId: null as string | null, lastToolCallAt: null as number | null, finishEnabled: true, goalEnabled: false, finishReleased: false, recoveryAllowed: true, model: 'gpt-6-astra', leadMinutes: 5, impulseMinutes: 0, end: null as null | { kind: string; outcome: string; reason?: string; turnId: string; time: number; seq?: number }, questions: [] as unknown[] }));
+const binding = vi.hoisted(() => ({ origin: 'desktop', conversationId: 'conversation-a', blocked: false, recorded: true, activeTurnId: null as string | null, lastToolCallAt: null as number | null, finishEnabled: true, goalEnabled: false, finishReleased: false, recoveryAllowed: true, dismissedAt: undefined as number | undefined, chatsAtOnce: 0, wakeHeld: false, model: 'gpt-6-astra', leadMinutes: 5, impulseMinutes: 0, end: null as null | { kind: string; outcome: string; reason?: string; turnId: string; time: number; seq?: number }, questions: [] as unknown[] }));
 vi.mock('../src/main/session/store.js', () => ({
   sessionsRoot: () => path.join(directory, 'sessions'),
   listUsageSessions: vi.fn(async () => []),
@@ -41,7 +43,7 @@ vi.mock('../src/main/session/store.js', () => ({
   rebindSession: vi.fn(async (id: string, from: string | null, to: string) => { const row = openings.get(id); if (!row || row.conversationId !== from) return false; row.conversationId = to; return true; }),
   withSessionMutationFence: vi.fn(async (id: string, operation: (summary: unknown) => Promise<unknown>) => operation(openings.get(id) ?? ({ id, conversationId: id === 'session-two' ? 'conversation-b' : binding.conversationId, activeTurnId: binding.activeTurnId }))),
   getSession: vi.fn(async (id: string) => openings.get(id) ?? ({ id, conversationId: id === 'session-two' ? 'conversation-b' : binding.conversationId, activeTurnId: binding.activeTurnId,
-    origin: { kind: binding.origin }, lastToolCallAt: binding.lastToolCallAt,
+    origin: { kind: binding.origin }, lastToolCallAt: binding.lastToolCallAt, browserRecoveryDismissedAt: binding.dismissedAt,
     finishTurn: { turnId: binding.activeTurnId, released: binding.finishReleased },
     selectedModel: { conversationId: id === 'session-two' ? 'conversation-b' : binding.conversationId, model: binding.model } })),
   findSessionByConversation: vi.fn(async (id: string) => [...openings.values()].find(row => row.conversationId === id) ?? (binding.recorded && id === binding.conversationId ? { id: 'session-one', conversationId: id } : null))
@@ -49,8 +51,10 @@ vi.mock('../src/main/session/store.js', () => ({
 vi.mock('../src/main/config.js', () => ({ getConfig: () => ({
   ui: { finishTool: binding.finishEnabled, finishAction: 'goal', finishLeadMinutes: binding.leadMinutes },
   goal: { enabled: binding.goalEnabled, mode: 'goal', impulseMinutes: binding.impulseMinutes },
-  multiAgent: { strictChatAllowlist: false }
+  multiAgent: { strictChatAllowlist: false, chatsAtOnce: binding.chatsAtOnce }
 }) }));
+vi.mock('../src/main/worker-archive.js', async importActual => ({ ...await importActual<typeof import('../src/main/worker-archive.js')>(),
+  readyForWake: vi.fn(() => !binding.wakeHeld), wakeIsHeld: vi.fn(() => binding.wakeHeld) }));
 vi.mock('../src/main/session/blocked-chats.js', () => ({ isChatBlocked: () => binding.blocked }));
 let directory: string;
 let now: number;
@@ -84,7 +88,7 @@ beforeEach(async () => {
   binding.activeTurnId = null;
   binding.lastToolCallAt = null;
   binding.finishEnabled = true; binding.goalEnabled = false; binding.finishReleased = false; binding.model = 'gpt-6-astra'; binding.leadMinutes = 5; binding.impulseMinutes = 0;
-  binding.recoveryAllowed = true;
+  binding.recoveryAllowed = true; binding.chatsAtOnce = 0; binding.wakeHeld = false; binding.dismissedAt = undefined;
   binding.end = { kind: 'turn_end', outcome: 'completed', turnId: 'previous-turn', time: 0 };
   now = 1000;
   vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -3226,5 +3230,224 @@ describe('withdrawing the app\'s own Continues after a Stop', () => {
     expect(after.get(mine.id)?.state).toBe('queued');
     expect(after.get(authorized.id)?.state).toBe('browser');
     expect(await withdrawOwnContinuesAfterStop(sessionId, 'ended-turn')).toBe(0);
+  });
+});
+
+describe('why a queued message waits', () => {
+  const running = () => {
+    binding.model = 'gpt-5.6-sol';
+    binding.finishEnabled = false;
+    binding.activeTurnId = 'busy-turn';
+    binding.end = { kind: 'turn_start', outcome: '', turnId: 'busy-turn', time: now };
+  };
+  const finished = () => {
+    binding.activeTurnId = null;
+    binding.end = { kind: 'turn_end', outcome: 'completed', turnId: 'busy-turn', time: now + 1 };
+    now += 2;
+  };
+
+  it('names the closed reason of every gate that holds a queued message, and none once it is offered', async () => {
+    running();
+    const first = await enqueueInput(input({ mode: 'after-turn', text: 'First' }));
+    const second = await enqueueInput(input({ mode: 'after-turn', text: 'Second' }));
+    const later = await enqueueInput(input({ mode: 'after-turn', text: 'Later', dueAt: now + 3_600_000 }));
+    expect((await queuedInputOfferWait(first.id))?.reason).toBe('turn-running');
+    expect((await queuedInputOfferWait(later.id))?.reason).toBe('not-due');
+    finished();
+    expect(await queuedInputOfferWait(first.id)).toBeNull();
+    expect(await queuedInputOfferWait(second.id)).toMatchObject({ reason: 'earlier-message', text: expect.stringContaining(first.id) });
+    expect(await claimBrowserInput(first.id, 'page', binding.conversationId, true)).toBeTruthy();
+    expect((await queuedInputOfferWait(second.id))?.reason).toBe('earlier-message');
+    expect((await queuedInputOfferWait(first.id))?.reason).toBe('not-queued');
+    // The text stays what it was, for the callers that only print it.
+    expect(await queuedInputOfferBlocker(second.id)).toBe(`another message of this chat (${first.id}) is still being sent`);
+  });
+
+  it('names a blocked chat and a chat with no ChatGPT conversation', async () => {
+    running();
+    const row = await enqueueInput(input({ mode: 'after-turn' }));
+    finished();
+    binding.blocked = true;
+    expect((await queuedInputOfferWait(row.id))?.reason).toBe('chat-blocked');
+    binding.blocked = false;
+    binding.conversationId = null as unknown as string;
+    expect((await queuedInputOfferWait(row.id))?.reason).toBe('chat-unresolved');
+  });
+
+  it('puts a visible reason on a waiting row in the list, and says it once in the log with its code', async () => {
+    running();
+    const row = await enqueueInput(input({ mode: 'after-turn' }));
+    const info = vi.spyOn(logger, 'logInfo');
+    // Read-only until the pass that offers messages to pages has looked at it.
+    expect((await listInputs()).find(item => item.id === row.id)?.waitReason).toBeUndefined();
+    expect(await pendingBrowserInputs()).toEqual([]);
+    expect(changed).toHaveBeenCalled();
+    expect((await listInputs()).find(item => item.id === row.id)?.waitReason).toBe('turn-running');
+    await pendingBrowserInputs();
+    await listInputs();
+    const said = info.mock.calls.map(call => String(call[0])).filter(line => line.includes(`input ${row.id}`) && line.includes('waits'));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain('[turn-running]');
+    finished();
+    expect(await pendingBrowserInputs()).toEqual([{ id: row.id, conversationId: binding.conversationId }]);
+    expect((await listInputs()).find(item => item.id === row.id)?.waitReason).toBeUndefined();
+  });
+
+  it('keeps reasons that already have their own line out of the list', async () => {
+    running();
+    const later = await enqueueInput(input({ mode: 'after-turn', dueAt: now + 3_600_000 }));
+    await pendingBrowserInputs();
+    expect((await listInputs()).find(item => item.id === later.id)?.waitReason).toBeUndefined();
+  });
+
+  const said = (info: { mock: { calls: unknown[][] } }, id: string) =>
+    info.mock.calls.map(call => String(call[0])).filter(line => line.includes(`input ${id} waits`));
+
+  it('says a turn wait again after a slot wait in between, and stays silent on repeated polls of one reason', async () => {
+    running();
+    const row = await enqueueInput(input({ mode: 'after-turn', scheduled: { scheduleId: randomUUID(), dueAt: now, late: false } } as Partial<InputArgs>));
+    const info = vi.spyOn(logger, 'logInfo');
+    await pendingBrowserInputs(); await pendingBrowserInputs();
+    expect(said(info, row.id).filter(line => line.includes('[turn-running]'))).toHaveLength(1);
+    finished();
+    binding.chatsAtOnce = 1;
+    slots.resetChatsAtOnceForTests(); slots.setWorkingChatsSource(() => new Set(['another-chat']));
+    expect(await pendingBrowserInputs()).toEqual([]);
+    expect((await queuedInputOfferWait(row.id))?.reason).toBe('slot');
+    running();
+    await pendingBrowserInputs(); await pendingBrowserInputs();
+    expect(said(info, row.id).filter(line => line.includes('[turn-running]'))).toHaveLength(2);
+    slots.resetChatsAtOnceForTests();
+  });
+
+  it('keeps one record per queued message instead of evicting live rows, so a pass says nothing twice', async () => {
+    running();
+    const rows: InputEntry[] = [];
+    for (let i = 0; i < 201; i++) rows.push(await enqueueInput(input({ mode: 'after-turn', text: `Short ${i}` })));
+    const info = vi.spyOn(logger, 'logInfo');
+    await pendingBrowserInputs(); await pendingBrowserInputs(); await pendingBrowserInputs();
+    expect(info.mock.calls.map(call => String(call[0])).filter(line => / waits: /.test(line)).length).toBe(201);
+    // Rows that leave the queue leave their record too: the same id waiting again is said again.
+    await cancelInput(rows[0]!.id);
+    await pendingBrowserInputs();
+    expect((await listInputs()).some(item => item.id === rows[0]!.id && item.state === 'queued')).toBe(false);
+  });
+
+  it('gives a person\'s message that listens after a busy rejection its own reason, not an automatic Continue', async () => {
+    binding.model = 'gpt-6-pro'; binding.finishEnabled = false;
+    binding.activeTurnId = 'failed-turn';
+    binding.end = { kind: 'turn_start', outcome: '', turnId: 'failed-turn', time: now, seq: 12 };
+    const correction = await enqueueInput(input());
+    binding.activeTurnId = null;
+    binding.end = { kind: 'turn_end', outcome: 'failed', reason: 'thinking_failed', turnId: 'failed-turn', time: now, seq: 13 };
+    expect(await claimBrowserInput(correction.id, 'page', binding.conversationId, true)).toBeTruthy();
+    await failBrowserInput(correction.id, 'page', 'After-turn pickup was withdrawn before Send.');
+    expect(await deferSilenceInput(correction.id, binding.conversationId, 'failed-turn')).toBe(true);
+    const info = vi.spyOn(logger, 'logInfo');
+    expect(await pendingBrowserInputs()).toEqual([]);
+    expect(await queuedInputOfferWait(correction.id)).toMatchObject({ reason: 'busy-retry' });
+    expect((await listInputs()).find(item => item.id === correction.id)?.waitReason).toBe('busy-retry');
+    expect(said(info, correction.id)).toEqual([expect.stringContaining('[busy-retry]')]);
+  });
+
+  it('words a tool-intent message waiting for a running turn as a tool result wait', async () => {
+    binding.activeTurnId = 'busy-turn';
+    binding.end = { kind: 'turn_start', outcome: '', turnId: 'busy-turn', time: now };
+    const row = await enqueueInput(input());
+    expect(await queuedInputOfferWait(row.id)).toMatchObject({ reason: 'tool-result', text: "its chat's turn is still running" });
+    expect(row.transportIntent).toBe('tool');
+  });
+
+  it('leaves a row with an error out of the list reasons and the log', async () => {
+    running();
+    const row = await enqueueInput(input({ mode: 'after-turn' }));
+    await noteInputStartupError(row.id, 'Message queued. Browser startup failed: no browser');
+    const info = vi.spyOn(logger, 'logInfo');
+    await pendingBrowserInputs();
+    const listed = (await listInputs()).find(item => item.id === row.id);
+    expect(listed?.error).toContain('Browser startup failed');
+    expect(listed?.waitReason).toBeUndefined();
+    expect(said(info, row.id)).toEqual([]);
+  });
+
+  it('names the stopped wait, once, for a direct-turn message whose turn ended while a tool still runs', async () => {
+    binding.model = 'gpt-5.6-sol'; binding.activeTurnId = 'plain-turn';
+    binding.end = { kind: 'turn_start', outcome: '', turnId: 'plain-turn', time: 900 };
+    const row = await enqueueInput(input());
+    expect(row.directTurn).toMatchObject({ id: 'plain-turn' });
+    binding.activeTurnId = null;
+    binding.end = { kind: 'turn_end', outcome: 'stopped', turnId: 'plain-turn', time: 1001 };
+    const info = vi.spyOn(logger, 'logInfo');
+    await trackInFlight({ startedAt: now + 2, transportKey: null, agent: null, outcome: null, evidence: emptyEvidence(),
+      caller: { requestId: 'still-running', conversationId: binding.conversationId, transportKey: null } }, async () => {
+      await pendingBrowserInputs(); await pendingBrowserInputs();
+      expect(await queuedInputOfferWait(row.id)).toMatchObject({ reason: 'turn-running', text: expect.stringContaining('a tool call still runs') });
+    });
+    expect(said(info, row.id)).toHaveLength(1);
+    expect(said(info, row.id)[0]).toContain('[turn-running]');
+  });
+
+  it('tells a stopped wait for a manual message with a startup error at most once', async () => {
+    binding.model = 'gpt-5.6-sol'; binding.activeTurnId = 'plain-turn';
+    binding.end = { kind: 'turn_start', outcome: '', turnId: 'plain-turn', time: 900 };
+    const row = await enqueueInput(input());
+    await noteInputStartupError(row.id, 'Message queued. Browser startup failed: no browser');
+    binding.activeTurnId = null;
+    binding.end = { kind: 'turn_end', outcome: 'stopped', turnId: 'plain-turn', time: 1001 };
+    const info = vi.spyOn(logger, 'logInfo');
+    const running = { startedAt: now + 2, transportKey: null, agent: null, outcome: null, evidence: emptyEvidence(),
+      caller: { requestId: 'still-running', conversationId: binding.conversationId, transportKey: null } };
+    await trackInFlight(running, async () => { await pendingBrowserInputs(); await pendingBrowserInputs(); await pendingBrowserInputs(); });
+    expect(said(info, row.id).length).toBeLessThanOrEqual(1);
+  });
+
+  it('keeps tab-closed for messages the dismissal guard rejects, not for one made after the tab closed', async () => {
+    binding.model = 'gpt-5.6-sol'; binding.dismissedAt = now - 10;
+    binding.activeTurnId = null;
+    binding.end = { kind: 'turn_end', outcome: 'stopped', turnId: 'plain-turn', time: now - 5 };
+    now += 100_000;
+    const fresh = await enqueueInput(input());
+    const info = vi.spyOn(logger, 'logInfo');
+    await trackInFlight({ startedAt: now + 2, transportKey: null, agent: null, outcome: null, evidence: emptyEvidence(),
+      caller: { requestId: 'still-running', conversationId: binding.conversationId, transportKey: null } }, async () => {
+      await pendingBrowserInputs(); await pendingBrowserInputs();
+      expect((await queuedInputOfferWait(fresh.id))?.reason).toBe('turn-running');
+    });
+    expect(said(info, fresh.id).filter(line => line.includes('[tab-closed]'))).toEqual([]);
+    expect(said(info, fresh.id)).toHaveLength(1);
+    await cancelInput(fresh.id);
+    // A scheduled run made before the tab closed is really rejected by the guard.
+    binding.dismissedAt = now + 1;
+    const scheduled = await enqueueInput(input({ mode: 'after-turn', scheduled: { scheduleId: randomUUID(), dueAt: now, late: false } } as Partial<InputArgs>));
+    binding.dismissedAt = now + 10;
+    expect((await queuedInputOfferWait(scheduled.id))?.reason).toBe('tab-closed');
+  });
+
+  it('only looks at the archive gate when it shows a reason, never asking for a restore', async () => {
+    binding.wakeHeld = true;
+    const row = await enqueueInput(input());
+    await pendingBrowserInputs();
+    vi.mocked(archive.readyForWake).mockClear();
+    expect((await listInputs()).find(item => item.id === row.id)?.waitReason).toBe('chat-restoring');
+    expect(archive.readyForWake).not.toHaveBeenCalled();
+    expect(archive.wakeIsHeld).toHaveBeenCalled();
+    binding.wakeHeld = false;
+    await pendingBrowserInputs();
+    expect((await listInputs()).find(item => item.id === row.id)?.waitReason).toBeUndefined();
+  });
+
+  it('never saves a reason, and a restart says the wait once more', async () => {
+    running();
+    const row = await enqueueInput(input({ mode: 'after-turn' }));
+    const info = vi.spyOn(logger, 'logInfo');
+    await pendingBrowserInputs();
+    expect(said(info, row.id)).toHaveLength(1);
+    await flushDurable();
+    expect(JSON.stringify(await readDurable('session-input'))).not.toContain('waitReason');
+    resetInputForTests();
+    configureInputDelivery({ applyAutomation: automate, changed, recoveryAllowed: () => binding.recoveryAllowed });
+    await pendingBrowserInputs();
+    expect(said(info, row.id)).toHaveLength(2);
+    expect((await listInputs()).find(item => item.id === row.id)?.waitReason).toBe('turn-running');
   });
 });

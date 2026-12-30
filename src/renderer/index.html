@@ -466,6 +466,7 @@
                   </dl>
                   <select class="usage-week-start" id="usageWeekStart" title="Change start day" aria-label="Change start day" aria-describedby="usageMessagePeriod"></select>
                   <span class="sr-only" id="usageMessagePeriod"></span>
+                  <label class="setting"><span class="setting-text"><b>Show ChatGPT usage limits in the composer</b><em>A small chip beside the context meter with the numbers ChatGPT's page already showed. The app never asks ChatGPT for them, so they can be out of date; the chip then says when it was last seen.</em></span><input id="composerUsageChip" type="checkbox" /></label>
                   <div id="modelUsage"><div class="usage-limits" id="usageLimits"></div></div>
                 </div>
               </section>
@@ -588,7 +589,7 @@
                     <div class="checks" id="checksBox" hidden>
                       <div class="checks-head">
                         <strong id="checksSummary"></strong>
-                        <button class="btn btn-quiet" id="closeChecks" type="button">
+                        <button class="btn btn-quiet" id="closeChecks" type="button" title="Close" aria-label="Close">
                           <i class="ico ph ph-x" aria-hidden="true"></i>
                         </button>
                       </div>
@@ -1469,7 +1470,7 @@
                 <header data-agents-page="browser" class="settings-section-head automation-section-head"><div><h2 class="settings-section-title">Browser & history</h2><p>Manage background tabs, browser preferences, and history compaction.</p></div></header>
                 <div data-agents-page="browser" class="settings-surface pane">
                   <label class="setting"><span class="setting-text"><b>ChatGPT browser</b><em>Used when the app launches a browser. Install the browser extension and sign in to ChatGPT in this browser's active profile. Already connected tabs stay in their browser. The built-in Chat On Steroids browser needs no install and runs hidden in the tray.</em></span><select id="chatBrowser"><option value="chrome">Google Chrome / Chromium</option><option value="edge">Microsoft Edge</option><option value="brave">Brave Browser</option><option value="firefox">Mozilla Firefox</option><option value="cos">Chat On Steroids browser (built-in)</option></select></label>
-                  <label class="setting" id="chromeProfileRow" hidden><span class="setting-text"><b>Chrome profile for new launches</b><em>Only affects new Chrome launches on Windows. The profile folder is shown at chrome://version under Profile Path.</em></span><select id="chromeProfile"><option value="">Chrome default</option></select></label>
+                  <label class="setting" id="chromeProfileRow" hidden><span class="setting-text"><b>Chrome profile for new launches</b><em>Only used when the app automatically starts Chrome on Windows. The profile folder is shown at chrome://version under Profile Path.</em></span><select id="chromeProfile"><option value="">Chrome default</option></select></label>
                   <label class="setting" id="cosBrowserMinimizeRow" hidden><span class="setting-text"><b>Minimize the built-in browser to</b><em>Where its window goes when you minimize it. Its chats go on either way.</em></span><select id="cosBrowserMinimize"><option value="taskbar" id="cosBrowserMinimizeTaskbar">Taskbar</option><option value="tray" id="cosBrowserMinimizeTray">Tray</option></select></label>
                   <div class="setting"><span class="setting-text"><b>Browser extension</b><em>Disconnect the browser extension from this app.</em></span><button class="btn" id="bridgeUnpair" type="button">Disconnect browser</button></div>
                   <label class="setting"><span class="setting-text"><b>Browser bridge port</b><em id="browserBridgePortHint">Auto uses the first available port. A fixed port must be available.</em></span><select id="browserBridgePort"><option value="auto">Auto</option><option value="8765">8765</option><option value="8766">8766</option><option value="8767">8767</option><option value="8768">8768</option><option value="8769">8769</option></select></label>
@@ -1572,6 +1573,7 @@
                   <button class="composer-dictation-button" id="dictationButton" type="button" aria-label="Start dictation" aria-pressed="false" aria-describedby="dictationStatus" data-state="idle" title="Start dictation" hidden disabled><i class="ico ph ph-microphone" aria-hidden="true"></i><span class="dictation-recording-dot" aria-hidden="true"></span></button>
                 </div>
                 <div class="context-meter" id="contextMeter">
+                  <button type="button" id="usageChip" class="usage-chip" hidden><span id="usageChipText"></span></button>
                   <span id="contextMeterNotice" class="sr-only" role="status" aria-live="polite"></span>
                   <button type="button" id="contextMeterButton" aria-label="Estimated session context" aria-describedby="contextMeterNotice" aria-expanded="false" aria-controls="contextMeterInfo">
                     <svg viewBox="0 0 16 16" aria-hidden="true"><circle class="context-track" cx="8" cy="8" r="6"/><circle id="contextMeterArc" cx="8" cy="8" r="6" stroke-dasharray="0 37.7"/></svg><span id="contextMeterCompact" aria-hidden="true"></span>

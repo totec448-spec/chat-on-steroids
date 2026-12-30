@@ -4732,7 +4732,13 @@ const HANDLERS = {
         target.url !== (latest.url || latest.pendingUrl) ||
         (target.documentId !== undefined && target.documentId !== source.documentId) ||
         (target.navigationEpoch !== undefined && target.navigationEpoch !== source.navigationEpoch)) return { ok: false };
-    const body = JSON.stringify({ nonce: message.nonce, models: message.models, error: message.error, ...(message.instantFallback === true ? { instantFallback: true } : {}) });
+    const payload = { nonce: message.nonce, models: message.models, error: message.error, ...(message.instantFallback === true ? { instantFallback: true } : {}) };
+    const names = Array.isArray(message.skippedVersions) ? message.skippedVersions : [];
+    let body = JSON.stringify(payload);
+    for (let count = Math.min(names.length, 20); count > 0; count--) {
+      const candidate = JSON.stringify({ ...payload, skippedVersions: names.slice(0, count) });
+      if (candidate.length <= 12000) { body = candidate; break; }
+    }
     if (body.length > 12000) return { ok: false };
     const result = await call('/models', { method: 'POST', body });
     return result;
@@ -5527,6 +5533,11 @@ const HANDLERS = {
     if (message?.note === 'announcement-closed') {
       const heading = typeof message.heading === 'string' ? message.heading.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
       body = { note: 'announcement-closed', heading, conversationId };
+    } else if (message?.note === 'history-retry') {
+      // #2364: why a history Retry was pressed without a fresh word from the app: a fixed case and an age, nothing of the page.
+      if (!['stale', 'no-reply', 'pull-failed', 'no-word'].includes(message.basis) || !Number.isFinite(message.ageSec) ||
+          message.ageSec < 0 || message.ageSec > 31_536_000) return { ok: false };
+      body = { note: 'history-retry', basis: message.basis, ageSec: Math.floor(message.ageSec), conversationId };
     } else if (message?.note === 'input-held' && ['page-moved', 'chat-moved-on', 'question-gone', 'still-answering', 'turn-held', 'tool-running', 'no-composer', 'composer-hidden', 'recovery-question-changed',
         'recovery-question-unreadable', 'recovery-not-ready'].includes(message.reason) &&
         typeof message.inputId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(message.inputId)) {

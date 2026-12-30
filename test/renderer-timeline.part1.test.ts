@@ -539,6 +539,22 @@ it('clears control projections on an existing-session switch and fences A to B t
   expect(w.document.getElementById('recoveryStatus')!.hidden).toBe(true);
 });
 
+// A chat that has no session yet is headed "New chat". Its header is cut with an ellipsis like any title, so the
+// translated fallback is its own tooltip, and both follow a later language change.
+it('heads a new chat with the translated fallback as text and tooltip, and follows a language change', async () => {
+  const { setLanguage, t } = await import('../src/renderer/i18n.js');
+  const { w } = await boot([]);
+  const title = w.document.getElementById('chatTitle')!;
+  try {
+    setLanguage('de');
+    w.document.getElementById('newChat')!.click(); await settle();
+    expect(t('New chat')).toBe('Neuer Chat');
+    expect([title.textContent, title.title]).toEqual(['Neuer Chat', 'Neuer Chat']);
+    setLanguage('en');
+    expect([title.textContent, title.title]).toEqual(['New chat', 'New chat']);
+  } finally { setLanguage('en'); }
+});
+
 it.each(['immediate', 'deferred'] as const)('keeps the prior transcript inert until the selected detail arrives and fences A to B to A (%s traces)', async traceResponse => {
   const attachment = { id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', name: 'a-only.png', mimeType: 'image/png', size: 42, preview: 'data:image/webp;base64,YQ==' };
   const aEvents: SessionEvent[] = [
@@ -555,6 +571,8 @@ it.each(['immediate', 'deferred'] as const)('keeps the prior transcript inert un
   await app.append([]);
   const timeline = w.document.getElementById('timeline')!;
   expect(w.document.getElementById('chatTitle')!.textContent).toBe('Session A');
+  // The header cuts a long title with an ellipsis, so the whole title is its tooltip.
+  expect(w.document.getElementById('chatTitle')!.title).toBe('Session A');
   expect(timeline.textContent).toContain('A QUESTION');
   expect(timeline.querySelector('img[alt="a-only.png"]')).not.toBeNull();
   expect(w.document.getElementById('handoffBox')!.textContent).toContain('A HANDOFF');
@@ -622,8 +640,10 @@ it.each(['immediate', 'deferred'] as const)('keeps the prior transcript inert un
     expect(timeline.hasAttribute('inert')).toBe(false);
     expect(timeline.hasAttribute('aria-busy')).toBe(false);
     expect(w.document.getElementById('timelineEmpty')!.hidden).toBe(true);
-  });
-});
+    // The final repaint is the slowest step of this test; the Intel macOS release runner took longer than
+    // the 10 s default here (v2.1.61 publish), so it gets its own room and the test a matching limit.
+  }, { timeout: 25_000 });
+}, 60_000);
 
 it.each(['failed', 'empty', 'new-chat'] as const)('retires retained rows after a %s destination without a welcome flash', async outcome => {
   const rows: SessionEvent[] = [{ seq: 1, time: T0, source: 'extension', kind: 'user_message', messageId: 'a', message: text('Previous chat') }];
@@ -1391,6 +1411,43 @@ it('says why a queued message waits: no extension, or a running tool call', asyn
   expect(status()).not.toContain('Waiting for');
   expect(w.document.querySelector('#inputQueue .pending-message-status')!.getAttribute('aria-label')).toBe('Queued');
   expect(w.document.querySelector('#inputQueue .pending-message')!.classList.contains('is-waiting')).toBe(false);
+});
+
+it('writes the app\'s own reason for a queued message in the row, not only in its label', async () => {
+  const { w, live, append } = await boot([]);
+  // The extension is connected, so no more specific line applies and the app's own reason is what is left.
+  const state = (await (w as any).api.getState()).data;
+  (await import('../src/renderer/chat.js')).chatApply({ ...state, bridge: { ...state.bridge, present: true } });
+  const queued: InputEntry = { id: 'queued-gate', sessionId: summary(live.events).id, state: 'queued', owner: 'page', text: 'After the answer',
+    mode: 'auto', model: null, reasoningEffort: null, dueAt: T0, createdAt: T0, conversationId: 'chat-a' };
+  live.inputs.push(queued);
+  const words = {
+    'earlier-message': 'Waiting for an earlier message of this chat to go first',
+    'turn-running': "Waiting for ChatGPT's current turn to end",
+    'tool-result': 'Waiting for the next tool call',
+    'recovery': 'Waiting for the automatic Continue of this chat to be ready',
+    'busy-retry': "ChatGPT's page was busy · trying this message again shortly",
+    'chat-unresolved': 'Waiting for this chat to be linked to a ChatGPT conversation',
+    'tab-closed': "Waiting: this chat's browser tab was closed",
+    'chat-blocked': 'Waiting: this chat is blocked',
+    'chat-restoring': "Waiting for this chat to be restored from ChatGPT's archive"
+  } as const;
+  for (const [reason, text] of Object.entries(words)) {
+    live.inputs[0] = { ...queued, waitReason: reason as keyof typeof words };
+    await append([]); await append([]);
+    const row = w.document.querySelector('#inputQueue .pending-message')!;
+    const status = row.querySelector<HTMLElement>('.pending-message-status')!;
+    expect(status.textContent, reason).toBe(text);
+    expect(status.getAttribute('aria-label'), reason).toBe(text);
+    expect(status.hidden, reason).toBe(false);
+    expect(row.classList.contains('is-waiting'), reason).toBe(true);
+  }
+  // The reason is gone: back to the plain clock.
+  live.inputs[0] = queued;
+  await append([]); await append([]);
+  const plain = w.document.querySelector<HTMLElement>('#inputQueue .pending-message-status')!;
+  expect(plain.textContent).toBe('');
+  expect(plain.getAttribute('aria-label')).toBe('Queued');
 });
 
 it.each([false, true])('hands a delivered bubble to exact native history without a blank or duplicate (historyFirst=%s)', async historyFirst => {
