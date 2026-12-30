@@ -47,6 +47,7 @@ import {
   UNIFIED_EXEC_ENV
 } from './unified-exec-constants.js';
 import { terminateProcessTree } from '../exec.js';
+import { logInfo } from '../logger.js';
 import { prefixPowershellScriptWithUtf8, withPowershellExitStatus, type ShellType } from './shell.js';
 
 // --------------------------------------------------------------------------- errors
@@ -761,6 +762,8 @@ interface ProcessEntry {
   tty: boolean;
   startedAt: number;
   initialExecCommandActive: boolean;
+  /** Last reason reported while an exited process still owes output; diagnostics only. */
+  outputWaitReason?: 'stream-close' | 'unread-output';
   /** Cursor into this process's own completed buffer; offers never consume bytes. */
   delivery?: { offset: number; offer?: { end: number; publication: OutputPublication } };
 }
@@ -834,7 +837,7 @@ export class UnifiedExecProcessManager {
     this.notifyProcessChange();
   }
 
-  private retainCompleted(entry: ProcessEntry): void {
+  private retainCompleted(entry: ProcessEntry, settledBy: 'drain' | 'receipt' = 'drain'): void {
     const rawOutput = Buffer.from(entry.process.retainedOutput());
     const exitCode = entry.process.exitCode();
     this.processes.delete(entry.processId);
@@ -845,6 +848,9 @@ export class UnifiedExecProcessManager {
       ...(entry.batchMarker ? { displayOutput: new CommandBatchDisplay(entry.batchMarker).push(rawOutput, true) } : {}),
       benignExit: entry.process.benignExit(entry.classifyExit)
     });
+    if (entry.outputWaitReason) {
+      logInfo(`terminal ${entry.processId}: retiring exited session; ${settledBy === 'receipt' ? 'final output acknowledged' : 'output drained'}`);
+    }
     this.notifyProcessChange();
     while (this.completed.size > MAX_COMPLETED_EXEC_RESULTS) this.releaseProcessId(this.completed.keys().next().value!);
   }
@@ -1185,7 +1191,7 @@ export class UnifiedExecProcessManager {
         if (output === null) continue;
         entry.delivery = { offset: offered.end };
         if (offered.end >= output.length) {
-          this.retainCompleted(entry);
+          this.retainCompleted(entry, 'receipt');
           retired.push(id);
         }
       } finally { release(); }
@@ -1270,6 +1276,13 @@ export class UnifiedExecProcessManager {
     }
     // While the leader is gone but output is still owed, preserve the session
     // id and withhold its final status; a caller can drain it or acknowledge it.
+    if (entry.process.hasExited()) {
+      const reason = entry.process.outputClosed ? 'unread-output' : 'stream-close';
+      if (entry.outputWaitReason !== reason) {
+        entry.outputWaitReason = reason;
+        logInfo(`terminal ${processId}: retaining exited session; waiting for ${reason === 'stream-close' ? 'output streams to close' : 'unread output to drain'}`);
+      }
+    }
     return { kind: 'alive', exitCode: null, processId: entry.processId };
   }
 

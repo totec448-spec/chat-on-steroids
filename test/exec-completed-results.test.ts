@@ -4,6 +4,7 @@ import { UnifiedExecProcessManager, MAX_COMPLETED_EXEC_RESULTS, COMPLETED_EXEC_O
 import { summarizeToolCall } from '../src/main/session/summarize.js';
 import { emptyEvidence, noteExec, runInCallContext, type CallContext } from '../src/main/mcp/call-context.js';
 import { nonZeroExitIsBenign } from '../src/main/exec-hints.js';
+import * as logger from '../src/main/logger.js';
 
 const managers: UnifiedExecProcessManager[] = [];
 const policy = { kind: 'tokens' as const, tokens: 10_000 };
@@ -40,6 +41,7 @@ it('rereads an immediately completed command without executing it again or accep
 
 it('keeps an exited command pollable until delayed output streams close', async () => {
   const m = manager();
+  const info = vi.spyOn(logger, 'logInfo').mockImplementation(() => undefined);
   // Exercise a real child, injecting the exit/stream-closure ordering: the OS
   // can close inherited handles immediately on Windows, so don't rely on that
   // platform-dependent behavior to reproduce a delayed pipe.
@@ -52,8 +54,18 @@ it('keeps an exited command pollable until delayed output streams close', async 
   await expect(first.completion).resolves.toMatchObject({ exitCode: 0 });
   const pending = await poll(m, id);
   expect(pending.processId).toBe(id);
+  const waitingForClose = `terminal ${id}: retaining exited session; waiting for output streams to close`;
+  expect(info).toHaveBeenCalledWith(waitingForClose);
+  // The same hold reason on another status check must not flood diagnostics.
+  expect(m['refreshProcessState'](id)).toMatchObject({ kind: 'alive', processId: id });
+  expect(info.mock.calls.filter(([line]) => line === waitingForClose)).toHaveLength(1);
   child.pushChunk(Buffer.from('late\n'));
   close();
+  // Simulate bytes left waiting after closure but before the next collection.
+  const waitingForDrain = `terminal ${id}: retaining exited session; waiting for unread output to drain`;
+  expect(m['refreshProcessState'](id)).toMatchObject({ kind: 'alive', processId: id });
+  expect(m['refreshProcessState'](id)).toMatchObject({ kind: 'alive', processId: id });
+  expect(info.mock.calls.filter(([line]) => line === waitingForDrain)).toHaveLength(1);
   let output = first.rawOutput.toString() + pending.rawOutput.toString();
   const deadline = Date.now() + 10_000;
   let next = first;
@@ -63,11 +75,15 @@ it('keeps an exited command pollable until delayed output streams close', async 
   }
   expect(next.processId).toBeNull();
   expect(output).toBe('leader\nlate\n');
+  const retired = `terminal ${id}: retiring exited session; output drained`;
+  expect(info.mock.calls.filter(([line]) => line === retired)).toHaveLength(1);
   expect((await poll(m, id)).rawOutput.toString()).toBe(output);
+  expect(info.mock.calls.filter(([line]) => line === retired)).toHaveLength(1);
 });
 
 it('rereads all retained output after automatic delivery and a later receipt', async () => {
   const m = manager();
+  const info = vi.spyOn(logger, 'logInfo').mockImplementation(() => undefined);
   const first = await start(m, "console.log('early'); setTimeout(()=>console.log('late'), 700)", 250);
   const id = first.processId!;
   expect(id).not.toBeNull();
@@ -76,8 +92,12 @@ it('rereads all retained output after automatic delivery and a later receipt', a
   // The child needs about 0.7 s after Node has started, and a loaded full-suite run can delay that
   // start past expect.poll's 1 s default; the test is about delivery, not speed.
   await expect.poll(() => m.offerCompletedOutput(owned, published, 1000), { timeout: 10_000 }).toMatchObject({ output: 'late\n' });
+  // A status check can encounter the already-exited, closed process while its offered output
+  // still has no receipt. Completion must report the receipt, not claim the bytes were drained.
+  expect(m['refreshProcessState'](id)).toMatchObject({ kind: 'alive', processId: id });
   published.completedAt = 100;
   await m.acknowledgeCompletedOutput(owned, 101);
+  expect(info.mock.calls.filter(([line]) => line === `terminal ${id}: retiring exited session; final output acknowledged`)).toHaveLength(1);
   const reread = await poll(m, id);
   expect(reread.rawOutput.toString()).toBe('early\nlate\n');
   expect(await m.offerCompletedOutput(owned, { completedAt: null, failed: false }, 1000)).toBeNull();

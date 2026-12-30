@@ -1635,7 +1635,9 @@ custody entries; retained ids cannot be reallocated. Unread results keep their s
 The child exit alone cannot retire output: the pipe or PTY must close and the unread
 raw/display buffers must be drained (or the final automatic page acknowledged). Until
 then the terminal retains its polling id and withholds final status from the caller.
-Exact acknowledgment frees admission capacity while preserving bounded rereads;
+Each new hold reason (stream closure or unread data) and its eventual retirement is
+logged once per process; repeated status checks do not repeat a reason. Exact acknowledgment
+frees admission capacity while preserving bounded rereads;
 `exec-completed-results.test.ts` and `unified-exec-mutex.test.ts` exercise these boundaries.
 Tool descriptions and result markers say what a tool does, never how its output should be treated or
 that a call is harmless: ChatGPT's safety check flagged `write_stdin`'s "including automatic delivery;
