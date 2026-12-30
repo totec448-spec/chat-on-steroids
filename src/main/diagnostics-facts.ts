@@ -18,6 +18,7 @@ interface ToolCallRecord { name: string; outcome: ToolOutcome; ms: number; at: n
 /** A day of calls for even a busy swarm; the oldest go first. */
 const MAX_TOOL_CALLS = 20_000;
 let toolCalls: ToolCallRecord[] = [];
+let nextToolCall = 0;
 
 /** Whether a tool's result was an answer, an error, or a wait that ran out. */
 export function toolOutcome(result: { isError?: boolean; content?: unknown }): ToolOutcome {
@@ -29,15 +30,19 @@ export function toolOutcome(result: { isError?: boolean; content?: unknown }): T
 }
 
 export function noteToolCall(name: string, outcome: ToolOutcome, ms: number, at = Date.now()): void {
-  toolCalls.push({ name: name.slice(0, 60), outcome, ms: Math.max(0, Math.round(ms)), at });
-  if (toolCalls.length > MAX_TOOL_CALLS) toolCalls = toolCalls.slice(-MAX_TOOL_CALLS);
+  // The report needs the same latest records, not their iteration order.
+  // Reuse the oldest slot rather than copying the full buffer on every call.
+  toolCalls[nextToolCall] = { name: name.slice(0, 60), outcome, ms: Math.max(0, Math.round(ms)), at };
+  nextToolCall = (nextToolCall + 1) % MAX_TOOL_CALLS;
 }
 
 export function toolCallLines(now = Date.now()): string[] {
   const byName = new Map<string, ToolCallRecord[]>();
   for (const call of toolCalls) {
     if (now - call.at > DAY || call.at > now + 60_000) continue;
-    byName.set(call.name, [...(byName.get(call.name) ?? []), call]);
+    let calls = byName.get(call.name);
+    if (!calls) byName.set(call.name, calls = []);
+    calls.push(call);
   }
   if (!byName.size) return ['(no tool calls in the last 24 hours)'];
   return [...byName.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0])).map(([name, calls]) => {
@@ -229,6 +234,7 @@ export function chatLines(sessions: ChatFactsSession[], inputs: Array<{ sessionI
 
 export function resetDiagnosticsFactsForTests(): void {
   toolCalls = [];
+  nextToolCall = 0;
   errorKinds.clear();
   runtimeEvents.clear();
 }

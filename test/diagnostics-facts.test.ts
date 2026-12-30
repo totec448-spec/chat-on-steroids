@@ -27,6 +27,78 @@ describe('tool call statistics', () => {
     expect(facts.toolCallLines(now + 2 * 86_400_000)).toEqual(['(no tool calls in the last 24 hours)']);
   });
 
+  it('does bounded work while recording calls beyond the retention cap', () => {
+    const now = Date.UTC(2026, 9, 15, 12);
+    const name = 'retention-cost-probe';
+    for (let i = 0; i < 20_000; i++) facts.noteToolCall(name, 'ok', i, now);
+    // Measure the size of record arrays asked to slice, not wall-clock duration.
+    // The old path requested a fresh 20,000-element array for every new record.
+    const slice = Array.prototype.slice;
+    const descriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'slice')!;
+    let copied = 0;
+    Object.defineProperty(Array.prototype, 'slice', { ...descriptor, value: function (this: unknown[], start?: number, end?: number) {
+      if ((this[0] as { name?: string } | undefined)?.name === name) copied += this.length;
+      return slice.call(this, start, end);
+    } });
+    try {
+      for (let i = 0; i < 4; i++) facts.noteToolCall(name, 'ok', i, now);
+    } finally { Object.defineProperty(Array.prototype, 'slice', descriptor); }
+    expect(copied).toBeLessThanOrEqual(16);
+  });
+
+  it('does bounded work while grouping repeated tool names', () => {
+    const now = Date.UTC(2026, 9, 15, 12);
+    const name = 'grouping-cost-probe';
+    const count = 1024;
+    for (let i = 0; i < count; i++) facts.noteToolCall(name, 'ok', i, now);
+    // A record array is iterated once by the report. Previously accumulating
+    // one tool group also spread the growing array on every input record.
+    // Count input visits requested through the iterator, not elapsed time.
+    const iterate = Array.prototype[Symbol.iterator];
+    const descriptor = Object.getOwnPropertyDescriptor(Array.prototype, Symbol.iterator)!;
+    let visited = 0;
+    Object.defineProperty(Array.prototype, Symbol.iterator, { ...descriptor, value: function (this: unknown[]) {
+      if ((this[0] as { name?: string } | undefined)?.name === name) visited += this.length;
+      return iterate.call(this);
+    } });
+    let lines: string[];
+    try { lines = facts.toolCallLines(now); }
+    finally { Object.defineProperty(Array.prototype, Symbol.iterator, descriptor); }
+    expect(visited).toBeLessThanOrEqual(count * 4);
+    expect(lines).toEqual(['grouping-cost-probe: 1024 call(s), 0 error(s), 0 timeout(s), median 511 ms']);
+  });
+
+  it('retains exactly the latest 20,000 calls across wraparound and resets cleanly', () => {
+    const now = Date.UTC(2026, 9, 15, 12);
+    for (let i = 0; i < 20_003; i++) facts.noteToolCall('discarded', 'timeout', 100, now);
+    for (let i = 0; i < 19_999; i++) facts.noteToolCall('read', i === 0 ? 'error' : 'ok', i, now);
+    facts.noteToolCall('apply_patch', 'timeout', 20, now);
+    expect(facts.toolCallLines(now)).toEqual([
+      'read: 19999 call(s), 1 error(s), 0 timeout(s), median 9999 ms',
+      'apply_patch: 1 call(s), 0 error(s), 1 timeout(s), median 20 ms'
+    ]);
+    facts.resetDiagnosticsFactsForTests();
+    facts.noteToolCall('read', 'ok', 1, now);
+    expect(facts.toolCallLines(now)).toEqual(['read: 1 call(s), 0 error(s), 0 timeout(s), median 1 ms']);
+  });
+
+  it('preserves window boundaries, counts, rounded lower medians, name bounds and ordering', () => {
+    const now = Date.UTC(2026, 9, 15, 12);
+    const day = 86_400_000;
+    facts.noteToolCall('zeta', 'ok', -5, now - day);
+    facts.noteToolCall('zeta', 'error', 2.9, now + 60_000);
+    facts.noteToolCall('alpha', 'timeout', 10.6, now);
+    facts.noteToolCall('alpha', 'ok', 9.6, now);
+    facts.noteToolCall('too-old', 'error', 999, now - day - 1);
+    facts.noteToolCall('too-far', 'error', 999, now + 60_001);
+    facts.noteToolCall('x'.repeat(61), 'ok', 3.8, now);
+    expect(facts.toolCallLines(now)).toEqual([
+      'alpha: 2 call(s), 0 error(s), 1 timeout(s), median 10 ms',
+      'zeta: 2 call(s), 1 error(s), 0 timeout(s), median 0 ms',
+      `${'x'.repeat(60)}: 1 call(s), 0 error(s), 0 timeout(s), median 4 ms`
+    ]);
+  });
+
   it('reads the outcome from the result a tool returned', () => {
     expect(facts.toolOutcome({ content: [{ type: 'text', text: 'done' }] })).toBe('ok');
     expect(facts.toolOutcome({ isError: true, content: [{ type: 'text', text: 'ENOENT: not found' }] })).toBe('error');
