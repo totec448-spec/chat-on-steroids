@@ -264,6 +264,8 @@ export type ControlApiEvent = {
   /** `session_start`. */
   conversationId?: string | null;
   title?: string;
+  /** Paged turn_start only: recorded native user message ID for this generation, when known. */
+  questionId?: string;
   /** `turn_start`, `turn_end`, `chat_error`. */
   outcome?: string;
   detail?: string;

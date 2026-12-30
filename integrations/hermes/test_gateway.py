@@ -1,4 +1,5 @@
 """Exercise the real stdio MCP transport against an isolated Hermes HTTP fixture."""
+import asyncio
 import json
 import sys
 import threading
@@ -23,6 +24,28 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(GatewayError, "admission"):
                 gateway.start("test", str(uuid.uuid4()), "")
             request.assert_called_once()
+
+    async def test_stop_during_poll(self):
+        from hermes_gateway import hermes_status, hermes_stop
+        started = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        stopped = threading.Event()
+
+        def inspect(task):
+            loop.call_soon_threadsafe(started.set)
+            return {"run_id": "fixture", "status": "stopped" if stopped.is_set() else "running"}
+
+        with patch("hermes_gateway.Gateway") as factory:
+            gateway = factory.return_value
+            gateway.inspect.side_effect = inspect
+            gateway.request.return_value = {"run_id": "fixture", "status": "stopping"}
+            poll = asyncio.create_task(hermes_status("task", wait_seconds=2))
+            await asyncio.wait_for(started.wait(), 2)
+            reply = await hermes_stop("task")
+            self.assertEqual(reply["status"], "stopping")
+            self.assertFalse(poll.done())
+            stopped.set()
+            self.assertEqual((await poll)["status"], "stopped")
 
     async def test_stdio_lifecycle(self):
         key = uuid.uuid4().hex

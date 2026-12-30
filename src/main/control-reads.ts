@@ -392,6 +392,7 @@ async function sessionEvents(id: string, params: URLSearchParams): Promise<Contr
   });
   const { expandFinal, ...options } = query;
   if (expandFinal && (query.limit !== 1 || query.kinds?.length !== 1 || query.kinds[0] !== 'assistant_message')) {
+    logWarn('control API: refused expanded final read because it requires one assistant message');
     throw new RequestError(400, 'invalid_query', 'expandFinal requires limit=1 and kinds=assistant_message');
   }
   // `from` follows live revisions; `before` and `after` page through history. They are two
@@ -402,7 +403,16 @@ async function sessionEvents(id: string, params: URLSearchParams): Promise<Contr
   return heavy(async () => {
     const page = await readSessionEvents(id, { ...options, limit: query.limit ?? 50 });
     if (!page) throw new RequestError(404, 'session_not_found');
-    return { events: page.events.map(event => readableEvent(event, expandFinal === '1')), total: page.total, nextFrom: page.nextFrom };
+    const events = page.events.map(event => {
+      const view = readableEvent(event, expandFinal === '1');
+      // A native question's section marker and its response generation can differ.
+      if (view.kind === 'turn_start' && view.turnId && !view.unreadable) {
+        const questionId = page.summary.timelineTurns?.[view.turnId]?.questionId;
+        if (questionId) return { ...view, questionId };
+      }
+      return view;
+    });
+    return { events, total: page.total, nextFrom: page.nextFrom };
   });
 }
 

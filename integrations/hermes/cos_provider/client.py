@@ -105,27 +105,35 @@ class TurnRecord:
             return None
         turns = {e["turnId"] for e in events if e.get("turnId") and e["kind"] in
                  ("turn_start", "turn_end", "assistant_message")}
-        bound = users[0].get("turnId")
-        if bound:
-            turns.add(bound)
         if len(turns) > 1:
             raise CoSError("Multiple turns in the delegated chat; cannot attribute the answer")
         if not turns:
             return None
         turn = next(iter(turns))
-        if not bound:
-            starts = [e["position"] for e in events if e["kind"] == "turn_start" and e.get("turnId") == turn]
+        user = users[0]
+        starts = [e for e in events if e["kind"] == "turn_start" and e.get("turnId") == turn]
+        # A native echo carries a section marker, while the generation owns the answer.
+        # Prefer the recorder's question identity even when the final was published first.
+        linked = [e["questionId"] for e in starts if e.get("questionId") is not None]
+        if linked:
+            if not user.get("messageId"):
+                return None
+            if any(not isinstance(q, str) or q != user["messageId"] for q in linked):
+                raise CoSError("CoS generation belongs to a different question")
+        elif user.get("turnId") != turn:
             if not starts:
                 return None
-            if min(starts) <= users[0]["position"] or any(
-                    e["position"] <= users[0]["position"] for e in events if e.get("turnId") == turn):
-                raise CoSError("CoS turn predates the confirmed input")
+            if user.get("turnId") or any(e["position"] <= user["position"]
+                                         for e in events if e.get("turnId") == turn):
+                raise CoSError("CoS generation cannot be attributed to the confirmed input")
         return turn
 
     def stop_target(self):
         turn = self.turn()
-        if not turn or not any(e["kind"] == "user_message" and e.get("turnId") == turn
-                               for e in self.events.values()):
+        if not turn or not any(
+                (e["kind"] == "user_message" and e.get("turnId") == turn) or
+                (e["kind"] == "turn_start" and e.get("turnId") == turn and e.get("questionId"))
+                for e in self.events.values()):
             return None
         boundaries = [e for e in self.events.values() if e.get("turnId") == turn
                       and e["kind"] in ("turn_start", "turn_end")]
@@ -247,7 +255,9 @@ class ControlClient:
         if (not isinstance(row, dict) or row.get("id") != input_id or row.get("sessionId") != input_id
                 or row.get("model") != choice.model or row.get("reasoningEffort") != choice.effort):
             raise CoSError("CoS receipt does not match this input, session and picker selection")
-        if row.get("delivery") in ("not_sent", "unconfirmed") or row.get("state") in ("cancelled", "failed"):
+        state, delivery = row.get("state"), row.get("delivery")
+        if (delivery == "not_sent" or state in ("cancelled", "failed")
+                or (delivery == "unconfirmed" and state not in ("queued", "browser", "tool"))):
             raise CoSError("CoS input did not have a confirmed delivery; check the app before retrying")
 
     def run(self, model, text, *, timeout=120, cancelled=None):

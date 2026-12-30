@@ -83,6 +83,25 @@ class TurnTests(unittest.TestCase):
                     event(4, "turn_end", turnId="turn", outcome="completed"))
         self.assertEqual(self.r.result(), "done")
 
+    def test_native_question_marker_is_not_generation(self):
+        self.record(dict(self.confirmed(), turnId="section"),
+                    event(2, "turn_start", turnId="g-1", questionId="native"))
+        self.assertEqual(self.r.stop_target(), "g-1")
+        self.record(dict(answer(3), turnId="g-1"),
+                    event(4, "turn_end", turnId="g-1", outcome="completed"))
+        self.assertEqual(self.r.result(), "done")
+
+    def test_fast_final_before_question(self):
+        self.record(answer(0), dict(self.confirmed(), turnId=None),
+                    event(2, "turn_start", turnId="turn", questionId="native"),
+                    event(3, "turn_end", turnId="turn", outcome="completed"))
+        self.assertEqual(self.r.result(), "done")
+
+    def test_foreign_question_never_owns_generation(self):
+        self.record(self.confirmed(), event(2, "turn_start", turnId="turn", questionId="other"))
+        with self.assertRaises(CoSError):
+            self.r.stop_target()
+
     def test_foreign_user_input_refused(self):
         self.record(self.confirmed(), event(2, "user_message", inputId="foreign"))
         with self.assertRaises(CoSError):
@@ -214,6 +233,24 @@ class LoopbackTests(unittest.TestCase):
         self.assertEqual(path, "/v1/inputs")
         self.assertEqual((body["model"], body["reasoningEffort"]), ("model-a", "none"))
         self.assertNotIn("sessionId", body)
+
+    def test_wait_for_browser_ack_without_resending(self):
+        original = self.client.request
+        def request(method, path, *args, **kwargs):
+            reply = original(method, path, *args, **kwargs)
+            if path == "/v1/inputs":
+                reply["input"].update(state="browser", delivery="unconfirmed")
+            return reply
+        with patch.object(self.client, "request", side_effect=request):
+            self.assertEqual(self.client.run("cos/model-a/none", "test", timeout=3), "done")
+        self.assertEqual(len(self.posts), 1)
+
+    def test_settled_ambiguity_is_terminal(self):
+        choice = ControlClient.model_choices(self.catalog)[0]
+        for state in ("cancelled", "sent", "failed"):
+            with self.assertRaises(CoSError):
+                ControlClient.check_receipt(dict(id="a", sessionId="a", model=choice.model,
+                    reasoningEffort=choice.effort, state=state, delivery="unconfirmed"), "a", choice)
 
     def test_long_final_read_without_resend(self):
         self.long_reply = True

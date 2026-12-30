@@ -482,11 +482,21 @@ describe('sessions', () => {
 });
 
 describe('session events', () => {
+  it('links a generation to its recorded question across event pages', async () => {
+    await appendEvent(sessionId, { kind: 'user_message', source: 'extension', time: 70,
+      messageId: 'native-question', turnId: 'section', message: text('Question') });
+    await appendEvent(sessionId, { kind: 'turn_start', source: 'extension', time: 80, turnId: 'g-response' });
+    const page = await call(`/v1/sessions/${sessionId}/events?from=0&kinds=turn_start`);
+    expect(page.body.events).toMatchObject([{ turnId: 'g-response', questionId: 'native-question' }]);
+  });
+
   it('expands only a single requested final assistant message', async () => {
     const route = `/v1/sessions/${sessionId}/events?expandFinal=1`;
     for (const suffix of ['', '&limit=1', '&limit=2&kinds=assistant_message', '&limit=1&kinds=user_message']) {
       expect((await call(route + suffix)).status).toBe(400);
     }
+    const warning = await call('/v1/log?limit=1&level=warn');
+    expect(warning.body.entries[0].message).toBe('control API: refused expanded final read because it requires one assistant message');
     const expanded = await call(route + '&limit=1&kinds=assistant_message&from=0');
     expect(expanded.status).toBe(200);
     expect(expanded.body.events).toHaveLength(1);
