@@ -482,11 +482,13 @@ describe('sessions', () => {
 });
 
 describe('session events', () => {
+  // Writers own their sessions so retries and shuffled runs cannot change the shared history.
   it('links a generation to its recorded question across event pages', async () => {
-    await appendEvent(sessionId, { kind: 'user_message', source: 'extension', time: 70,
+    const { id: questionSessionId } = await createSession({ title: 'Question binding' });
+    await appendEvent(questionSessionId, { kind: 'user_message', source: 'extension', time: 70,
       messageId: 'native-question', turnId: 'section', message: text('Question') });
-    await appendEvent(sessionId, { kind: 'turn_start', source: 'extension', time: 80, turnId: 'g-response' });
-    const page = await call(`/v1/sessions/${sessionId}/events?from=0&kinds=turn_start`);
+    await appendEvent(questionSessionId, { kind: 'turn_start', source: 'extension', time: 80, turnId: 'g-response' });
+    const page = await call(`/v1/sessions/${questionSessionId}/events?from=0&kinds=turn_start`);
     expect(page.body.events).toMatchObject([{ turnId: 'g-response', questionId: 'native-question' }]);
   });
 
@@ -561,17 +563,19 @@ describe('session events', () => {
   });
 
   it('follows a session live from a seq cursor', async () => {
-    const first = await call(`/v1/sessions/${sessionId}/events?from=0&limit=100`);
+    const { id: cursorSessionId } = await createSession({ title: 'Live cursor' });
+    await appendEvent(cursorSessionId, { kind: 'note', source: 'app', time: 40, message: text('Initial note') });
+    const first = await call(`/v1/sessions/${cursorSessionId}/events?from=0&limit=100`);
     expect(first.body.events.length).toBeGreaterThan(0);
     const cursor = first.body.nextFrom;
     expect(cursor).toBe(Math.max(...first.body.events.map((event: { seq: number }) => event.seq)) + 1);
 
-    const idle = await call(`/v1/sessions/${sessionId}/events?from=${cursor}`);
+    const idle = await call(`/v1/sessions/${cursorSessionId}/events?from=${cursor}`);
     expect(idle.body.events).toEqual([]);
     expect(idle.body.nextFrom).toBe(cursor);
 
-    const added = await appendEvent(sessionId, { kind: 'note', source: 'app', time: 60, message: text('Later note') });
-    const next = await call(`/v1/sessions/${sessionId}/events?from=${cursor}`);
+    const added = await appendEvent(cursorSessionId, { kind: 'note', source: 'app', time: 60, message: text('Later note') });
+    const next = await call(`/v1/sessions/${cursorSessionId}/events?from=${cursor}`);
     expect(next.body.events).toHaveLength(1);
     expect(next.body.events[0]).toMatchObject({ kind: 'note', seq: added.seq, message: { text: 'Later note' } });
     expect(next.body.nextFrom).toBe(added.seq + 1);
