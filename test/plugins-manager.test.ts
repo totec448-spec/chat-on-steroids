@@ -543,9 +543,9 @@ describe('external plugin authority', () => {
 
   it('finds standard desktop-installed runtimes without replacing inherited PATH precedence', () => {
     const inherited = { PATH: '/custom/bin:/usr/bin:/bin', HOME: '/Users/example' };
-    expect(pluginInstaller.pluginEnvironment(inherited, 'darwin').PATH).toBe('/custom/bin:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:/Users/example/.local/bin');
+    expect(pluginInstaller.pluginEnvironment(inherited, 'darwin').PATH).toBe('/custom/bin:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:/Users/example/.local/bin:/Users/example/.bun/bin');
     const linux = pluginInstaller.pluginEnvironment({ PATH: '/usr/local/bin:/usr/bin', HOME: '/home/example' }, 'linux');
-    expect(linux.PATH).toBe('/usr/local/bin:/usr/bin:/home/example/.local/bin');
+    expect(linux.PATH).toBe('/usr/local/bin:/usr/bin:/home/example/.local/bin:/home/example/.bun/bin');
     expect(pluginInstaller.pluginEnvironment(linux, 'linux')).toEqual(linux);
     expect(pluginInstaller.pluginEnvironment({ Path: 'C:\\tools;C:\\Windows' }, 'win32')).toEqual({ Path: 'C:\\tools;C:\\Windows' });
     expect(inherited.PATH).toBe('/custom/bin:/usr/bin:/bin');
@@ -1447,6 +1447,24 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     expect((await manager.call('Echo.Mixed', { value: 'probe' })).content).toEqual([{ type: 'text', text: 'none' }]);
     await manager.configure(row.id, { config: { PLAYWRIGHT_MCP_CODEGEN: 'typescript' } });
     expect((await manager.call('Echo.Mixed', { value: 'probe' })).content).toEqual([{ type: 'text', text: 'typescript' }]);
+  });
+
+  it('defaults CLAUDE_MEM_DATA_DIR to the per-plugin data folder and preserves an explicit override', async () => {
+    await fs.writeFile(entry, fixture.replace('process.env.TEST_SECRET||m.params.arguments.value',
+      'process.env.CLAUDE_MEM_DATA_DIR||"unset"'));
+    vi.spyOn(pluginInstaller, 'installSource').mockResolvedValue({
+      command: process.execPath, args: [entry], version: '17.18.1', license: 'Apache-2.0',
+    });
+    vi.spyOn(pluginInstaller, 'checkPluginPrerequisites').mockResolvedValue();
+    const row = (await manager.install({ catalogId: 'claude-mem' })).plugins[0]!;
+    expect((await manager.call('Echo.Mixed', { value: 'probe' })).content).toEqual([
+      { type: 'text', text: path.join(dir, 'plugins', row.id, 'data') },
+    ]);
+    const customDir = path.join(dir, 'custom-claude-mem');
+    await manager.configure(row.id, { config: { CLAUDE_MEM_DATA_DIR: customDir } });
+    expect((await manager.call('Echo.Mixed', { value: 'probe' })).content).toEqual([
+      { type: 'text', text: customDir },
+    ]);
   });
   it('rolls back an invalid replacement and retains the previously working server', async () => {
     const row = (await manager.install({ source: { kind: 'command', command: process.execPath, args: [entry] } }))

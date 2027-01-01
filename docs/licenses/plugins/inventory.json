@@ -121,5 +121,28 @@
     ],
     "checkedOn": "2026-09-08",
     "bundledWithApp": false
+  },
+  {
+    "id": "claude-mem",
+    "package": "claude-mem",
+    "version": "17.18.1",
+    "license": "Apache-2.0",
+    "archive": "https://registry.npmjs.org/claude-mem/-/claude-mem-17.18.1.tgz",
+    "integrity": "sha512-cTpPf9hHqwMJFiI2dy1DZlcbCfH+HJ/YexB6L/+iGx+axxzEb9nYquPh7ESxHzmqWvDHvRAA3XDR3PjOUV9/vg==",
+    "notices": [
+      {
+        "file": "claude-mem-LICENSE",
+        "upstreamArchivePath": "package/LICENSE",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      },
+      {
+        "file": "claude-mem-NOTICE",
+        "upstreamArchivePath": "package/NOTICE",
+        "sha256": "35003c303ee484c77872fd45eb5d590ce679d1ae7ac5bb672d33069cca66685b"
+      }
+    ],
+    "checkedOn": "2027-01-01",
+    "bundledWithApp": false,
+    "repository": "https://github.com/thedotmack/claude-mem"
   }
 ]

@@ -4137,5 +4137,12 @@
   "An optional list of your own tabs": "自分のタブだけの任意の一覧",
   "A worker can choose to ask the browser for just the tabs it owns.": "ワーカーは、必要に応じて、自分が所有するタブだけをブラウザーに問い合わせられます。",
   "Faster long chats": "長いチャットが高速に",
-  "Chat history, file transfers and the browser worker do less repeated work.": "チャット履歴、ファイル転送、ブラウザーのワーカーが、同じ処理を繰り返さなくなりました。"
+  "Chat history, file transfers and the browser worker do less repeated work.": "チャット履歴、ファイル転送、ブラウザーのワーカーが、同じ処理を繰り返さなくなりました。",
+  "Local project-scoped memory backed by SQLite with progressive recall.": "SQLite を使用した段階的リコール対応のローカル・プロジェクト単位メモリ。",
+  "Install Node.js 20.19+ (or 22.12+) from https://nodejs.org/ and Bun 1.2.16+ from https://bun.sh/.": "https://nodejs.org/ から Node.js 20.19 以降（または 22.12 以降）を、https://bun.sh/ から Bun 1.2.16 以降をインストールしてください。",
+  "Memory data stays on your machine in a separate per-plugin data directory and survives plugin updates. Uninstall removes CoS-managed local data. Enable only the tools you want exposed.": "メモリデータはお使いの端末内のプラグイン専用データフォルダに保存され、プラグインの更新後も保持されます。アンインストールすると CoS 管理下のローカルデータは削除されます。公開したいツールのみを有効にしてください。",
+  "Claude-Mem requires Node.js 20.19+ (or 22.12+) and Bun 1.2.16+, but Node.js was not found. Install Node.js from https://nodejs.org/ and restart CoS.": "Claude-Mem には Node.js 20.19 以降（または 22.12 以降）と Bun 1.2.16 以降が必要ですが、Node.js が見つかりませんでした。https://nodejs.org/ から Node.js をインストールして CoS を再起動してください。",
+  "Claude-Mem requires Node.js 20.19+ (or 22.12+). Update Node.js from https://nodejs.org/ and restart CoS.": "Claude-Mem には Node.js 20.19 以降（または 22.12 以降）が必要です。https://nodejs.org/ から Node.js を更新して CoS を再起動してください。",
+  "Claude-Mem requires Bun 1.2.16+, which was not found. Install Bun from https://bun.sh/ and restart CoS.": "Claude-Mem には Bun 1.2.16 以降が必要ですが、見つかりませんでした。https://bun.sh/ から Bun をインストールして CoS を再起動してください。",
+  "Claude-Mem requires Bun 1.2.16+. Update Bun from https://bun.sh/ and restart CoS.": "Claude-Mem には Bun 1.2.16 以降が必要です。https://bun.sh/ から Bun を更新して CoS を再起動してください。"
 }

@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { unzipSync } from 'fflate';
 import { McpbManifestSchema } from './mcpb-manifest.js';
 import type { PluginSource } from '../../shared/plugins.js';
@@ -23,6 +23,8 @@ export function pluginEnvironment(inherited = getDefaultEnvironment(), platform 
       const directories = (envValue(env, 'PATH') ?? '').split(';').filter(Boolean);
       const userBin = path.win32.join(home, '.local', 'bin');
       if (!directories.some(directory => directory.toLowerCase() === userBin.toLowerCase())) directories.push(userBin);
+      const bunBin = path.win32.join(home, '.bun', 'bin');
+      if (!directories.some(directory => directory.toLowerCase() === bunBin.toLowerCase())) directories.push(bunBin);
       const managed = managedUvDirectory();
       if (managed && !directories.some(directory => directory.toLowerCase() === managed.toLowerCase())) directories.push(managed);
       setEnvValue(env, 'PATH', directories.join(';'));
@@ -36,7 +38,10 @@ export function pluginEnvironment(inherited = getDefaultEnvironment(), platform 
   if (platform === 'darwin') directories.push('/opt/homebrew/bin');
   directories.push('/usr/local/bin');
   const home = envValue(env, 'HOME');
-  if (home) directories.push(path.posix.join(home, '.local', 'bin'));
+  if (home) {
+    directories.push(path.posix.join(home, '.local', 'bin'));
+    directories.push(path.posix.join(home, '.bun', 'bin'));
+  }
   // The uv CoS downloads when none is installed (uv-runtime.ts); last, so a user's own uv wins.
   const managed = managedUvDirectory();
   if (managed) directories.push(managed);
@@ -226,6 +231,7 @@ export async function installSource(source: PluginSource, dir: string): Promise<
   )
     throw new Error('Specify a package name and an explicit version (no URLs or version ranges)');
   if (source.kind === 'npm') {
+    await checkPluginPrerequisites(source);
     // Use npm's JS entry point on Windows: .cmd files need a shell and untrusted shell interpolation is not acceptable.
     const node = await findExecutable('node');
     const args = [
@@ -290,9 +296,99 @@ export async function installSource(source: PluginSource, dir: string): Promise<
   throw new Error('Unsupported installation source');
 }
 
-async function findExecutable(name: string): Promise<string> {
-  for (const dir of pathEntries(pluginEnvironment())) {
-    const full = path.join(dir, name + (process.platform === 'win32' ? '.exe' : ''));
+export function parseSemver(output: string): [number, number, number] | null {
+  const match = /\bv?(\d+)\.(\d+)\.(\d+)\b/.exec(output.trim());
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+}
+
+export function isSupportedClaudeMemNode([major, minor]: readonly [number, number, number]): boolean {
+  return (major === 20 && minor >= 19) || (major === 22 && minor >= 12) || major > 22;
+}
+
+export function isSupportedClaudeMemBun([major, minor, patch]: readonly [number, number, number]): boolean {
+  return major > 1 || (major === 1 && (minor > 2 || (minor === 2 && patch >= 16)));
+}
+
+async function readRuntimeVersion(executable: string, args: string[], env: Record<string, string>): Promise<string> {
+  return await new Promise<string>((resolve, reject) => {
+    execFile(executable, args, { env, windowsHide: true, timeout: 5000 }, (error, stdout, stderr) => {
+      if (error) reject(error);
+      else resolve(`${stdout}\n${stderr}`.trim());
+    });
+  });
+}
+
+/** Verify extra runtime versions required by specific catalog recipes before installing or starting them. */
+export async function checkPluginPrerequisites(
+  source: PluginSource,
+  env = pluginEnvironment(),
+  platform = process.platform,
+  readVersion: (executable: string, args: string[], env: Record<string, string>) => Promise<string> = readRuntimeVersion,
+): Promise<void> {
+  if (source.kind !== 'npm' || source.package !== 'claude-mem') return;
+  let node: string;
+  try {
+    node = await findExecutable('node', env, platform);
+  } catch {
+    logWarn('plugins: refused claude-mem runtime check: node executable not found on PATH');
+    throw new Error(
+      'Claude-Mem requires Node.js 20.19+ (or 22.12+) and Bun 1.2.16+, but Node.js was not found. Install Node.js from https://nodejs.org/ and restart CoS.',
+    );
+  }
+  let nodeRaw = '';
+  try {
+    nodeRaw = await readVersion(node, ['-v'], env);
+  } catch (error) {
+    logWarn(`plugins: refused claude-mem runtime check: could not read node version (${error instanceof Error ? error.message : String(error)})`);
+    throw new Error(
+      'Claude-Mem requires Node.js 20.19+ (or 22.12+). Update Node.js from https://nodejs.org/ and restart CoS.',
+    );
+  }
+  const nodeVersion = parseSemver(nodeRaw);
+  if (!nodeVersion || !isSupportedClaudeMemNode(nodeVersion)) {
+    logWarn(`plugins: refused claude-mem runtime check: unsupported Node.js version ${JSON.stringify(nodeRaw.slice(0, 40))} (need ^20.19.0 || >=22.12.0)`);
+    throw new Error(
+      'Claude-Mem requires Node.js 20.19+ (or 22.12+). Update Node.js from https://nodejs.org/ and restart CoS.',
+    );
+  }
+
+  let bun: string;
+  try {
+    bun = await findExecutable('bun', env, platform);
+  } catch {
+    logWarn('plugins: refused claude-mem runtime check: bun executable not found on PATH');
+    throw new Error(
+      'Claude-Mem requires Bun 1.2.16+, which was not found. Install Bun from https://bun.sh/ and restart CoS.',
+    );
+  }
+  let bunRaw = '';
+  try {
+    bunRaw = await readVersion(bun, ['--version'], env);
+  } catch (error) {
+    logWarn(`plugins: refused claude-mem runtime check: could not read bun version (${error instanceof Error ? error.message : String(error)})`);
+    throw new Error(
+      'Claude-Mem requires Bun 1.2.16+. Update Bun from https://bun.sh/ and restart CoS.',
+    );
+  }
+  const bunVersion = parseSemver(bunRaw);
+  if (!bunVersion || !isSupportedClaudeMemBun(bunVersion)) {
+    logWarn(`plugins: refused claude-mem runtime check: unsupported Bun version ${JSON.stringify(bunRaw.slice(0, 40))} (need >=1.2.16)`);
+    throw new Error(
+      'Claude-Mem requires Bun 1.2.16+. Update Bun from https://bun.sh/ and restart CoS.',
+    );
+  }
+}
+
+async function findExecutable(name: string, env = pluginEnvironment(), platform = process.platform): Promise<string> {
+  const entries = platform === process.platform
+    ? pathEntries(env)
+    : (envValue(env, 'PATH') ?? '')
+        .split(platform === 'win32' ? ';' : ':')
+        .map((entry) => entry.trim().replace(/^"|"$/g, ''))
+        .filter(Boolean);
+  const join = platform === process.platform ? path.join : platform === 'win32' ? path.win32.join : path.posix.join;
+  for (const dir of entries) {
+    const full = join(dir, name + (platform === 'win32' ? '.exe' : ''));
     try {
       await fs.access(full);
       return full;

@@ -115,6 +115,22 @@ export const pluginCatalog: PluginCatalogEntry[] = [
       'Keep the Unity project open while using these tools. This community integration is maintained by Coplay/Aura and is not affiliated with Unity Technologies.',
     ],
   },
+  {
+    id: 'claude-mem',
+    name: 'Claude-Mem',
+    description: 'Local project-scoped memory backed by SQLite with progressive recall.',
+    icon: 'claude-mem',
+    color: '#3f8a7c',
+    source: { kind: 'npm', package: 'claude-mem', version: '17.18.1', args: ['mcp'] },
+    homepage: 'https://github.com/thedotmack/claude-mem',
+    license: 'Apache-2.0',
+    fields: [],
+    tools: ['search', 'timeline', 'get_observations', 'save_memory', 'important_workflow'],
+    instructions: [
+      'Install Node.js 20.19+ (or 22.12+) from https://nodejs.org/ and Bun 1.2.16+ from https://bun.sh/.',
+      'Memory data stays on your machine in a separate per-plugin data directory and survives plugin updates. Uninstall removes CoS-managed local data. Enable only the tools you want exposed.',
+    ],
+  },
 ];
 
 /** Reviewed notices belong to an exact distribution, never every version of a package. */
