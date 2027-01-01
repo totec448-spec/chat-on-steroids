@@ -9,13 +9,13 @@ The app and the browser extension in `extension/` are versioned together. **Relo
 extension after updating the app**. If their bridge protocols are incompatible,
 the app refuses the extension and asks you to reload the matching copy.
 
-## [2.1.62] — Send works on more ChatGPT layouts, a worker can list only its own tabs, failing call loops are stopped, and long chats run faster
-The Send button is found on translated ChatGPT pages, the message box is chosen correctly while a Project loads, a worker can list only the browser tabs it owns, and an agent that repeats a failing call or a failing patch is stopped with a clear message. Long chats, file transfers and the browser worker do less repeated work.
+## [2.1.62] — Send works on more ChatGPT layouts, a worker can choose to list only its own tabs, failing call loops are stopped, and long chats run faster
+The Send button is found on translated ChatGPT pages, the message box is chosen correctly while a Project loads, a worker can choose to list only the browser tabs it owns, and an agent that repeats a failing call or a failing patch is stopped with a clear message. Long chats, file transfers and the browser worker do less repeated work.
 ### 👉 After updating
 - Nothing to do. The browser extension updates itself. If you run the unpacked extension from a checkout, reload it: the Send button, message box and tab list changes are in the extension.
 ### ✨ New
 - **Identical failing calls and failing patch loops are stopped.** After two consecutive failures of the same tool with the same arguments, the next identical call returns `REPEAT_BLOCKED` without running. After three failed changes to one file, another change returns `MUTATION_RECOVERY_REQUIRED` until the agent has read the file. This covers direct patches and shell commands that the app handles as patches. (#2544)
-- **A worker can list only its own tabs.** `browser_tabs` with `action: 'list'` takes an optional `ownedOnly: true`. Ownership is checked before text filtering, counts and paging, anonymous callers are refused, and the extension checks read permission again after it queries the tabs. The default listing and the permissions are unchanged, and this is a filter, not isolation of profiles or cookies. (#2451)
+- **A worker can choose to list only its own tabs.** `browser_tabs` with `action: 'list'` takes an optional `ownedOnly: true`. Ownership is checked before text filtering, counts and paging, anonymous callers are refused, and the extension checks read permission again after it queries the tabs. The default listing and the permissions are unchanged, and this is a filter, not isolation of profiles or cookies. (#2451)
 ### 💪 Better
 - **The localized Send button is recognized.** On a ChatGPT page in another language, where the composer form has no `data-chatgpt-composer` mark, the app now finds Send by its submit control, so a worker launch no longer stops with "send not ready". (#2637, #2631)
 - **The right message box is chosen while a Project opens.** ChatGPT can keep the previous editor on the page while it mounts a new one. The app now requires exactly one usable message box across both layouts, ignores hidden and inert copies, and says `composer_unavailable` instead of `composer_missing` when an editor exists but cannot be used. Draft and Send checks are unchanged. (#2573)
@@ -39,7 +39,7 @@ The Send button is found on translated ChatGPT pages, the message box is chosen 
 - **@shayena84-byte** for the localized Send report with the DOM and log lines (#2631), and **@lavalava45** for the message box selection (#2573).
 - **@prascli** for naming the skipped model versions (#2639), **@wing9c** for the history Retry report (#2364) and **@umedjonkhudoiberdievvv-art** for the SFTP report (#2586).
 - **@zavorateam** for rebasing the Turkish notice and the listener identity work (#2630, #2628), and **@WexyS** for their first versions (#2417, #2411).
-- **@Gokuencinar** for the performance changes (#2518, #2519, #2520, #2521, #2522, #2523, #2524, #2525, #2526, #2527, #2528, #2529, #2530, #2532, #2533, #2635).
+- **@Gokuencinar** for the performance changes and a test fix (#2518, #2519, #2520, #2521, #2522, #2523, #2524, #2525, #2526, #2527, #2528, #2529, #2530, #2532, #2533, #2635).
 ## [2.1.61] — Compact & Resume back in Projects, queued messages that say why they wait, an optional usage chip, and a round of accessibility fixes
 Compact & Resume enters a Project again from ChatGPT's new sidebar, a queued message says what it is waiting for, an optional chip shows your ChatGPT usage limits beside the message box, and contrast, keyboard and screen reader fixes reach many screens. Windows Desktop tools can wait for and observe the screen, and an `apply_patch` move that fails no longer loses a binary file.
 ### 👉 After updating
