@@ -4130,5 +4130,12 @@
   "Waiting messages say why": "Tin nhắn đang chờ nêu lý do",
   "A queued message now says what it is waiting for.": "Tin nhắn trong hàng đợi giờ cho biết nó đang chờ gì.",
   "Usage limits in the composer": "Giới hạn sử dụng cạnh khung nhắn",
-  "An optional chip beside the message box shows your ChatGPT usage limits.": "Một chip tùy chọn cạnh khung nhắn hiển thị giới hạn sử dụng ChatGPT của bạn."
+  "An optional chip beside the message box shows your ChatGPT usage limits.": "Một chip tùy chọn cạnh khung nhắn hiển thị giới hạn sử dụng ChatGPT của bạn.",
+  "Send works on translated ChatGPT pages, a worker can list only its own tabs, and long chats run faster.": "Gửi hoạt động trên các trang ChatGPT đã dịch, một worker có thể chỉ liệt kê các tab của chính nó, và các cuộc trò chuyện dài chạy nhanh hơn.",
+  "Send works on translated pages": "Gửi hoạt động trên trang đã dịch",
+  "The Send button is found in other languages, and the right message box is chosen while a Project opens.": "Nút Gửi được nhận ra ở các ngôn ngữ khác, và khi mở một dự án, ô nhập tin nhắn đúng sẽ được chọn.",
+  "List only your own tabs": "Chỉ liệt kê tab của chính bạn",
+  "A worker can ask the browser for just the tabs it owns.": "Một worker có thể yêu cầu trình duyệt chỉ những tab thuộc về nó.",
+  "Faster long chats": "Cuộc trò chuyện dài nhanh hơn",
+  "Chat history, file transfers and the browser worker do less repeated work.": "Lịch sử trò chuyện, việc truyền tệp và worker của trình duyệt lặp lại ít việc hơn."
 }

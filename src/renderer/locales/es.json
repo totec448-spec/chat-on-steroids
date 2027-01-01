@@ -4300,5 +4300,12 @@
   "Waiting messages say why": "Los mensajes en espera dicen por qué",
   "A queued message now says what it is waiting for.": "Un mensaje en cola ahora indica qué está esperando.",
   "Usage limits in the composer": "Límites de uso junto al mensaje",
-  "An optional chip beside the message box shows your ChatGPT usage limits.": "Un chip opcional junto al cuadro de mensaje muestra tus límites de uso de ChatGPT."
+  "An optional chip beside the message box shows your ChatGPT usage limits.": "Un chip opcional junto al cuadro de mensaje muestra tus límites de uso de ChatGPT.",
+  "Send works on translated ChatGPT pages, a worker can list only its own tabs, and long chats run faster.": "Enviar funciona en las páginas traducidas de ChatGPT, un subagente puede listar solo sus propias pestañas y los chats largos van más rápido.",
+  "Send works on translated pages": "Enviar funciona en páginas traducidas",
+  "The Send button is found in other languages, and the right message box is chosen while a Project opens.": "El botón Enviar se encuentra en otros idiomas y, al abrir un proyecto, se elige el cuadro de mensaje correcto.",
+  "List only your own tabs": "Lista solo tus propias pestañas",
+  "A worker can ask the browser for just the tabs it owns.": "Un subagente puede pedir al navegador solo las pestañas que le pertenecen.",
+  "Faster long chats": "Chats largos más rápidos",
+  "Chat history, file transfers and the browser worker do less repeated work.": "El historial del chat, las transferencias de archivos y el subagente del navegador repiten menos trabajo."
 }

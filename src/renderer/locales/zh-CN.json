@@ -4130,5 +4130,12 @@
   "Waiting messages say why": "等待中的消息会说明原因",
   "A queued message now says what it is waiting for.": "排队的消息现在会显示它在等待什么。",
   "Usage limits in the composer": "输入框旁显示用量上限",
-  "An optional chip beside the message box shows your ChatGPT usage limits.": "输入框旁的可选小标签会显示 ChatGPT 的用量上限。"
+  "An optional chip beside the message box shows your ChatGPT usage limits.": "输入框旁的可选小标签会显示 ChatGPT 的用量上限。",
+  "Send works on translated ChatGPT pages, a worker can list only its own tabs, and long chats run faster.": "在已翻译的 ChatGPT 页面上也能发送，子智能体可以只列出自己的标签页，长聊天也更快了。",
+  "Send works on translated pages": "已翻译的页面也能发送",
+  "The Send button is found in other languages, and the right message box is chosen while a Project opens.": "在其他语言中也能找到发送按钮，打开项目时会选中正确的消息输入框。",
+  "List only your own tabs": "只列出自己的标签页",
+  "A worker can ask the browser for just the tabs it owns.": "子智能体可以只向浏览器请求它自己拥有的标签页。",
+  "Faster long chats": "长聊天更快",
+  "Chat history, file transfers and the browser worker do less repeated work.": "聊天记录、文件传输和浏览器子智能体减少了重复工作。"
 }

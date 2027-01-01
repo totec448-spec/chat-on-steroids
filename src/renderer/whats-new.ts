@@ -14,6 +14,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.1.62': {
+    lead: () => t("Send works on translated ChatGPT pages, a worker can list only its own tabs, and long chats run faster."),
+    highlights: [
+      { icon: 'i-check-circle', title: () => t("Send works on translated pages"), text: () => t("The Send button is found in other languages, and the right message box is chosen while a Project opens.") },
+      { icon: 'i-browser', title: () => t("List only your own tabs"), text: () => t("A worker can ask the browser for just the tabs it owns.") },
+      { icon: 'i-bolt', title: () => t("Faster long chats"), text: () => t("Chat history, file transfers and the browser worker do less repeated work.") }
+    ]
+  },
   '2.1.61': {
     lead: () => t("Compact & Resume works again in the new ChatGPT sidebar, queued messages say why they wait, and an optional chip shows your ChatGPT usage."),
     highlights: [
