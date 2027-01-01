@@ -4131,11 +4131,11 @@
   "A queued message now says what it is waiting for.": "キュー内のメッセージが、何を待っているかを表示します。",
   "Usage limits in the composer": "入力欄の横に使用上限を表示",
   "An optional chip beside the message box shows your ChatGPT usage limits.": "メッセージ欄の横に表示できる任意のチップで、ChatGPT の使用上限を確認できます。",
-  "Send works on translated ChatGPT pages, a worker can list only its own tabs, and long chats run faster.": "翻訳された ChatGPT ページでも送信でき、ワーカーは自分のタブだけを一覧でき、長いチャットが速くなりました。",
+  "Send works on translated ChatGPT pages, a worker can choose to list only its own tabs, and long chats run faster.": "翻訳された ChatGPT ページでも送信でき、ワーカーは必要に応じて自分のタブだけを一覧でき、長いチャットが速くなりました。",
   "Send works on translated pages": "翻訳されたページでも送信できます",
   "The Send button is found in other languages, and the right message box is chosen while a Project opens.": "他の言語でも送信ボタンを見つけ、プロジェクトを開くときに正しいメッセージ欄を選びます。",
-  "List only your own tabs": "自分のタブだけを一覧表示",
-  "A worker can ask the browser for just the tabs it owns.": "ワーカーは、自分が所有するタブだけをブラウザーに問い合わせられます。",
+  "An optional list of your own tabs": "自分のタブだけの任意の一覧",
+  "A worker can choose to ask the browser for just the tabs it owns.": "ワーカーは、必要に応じて、自分が所有するタブだけをブラウザーに問い合わせられます。",
   "Faster long chats": "長いチャットが高速に",
   "Chat history, file transfers and the browser worker do less repeated work.": "チャット履歴、ファイル転送、ブラウザーのワーカーが、同じ処理を繰り返さなくなりました。"
 }

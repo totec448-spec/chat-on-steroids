@@ -4386,11 +4386,11 @@
   "A queued message now says what it is waiting for.": "Сообщение в очереди теперь показывает, чего оно ждёт.",
   "Usage limits in the composer": "Лимиты использования у поля ввода",
   "An optional chip beside the message box shows your ChatGPT usage limits.": "Необязательный чип рядом с полем сообщения показывает лимиты использования ChatGPT.",
-  "Send works on translated ChatGPT pages, a worker can list only its own tabs, and long chats run faster.": "Отправка работает на переведённых страницах ChatGPT, воркер может перечислять только свои вкладки, а длинные чаты работают быстрее.",
+  "Send works on translated ChatGPT pages, a worker can choose to list only its own tabs, and long chats run faster.": "Отправка работает на переведённых страницах ChatGPT, воркер может по желанию перечислять только свои вкладки, а длинные чаты работают быстрее.",
   "Send works on translated pages": "Отправка работает на переведённых страницах",
   "The Send button is found in other languages, and the right message box is chosen while a Project opens.": "Кнопка отправки находится и в других языках, а при открытии проекта выбирается правильное поле сообщения.",
-  "List only your own tabs": "Только свои вкладки",
-  "A worker can ask the browser for just the tabs it owns.": "Воркер может запросить у браузера только те вкладки, которыми он владеет.",
+  "An optional list of your own tabs": "Необязательный список своих вкладок",
+  "A worker can choose to ask the browser for just the tabs it owns.": "Воркер может по желанию запросить у браузера только те вкладки, которыми он владеет.",
   "Faster long chats": "Длинные чаты быстрее",
   "Chat history, file transfers and the browser worker do less repeated work.": "История чата, передача файлов и воркер браузера меньше повторяют одну и ту же работу."
 }

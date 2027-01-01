@@ -4131,11 +4131,11 @@
   "A queued message now says what it is waiting for.": "排隊的訊息現在會顯示它在等待什麼。",
   "Usage limits in the composer": "輸入框旁顯示用量上限",
   "An optional chip beside the message box shows your ChatGPT usage limits.": "輸入框旁的選用小標籤會顯示 ChatGPT 的用量上限。",
-  "Send works on translated ChatGPT pages, a worker can list only its own tabs, and long chats run faster.": "在已翻譯的 ChatGPT 頁面上也能傳送，子代理可以只列出自己的分頁，長對話也更快了。",
+  "Send works on translated ChatGPT pages, a worker can choose to list only its own tabs, and long chats run faster.": "在已翻譯的 ChatGPT 頁面上也能傳送，子代理可以選擇只列出自己的分頁，長對話也更快了。",
   "Send works on translated pages": "已翻譯的頁面也能傳送",
   "The Send button is found in other languages, and the right message box is chosen while a Project opens.": "在其他語言中也能找到傳送按鈕，開啟專案時會選用正確的訊息輸入框。",
-  "List only your own tabs": "只列出自己的分頁",
-  "A worker can ask the browser for just the tabs it owns.": "子代理可以只向瀏覽器要求它自己擁有的分頁。",
+  "An optional list of your own tabs": "可選用的自有分頁清單",
+  "A worker can choose to ask the browser for just the tabs it owns.": "子代理可以選擇只向瀏覽器要求它自己擁有的分頁。",
   "Faster long chats": "長對話更快",
   "Chat history, file transfers and the browser worker do less repeated work.": "聊天記錄、檔案傳輸與瀏覽器子代理減少了重複的工作。"
 }

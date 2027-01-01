@@ -4216,11 +4216,11 @@
   "A queued message now says what it is waiting for.": "Eine eingereihte Nachricht sagt jetzt, worauf sie wartet.",
   "Usage limits in the composer": "Nutzungslimits beim Schreiben",
   "An optional chip beside the message box shows your ChatGPT usage limits.": "Ein optionaler Chip neben dem Nachrichtenfeld zeigt deine ChatGPT-Nutzungslimits.",
-  "Send works on translated ChatGPT pages, a worker can list only its own tabs, and long chats run faster.": "Senden funktioniert auf übersetzten ChatGPT-Seiten, ein Worker kann nur seine eigenen Tabs auflisten, und lange Chats laufen schneller.",
+  "Send works on translated ChatGPT pages, a worker can choose to list only its own tabs, and long chats run faster.": "Senden funktioniert auf übersetzten ChatGPT-Seiten, ein Worker kann auf Wunsch nur seine eigenen Tabs auflisten, und lange Chats laufen schneller.",
   "Send works on translated pages": "Senden klappt auf übersetzten Seiten",
   "The Send button is found in other languages, and the right message box is chosen while a Project opens.": "Die Senden-Schaltfläche wird in anderen Sprachen gefunden, und beim Öffnen eines Projekts wird das richtige Nachrichtenfeld gewählt.",
-  "List only your own tabs": "Nur die eigenen Tabs auflisten",
-  "A worker can ask the browser for just the tabs it owns.": "Ein Worker kann den Browser nur nach den Tabs fragen, die ihm gehören.",
+  "An optional list of your own tabs": "Optionale Liste der eigenen Tabs",
+  "A worker can choose to ask the browser for just the tabs it owns.": "Ein Worker kann beim Browser auf Wunsch nur die Tabs abfragen, die ihm gehören.",
   "Faster long chats": "Schnellere lange Chats",
   "Chat history, file transfers and the browser worker do less repeated work.": "Chat-Verlauf, Dateiübertragungen und der Browser-Worker wiederholen weniger Arbeit."
 }

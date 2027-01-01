@@ -4131,11 +4131,11 @@
   "A queued message now says what it is waiting for.": "대기열의 메시지가 무엇을 기다리는지 이제 표시합니다.",
   "Usage limits in the composer": "입력창 옆의 사용 한도",
   "An optional chip beside the message box shows your ChatGPT usage limits.": "선택 사항인 칩이 메시지 입력창 옆에 ChatGPT 사용 한도를 보여 줍니다.",
-  "Send works on translated ChatGPT pages, a worker can list only its own tabs, and long chats run faster.": "번역된 ChatGPT 페이지에서도 보내기가 작동하고, 워커가 자신의 탭만 나열할 수 있으며, 긴 채팅이 더 빨라집니다.",
+  "Send works on translated ChatGPT pages, a worker can choose to list only its own tabs, and long chats run faster.": "번역된 ChatGPT 페이지에서도 보내기가 작동하고, 워커가 원하면 자신의 탭만 나열할 수 있으며, 긴 채팅이 더 빨라집니다.",
   "Send works on translated pages": "번역된 페이지에서도 보내기 작동",
   "The Send button is found in other languages, and the right message box is chosen while a Project opens.": "다른 언어에서도 보내기 버튼을 찾고, 프로젝트를 열 때 올바른 메시지 입력란을 고릅니다.",
-  "List only your own tabs": "내 탭만 나열",
-  "A worker can ask the browser for just the tabs it owns.": "워커는 브라우저에 자신이 소유한 탭만 요청할 수 있습니다.",
+  "An optional list of your own tabs": "내 탭만 나열하는 선택 기능",
+  "A worker can choose to ask the browser for just the tabs it owns.": "워커는 원하면 브라우저에 자신이 소유한 탭만 요청할 수 있습니다.",
   "Faster long chats": "긴 채팅이 더 빨라짐",
   "Chat history, file transfers and the browser worker do less repeated work.": "채팅 기록, 파일 전송, 브라우저 워커가 같은 작업을 덜 반복합니다."
 }

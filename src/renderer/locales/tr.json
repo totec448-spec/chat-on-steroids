@@ -4216,11 +4216,11 @@
   "A queued message now says what it is waiting for.": "Sıradaki bir ileti artık neyi beklediğini gösteriyor.",
   "Usage limits in the composer": "Kullanım sınırları ileti kutusunun yanında",
   "An optional chip beside the message box shows your ChatGPT usage limits.": "İsteğe bağlı bir çip, ileti kutusunun yanında ChatGPT kullanım sınırlarını gösteriyor.",
-  "Send works on translated ChatGPT pages, a worker can list only its own tabs, and long chats run faster.": "Gönder düğmesi çevrilmiş ChatGPT sayfalarında çalışıyor, yardımcı ajan yalnızca kendi sekmelerini listeleyebiliyor ve uzun sohbetler daha hızlı.",
+  "Send works on translated ChatGPT pages, a worker can choose to list only its own tabs, and long chats run faster.": "Gönder düğmesi çevrilmiş ChatGPT sayfalarında çalışıyor, yardımcı ajan isterse yalnızca kendi sekmelerini listeleyebiliyor ve uzun sohbetler daha hızlı.",
   "Send works on translated pages": "Çevrilmiş sayfalarda Gönder çalışıyor",
   "The Send button is found in other languages, and the right message box is chosen while a Project opens.": "Gönder düğmesi başka dillerde de bulunuyor ve bir proje açılırken doğru mesaj kutusu seçiliyor.",
-  "List only your own tabs": "Yalnızca kendi sekmelerini listele",
-  "A worker can ask the browser for just the tabs it owns.": "Yardımcı ajan tarayıcıdan yalnızca kendisine ait sekmeleri isteyebilir.",
+  "An optional list of your own tabs": "Kendi sekmelerinin isteğe bağlı listesi",
+  "A worker can choose to ask the browser for just the tabs it owns.": "Yardımcı ajan isterse tarayıcıdan yalnızca kendisine ait sekmeleri isteyebilir.",
   "Faster long chats": "Daha hızlı uzun sohbetler",
   "Chat history, file transfers and the browser worker do less repeated work.": "Sohbet geçmişi, dosya aktarımları ve tarayıcı yardımcısı aynı işi daha az tekrarlıyor."
 }
