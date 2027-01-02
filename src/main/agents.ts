@@ -3947,6 +3947,7 @@ function beginRevival(agent: Agent, label?: string): WorkerAssignment {
     .map((message) => message.text).join('\n\n').slice(0, MAX_TASK_CHARS);
   agent.info.result = null;
   agent.info.state = 'waking';
+  agent.info.wokenAt = Date.now();
   // `sleptAt` stays: the worker is still stopped while waking, and that timestamp is what tells
   // a turn the page reports *now* apart from the page replaying the turn that ended before the
   // sleep. It is cleared by the revival's own proof, in noteAgentAlive().

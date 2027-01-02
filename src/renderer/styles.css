@@ -5064,6 +5064,15 @@ select option::checkmark { order: 1; margin-inline-start: auto; color: var(--ink
 .agent-plan-step[data-status='in_progress'] > summary { color: var(--ink); }
 .agent-plan-step[data-status='in_progress'] .agent-plan-marker { border-color: var(--ink); color: var(--ink); }
 .agent-plan-step[data-status='completed'] .agent-plan-marker { color: var(--soft); border-color: transparent; }
+.helper-row { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 6px 7px; border: 0; border-radius: 7px; background: transparent; color: var(--soft); font: inherit; text-align: left; cursor: pointer; }
+.helper-row:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.helper-row:disabled { cursor: default; }
+.helper-row:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.helper-dot { flex: none; width: 8px; height: 8px; margin: 0 5px; border-radius: 50%; background: var(--accent); }
+.helper-row:is([data-state='invited'], [data-state='waking'], [data-state='detached']) .helper-dot { background: var(--faint); }
+.helper-row[data-state='failed'] .helper-dot { background: var(--red); }
+.helper-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.helper-state, .helper-time { flex: none; color: var(--faint); font-size: calc(12px * var(--text-scale, 1)); font-variant-numeric: tabular-nums; }
 .agent-plan-details { padding: 0 14px 10px 32px; color: var(--faint); font-size: calc(12px * var(--text-scale, 1)); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* A step handed to the person (#1695): one card in the timeline and in the list above the composer. */
 /* The card is the row: it lines up with the messages and carries its own surface, so the open

@@ -1041,6 +1041,8 @@ export interface AgentInfo {
    * chat it opened for the slot, which happens before that chat has said anything.
    */
   activatedAt: number | null;
+  /** When its chat last gave a sleeping worker more work: where the current job's running time starts. */
+  wokenAt?: number;
   finishedAt: number | null;
   /** Current completion report; cleared when work resumes. Prior reports remain in history/inbox. */
   result: string | null;

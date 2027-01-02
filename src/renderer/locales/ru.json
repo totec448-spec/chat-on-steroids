@@ -4392,5 +4392,9 @@
   "An optional list of your own tabs": "Необязательный список своих вкладок",
   "A worker can choose to ask the browser for just the tabs it owns.": "Воркер может по желанию запросить у браузера только те вкладки, которыми он владеет.",
   "Faster long chats": "Длинные чаты быстрее",
-  "Chat history, file transfers and the browser worker do less repeated work.": "История чата, передача файлов и воркер браузера меньше повторяют одну и ту же работу."
+  "Chat history, file transfers and the browser worker do less repeated work.": "История чата, передача файлов и воркер браузера меньше повторяют одну и ту же работу.",
+  "Helpers": "Помощники",
+  "Waking up": "Просыпается",
+  "Working, its tab is closed": "Работает, вкладка закрыта",
+  "Open this helper’s chat": "Открыть чат этого помощника"
 }

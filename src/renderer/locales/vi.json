@@ -4137,5 +4137,9 @@
   "An optional list of your own tabs": "Danh sách tab của chính bạn (tùy chọn)",
   "A worker can choose to ask the browser for just the tabs it owns.": "Một worker có thể chọn chỉ yêu cầu trình duyệt những tab thuộc về nó.",
   "Faster long chats": "Cuộc trò chuyện dài nhanh hơn",
-  "Chat history, file transfers and the browser worker do less repeated work.": "Lịch sử trò chuyện, việc truyền tệp và worker của trình duyệt lặp lại ít việc hơn."
+  "Chat history, file transfers and the browser worker do less repeated work.": "Lịch sử trò chuyện, việc truyền tệp và worker của trình duyệt lặp lại ít việc hơn.",
+  "Helpers": "Trợ thủ",
+  "Waking up": "Đang thức dậy",
+  "Working, its tab is closed": "Đang làm việc, tab của nó đã đóng",
+  "Open this helper’s chat": "Mở cuộc trò chuyện của trợ thủ này"
 }

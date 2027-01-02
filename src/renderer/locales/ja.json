@@ -4137,5 +4137,9 @@
   "An optional list of your own tabs": "自分のタブだけの任意の一覧",
   "A worker can choose to ask the browser for just the tabs it owns.": "ワーカーは、必要に応じて、自分が所有するタブだけをブラウザーに問い合わせられます。",
   "Faster long chats": "長いチャットが高速に",
-  "Chat history, file transfers and the browser worker do less repeated work.": "チャット履歴、ファイル転送、ブラウザーのワーカーが、同じ処理を繰り返さなくなりました。"
+  "Chat history, file transfers and the browser worker do less repeated work.": "チャット履歴、ファイル転送、ブラウザーのワーカーが、同じ処理を繰り返さなくなりました。",
+  "Helpers": "ヘルパー",
+  "Waking up": "再開しています",
+  "Working, its tab is closed": "作業中（タブは閉じています）",
+  "Open this helper’s chat": "このヘルパーのチャットを開く"
 }

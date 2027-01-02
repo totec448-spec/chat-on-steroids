@@ -4307,5 +4307,9 @@
   "An optional list of your own tabs": "Lista opcional de tus propias pestañas",
   "A worker can choose to ask the browser for just the tabs it owns.": "Un subagente puede optar por pedir al navegador solo las pestañas que le pertenecen.",
   "Faster long chats": "Chats largos más rápidos",
-  "Chat history, file transfers and the browser worker do less repeated work.": "El historial del chat, las transferencias de archivos y el subagente del navegador repiten menos trabajo."
+  "Chat history, file transfers and the browser worker do less repeated work.": "El historial del chat, las transferencias de archivos y el subagente del navegador repiten menos trabajo.",
+  "Helpers": "Ayudantes",
+  "Waking up": "Despertando",
+  "Working, its tab is closed": "Trabajando, su pestaña está cerrada",
+  "Open this helper’s chat": "Abrir el chat de este ayudante"
 }

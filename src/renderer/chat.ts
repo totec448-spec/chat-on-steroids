@@ -28,6 +28,7 @@ import { requestName } from './name-dialog.js';
 import { KIND_ICON } from './agent-activity.js';
 import { createFilePanel } from './file-panel.js';
 import { initCommitDialog } from './commit-dialog.js';
+import { renderHelpersCard } from './helpers-card.js';
 import { renderAgentPlan } from './agent-plan.js';
 import { keepStepFocus, renderUserRequestsDock, userRequestCard, type UserRequestActions } from './user-requests.js';
 import { USER_REQUEST_ID, type UserRequestView } from '../shared/user-requests.js';
@@ -3882,6 +3883,7 @@ let controlsAskedAt = 0;
 const RUNNING_CONTROLS_RECHECK_MS = 20_000;
 async function refreshSessionControls(): Promise<void> {
   controlsRefreshNeeded = false;
+  paintLiveHelpers();
   const id = selectedId, generation = ++controlsGeneration;
   const askedAt = controlsAskedAt = Date.now();
   const planHost = $('agentPlan');
@@ -8696,8 +8698,15 @@ async function showExtensionPath(): Promise<void> {
   }
 }
 
+function paintLiveHelpers(): void {
+  renderHelpersCard($('liveHelpers'), sessions.find(row => row.id === selectedId)?.conversationId, swarm,
+    agent => agent.conversationId ? sessions.find(row => row.conversationId === agent.conversationId)?.id ?? null : null,
+    id => { void selectSession(id); });
+}
+
 function paintSwarm(state: SwarmState): void {
   swarm = state;
+  paintLiveHelpers();
   paintStateLine();
   // Session rows borrow their live badge from the swarm, so a worker that just went to sleep
   // must not keep saying "active" until some unrelated session update repaints the list.
@@ -11170,6 +11179,7 @@ export function initChat(next: Deps): void {
     jump.addEventListener('click', jumpToLatest);
     dock.append(jump); pane.append(dock);
   }
+  setInterval(() => { if (!$('liveHelpers').hidden && !document.hidden) paintLiveHelpers(); }, 1000);
   $('createPlan').addEventListener('click', () => {
     // The toolbar toggle only arms planning; Send/Enter generates from the draft.
     if (taskPlans.has(draftKey())) dismissTaskPlan();

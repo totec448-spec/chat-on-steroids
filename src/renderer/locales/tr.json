@@ -4222,5 +4222,9 @@
   "An optional list of your own tabs": "Kendi sekmelerinin isteğe bağlı listesi",
   "A worker can choose to ask the browser for just the tabs it owns.": "Yardımcı ajan isterse tarayıcıdan yalnızca kendisine ait sekmeleri isteyebilir.",
   "Faster long chats": "Daha hızlı uzun sohbetler",
-  "Chat history, file transfers and the browser worker do less repeated work.": "Sohbet geçmişi, dosya aktarımları ve tarayıcı yardımcısı aynı işi daha az tekrarlıyor."
+  "Chat history, file transfers and the browser worker do less repeated work.": "Sohbet geçmişi, dosya aktarımları ve tarayıcı yardımcısı aynı işi daha az tekrarlıyor.",
+  "Helpers": "Yardımcılar",
+  "Waking up": "Uyanıyor",
+  "Working, its tab is closed": "Çalışıyor, sekmesi kapalı",
+  "Open this helper’s chat": "Bu yardımcının sohbetini aç"
 }
