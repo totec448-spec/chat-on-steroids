@@ -14558,10 +14558,11 @@
         'Attachment upload was not confirmed. Check the unsent draft and any file error in ChatGPT before trying again.'
       ), uploadFailure || 'attachment-upload-unconfirmed');
       await Promise.resolve();
+      // The detail is one fixed reason code (never draft text or file names), so a report says which check refused (#2644).
       if (!onTarget() || !draftCurrent() || sendText(CLF_DOM.composerText()) !== sendText(input.text)) return fail(t(
         'content_delivery_draft_preserved',
         'The composer changed; your draft was preserved'
-      ));
+      ), !onTarget() ? 'composer-draft-target-revoked' : draft.currentFailure?.() || 'composer-draft-expected-text-mismatch');
       const previousUserId = CLF_DOM.messages().filter(row => row.role === 'user').at(-1)?.id;
       rememberUserSend();
       const submittedText = sendText(CLF_DOM.composerText());

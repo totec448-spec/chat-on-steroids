@@ -17,7 +17,7 @@ interface DomApi {
   temporaryChatReady(): boolean;
   confirmTemporaryChatIntroduction(): void;
   errors(): Array<{ text: string; recoverable: boolean; blocking?: boolean }>;
-  captureComposerDraft(text: string, current?: () => boolean): { current(): boolean; clear(): Promise<boolean>; withdraw(): boolean; dispose(): void; attachments(nodes: Element[]): void };
+  captureComposerDraft(text: string, current?: () => boolean): { current(): boolean; currentFailure(): string | null; clear(): Promise<boolean>; withdraw(): boolean; dispose(): void; attachments(nodes: Element[]): void };
   visibleModelSelection(): { model: string; reasoningEffort?: string } | null;
   hasComposerAttachments(): boolean;
   stopGeneration(current: () => boolean): boolean;
@@ -261,6 +261,103 @@ describe('one native HTML edit for prepared text', () => {
     box.replaceWith(box.cloneNode(true));
     expect(draft.current()).toBe(false);
     draft.dispose();
+  });
+
+  // #2644: a goal helper message is text only, yet ChatGPT's composer host can carry an aria-busy element
+  // (a spinner, a disabled Send) and the lease then refused with "The composer changed".
+  describe('busy composer markers (#2644)', () => {
+    const host = () => document.querySelector('form')!;
+    const busy = () => { const node = document.createElement('div'); node.setAttribute('aria-busy', 'true'); host().append(node); return node; };
+    const tile = () => {
+      const node = document.createElement('button'); node.type = 'button'; node.setAttribute('aria-label', 'Remove file 1: app.webp');
+      node.addEventListener('click', () => node.remove()); host().append(node); return node;
+    };
+    it('keeps a text-only draft current while an aria-busy element is in the composer host', async () => {
+      const draft = api.captureComposerDraft('Exact app prompt');
+      busy();
+      expect(draft.current()).toBe(true);
+      expect(draft.currentFailure()).toBeNull();
+      document.execCommand = command => { if (command === 'delete') box.replaceChildren(); return true; };
+      expect(await draft.clear()).toBe(true);
+      draft.dispose();
+    });
+    it('refuses a draft that holds attachments while the composer is aria-busy, and names it', () => {
+      const draft = api.captureComposerDraft('Exact app prompt');
+      draft.attachments([tile()]);
+      expect(draft.current()).toBe(true);
+      const marker = busy();
+      expect(draft.current()).toBe(false);
+      expect(draft.currentFailure()).toBe('composer-draft-upload-busy');
+      marker.remove();
+      expect(draft.current()).toBe(true);
+      draft.dispose();
+    });
+    it('does not clear a draft that holds attachments while the composer is aria-busy', async () => {
+      const draft = api.captureComposerDraft('Exact app prompt');
+      const node = tile(); draft.attachments([node]);
+      busy();
+      expect(await draft.clear()).toBe(false);
+      expect(node.isConnected).toBe(true); expect(box.textContent).toBe('Exact app prompt');
+      draft.dispose();
+    });
+    it.each(['[role="progressbar"]', '[data-inline-file-uploading]'])('still refuses a text-only draft while %s is in the composer host', selector => {
+      const draft = api.captureComposerDraft('Exact app prompt');
+      const marker = document.createElement('div');
+      if (selector.startsWith('[role')) marker.setAttribute('role', 'progressbar'); else marker.setAttribute('data-inline-file-uploading', '');
+      host().append(marker);
+      expect(draft.current()).toBe(false);
+      expect(draft.currentFailure()).toBe('composer-draft-upload-progress');
+      draft.dispose();
+    });
+    it('still refuses a draft with attachments while a progressbar shows', () => {
+      const draft = api.captureComposerDraft('Exact app prompt');
+      draft.attachments([tile()]);
+      const marker = document.createElement('div'); marker.setAttribute('role', 'progressbar'); host().append(marker);
+      expect(draft.current()).toBe(false);
+      expect(draft.currentFailure()).toBe('composer-draft-upload-progress');
+      draft.dispose();
+    });
+    it('reports an attachment tile the lease does not own', () => {
+      const draft = api.captureComposerDraft('Exact app prompt');
+      tile();
+      expect(draft.current()).toBe(false);
+      expect(draft.currentFailure()).toBe('composer-draft-file-tiles-changed');
+      draft.dispose();
+    });
+    it('still revokes a busy-tolerant text-only draft after a text change or a remount', () => {
+      const draft = api.captureComposerDraft('Exact app prompt');
+      busy();
+      expect(draft.current()).toBe(true);
+      box.textContent = 'Different';
+      expect(draft.currentFailure()).toBe('attachment-draft-changed-text');
+      box.textContent = 'Exact app prompt';
+      box.replaceWith(box.cloneNode(true));
+      expect(draft.current()).toBe(false);
+      expect(draft.currentFailure()).toBe('attachment-draft-changed-editor-replaced');
+      draft.dispose();
+    });
+    it('still revokes a busy-tolerant text-only draft after a trusted user edit', () => {
+      const host = document.querySelector('form')!;
+      const listen = vi.spyOn(host, 'addEventListener');
+      const draft = api.captureComposerDraft('Exact app prompt');
+      busy();
+      expect(draft.current()).toBe(true);
+      // JSDOM cannot synthesize trusted browser events. Exercise the captured listener's predicate.
+      const handler = listen.mock.calls.find(([type]) => type === 'pointerdown')?.[1] as EventListener;
+      expect(handler).toBeTypeOf('function');
+      handler.call(host, { isTrusted: true } as Event);
+      expect(draft.current()).toBe(false);
+      expect(draft.currentFailure()).toBe('attachment-draft-changed-trusted-interaction');
+      draft.dispose(); listen.mockRestore();
+    });
+    it('reports a revoked target before any busy marker', () => {
+      let live = true;
+      const draft = api.captureComposerDraft('Exact app prompt', () => live);
+      busy(); live = false;
+      expect(draft.current()).toBe(false);
+      expect(draft.currentFailure()).toBe('attachment-draft-changed-target-revoked');
+      draft.dispose();
+    });
   });
 });
 
