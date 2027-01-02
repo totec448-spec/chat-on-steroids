@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto';
 import type { AgentInfo, AgentMessage, AgentState, ReasoningEffort, SwarmState } from '../shared/session.js';
 import { REASONING_EFFORTS, isReasoningEffort } from '../shared/session.js';
 import { getConfig } from './config.js';
+import { goalArmedFor, goalDrivingMode } from './goal.js';
 import { setWorkerSlotSource, workerSlotsRefusal } from './chats-at-once.js';
 import { liveConnectorName } from './mcp/surfaces.js';
 import { workerBrief, workerOwnTask } from '../shared/worker-brief.js';
@@ -1685,7 +1686,7 @@ function globalFreeWorkerSlots(): number {
  * A prime that delegated half its task is not finished with it. Its workers report back into
  * this same conversation, so asking for the next Goal/Loop step while they run decides it from
  * a context that is about to change and then types the instruction into a chat that is still
- * being worked on. Off by default: a chat with no run, and a run with no workers, behave
+ * being worked on. Goal always waits; Loop waits when the setting is on. A chat with no run, and a run with no workers, behave
  * exactly as they did before.
  *
  * This is the one rule, owned here because worker state lives here. The page asks it over
@@ -1693,10 +1694,13 @@ function globalFreeWorkerSlots(): number {
  * the user through the same `goalWaitFor` reason.
  */
 export function waitingForSubAgents(conversationId: string | null | undefined): boolean {
-  const working = workingWorkers(runForConversation(conversationId));
+  const run = runForConversation(conversationId);
+  if (!conversationId || run?.primeConversationId !== conversationId) return false;
+  const working = workingWorkers(run);
   // The Goal step reviewer (#1832) holds by itself, whatever the setting, but only within its own limit.
   if (working.some(agent => reviewerHolding(agent))) return true;
-  return getConfig().multiAgent.waitForSubAgents === true && working.some(agent => agent.info.reviewer !== true);
+  const goal = goalArmedFor(conversationId) && goalDrivingMode(conversationId) === 'goal';
+  return (goal || getConfig().multiAgent.waitForSubAgents === true) && working.some(agent => agent.info.reviewer !== true);
 }
 
 /** Until when this chat's working Goal step reviewer holds its next step (#1832), or null when none does. */

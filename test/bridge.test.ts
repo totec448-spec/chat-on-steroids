@@ -18953,7 +18953,7 @@ describe('the goal loop over the bridge', () => {
    * that owns worker state; the pickup tree asks it by deferring the reload rather than spending
    * it, and both surfaces describe the same wait. Off, everything below is exactly what it was.
    */
-  it.each([true, false] as const)('waits for this chat’s own workers only when the setting asks (waitForSubAgents=%s)', async waiting => {
+  it.each([true, false] as const)('waits for this chat’s own workers in Goal whatever the setting, and in Loop only when it asks (waitForSubAgents=%s)', async setting => {
     vi.useFakeTimers();
     try {
       await pair();
@@ -18961,7 +18961,7 @@ describe('the goal loop over the bridge', () => {
       const workerChat = 'cafe0094-0000-4000-8000-000000000094';
       const previous = getConfig();
       await saveConfig({ ...previous, goal: { ...previous.goal, enabled: true, mode: 'goal' },
-        multiAgent: { ...previous.multiAgent, enabled: true, waitForSubAgents: waiting, recoverAgentTabs: false } });
+        multiAgent: { ...previous.multiAgent, enabled: true, waitForSubAgents: setting, recoverAgentTabs: false } });
       const recorded = await request('POST', '/events', { body: { conversationId: chat, events: [
         { kind: 'user_message', time: Date.now(), text: 'keep going', messageId: 'm-wait-user' },
         { kind: 'turn_start', time: Date.now(), turnId: 'g-wait' },
@@ -18974,17 +18974,23 @@ describe('the goal loop over the bridge', () => {
       spawn({ workers: [{ task: 'carry the second half of this chat’s work' }], caller: { conversationId: chat } });
       expect(bindConversation('worker-1', workerChat)).toBe(true);
 
-      const held = { reason: 'workers' }, settling = { reason: 'settling' };
-      expect((await sessionControlsFor(sessionId)).goalWait).toEqual(waiting ? held : settling);
+      const held = { reason: 'workers' };
+      expect((await sessionControlsFor(sessionId)).goalWait).toEqual(held);
       expect((await request('GET', `/activity?conversationId=${chat}`)).body.goal.wait)
-        .toEqual(waiting ? held : settling);
+        .toEqual(held);
+
+      const { setGoalSwitchNow } = await import('../src/main/goal.js');
+      const { waitingForSubAgents } = await import('../src/main/agents.js');
+      await setGoalSwitchNow(chat, 'loop', true);
+      expect(waitingForSubAgents(chat)).toBe(setting);
+      await setGoalSwitchNow(chat, 'goal', true);
 
       // A wait is a delay, never a spent step: the debt is untouched, so the sweep after the
       // last worker stops still finds it owed with the whole backoff ahead of it.
       await vi.advanceTimersByTimeAsync(120_001);
       await sweepStaleSwarm(Date.now());
       const firstSweep = ((await request('GET', '/status')).body.repairs ?? []).filter((row: any) => row.conversationId === chat);
-      expect(firstSweep).toEqual(waiting ? [] : [expect.objectContaining({ conversationId: chat, reason: 'goal' })]);
+      expect(firstSweep).toEqual([]);
 
       finishAgent({ conversationId: workerChat }, 'second half done');
       expect((await sessionControlsFor(sessionId)).goalWait).not.toEqual(held);
@@ -19239,6 +19245,9 @@ describe('the goal loop over the bridge', () => {
     }) as never;
     try {
       await recordFinalForTest(to, 'g-shadow-repaired');
+      // Goal waits for the run's workers, so the one kept across the resume has to be done first.
+      expect(bindConversation('worker-1', 'cafe0034-0000-4000-8000-000000000034')).toBe(true);
+      finishAgent({ conversationId: 'cafe0034-0000-4000-8000-000000000034' }, 'done');
       const drafted = await request('POST', '/goal/draft', {
         body: { conversationId: to, turnId: 'g-shadow-repaired', clientId: 'shadow-goal-tab' }
       });
