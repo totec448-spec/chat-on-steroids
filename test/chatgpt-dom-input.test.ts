@@ -20,6 +20,7 @@ interface DomApi {
   captureComposerDraft(text: string, current?: () => boolean): { current(): boolean; clear(): Promise<boolean>; withdraw(): boolean; dispose(): void; attachments(nodes: Element[]): void };
   visibleModelSelection(): { model: string; reasoningEffort?: string } | null;
   hasComposerAttachments(): boolean;
+  composerAttachmentNames(): string[];
   stopGeneration(current: () => boolean): boolean;
   inspectModelSettings(current?: () => boolean, failure?: (reason: string, skippedVersions?: string[]) => void, cleanupCurrent?: () => boolean): Promise<Array<{id: string; label: string; efforts: string[]}> | null>;
   send(options?: { acceptanceTimeoutMs?: number; stillCurrent?: () => boolean; beforeSend?: () => Promise<boolean>;
@@ -1860,6 +1861,30 @@ describe('native image readiness', () => {
     if (change === 'outside attachments') host.removeAttribute('data-composer-attachments');
     document.querySelector('form')!.append(host);
     expect(api.hasComposerAttachments()).toBe(false);
+  });
+  // ChatGPT's page of 2027-01-02: the tile holds the picture alone, renamed and with no text, so no name was found in it.
+  it.each([
+    { scenario: 'the picture', expected: true },
+    { scenario: 'another pixel size', height: 1080 },
+    { scenario: 'another picture beside it', extra: true },
+    { scenario: 'a tile labelled with another name', alt: 'other(20270102-052555).webp' }
+  ])('sends a pasted picture whose tile shows only the picture ($scenario)', async ({ height = 1079, extra = false, alt, expected = false }: { height?: number; extra?: boolean; alt?: string; expected?: boolean }) => {
+    const input = upload(); input.accept = '';
+    const draft = api.captureComposerDraft('Exact app prompt'), name = 'image(20270102-052555).webp';
+    const tile = (label: string, shown = label) => `<div><button type="button" aria-label="${label}"><span><img alt="${shown}" src="data:image/png;base64,Yg=="><span aria-hidden="true"></span></span></button><button type="button" aria-label="${label} entfernen"></button></div>`;
+    input.addEventListener('change', () => {
+      input.form!.insertAdjacentHTML('beforeend', `<div data-composer-attachments=""><div>${tile(name, alt)}${extra ? tile('mine.png') : ''}</div></div>`);
+      const image = input.form!.querySelector('[data-composer-attachments] img')!;
+      for (const [key, value] of Object.entries({ complete: true, naturalWidth: 1919, naturalHeight: height })) Object.defineProperty(image, key, { value });
+    });
+    const settled = vi.fn();
+    const delivery = api.uploadImages([], () => true, draft, [new dom.window.File([pngBytes(1919, 1079)], 'image.png', { type: 'image/png' })]);
+    void delivery.then(settled);
+    if (expected) await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    else await vi.advanceTimersByTimeAsync(600_000);
+    await expect(delivery).resolves.toBe(expected);
+    if (expected) { expect(api.composerAttachmentNames()).toEqual([name]); expect(draft.current()).toBe(true); }
+    draft.dispose();
   });
   it.each([false, true])('uses the current composer upload kind with dynamic ids (files=%s)', async files => {
     const input = upload(); input.id = '_r_photo_';

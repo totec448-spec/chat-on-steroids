@@ -3244,6 +3244,9 @@ var CLF_DOM = (() => {
         const open = actions[0], label = open.getAttribute('aria-label');
         const removal = (button.getAttribute('aria-label') || '').trim();
         const shownNames = [...tileParent.querySelectorAll('span')].filter(node => !node.children.length).map(node => node.textContent);
+        // A picture's tile shows only the picture: its name is the picture's alternative text, with no text beside it.
+        // Without it every pasted picture waited out its time and was never sent (2027-01-02).
+        shownNames.push(...[...open.querySelectorAll('img[alt]')].map(node => node.getAttribute('alt')).filter(Boolean));
         // The name the tile shows, which its open button's label must be. On some accounts that label is
         // the name twice ("a.htmla.html", Spanish ChatGPT, #1986): every file waited out its 10 minutes.
         // Only that exact doubling is accepted besides the name itself.
@@ -3498,9 +3501,11 @@ var CLF_DOM = (() => {
     const name = composerFileName(button);
     if (!name?.startsWith(stem) || !name.endsWith(extension) ||
         !/^\(\d{8}-\d{6}\)$/.test(name.slice(stem.length, name.length - extension.length))) return null;
-    const tile = button.closest('[data-composer-attachments] [role="button"][aria-label]');
+    // Either one labelled tile holding the remove button, or (since January 2027) an open button and the remove button side by side.
+    const labelled = button.closest('[data-composer-attachments] [role="button"][aria-label]');
+    const tile = labelled || button.parentElement;
     const areas = host.querySelectorAll('[data-composer-attachments]');
-    if (!tile || areas.length !== 1 || areas[0].querySelectorAll('button').length !== 1) return null;
+    if (!tile || areas.length !== 1 || tile === areas[0] || areas[0].querySelectorAll('button').length !== (labelled ? 1 : 2)) return null;
     const previews = areas[0].querySelectorAll('img');
     if (previews.length !== 1 || !tile.contains(previews[0]) || previews[0].getAttribute('alt') !== name) return null;
     return previews[0];
