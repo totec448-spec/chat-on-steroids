@@ -21,6 +21,7 @@ import { logError, logInfo, logWarn } from '../logger.js';
 import { markStartup } from '../startup-timing.js';
 import { ago, POLL_FRESH_MS, readClientStatus, readPollHealth } from './health.js';
 import { locateBinary } from './locate.js';
+import { stopOrphanedTunnelClients } from './orphans.js';
 import { proxyEnvironment, proxyForLog } from './proxy.js';
 import { noteTunnelClientConnected } from './route-settle.js';
 import { createTunnelWorkDir } from './workdir.js';
@@ -325,6 +326,8 @@ async function startOpenAiTunnel(opts: TunnelStartOptions): Promise<TunnelHandle
     throw new TunnelError('Add your OpenAI tunnel API key first.');
   }
 
+  // Not waited for: this app's own client is never one of these.
+  void stopOrphanedTunnelClients(opts.settings.tunnelId, opts.label ? `${opts.label} tunnel` : 'tunnel');
   const workDir = await createTunnelWorkDir();
   const healthFile = path.join(workDir, 'health.url');
 
