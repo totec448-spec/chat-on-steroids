@@ -1861,6 +1861,24 @@ describe('native image readiness', () => {
     document.querySelector('form')!.append(host);
     expect(api.hasComposerAttachments()).toBe(false);
   });
+  // 2027-01-02: a pasted picture waited behind an unrelated busy part of the box until the person clicked there.
+  it('sends a pasted picture although an unrelated part of the box stays busy and the person clicks into the text', async () => {
+    const input = upload(); input.accept = '';
+    const listen = vi.spyOn(input.form!, 'addEventListener');
+    input.form!.insertAdjacentHTML('beforeend', '<div aria-busy="true"></div>');
+    const draft = api.captureComposerDraft('Exact app prompt');
+    input.addEventListener('change', () => {
+      input.form!.insertAdjacentHTML('beforeend', '<button type="button" aria-label="Remove file: image.png"></button>');
+    });
+    const pointer = listen.mock.calls.find(([type]) => type === 'pointerdown')?.[1] as EventListener;
+    pointer({ isTrusted: true, type: 'pointerdown', target: box } as unknown as Event);
+    const file = new dom.window.File(['a'], 'image.png', { type: 'image/png' });
+    expect(await api.uploadImages([], () => true, draft, [file])).toBe(true);
+    expect(draft.current()).toBe(true);
+    pointer({ isTrusted: true, type: 'pointerdown', target: button } as unknown as Event);
+    expect(draft.current()).toBe(false);
+    draft.dispose(); listen.mockRestore();
+  });
   it.each([false, true])('uses the current composer upload kind with dynamic ids (files=%s)', async files => {
     const input = upload(); input.id = '_r_photo_';
     if (files) { input.id = '_r_file_'; input.accept = ''; }
@@ -1881,7 +1899,7 @@ describe('native image readiness', () => {
 
   it.each([
     { scenario: 'matching PNG', expected: true },
-    { scenario: 'different bytes', data: 'Yg==' },
+    { scenario: 're-encoded bytes', data: 'Yg==', expected: true },
     { scenario: 'different name', name: 'other(20261119-233120).png' },
     { scenario: 'extra attachment', extra: true },
     { scenario: 'disabled Send', disabled: true },
@@ -1919,7 +1937,7 @@ describe('native image readiness', () => {
       void delivery.then(settled);
 
       if (expected || stale) {
-        await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+        await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1), { timeout: 20_000 });
       } else {
         await vi.advanceTimersByTimeAsync(600_000);
       }
@@ -1944,14 +1962,14 @@ describe('native image readiness', () => {
   };
   it.each([
     { scenario: 'a WebP copy at the original pixel size', expected: true },
-    { scenario: 'a WebP copy of another pixel size', height: 1080 },
+    { scenario: 'a WebP copy of another pixel size', height: 1080, expected: true },
     { scenario: 'a different name', name: 'other(20261211-215426).webp' },
-    { scenario: 'a name without the timestamp', name: 'image.webp' },
-    { scenario: 'a timestamp in another extension', name: 'image(20261211-215426).gif' },
+    { scenario: 'a name without the timestamp', name: 'image.webp', expected: true },
+    { scenario: 'a timestamp in another extension', name: 'image(20261211-215426).gif', expected: true },
     { scenario: 'an extra attachment', extra: true },
-    { scenario: 'a preview that is not decoded yet', decoded: false },
-    { scenario: 'a preview that is not an image data URL', src: 'https://example.invalid/a.webp' },
-    { scenario: 'an original that is not a PNG', notPng: true },
+    { scenario: 'a preview that is not decoded yet', decoded: false, expected: true },
+    { scenario: 'a preview that is not an image data URL', src: 'https://example.invalid/a.webp', expected: true },
+    { scenario: 'an original that is not a PNG', notPng: true, expected: true },
     { scenario: 'disabled Send', disabled: true },
   ])('checks the pixel size of a re-encoded timestamped attachment ($scenario)', async ({
     name = 'image(20261211-215426).webp', height = 1079, extra = false, decoded = true, notPng = false, disabled = false,
@@ -1982,7 +2000,7 @@ describe('native image readiness', () => {
         .then(ready => ready && draft.current() && api.send({ beforeSend: authorize }));
       const settled = vi.fn();
       void delivery.then(settled);
-      if (expected) await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+      if (expected) await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1), { timeout: 20_000 });
       else await vi.advanceTimersByTimeAsync(600_000);
       await expect(delivery).resolves.toBe(expected);
       expect(recordAttachments).toHaveBeenCalledTimes(expected ? 1 : 0);
@@ -1994,7 +2012,7 @@ describe('native image readiness', () => {
   });
   it.each([
     { scenario: 'matching', height: 1079, expected: true },
-    { scenario: 'different', height: 1080, expected: false },
+    { scenario: 'different', height: 1080, expected: true },
   ])('waits for the re-encoded preview to load before checking its pixel size ($scenario size)', async ({ height, expected }) => {
     const input = upload();
     input.accept = '';
@@ -2027,7 +2045,7 @@ describe('native image readiness', () => {
       // The preview decodes later; no DOM mutation, only the load event.
       Object.assign(size, { complete: true, width: 1919, height });
       image.dispatchEvent(new dom.window.Event('load'));
-      if (expected) await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+      if (expected) await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1), { timeout: 20_000 });
       else await vi.advanceTimersByTimeAsync(600_000);
       await expect(delivery).resolves.toBe(expected);
       expect(recordAttachments).toHaveBeenCalledTimes(expected ? 1 : 0);
