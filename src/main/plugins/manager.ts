@@ -14,7 +14,7 @@ import { DEFAULT_PLUGIN_LONGEST_CALL_SECONDS, MAX_PLUGIN_LONGEST_CALL_SECONDS } 
 import { installSource, pluginEnvironment, resolveGithub, stopInstallers, type InstalledLaunch } from './installer.js';
 import { terminateProcessTree } from '../exec.js';
 import { pluginCatalog, reviewedPluginLicense } from './catalog.js';
-import sharp from 'sharp';
+import sharp from '../sharp.js';
 import { hasRasterSignature } from '../fsops.js';
 import { pluginExposure } from './exposure.js';
 import { logInfo, logWarn } from '../logger.js';

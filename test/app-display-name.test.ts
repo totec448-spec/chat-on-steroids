@@ -154,6 +154,10 @@ it('preserves literal package identity and the display-only state projection', (
   expect(read('src/renderer/main.ts')).toContain('applyAppBrand(next.displayName ?? APP_DISPLAY_NAME)');
   expect(read('src/renderer/index.html')).not.toContain('(dev)');
   expect((main + read('src/main/app-brand.ts')).replace(/\/\/[^\n]*/g, '')).not.toMatch(/app\.setName\s*\(|app\.setPath\s*\(|app\.name\s*=/);
+  expect(builder.files).toEqual(expect.arrayContaining(['!node_modules/@janhapke/sharp-electron/**/*']));
+  expect((builder.linux as { files: Array<Record<string, unknown>> }).files).toEqual(expect.arrayContaining([
+    expect.objectContaining({ from: 'resources/packaging/native/linux/${arch}/node_modules', to: 'node_modules' })
+  ]));
 });
 
 // The user's idea: a development build reads as a badge beside the name, not as "(dev)" glued to it.

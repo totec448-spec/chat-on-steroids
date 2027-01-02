@@ -5,7 +5,7 @@
  * height, scale_factor } INSIDE the outer envelope's data. No screenshot data,
  * even a malformed one, may be written to disk or echoed in an error.
  */
-import sharp from 'sharp';
+import sharp from '../sharp.js';
 import { imageMime, validateImageStructure } from '../fsops.js';
 import { MAX_DECODED_IMAGE_BYTES, MAX_DECODED_IMAGE_PIXELS } from '../codex/view-image.js';
 import type { LinuxDesktopEnvelope } from './linux-screenshot-backend.js';

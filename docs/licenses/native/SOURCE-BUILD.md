@@ -2,10 +2,11 @@
 
 `sources.json` maps each archive to its URL, version, applicable OS and SHA-256. Verify
 `SHA256SUMS.txt` before extracting. Keep embedded subprojects and notices. Source retains
-its original licenses. The application consumes the published sharp 0.35.6/@img binaries
-without modifying their machine code. Windows and Unix use different dependency versions
-even though both report libvips 8.18.8. The inventory retains earlier source versions
-as an inclusive set; use the current build revisions below and each target's versions.json.
+its original licenses. Plain Node, Linux ARM64, macOS and Windows use the published
+sharp 0.35.6 / @img packages (libvips 8.18.8). Electron on Linux x64 instead selects
+the symbol-isolated `@janhapke/sharp-electron` 0.35.4-electron.1 build (Sharp 0.35.4 / libvips 8.18.6), whose renamed
+`sharp-upstream` fallback and target-specific optional packages remain at Sharp 0.35.4 / libvips 1.3.3. The cumulative inventory retains both source
+sets; use the build revision that matches the actual runtime selected by the app.
 
 ## Source preparation
 
@@ -25,6 +26,31 @@ tried only when cairographics.org fails; the pinned SHA-256 decides either way. 
 GVDB uses GNOME's GitHub mirror at the same pinned commit after the GitLab archive
 endpoint returned HTTP 406. Its archive bytes, size and SHA-256 are unchanged; all
 14 archived files also match that commit's Git tree.
+
+## Electron/Linux x64 GLib isolation
+
+The Electron Linux binary loads the host's GLib for GTK. Upstream Sharp's prebuilt
+libvips also exports symbols from a bundled GLib, which can collide with Electron's
+copy and crash the process on the first compressed-image decode. The app therefore
+selects `@janhapke/sharp-electron` 0.35.4-electron.1 on Linux x64. Its source repository
+is pinned at `f7afa507bfc6975bad73ed9c6a8ee5c3be88b848` and included as
+`sharp-electron-f7afa507.tar.gz`; the `sharp` 0.35.4 and `sharp-libvips` 1.3.3 upstream
+source archives above/below supply its git submodules. The package's patches rename
+the private GLib symbols in libvips and Sharp before rebuilding the native binding.
+
+Rebuild the patched package from that repository with Docker available:
+
+```sh
+git clone --recurse-submodules https://github.com/janhapke/sharp-electron.git
+cd sharp-electron
+git checkout f7afa507bfc6975bad73ed9c6a8ee5c3be88b848
+npm install
+npm run build
+```
+
+Keep the patched `.node` addon and adjacent `libvips-cpp.so.8.18.6` together. The
+application uses this build only on Linux x64; Linux ARM64 and non-Linux targets keep
+the upstream Sharp runtime until a matching patched build is available.
 
 ## macOS and Linux
 
@@ -94,7 +120,9 @@ retaining exported interfaces and library names. Under application resources:
 
 - Windows: `app.asar.unpacked/node_modules/@img/sharp-win32-{x64|arm64}/lib/`, with
   `libvips-42.dll` and `libvips-cpp-8.18.8.dll`.
-- Linux: `app.asar.unpacked/node_modules/@img/sharp-libvips-linux-{x64|arm64}/lib/`.
+- Electron/Linux x64: `app.asar.unpacked/node_modules/@janhapke/sharp-electron/linux-x64/sharp/src/build/Release/`, with
+  `sharp-linux-x64-0.35.4.node` and adjacent `libvips-cpp.so.8.18.6`.
+- Linux ARM64: `app.asar.unpacked/node_modules/@img/sharp-libvips-linux-arm64/lib/`.
 - macOS: `app.asar.unpacked/node_modules/@img/sharp-libvips-darwin-{x64|arm64}/lib/`
   under `Chat On Steroids.app/Contents/Resources`.
 
