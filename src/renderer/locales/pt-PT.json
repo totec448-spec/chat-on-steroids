@@ -4307,5 +4307,9 @@
   "An optional list of your own tabs": "Lista opcional dos próprios separadores",
   "A worker can choose to ask the browser for just the tabs it owns.": "Um worker pode optar por pedir ao navegador apenas os separadores que lhe pertencem.",
   "Faster long chats": "Conversas longas mais rápidas",
-  "Chat history, file transfers and the browser worker do less repeated work.": "O histórico da conversa, as transferências de ficheiros e o worker do navegador repetem menos trabalho."
+  "Chat history, file transfers and the browser worker do less repeated work.": "O histórico da conversa, as transferências de ficheiros e o worker do navegador repetem menos trabalho.",
+  "Helpers": "Ajudantes",
+  "Waking up": "A despertar",
+  "Working, its tab is closed": "A trabalhar, o separador está fechado",
+  "Open this helper’s chat": "Abrir o chat deste ajudante"
 }

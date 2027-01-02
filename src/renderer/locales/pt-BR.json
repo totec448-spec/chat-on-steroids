@@ -4307,5 +4307,9 @@
   "An optional list of your own tabs": "Lista opcional das próprias abas",
   "A worker can choose to ask the browser for just the tabs it owns.": "Um worker pode optar por pedir ao navegador apenas as abas que pertencem a ele.",
   "Faster long chats": "Chats longos mais rápidos",
-  "Chat history, file transfers and the browser worker do less repeated work.": "O histórico do chat, as transferências de arquivos e o worker do navegador repetem menos trabalho."
+  "Chat history, file transfers and the browser worker do less repeated work.": "O histórico do chat, as transferências de arquivos e o worker do navegador repetem menos trabalho.",
+  "Helpers": "Ajudantes",
+  "Waking up": "Despertando",
+  "Working, its tab is closed": "Trabalhando, a aba está fechada",
+  "Open this helper’s chat": "Abrir o chat deste ajudante"
 }
