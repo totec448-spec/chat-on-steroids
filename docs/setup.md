@@ -96,6 +96,8 @@ It then serves these routes on `127.0.0.1` only:
 - `GET /v1/sessions` (up to 50 per page, `cursor`) and `GET /v1/sessions/{id}` (`live=1` adds what the app is doing or waiting for in that chat: the running turn, the deadlines it is holding and the compaction it is in or has just finished): recorded chats;
 - `GET /v1/sessions/{id}/events` (up to 100 per page, `kinds`, `before`/`after` by each event's `position`, or `from` by `seq` to follow a chat live): messages, tool calls and turns, with message text cut at 4,000 characters and tool text at 2,000. A `chat_error` for ChatGPT's history limit carries `retryAt`, the first time ChatGPT said it may be retried;
 - `GET /v1/sessions/{id}/events/stream` (`from` by `seq`, `kinds`): the same events pushed as [Server-Sent Events](https://html.spec.whatwg.org/multipage/server-sent-events.html), so a caller does not have to poll. It sends what is recorded from `from` on (the first event when omitted), then each new or revised event as it is written. Each frame has `id` (the event's `seq`), `event` (its kind) and `data` (the same JSON as the paged read); a reconnect with `Last-Event-ID` continues after that event. Idle streams carry a comment line every 15 seconds. At most four streams are open at once (a fifth gets `503 busy`), and each ends after 30 minutes, when the API is switched off, or when its reader falls too far behind, with a last `end` frame whose `data.reason` says which (`max_duration`, `stopped`, `slow_consumer`, `session_gone`, `error`): reconnect to continue;
+- On the paged events route, a `turn_start` can include `questionId`, the recorded user message ID for that generation. A native question’s section ID can differ from the response turn ID.
+- The paged events route accepts `expandFinal=1` only with `limit=1&kinds=assistant_message`. It returns up to 256,000 UTF-16 units of a recorded final message after masking. Stored truncation remains visible. Other messages and SSE keep their existing limits.
 - `GET /v1/inputs` (`state`, `limit`): the message outbox;
 - `GET /v1/agents`: the multi-agent run;
 - `GET /v1/log` (`limit`, `level`, `since`, inclusive): the in-memory Activity log;
@@ -159,6 +161,30 @@ Requests need `Authorization: Bearer <token>`. Any request with a browser `Origi
 A read that waits on something the app cannot answer within 15 seconds gets `504 timeout`, and `/v1/health` keeps answering (within the same rate limit), so a caller can tell an app that is waiting from one that is not running. An app frozen outright answers nothing.
 Turning the switch off, or quitting, stops the listener and removes both files. A crash can leave
 them behind, so a caller should treat a refused connection as "not running".
+
+### Using the API with Hermes Agent
+
+Hermes Agent can call the local Control API as an external tool. CoS is not an OpenAI-compatible
+model endpoint: its event stream contains recorded chat events, not token deltas, and the model
+list is an account-observed picker snapshot, not a list of API model identifiers.
+
+For a local agent integration:
+
+1. Enable the Control API and, only if you want the agent to send messages, Allow actions.
+   Check `/v1/health` before using the action routes. Keep the endpoint and token on this machine.
+2. Read `/v1/models` and let the person choose one published model and effort pair. If the
+   catalog is not ready, refresh it in CoS. Do not substitute another model or effort when the
+   selected pair is refused.
+3. Send an ordinary message through `POST /v1/inputs` with a new UUID; follow the returned local
+   session, input receipt and turn events. A 202 is admission, not delivery or completion.
+4. Treat incomplete, stopped, failed or truncated results as such. A stream disconnect does not
+   authorize a second send. Stop a specific running turn by its `turnId`, or withdraw a pending
+   input when the API permits it. On a provider restriction, stop the affected workflow.
+
+This uses the same outbox, browser and permission controls as the app. It does not grant extra
+model availability, context length or usage allowance. Hermes' own Codex provider stays separate;
+CoS does not automatically install a Hermes model-provider plugin. See the
+[experimental optional adapter](../integrations/hermes/README.md) for the delegated-text draft.
 
 ## Projects on a server (SSH)
 

@@ -282,6 +282,10 @@ async function sessionDetail(id: string, params: URLSearchParams): Promise<Contr
 // ---------------------------------------------------------------- events
 
 export function projectEvent(event: SessionEvent): ControlApiEvent {
+  return projectEventText(event, false);
+}
+
+function projectEventText(event: SessionEvent, expandFinal: boolean): ControlApiEvent {
   const base: ControlApiEvent = {
     seq: event.seq,
     // Where the row sits in history. A revised message keeps its first position but carries its
@@ -312,7 +316,7 @@ export function projectEvent(event: SessionEvent): ControlApiEvent {
       };
     }
     case 'assistant_message':
-      return { ...base, message: stored(event.message), messageId: event.messageId, final: event.final, state: event.state, resolvedModel: event.resolvedModel };
+      return { ...base, message: stored(event.message, expandFinal && event.final ? 256_000 : TEXT_CAP), messageId: event.messageId, final: event.final, state: event.state, resolvedModel: event.resolvedModel };
     case 'native_image':
       return { ...base, previewStatus: event.previewStatus, width: event.width, height: event.height };
     case 'progress':
@@ -366,8 +370,12 @@ export function projectEvent(event: SessionEvent): ControlApiEvent {
 
 /** One row that cannot be read must not take the rest of the page with it. */
 export function projectReadableEvent(event: SessionEvent): ControlApiEvent {
+  return readableEvent(event, false);
+}
+
+function readableEvent(event: SessionEvent, expandFinal: boolean): ControlApiEvent {
   try {
-    return projectEvent(event);
+    return projectEventText(event, expandFinal);
   } catch {
     return { seq: event.seq, position: event.seq, time: event.time, kind: event.kind, source: event.source, unreadable: true };
   }
@@ -376,20 +384,35 @@ export function projectReadableEvent(event: SessionEvent): ControlApiEvent {
 async function sessionEvents(id: string, params: URLSearchParams): Promise<ControlApiEvents> {
   const query = parseQuery(params, {
     from: integer(0, 10_000_000).optional(),
+    expandFinal: z.literal('1').optional(),
     before: integer(1, 10_000_000).optional(),
     after: integer(0, 10_000_000).optional(),
     limit: integer(1, MAX_EVENTS).optional(),
     kinds: csv(keysOf(EVENT_KINDS)).optional()
   });
+  const { expandFinal, ...options } = query;
+  if (expandFinal && (query.limit !== 1 || query.kinds?.length !== 1 || query.kinds[0] !== 'assistant_message')) {
+    logWarn('control API: refused expanded final read because it requires one assistant message');
+    throw new RequestError(400, 'invalid_query', 'expandFinal requires limit=1 and kinds=assistant_message');
+  }
   // `from` follows live revisions; `before` and `after` page through history. They are two
   // cursors over different orders, and mixing them would silently ignore one.
   if (query.from !== undefined && (query.before !== undefined || query.after !== undefined)) {
     throw new RequestError(400, 'invalid_query', 'from cannot be combined with before or after');
   }
   return heavy(async () => {
-    const page = await readSessionEvents(id, { ...query, limit: query.limit ?? 50 });
+    const page = await readSessionEvents(id, { ...options, limit: query.limit ?? 50 });
     if (!page) throw new RequestError(404, 'session_not_found');
-    return { events: page.events.map(projectReadableEvent), total: page.total, nextFrom: page.nextFrom };
+    const events = page.events.map(event => {
+      const view = readableEvent(event, expandFinal === '1');
+      // A native question's section marker and its response generation can differ.
+      if (view.kind === 'turn_start' && view.turnId && !view.unreadable) {
+        const questionId = page.summary.timelineTurns?.[view.turnId]?.questionId;
+        if (questionId) return { ...view, questionId };
+      }
+      return view;
+    });
+    return { events, total: page.total, nextFrom: page.nextFrom };
   });
 }
 

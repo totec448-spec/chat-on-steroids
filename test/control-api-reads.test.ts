@@ -482,6 +482,29 @@ describe('sessions', () => {
 });
 
 describe('session events', () => {
+  // Writers own their sessions so retries and shuffled runs cannot change the shared history.
+  it('links a generation to its recorded question across event pages', async () => {
+    const { id: questionSessionId } = await createSession({ title: 'Question binding' });
+    await appendEvent(questionSessionId, { kind: 'user_message', source: 'extension', time: 70,
+      messageId: 'native-question', turnId: 'section', message: text('Question') });
+    await appendEvent(questionSessionId, { kind: 'turn_start', source: 'extension', time: 80, turnId: 'g-response' });
+    const page = await call(`/v1/sessions/${questionSessionId}/events?from=0&kinds=turn_start`);
+    expect(page.body.events).toMatchObject([{ turnId: 'g-response', questionId: 'native-question' }]);
+  });
+
+  it('expands only a single requested final assistant message', async () => {
+    const route = `/v1/sessions/${sessionId}/events?expandFinal=1`;
+    for (const suffix of ['', '&limit=1', '&limit=2&kinds=assistant_message', '&limit=1&kinds=user_message']) {
+      expect((await call(route + suffix)).status).toBe(400);
+    }
+    const warning = await call('/v1/log?limit=1&level=warn');
+    expect(warning.body.entries[0].message).toBe('control API: refused expanded final read because it requires one assistant message');
+    const expanded = await call(route + '&limit=1&kinds=assistant_message&from=0');
+    expect(expanded.status).toBe(200);
+    expect(expanded.body.events).toHaveLength(1);
+    expect(expanded.body.events[0].message).toEqual({ text: 'x'.repeat(9_000), chars: 9_000, truncated: false });
+  });
+
   it('projects each kind through its allowlist and cuts long text', async () => {
     const { body } = await call(`/v1/sessions/${sessionId}/events`);
     expect(body.events.map((event: { kind: string }) => event.kind)).toEqual(['user_message', 'assistant_message', 'tool_call', 'note', 'turn_end']);
@@ -540,17 +563,19 @@ describe('session events', () => {
   });
 
   it('follows a session live from a seq cursor', async () => {
-    const first = await call(`/v1/sessions/${sessionId}/events?from=0&limit=100`);
+    const { id: cursorSessionId } = await createSession({ title: 'Live cursor' });
+    await appendEvent(cursorSessionId, { kind: 'note', source: 'app', time: 40, message: text('Initial note') });
+    const first = await call(`/v1/sessions/${cursorSessionId}/events?from=0&limit=100`);
     expect(first.body.events.length).toBeGreaterThan(0);
     const cursor = first.body.nextFrom;
     expect(cursor).toBe(Math.max(...first.body.events.map((event: { seq: number }) => event.seq)) + 1);
 
-    const idle = await call(`/v1/sessions/${sessionId}/events?from=${cursor}`);
+    const idle = await call(`/v1/sessions/${cursorSessionId}/events?from=${cursor}`);
     expect(idle.body.events).toEqual([]);
     expect(idle.body.nextFrom).toBe(cursor);
 
-    const added = await appendEvent(sessionId, { kind: 'note', source: 'app', time: 60, message: text('Later note') });
-    const next = await call(`/v1/sessions/${sessionId}/events?from=${cursor}`);
+    const added = await appendEvent(cursorSessionId, { kind: 'note', source: 'app', time: 60, message: text('Later note') });
+    const next = await call(`/v1/sessions/${cursorSessionId}/events?from=${cursor}`);
     expect(next.body.events).toHaveLength(1);
     expect(next.body.events[0]).toMatchObject({ kind: 'note', seq: added.seq, message: { text: 'Later note' } });
     expect(next.body.nextFrom).toBe(added.seq + 1);
