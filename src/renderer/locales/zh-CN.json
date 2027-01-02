@@ -4137,5 +4137,7 @@
   "An optional list of your own tabs": "可选的自有标签页列表",
   "A worker can choose to ask the browser for just the tabs it owns.": "子智能体可以选择只向浏览器请求它自己拥有的标签页。",
   "Faster long chats": "长聊天更快",
-  "Chat history, file transfers and the browser worker do less repeated work.": "聊天记录、文件传输和浏览器子智能体减少了重复工作。"
+  "Chat history, file transfers and the browser worker do less repeated work.": "聊天记录、文件传输和浏览器子智能体减少了重复工作。",
+  "ChatGPT answered {0} times in a row without using its tools, so Goal is moving the work to a fresh chat and goes on there.": "ChatGPT 连续 {0} 次回答时都没有使用工具，因此 目标 正在将工作移到新聊天中继续。",
+  "ChatGPT still does not use its tools, in fresh chats too. Goal stays on and tries again in {0} minutes. A stronger model or more reasoning usually helps.": "即使在新聊天中，ChatGPT 仍未使用工具。目标 保持开启，并将在 {0} 分钟后重试。更强的模型或更高的推理强度通常会有帮助。"
 }

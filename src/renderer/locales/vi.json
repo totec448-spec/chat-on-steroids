@@ -4137,5 +4137,7 @@
   "An optional list of your own tabs": "Danh sách tab của chính bạn (tùy chọn)",
   "A worker can choose to ask the browser for just the tabs it owns.": "Một worker có thể chọn chỉ yêu cầu trình duyệt những tab thuộc về nó.",
   "Faster long chats": "Cuộc trò chuyện dài nhanh hơn",
-  "Chat history, file transfers and the browser worker do less repeated work.": "Lịch sử trò chuyện, việc truyền tệp và worker của trình duyệt lặp lại ít việc hơn."
+  "Chat history, file transfers and the browser worker do less repeated work.": "Lịch sử trò chuyện, việc truyền tệp và worker của trình duyệt lặp lại ít việc hơn.",
+  "ChatGPT answered {0} times in a row without using its tools, so Goal is moving the work to a fresh chat and goes on there.": "ChatGPT đã trả lời {0} lần liên tiếp mà không dùng công cụ, nên Goal chuyển công việc sang cuộc trò chuyện mới và tiếp tục ở đó.",
+  "ChatGPT still does not use its tools, in fresh chats too. Goal stays on and tries again in {0} minutes. A stronger model or more reasoning usually helps.": "ChatGPT vẫn không dùng công cụ, kể cả trong cuộc trò chuyện mới. Goal vẫn bật và sẽ thử lại sau {0} phút. Mô hình mạnh hơn hoặc mức suy luận cao hơn thường có ích."
 }

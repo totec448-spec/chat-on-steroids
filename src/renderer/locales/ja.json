@@ -4137,5 +4137,7 @@
   "An optional list of your own tabs": "自分のタブだけの任意の一覧",
   "A worker can choose to ask the browser for just the tabs it owns.": "ワーカーは、必要に応じて、自分が所有するタブだけをブラウザーに問い合わせられます。",
   "Faster long chats": "長いチャットが高速に",
-  "Chat history, file transfers and the browser worker do less repeated work.": "チャット履歴、ファイル転送、ブラウザーのワーカーが、同じ処理を繰り返さなくなりました。"
+  "Chat history, file transfers and the browser worker do less repeated work.": "チャット履歴、ファイル転送、ブラウザーのワーカーが、同じ処理を繰り返さなくなりました。",
+  "ChatGPT answered {0} times in a row without using its tools, so Goal is moving the work to a fresh chat and goes on there.": "ChatGPT がツールを使わずに {0} 回続けて回答したため、ゴール は作業を新しいチャットに移して続行します。",
+  "ChatGPT still does not use its tools, in fresh chats too. Goal stays on and tries again in {0} minutes. A stronger model or more reasoning usually helps.": "新しいチャットでも ChatGPT がツールを使いません。ゴール はオンのまま、{0} 分後に再試行します。より強力なモデルや高い推論レベルで改善することがあります。"
 }

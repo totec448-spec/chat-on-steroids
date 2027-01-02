@@ -4137,5 +4137,7 @@
   "An optional list of your own tabs": "可選用的自有分頁清單",
   "A worker can choose to ask the browser for just the tabs it owns.": "子代理可以選擇只向瀏覽器要求它自己擁有的分頁。",
   "Faster long chats": "長對話更快",
-  "Chat history, file transfers and the browser worker do less repeated work.": "聊天記錄、檔案傳輸與瀏覽器子代理減少了重複的工作。"
+  "Chat history, file transfers and the browser worker do less repeated work.": "聊天記錄、檔案傳輸與瀏覽器子代理減少了重複的工作。",
+  "ChatGPT answered {0} times in a row without using its tools, so Goal is moving the work to a fresh chat and goes on there.": "ChatGPT 連續 {0} 次回答時都沒有使用工具，因此 目標 正將工作移到新聊天中繼續。",
+  "ChatGPT still does not use its tools, in fresh chats too. Goal stays on and tries again in {0} minutes. A stronger model or more reasoning usually helps.": "即使在新聊天中，ChatGPT 仍未使用工具。目標 保持開啟，並將在 {0} 分鐘後重試。更強的模型或更高的推理強度通常會有幫助。"
 }

@@ -2530,6 +2530,13 @@ async function run(draft: GoalDraft): Promise<void> {
     // A Goal whose chat keeps giving the same visible answer cannot be satisfied by asking again:
     // it sees answers, not tool results. On 2026-10-14 one got thirteen "verify it" follow-ups to
     // "done" in ten minutes. Loop is exempt; repeating is its job.
+    // Answers without a tool call are asked about first: a fresh chat can still get the work going, where a repeated
+    // answer that did use tools cannot be helped (tool-stall.ts).
+    const { nextStallStep, TOOL_NUDGE } = await import('./tool-stall.js');
+    const stall = draft.mode === 'goal' ? await nextStallStep(draft.sessionId) : { step: 'none' as const, streak: 0 };
+    if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
+    if (stall.step === 'move' && await moveStalledGoal(draft, stall.streak)) return;
+    if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return;
     const repeated = draft.mode === 'goal' ? goalRepeatsItself(messages) : null;
     if (repeated !== null) return pauseRepeatingGoal(draft, repeated);
     // Typed rather than written. See humanReply: the em dashes go, and a couple of the
@@ -2542,9 +2549,14 @@ async function run(draft: GoalDraft): Promise<void> {
       : draft.backend === 'templates'
         ? humanReply(written.slice(0, -GOAL_MARKER_INSTRUCTION.length)) + reviewed + GOAL_MARKER_INSTRUCTION
         : humanReply(written) + reviewed;
+    if (stall.step !== 'none') {
+      logInfo(`goal: ${draft.conversationId} used no tools for ${stall.streak} turns; the next message asks for a tool call first`);
+      draft.reply = TOOL_NUDGE + draft.reply;
+    }
     logInfo(`goal: drafted ${written.length} characters for ${draft.conversationId} with ${draft.model}`);
     // The drafting deadline is spent; a send check may hold this step much longer.
     clearTimeout(timer);
+    if (stall.step === 'wait' && !await waitOutStall(draft)) return;
     if (!await sendCheckAllows(draft)) return;
     // Its page types it: the message it comes back as is marked the app's (#1655).
     noteAutomaticReply(draft.conversationId, draft.reply);
@@ -3088,6 +3100,42 @@ export function goalRepeatsItself(messages: readonly ChatMessage[], rounds = REP
   if (last.length < rounds) return null;
   const key = answerKey(last[0]!);
   return key && last.every(answer => answerKey(answer) === key) ? last.at(-1)!.trim() : null;
+}
+
+/**
+ * ChatGPT keeps answering without its tools: the work goes on in a fresh chat, which does not hold those answers
+ * (tool-stall.ts). False when the move could not start; the nudged message then goes out as usual.
+ */
+async function moveStalledGoal(draft: GoalDraft, streak: number): Promise<boolean> {
+  const { noteStallMove, STALL_FOCUS } = await import('./tool-stall.js');
+  const { compactSession } = await import('./bridge.js');
+  try {
+    await compactSession(draft.sessionId, STALL_FOCUS);
+  } catch (error) {
+    logWarn(`goal: ${draft.conversationId} used no tools for ${streak} turns, but its work could not move to a fresh chat: ${(error as Error).message}`);
+    return false;
+  }
+  noteStallMove(draft.sessionId);
+  logInfo(`goal: ${draft.conversationId} used no tools for ${streak} turns; its work moves to a fresh chat`);
+  const { recordAppNote } = await import('./session/recorder.js');
+  await recordAppNote(draft.sessionId, APP_NOTES.goalToolsFreshChat, [String(streak)]).catch(() => undefined);
+  draft.reply = '';
+  settle(draft, 'no-reply');
+  return true;
+}
+
+/** Fresh chats did not help either: hold this one message for a while. False when the draft is no longer wanted. */
+async function waitOutStall(draft: GoalDraft): Promise<boolean> {
+  const { noteStallWaited, STALL_WAIT_MS } = await import('./tool-stall.js');
+  const { recordAppNote } = await import('./session/recorder.js');
+  logWarn(`goal: ${draft.conversationId} still uses no tools after fresh chats; the next message waits ${STALL_WAIT_MS / 60_000} minutes`);
+  await recordAppNote(draft.sessionId, APP_NOTES.goalToolsWaiting, [String(STALL_WAIT_MS / 60_000)]).catch(() => undefined);
+  for (const until = Date.now() + STALL_WAIT_MS; Date.now() < until;) {
+    await new Promise(resolve => setTimeout(resolve, 2_000));
+    if (draft.acknowledged || drafts.get(draft.conversationId) !== draft) return false;
+  }
+  noteStallWaited(draft.sessionId);
+  return true;
 }
 
 /** The step reviewer found a problem Goal cannot safely go past (#1832): pause, and tell the person. */
