@@ -93,6 +93,17 @@ it('refuses new capacity without evicting a completed unread result', async () =
     expect(manager.backgroundState(new Set([unreadId])).exitedUnread).toEqual([
       { processId: unreadId, exitCode: 7 }
     ]);
+    const publication = { completedAt: null as number | null, failed: false };
+    expect(await manager.offerCompletedOutput(new Set([unreadId]), publication, 1000))
+      .toMatchObject({ output: 'owed-output\n', exitCode: 7 });
+    publication.completedAt = 100;
+    expect(await manager.acknowledgeCompletedOutput(new Set(), 101)).toEqual([]);
+    expect(await manager.acknowledgeCompletedOutput(new Set([unreadId]), 100)).toEqual([]);
+    expect(await manager.acknowledgeCompletedOutput(new Set([unreadId]), 101)).toEqual([unreadId]);
+    // Exact acknowledgment returns capacity without removing the replayable id.
+    const newId = manager.allocateProcessId();
+    const replacement = await manager.execCommand(request(newId, "console.log('now-admitted')", 10000));
+    expect(replacement.rawOutput.toString('utf8')).toContain('now-admitted');
     const drained = await manager.writeStdin({
       processId: unreadId,
       input: '',
@@ -102,6 +113,7 @@ it('refuses new capacity without evicting a completed unread result', async () =
     });
     expect(drained.rawOutput.toString('utf8')).toContain('owed-output');
     expect(drained.exitCode).toBe(7);
+    expect(drained.replayed).toBe(true);
   } finally {
     for (const processId of fillerIds) manager.releaseProcessId(processId);
     await manager.terminateAllProcesses();
