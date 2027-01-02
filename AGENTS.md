@@ -3620,6 +3620,13 @@ not permission to add more startup openers.
 Chromium browser/profile separate from ChatGPT account state. Use the selected browser's
 process evidence; a disconnected bridge or sleeping MV3 socket does not prove it is closed.
 OS wake launches require positive process absence and coalesce within one absence episode.
+Proven automatic cold starts on Windows may use the explicit `ui.chromeProfile` folder name;
+null or absent keeps Chrome's default behavior. Ordinary manual opens, sign-out and setup do not
+inherit this cold-start hint. The fixed renderer IPC `browser:chrome-profiles` returns only direct
+standard profile directory names from the local Chrome data root, never profile-state files or
+account data. A missing selected profile blocks launch; a change during a wake probe invalidates
+that attempt. Profile folder names remain local to this computer and never travel in settings backups.
+Other browsers and paired-tab ownership are unaffected.
 The socket is a heartbeat/wake path; HTTP remains command/evidence authority.
 Activity wakes (`wakeActivityWork`) reuse the same authenticated `/wake` transport with
 `activity` or `activity:<conversationId>` topics: discrete and streaming updates are

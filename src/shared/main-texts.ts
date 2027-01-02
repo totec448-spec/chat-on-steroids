@@ -9,7 +9,10 @@
  * renderer translates exactly these strings and publishes them; anything else is refused, and a
  * text without a published translation is shown as written.
  */
+export const CHROME_PROFILE_UNAVAILABLE = 'The selected Chrome profile no longer exists or is inaccessible. Choose another profile or reset to Chrome default in Settings > Browser & history.';
+
 export const MAIN_TEXTS = [
+  CHROME_PROFILE_UNAVAILABLE,
   'Chat On Steroids (dev)',
   'Chat On Steroids',
   'About Chat On Steroids (dev)',

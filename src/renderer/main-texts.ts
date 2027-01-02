@@ -9,6 +9,8 @@ import type { MainText } from '../shared/main-texts.js';
  */
 export function mainTexts(): Record<MainText, string> {
   return {
+    'The selected Chrome profile no longer exists or is inaccessible. Choose another profile or reset to Chrome default in Settings > Browser & history.':
+      t('The selected Chrome profile no longer exists or is inaccessible. Choose another profile or reset to Chrome default in Settings > Browser & history.'),
     'Chat On Steroids (dev)': t('Chat On Steroids (dev)'),
     'Chat On Steroids': t('Chat On Steroids'),
     'About Chat On Steroids (dev)': t('About Chat On Steroids (dev)'),

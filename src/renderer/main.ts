@@ -213,6 +213,32 @@ let updateAllError: string | null = null;
 /** Guards against saving while we are writing values into the controls. */
 let applying = false;
 
+function appendChromeProfileOption(select: HTMLSelectElement, value: string): void {
+  const option = select.ownerDocument.createElement('option');
+  option.value = value;
+  option.textContent = value;
+  select.add(option);
+}
+
+async function refreshChromeProfileChoices(): Promise<void> {
+  const select = $<HTMLSelectElement>('chromeProfile');
+  try {
+    const reply = await api.listChromeProfileDirectories();
+    if (!reply.ok) return;
+    const current = select.value;
+    const values = current && !reply.data.includes(current) ? [...reply.data, current] : reply.data;
+    const options = ['', ...values];
+    if (options.length === select.options.length &&
+        options.every((value, index) => select.options[index]?.value === value)) return;
+    // Keep the static default option and its live language binding.
+    while (select.options.length > 1) select.remove(1);
+    for (const value of values) appendChromeProfileOption(select, value);
+    select.value = current;
+  } catch {
+    // The default and any saved choice remain available if discovery is unavailable.
+  }
+}
+
 /**
  * Applies persisted form state without erasing a value the user is currently editing.
  *
@@ -946,6 +972,7 @@ function save(over: { readOnly?: boolean; theme?: ThemeChoice; appearance?: Appe
       defaultChatModel: $<HTMLSelectElement>('defaultChatModel').value || undefined,
       defaultChatReasoning: ($<HTMLSelectElement>('defaultChatReasoning').value || undefined) as Config['ui']['defaultChatReasoning'],
       chatBrowser: $<HTMLSelectElement>('chatBrowser').value as ChatBrowser,
+      chromeProfile: $<HTMLSelectElement>('chromeProfile').value || null,
       cosBrowserMinimize: $<HTMLSelectElement>('cosBrowserMinimize').value === 'tray' ? 'tray' : 'taskbar',
       desktopAsk: ($<HTMLSelectElement>('desktopAsk').value || 'off') as NonNullable<Config['ui']['desktopAsk']>,
       desktopUnattributed: $<HTMLInputElement>('desktopUnattributed').checked,
@@ -1956,6 +1983,15 @@ function apply(next: AppState): void {
   );
   applyValue($<HTMLInputElement>('binaryPath'), config.tunnel.binaryPath, previousState?.config.tunnel.binaryPath);
   applyValue($<HTMLSelectElement>('chatBrowser'), config.ui.chatBrowser ?? 'chrome', previousState?.config.ui.chatBrowser ?? 'chrome');
+  const chromeProfile = $<HTMLSelectElement>('chromeProfile');
+  const savedChromeProfile = config.ui.chromeProfile ?? '';
+  if (savedChromeProfile && !Array.from(chromeProfile.options).some(option => option.value === savedChromeProfile)) {
+    appendChromeProfileOption(chromeProfile, savedChromeProfile);
+  }
+  applyValue(chromeProfile, savedChromeProfile, previousState?.config.ui.chromeProfile ?? '');
+  const showChromeProfile = next.platform?.family === 'windows' && (config.ui.chatBrowser ?? 'chrome') === 'chrome';
+  $('chromeProfileRow').hidden = !showChromeProfile;
+  if (showChromeProfile && (previousState?.config.ui.chatBrowser ?? null) !== 'chrome') void refreshChromeProfileChoices();
   applyValue($<HTMLSelectElement>('cosBrowserMinimize'), config.ui.cosBrowserMinimize ?? 'taskbar', previousState?.config.ui.cosBrowserMinimize ?? 'taskbar');
   applyValue($<HTMLSelectElement>('desktopAsk'), config.ui.desktopAsk ?? 'off', previousState?.config.ui.desktopAsk ?? 'off');
   applyChecked($<HTMLInputElement>('desktopUnattributed'), config.ui.desktopUnattributed === true, previousState?.config.ui.desktopUnattributed === true);
@@ -3083,6 +3119,7 @@ $('takeTour').addEventListener('click', () => {
 });
 $('showCosBrowser').addEventListener('click', event => void run(
   (event.currentTarget as HTMLElement).dataset.signedIn === 'true' ? api.signOutChatGpt() : api.showCosBrowser()));
+$('chromeProfile').addEventListener('focus', () => void refreshChromeProfileChoices());
 /** Setup's browser choice is the same save as choosing it in Settings, so both share one rule. */
 function chooseChatBrowser(browser: ChatBrowser): void {
   const choice = $<HTMLSelectElement>('chatBrowser');

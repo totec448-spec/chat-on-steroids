@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 const browser = vi.hoisted(() => ({ connected: false, present: false, lastSeenAt: null as number | null }));
-const config = vi.hoisted(() => ({ ui: { chatBrowser: 'chrome' } }));
+const config = vi.hoisted(() => ({ ui: { chatBrowser: 'chrome', chromeProfile: null as string | null } }));
 vi.mock('../src/main/config.js', () => ({ getConfig: () => config }));
 const open = vi.hoisted(() => vi.fn(async (_url: string): Promise<string | null> => 'chrome'));
 const running = vi.hoisted(() => vi.fn(async (): Promise<boolean | null> => null));
@@ -8,7 +8,7 @@ vi.mock('../src/main/bridge.js', () => ({ bridgeStatus: async () => ({ ...browse
 vi.mock('../src/main/browser.js', () => ({ openInPreferredBrowser: open, isPreferredBrowserRunning: running }));
 vi.mock('../src/main/connection.js', () => ({ connect: vi.fn(), getStatus: vi.fn(), onStatusChange: vi.fn() }));
 import { resetBrowserStartupForTests, wakeBrowserUrl } from '../src/main/browser-startup.js';
-beforeEach(() => { resetBrowserStartupForTests(); config.ui.chatBrowser = 'chrome'; browser.connected = false; browser.present = false; browser.lastSeenAt = null; open.mockReset().mockResolvedValue('chrome'); running.mockReset().mockResolvedValue(false); });
+beforeEach(() => { resetBrowserStartupForTests(); config.ui.chatBrowser = 'chrome'; config.ui.chromeProfile = null; browser.connected = false; browser.present = false; browser.lastSeenAt = null; open.mockReset().mockResolvedValue('chrome'); running.mockReset().mockResolvedValue(false); });
 
 it('starts the newly selected family without reusing the old attempt or overriding a connected companion', async () => {
   await wakeBrowserUrl('https://chatgpt.com/?cos-model-catalog=old');
@@ -139,4 +139,13 @@ it.each([true, null])('never forwards an initial discovery or authored URL to an
   await wakeBrowserUrl('https://chatgpt.com/?cos-model-catalog=first', true, true);
   await wakeBrowserUrl('https://chatgpt.com/?cos-input=first');
   expect(open).not.toHaveBeenCalled();
+});
+
+it('does not retarget an in-flight browser wake after the user changes Chrome profile', async () => {
+  config.ui.chromeProfile = 'Default';
+  running.mockImplementationOnce(async () => { config.ui.chromeProfile = 'Profile 3'; return false; });
+  await wakeBrowserUrl('https://chatgpt.com/?cos-input=old');
+  expect(open).not.toHaveBeenCalled();
+  await wakeBrowserUrl('https://chatgpt.com/?cos-input=new');
+  expect(open).toHaveBeenCalledExactlyOnceWith('https://chatgpt.com/?cos-input=new', { chromeProfile: 'Profile 3' });
 });

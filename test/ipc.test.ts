@@ -1481,6 +1481,18 @@ describe('bounded IPC identities and OS launch results', () => {
 });
 
 describe('ChatGPT browser settings', () => {
+  it('persists a Chrome startup profile, preserves stale saves, and clears only an explicit selection', async () => {
+    const base = defaultConfig();
+    await saveConfig(base);
+    expect((await save({ ...base, ui: { ...base.ui, chromeProfile: 'Profile 3' } }, base)).ok).toBe(true);
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'config.json'), 'utf8')).ui.chromeProfile).toBe('Profile 3');
+    const legacy = { ...base, ui: { ...base.ui, chromeProfile: undefined } };
+    expect((await save({ ...legacy, ui: { ...legacy.ui, theme: 'light' } }, legacy)).ok).toBe(true);
+    expect(getConfig().ui).toMatchObject({ chromeProfile: 'Profile 3', theme: 'light' });
+    const current = getConfig();
+    expect((await save({ ...current, ui: { ...current.ui, chromeProfile: null } }, current)).ok).toBe(true);
+    expect(getConfig().ui.chromeProfile).toBeNull();
+  });
   it('persists Edge and keeps it through an unrelated stale renderer save', async () => {
     const base = defaultConfig();
     await saveConfig(base);
