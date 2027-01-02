@@ -4137,5 +4137,12 @@
   "An optional list of your own tabs": "Danh sách tab của chính bạn (tùy chọn)",
   "A worker can choose to ask the browser for just the tabs it owns.": "Một worker có thể chọn chỉ yêu cầu trình duyệt những tab thuộc về nó.",
   "Faster long chats": "Cuộc trò chuyện dài nhanh hơn",
-  "Chat history, file transfers and the browser worker do less repeated work.": "Lịch sử trò chuyện, việc truyền tệp và worker của trình duyệt lặp lại ít việc hơn."
+  "Chat history, file transfers and the browser worker do less repeated work.": "Lịch sử trò chuyện, việc truyền tệp và worker của trình duyệt lặp lại ít việc hơn.",
+  "Turn off Max helpers": "Tắt Tối đa trợ thủ",
+  "Turn on Max helpers": "Bật Tối đa trợ thủ",
+  "Max helpers": "Tối đa trợ thủ",
+  "This chat shares its work among up to {0} helpers": "Cuộc trò chuyện này chia việc cho tối đa {0} trợ thủ",
+  "Share the work among as many helpers as possible (up to {0})": "Chia việc cho nhiều trợ thủ nhất có thể (tối đa {0})",
+  "Turn on Sub-agents in Settings first.": "Trước tiên hãy bật Tác nhân phụ trong Cài đặt.",
+  "Max helpers is on. It starts with your next message.": "Tối đa trợ thủ đang bật. Nó bắt đầu từ tin nhắn tiếp theo của bạn."
 }

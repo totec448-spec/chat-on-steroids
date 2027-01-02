@@ -4222,5 +4222,12 @@
   "An optional list of your own tabs": "Kendi sekmelerinin isteğe bağlı listesi",
   "A worker can choose to ask the browser for just the tabs it owns.": "Yardımcı ajan isterse tarayıcıdan yalnızca kendisine ait sekmeleri isteyebilir.",
   "Faster long chats": "Daha hızlı uzun sohbetler",
-  "Chat history, file transfers and the browser worker do less repeated work.": "Sohbet geçmişi, dosya aktarımları ve tarayıcı yardımcısı aynı işi daha az tekrarlıyor."
+  "Chat history, file transfers and the browser worker do less repeated work.": "Sohbet geçmişi, dosya aktarımları ve tarayıcı yardımcısı aynı işi daha az tekrarlıyor.",
+  "Turn off Max helpers": "Azami yardımcıyı kapat",
+  "Turn on Max helpers": "Azami yardımcıyı aç",
+  "Max helpers": "Azami yardımcı",
+  "This chat shares its work among up to {0} helpers": "Bu sohbet işini en fazla {0} yardımcıya dağıtır",
+  "Share the work among as many helpers as possible (up to {0})": "İşi olabildiğince çok yardımcıya dağıt (en fazla {0})",
+  "Turn on Sub-agents in Settings first.": "Önce Ayarlar’da Yardımcı ajanları aç.",
+  "Max helpers is on. It starts with your next message.": "Azami yardımcı açık. Bir sonraki mesajınla başlar."
 }

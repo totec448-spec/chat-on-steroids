@@ -4392,5 +4392,12 @@
   "An optional list of your own tabs": "Необязательный список своих вкладок",
   "A worker can choose to ask the browser for just the tabs it owns.": "Воркер может по желанию запросить у браузера только те вкладки, которыми он владеет.",
   "Faster long chats": "Длинные чаты быстрее",
-  "Chat history, file transfers and the browser worker do less repeated work.": "История чата, передача файлов и воркер браузера меньше повторяют одну и ту же работу."
+  "Chat history, file transfers and the browser worker do less repeated work.": "История чата, передача файлов и воркер браузера меньше повторяют одну и ту же работу.",
+  "Turn off Max helpers": "Выключить «Макс. помощников»",
+  "Turn on Max helpers": "Включить «Макс. помощников»",
+  "Max helpers": "Макс. помощников",
+  "This chat shares its work among up to {0} helpers": "Этот чат делит работу между помощниками (до {0})",
+  "Share the work among as many helpers as possible (up to {0})": "Разделить работу между как можно большим числом помощников (до {0})",
+  "Turn on Sub-agents in Settings first.": "Сначала включите субагентов в настройках.",
+  "Max helpers is on. It starts with your next message.": "«Макс. помощников» включено. Начнёт действовать со следующего сообщения."
 }

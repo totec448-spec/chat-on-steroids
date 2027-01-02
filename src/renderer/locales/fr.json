@@ -4307,5 +4307,12 @@
   "An optional list of your own tabs": "Liste facultative de ses propres onglets",
   "A worker can choose to ask the browser for just the tabs it owns.": "Un agent peut choisir de demander au navigateur seulement les onglets qui lui appartiennent.",
   "Faster long chats": "Longues conversations plus rapides",
-  "Chat history, file transfers and the browser worker do less repeated work.": "L'historique, les transferts de fichiers et l'agent du navigateur répètent moins de travail."
+  "Chat history, file transfers and the browser worker do less repeated work.": "L'historique, les transferts de fichiers et l'agent du navigateur répètent moins de travail.",
+  "Turn off Max helpers": "Désactiver Max d’assistants",
+  "Turn on Max helpers": "Activer Max d’assistants",
+  "Max helpers": "Max d’assistants",
+  "This chat shares its work among up to {0} helpers": "Ce chat répartit son travail entre {0} assistants au maximum",
+  "Share the work among as many helpers as possible (up to {0})": "Répartir le travail entre le plus d’assistants possible ({0} au maximum)",
+  "Turn on Sub-agents in Settings first.": "Activez d’abord les Sous-agents dans les Paramètres.",
+  "Max helpers is on. It starts with your next message.": "Max d’assistants est activé. Il commence avec votre prochain message."
 }

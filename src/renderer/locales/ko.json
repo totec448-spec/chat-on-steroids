@@ -4137,5 +4137,12 @@
   "An optional list of your own tabs": "내 탭만 나열하는 선택 기능",
   "A worker can choose to ask the browser for just the tabs it owns.": "워커는 원하면 브라우저에 자신이 소유한 탭만 요청할 수 있습니다.",
   "Faster long chats": "긴 채팅이 더 빨라짐",
-  "Chat history, file transfers and the browser worker do less repeated work.": "채팅 기록, 파일 전송, 브라우저 워커가 같은 작업을 덜 반복합니다."
+  "Chat history, file transfers and the browser worker do less repeated work.": "채팅 기록, 파일 전송, 브라우저 워커가 같은 작업을 덜 반복합니다.",
+  "Turn off Max helpers": "최대 도우미 끄기",
+  "Turn on Max helpers": "최대 도우미 켜기",
+  "Max helpers": "최대 도우미",
+  "This chat shares its work among up to {0} helpers": "이 채팅은 최대 {0}명의 도우미와 작업을 나눕니다",
+  "Share the work among as many helpers as possible (up to {0})": "가능한 한 많은 도우미와 작업을 나눕니다(최대 {0}명)",
+  "Turn on Sub-agents in Settings first.": "먼저 설정에서 서브에이전트를 켜세요.",
+  "Max helpers is on. It starts with your next message.": "최대 도우미가 켜져 있습니다. 다음 메시지부터 시작합니다."
 }

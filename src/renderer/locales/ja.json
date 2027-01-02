@@ -4137,5 +4137,12 @@
   "An optional list of your own tabs": "自分のタブだけの任意の一覧",
   "A worker can choose to ask the browser for just the tabs it owns.": "ワーカーは、必要に応じて、自分が所有するタブだけをブラウザーに問い合わせられます。",
   "Faster long chats": "長いチャットが高速に",
-  "Chat history, file transfers and the browser worker do less repeated work.": "チャット履歴、ファイル転送、ブラウザーのワーカーが、同じ処理を繰り返さなくなりました。"
+  "Chat history, file transfers and the browser worker do less repeated work.": "チャット履歴、ファイル転送、ブラウザーのワーカーが、同じ処理を繰り返さなくなりました。",
+  "Turn off Max helpers": "最大ヘルパーをオフにする",
+  "Turn on Max helpers": "最大ヘルパーをオンにする",
+  "Max helpers": "最大ヘルパー",
+  "This chat shares its work among up to {0} helpers": "このチャットは最大 {0} 人のヘルパーに作業を分担させます",
+  "Share the work among as many helpers as possible (up to {0})": "できるだけ多くのヘルパーに作業を分担させます（最大 {0} 人）",
+  "Turn on Sub-agents in Settings first.": "先に設定でサブエージェントをオンにしてください。",
+  "Max helpers is on. It starts with your next message.": "最大ヘルパーはオンです。次のメッセージから始まります。"
 }

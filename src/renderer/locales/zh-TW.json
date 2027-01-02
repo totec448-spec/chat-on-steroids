@@ -4137,5 +4137,12 @@
   "An optional list of your own tabs": "可選用的自有分頁清單",
   "A worker can choose to ask the browser for just the tabs it owns.": "子代理可以選擇只向瀏覽器要求它自己擁有的分頁。",
   "Faster long chats": "長對話更快",
-  "Chat history, file transfers and the browser worker do less repeated work.": "聊天記錄、檔案傳輸與瀏覽器子代理減少了重複的工作。"
+  "Chat history, file transfers and the browser worker do less repeated work.": "聊天記錄、檔案傳輸與瀏覽器子代理減少了重複的工作。",
+  "Turn off Max helpers": "關閉最多助手",
+  "Turn on Max helpers": "開啟最多助手",
+  "Max helpers": "最多助手",
+  "This chat shares its work among up to {0} helpers": "此聊天會將工作分給最多 {0} 個助手",
+  "Share the work among as many helpers as possible (up to {0})": "將工作分給盡可能多的助手（最多 {0} 個）",
+  "Turn on Sub-agents in Settings first.": "請先在設定中開啟子代理。",
+  "Max helpers is on. It starts with your next message.": "最多助手已開啟，將從你的下一則訊息開始。"
 }

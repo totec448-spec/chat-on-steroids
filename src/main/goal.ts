@@ -2534,7 +2534,8 @@ async function run(draft: GoalDraft): Promise<void> {
     if (repeated !== null) return pauseRepeatingGoal(draft, repeated);
     // Typed rather than written. See humanReply: the em dashes go, and a couple of the
     // mistakes a person leaves behind go in. After the NO_REPLY test above, never before it.
-    const reviewed = reviewLine ? `\n\n${reviewLine}` : '';
+    const { maxHelpersFor, maxHelpersInstruction } = await import('./max-helpers.js');
+    const reviewed = (reviewLine ? `\n\n${reviewLine}` : '') + (maxHelpersFor(draft.sessionId) ? maxHelpersInstruction() : '');
     // The plan question is app text with a list in it: it is not run through humanReply's typos.
     const written = planAsk ?? (decision.action === 'continue' ? decision.reply : '');
     draft.reply = planAsk !== null

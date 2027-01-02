@@ -4392,19 +4392,19 @@ nav button:hover, nav button.is-sel { background: var(--hover); color: var(--ink
 /* The continuation timing names a choice too long for the side-by-side row; it sits under its label. */
 #loopDeliveryRow { flex-direction: column; align-items: stretch; gap: 6px; }
 #loopDeliveryRow select { width: 100%; }
-.composer :is(#attachmentMenu > summary, #composerSettings > summary, #createPlan, #contextMeterButton, #modelMenu > summary) { box-sizing: border-box; height: 36px; min-height: 36px; border-radius: 8px; padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.composer :is(#attachmentMenu > summary, #composerSettings > summary, #createPlan, #maxHelpers, #contextMeterButton, #modelMenu > summary) { box-sizing: border-box; height: 36px; min-height: 36px; border-radius: 8px; padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
 .composer #attachmentMenu > summary { padding: 0; }
-.composer :is(#createPlan, #contextMeterButton):disabled { cursor: default; }
+.composer :is(#createPlan, #maxHelpers, #contextMeterButton):disabled { cursor: default; }
 .composer :is(button, summary):where(:not(.send-button):not(:disabled):not([aria-disabled=true])):hover { background: var(--hover); color: var(--ink); }
 .composer :is(button, summary):where(:not(.send-button):not(:disabled):not([aria-disabled=true])):active { background: var(--control-pressed); }
 .composer :is(button, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .composer-popover button { font-size: calc(13px * var(--text-scale, 1)); }
 .composer-popover button > .ico { flex: none; --ico: 17px; --glyph: 17px; color: var(--soft); }
-#createPlan { gap: 6px; border: 0; color: var(--soft); background: transparent; font: inherit; font-size: calc(12px * var(--text-scale, 1)); white-space: nowrap; }
-#createPlan > .ico { --ico: 17px; --glyph: 17px; }
-.composer #createPlan:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
-.composer #createPlan[aria-pressed=true] { color: var(--accent); background: color-mix(in srgb, var(--card) 76%, var(--accent)); }
-.composer #createPlan[aria-pressed=true]:hover:not(:disabled) { color: var(--accent); background: color-mix(in srgb, var(--card) 66%, var(--accent)); }
+:is(#createPlan, #maxHelpers) { gap: 6px; border: 0; color: var(--soft); background: transparent; font: inherit; font-size: calc(12px * var(--text-scale, 1)); white-space: nowrap; }
+:is(#createPlan, #maxHelpers) > .ico { --ico: 17px; --glyph: 17px; }
+.composer :is(#createPlan, #maxHelpers):hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.composer :is(#createPlan, #maxHelpers)[aria-pressed=true] { color: var(--accent); background: color-mix(in srgb, var(--card) 76%, var(--accent)); }
+.composer :is(#createPlan, #maxHelpers)[aria-pressed=true]:hover:not(:disabled) { color: var(--accent); background: color-mix(in srgb, var(--card) 66%, var(--accent)); }
 .composer .picker-chevron { width: 14px; height: 14px; flex: 0 0 14px; margin: 0; }
 .composer [open] > summary .picker-chevron { transform: rotate(270deg); }
 /* The composer action bar never stacks. Measure the chat card rather than the app viewport: the
@@ -4413,7 +4413,7 @@ nav button:hover, nav button.is-sel { background: var(--hover); color: var(--ink
   .composer { gap: 4px; }
   .composer-primary-controls { gap: 1px; }
   .composer #composerSettings > summary { gap: 4px; padding-inline: 6px; }
-  .composer #createPlan { gap: 4px; padding-inline: 6px; }
+  .composer :is(#createPlan, #maxHelpers) { gap: 4px; padding-inline: 6px; }
   /* The button takes the room its label needs; the controls to its left keep their own width (2026-11-27 audit:
      it was held to 112 px and 84 px and read "GPT-6 · …" with hundreds of pixels free in the row). */
   .composer { grid-template-columns: minmax(min-content, 1fr) auto minmax(0, auto) 36px; }
@@ -4425,10 +4425,11 @@ nav button:hover, nav button.is-sel { background: var(--hover); color: var(--ink
   .composer-primary-controls { gap: 0; }
   .composer #attachmentMenu > summary,
   .composer #composerSettings > summary,
-  .composer #createPlan { width: 32px; padding: 0; }
+  .composer :is(#createPlan, #maxHelpers) { width: 32px; padding: 0; }
   #composerModeLabel,
   #composerSettings > summary .picker-chevron,
   #createPlan > span,
+  #maxHelpers > span,
   #contextMeterCompact { display: none; }
   .composer #contextMeterButton { width: 28px; padding: 0; }
   .composer #modelMenu { width: auto; max-width: 100%; }
