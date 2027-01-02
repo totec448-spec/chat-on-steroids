@@ -10,10 +10,13 @@ it('uses reviewed transitional licenses only for the exact installed distributio
   expect(reviewedPluginLicense({ ...memory.source, kind: 'python' }, 'Python terms')).toBe('Python terms');
   const fetch = pluginCatalog.find(recipe => recipe.id === 'fetch')!;
   expect(reviewedPluginLicense({ ...fetch.source, version: '2099.1.0' }, 'See installed dist-info licenses')).toBe('See installed dist-info licenses');
+  const claudeMem = pluginCatalog.find(recipe => recipe.id === 'claude-mem')!;
+  expect(reviewedPluginLicense(claudeMem.source, 'Other')).toBe('Apache-2.0');
+  expect(reviewedPluginLicense({ ...claudeMem.source, version: '99.0.0' }, 'Other')).toBe('Other');
 });
 
-it('offers seven distinct reviewed recipes with packaged local artwork', async () => {
-  expect(pluginCatalog).toHaveLength(7);
+it('offers eight distinct reviewed recipes with packaged local artwork', async () => {
+  expect(pluginCatalog).toHaveLength(8);
   expect(new Set(pluginCatalog.map(recipe => recipe.id)).size).toBe(pluginCatalog.length);
   for (const recipe of pluginCatalog) {
     if (recipe.source.kind === 'remote') {
@@ -27,7 +30,7 @@ it('offers seven distinct reviewed recipes with packaged local artwork', async (
 
 it('keeps the curated catalog focused on capabilities beyond Core file and exec tools', () => {
   expect(pluginCatalog.map(recipe => recipe.id)).toEqual([
-    'blender', 'memory', 'playwright', 'fetch', 'heygen', 'recraft', 'unity',
+    'blender', 'memory', 'playwright', 'fetch', 'heygen', 'recraft', 'unity', 'claude-mem',
   ]);
   for (const recipe of pluginCatalog) {
     expect(recipe.tools?.length).toBeGreaterThan(0);

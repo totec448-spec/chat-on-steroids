@@ -40,11 +40,11 @@ refresh manually; the Plugins endpoint itself always serves the complete current
 
 ## Supported sources
 
-- Pinned npm and Python recipes: Blender MCP, Knowledge Memory, Playwright Browser, Web Fetch and Unity Editor.
-  Node.js/npm or Python/uv must be installed where the recipe requires them. CoS installs
+- Pinned npm and Python recipes: Blender MCP, Knowledge Memory, Playwright Browser, Web Fetch, Unity Editor and Claude-Mem.
+  Node.js/npm or Python/uv must be installed where the recipe requires them (Claude-Mem also requires Node.js 20.19+/22.12+ and Bun 1.2.16+). CoS installs
   packages into private per-plugin directories and does not install missing system runtimes.
-  On Windows, the standard per-user uv directory (`%USERPROFILE%\.local\bin`) is also
-  searched, so installing uv there does not require restarting an already-running CoS.
+  On Windows, the standard per-user uv and Bun directories (`%USERPROFILE%\.local\bin` and `%USERPROFILE%\.bun\bin`) are also
+  searched, so installing them there does not require restarting an already-running CoS.
   For custom runtime locations, add the directory to PATH and restart CoS.
 - An executable with explicit arguments (no shell interpolation).
 - Remote Streamable HTTP MCP URLs, with HTTPS or loopback HTTP. Credentials use encrypted
@@ -96,7 +96,7 @@ the full 30 minutes or show a late result in the original conversation.
 Update stages a replacement and requires a successful connection before committing it; failure
 restores the prior installation. Package versions stay pinned to reviewed recipes; custom version
 changes use Configure. Uninstall stops the process and removes installation data and credentials.
-Knowledge Memory retains its data across updates in a stable per-plugin data directory.
+Knowledge Memory and Claude-Mem retain their data across updates in a stable per-plugin data directory.
 
 ## Legal notices
 

@@ -7,11 +7,11 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { getMcpConfigForManifest, McpbStoredManifestSchema } from './mcpb-manifest.js';
 import { getSecret, setSecret, clearSecret } from '../secrets.js';
 import { readDurable, writeDurableNow } from '../durable.js';
-import { setEnvValue } from '../env.js';
+import { envValue, setEnvValue } from '../env.js';
 import { redactCredentialText } from '../redaction.js';
 import type { PluginConfigPatch, PluginInstallRequest, PluginSnapshot, PluginView } from '../../shared/plugins.js';
 import { DEFAULT_PLUGIN_LONGEST_CALL_SECONDS, MAX_PLUGIN_LONGEST_CALL_SECONDS } from '../../shared/plugins.js';
-import { installSource, pluginEnvironment, resolveGithub, stopInstallers, type InstalledLaunch } from './installer.js';
+import { checkPluginPrerequisites, installSource, pluginEnvironment, resolveGithub, stopInstallers, type InstalledLaunch } from './installer.js';
 import { terminateProcessTree } from '../exec.js';
 import { pluginCatalog, reviewedPluginLicense } from './catalog.js';
 import sharp from 'sharp';
@@ -843,6 +843,9 @@ export class PluginManager {
         const data = path.join(this.root, row.id, 'data');
         await fs.mkdir(data, { recursive: true });
         if (row.catalogId === 'memory') setEnvValue(env, 'MEMORY_FILE_PATH', path.join(data, 'memory.json'));
+        if (row.catalogId === 'claude-mem' && !envValue(env, 'CLAUDE_MEM_DATA_DIR'))
+          setEnvValue(env, 'CLAUDE_MEM_DATA_DIR', data);
+        await checkPluginPrerequisites(row.source, env);
         // A generation directory contains immutable installed code. Servers write relative user data
         // into a stable cwd so replacing the installation cannot erase that data.
         signal.throwIfAborted();

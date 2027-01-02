@@ -5,10 +5,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { pluginEnvironment, runInstaller } from '../src/main/plugins/installer.js';
 
 describe('Windows plugin runtime discovery', () => {
-  it('finds a standard per-user uv install after the app started, preserving inherited precedence', () => {
+  it('finds standard per-user uv and Bun installs after the app started, preserving inherited precedence', () => {
     const inherited = { PATH: 'C:\\tools;C:\\Windows', USERPROFILE: 'C:\\Users\\example' };
     const env = pluginEnvironment(inherited, 'win32');
-    expect(env.PATH).toBe('C:\\tools;C:\\Windows;C:\\Users\\example\\.local\\bin');
+    expect(env.PATH).toBe('C:\\tools;C:\\Windows;C:\\Users\\example\\.local\\bin;C:\\Users\\example\\.bun\\bin');
     expect(inherited.PATH).toBe('C:\\tools;C:\\Windows');
     expect(pluginEnvironment(env, 'win32')).toEqual(env);
   });

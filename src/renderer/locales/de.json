@@ -4222,5 +4222,12 @@
   "An optional list of your own tabs": "Optionale Liste der eigenen Tabs",
   "A worker can choose to ask the browser for just the tabs it owns.": "Ein Worker kann beim Browser auf Wunsch nur die Tabs abfragen, die ihm gehören.",
   "Faster long chats": "Schnellere lange Chats",
-  "Chat history, file transfers and the browser worker do less repeated work.": "Chat-Verlauf, Dateiübertragungen und der Browser-Worker wiederholen weniger Arbeit."
+  "Chat history, file transfers and the browser worker do less repeated work.": "Chat-Verlauf, Dateiübertragungen und der Browser-Worker wiederholen weniger Arbeit.",
+  "Local project-scoped memory backed by SQLite with progressive recall.": "Lokales, projektbezogenes Gedächtnis auf SQLite-Basis mit schrittweisem Abruf.",
+  "Install Node.js 20.19+ (or 22.12+) from https://nodejs.org/ and Bun 1.2.16+ from https://bun.sh/.": "Installiere Node.js 20.19+ (oder 22.12+) von https://nodejs.org/ und Bun 1.2.16+ von https://bun.sh/.",
+  "Memory data stays on your machine in a separate per-plugin data directory and survives plugin updates. Uninstall removes CoS-managed local data. Enable only the tools you want exposed.": "Die Gedächtnisdaten bleiben auf deinem Gerät in einem eigenen Plugin-Datenordner und überstehen Plugin-Updates. Beim Deinstallieren werden die von CoS verwalteten lokalen Daten entfernt. Aktiviere nur die Tools, die angeboten werden sollen.",
+  "Claude-Mem requires Node.js 20.19+ (or 22.12+) and Bun 1.2.16+, but Node.js was not found. Install Node.js from https://nodejs.org/ and restart CoS.": "Claude-Mem benötigt Node.js 20.19+ (oder 22.12+) und Bun 1.2.16+, aber Node.js wurde nicht gefunden. Installiere Node.js von https://nodejs.org/ und starte CoS neu.",
+  "Claude-Mem requires Node.js 20.19+ (or 22.12+). Update Node.js from https://nodejs.org/ and restart CoS.": "Claude-Mem benötigt Node.js 20.19+ (oder 22.12+). Aktualisiere Node.js von https://nodejs.org/ und starte CoS neu.",
+  "Claude-Mem requires Bun 1.2.16+, which was not found. Install Bun from https://bun.sh/ and restart CoS.": "Claude-Mem benötigt Bun 1.2.16+, das nicht gefunden wurde. Installiere Bun von https://bun.sh/ und starte CoS neu.",
+  "Claude-Mem requires Bun 1.2.16+. Update Bun from https://bun.sh/ and restart CoS.": "Claude-Mem benötigt Bun 1.2.16+. Aktualisiere Bun von https://bun.sh/ und starte CoS neu."
 }

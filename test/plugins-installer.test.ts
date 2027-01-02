@@ -2,7 +2,15 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { zipSync, strToU8 } from 'fflate';
-import { extractBundle, resolveGithub, installSource } from '../src/main/plugins/installer.js';
+import {
+  checkPluginPrerequisites,
+  extractBundle,
+  installSource,
+  isSupportedClaudeMemBun,
+  isSupportedClaudeMemNode,
+  parseSemver,
+  resolveGithub,
+} from '../src/main/plugins/installer.js';
 import { getLog } from '../src/main/logger.js';
 import { makeTempDir, removeTempDir } from './helpers.js';
 let dir: string;
@@ -51,6 +59,12 @@ it('rejects file/directory collisions and malformed manifests', async () => {
 });
 it('resolves known GitHub recipes and explains unknown repositories', () => {
   expect(resolveGithub({ kind: 'github', url: 'https://github.com/ahujasid/blender-mcp' }).package).toBe('blender-mcp');
+  expect(resolveGithub({ kind: 'github', url: 'https://github.com/thedotmack/claude-mem' })).toEqual({
+    kind: 'npm',
+    package: 'claude-mem',
+    version: '17.18.1',
+    args: ['mcp'],
+  });
   expect(() => resolveGithub({ kind: 'github', url: 'https://github.com/example/unknown' })).toThrow(
     'no reviewed recipe',
   );
@@ -98,6 +112,80 @@ it.skipIf(process.platform === 'win32')('keeps npm package materialization insid
     expect(launch.version).toBe('1.2.3');
     expect(launch.args[0]).toBe(path.join(generation, 'node_modules', 'fixture-mcp', 'server.js'));
     await expect(fs.stat(path.join(ancestor, 'node_modules', 'fixture-mcp'))).rejects.toThrow();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it('validates Node.js 20.19+/22.12+ and Bun 1.2.16+ semver bounds for Claude-Mem', () => {
+  expect(parseSemver('v22.23.4\n')).toEqual([22, 23, 4]);
+  expect(parseSemver('1.2.16')).toEqual([1, 2, 16]);
+  expect(parseSemver('not-a-version')).toBeNull();
+  for (const ok of [[20, 19, 0], [20, 20, 2], [22, 12, 0], [24, 0, 0]] as const)
+    expect(isSupportedClaudeMemNode(ok), JSON.stringify(ok)).toBe(true);
+  for (const bad of [[18, 20, 8], [20, 18, 9], [21, 7, 3], [22, 11, 9]] as const)
+    expect(isSupportedClaudeMemNode(bad), JSON.stringify(bad)).toBe(false);
+  for (const ok of [[1, 2, 16], [1, 3, 0], [2, 0, 0]] as const)
+    expect(isSupportedClaudeMemBun(ok), JSON.stringify(ok)).toBe(true);
+  for (const bad of [[0, 9, 0], [1, 1, 38], [1, 2, 15]] as const)
+    expect(isSupportedClaudeMemBun(bad), JSON.stringify(bad)).toBe(false);
+});
+
+it('reports clearly what runtime is missing or outdated before installing Claude-Mem', async () => {
+  const recipe = { kind: 'npm' as const, package: 'claude-mem', version: '17.18.1', args: ['mcp'] };
+  const emptyBin = path.join(dir, 'empty-bin');
+  const nodeOnlyBin = path.join(dir, 'node-only-bin');
+  const bothBin = path.join(dir, 'both-bin');
+  await fs.mkdir(emptyBin, { recursive: true });
+  await fs.mkdir(nodeOnlyBin, { recursive: true });
+  await fs.mkdir(bothBin, { recursive: true });
+  const exe = (name: string) => name + (process.platform === 'win32' ? '.exe' : '');
+  await fs.writeFile(path.join(nodeOnlyBin, exe('node')), '');
+  await fs.writeFile(path.join(bothBin, exe('node')), '');
+  await fs.writeFile(path.join(bothBin, exe('bun')), '');
+
+  await expect(checkPluginPrerequisites(recipe, { PATH: emptyBin })).rejects.toThrow('Node.js was not found');
+  expect(getLog().some(entry => entry.message.includes('claude-mem runtime check: node executable not found'))).toBe(true);
+
+  await expect(
+    checkPluginPrerequisites(recipe, { PATH: nodeOnlyBin }, process.platform, async () => 'v20.18.0'),
+  ).rejects.toThrow('Update Node.js');
+
+  await expect(
+    checkPluginPrerequisites(recipe, { PATH: nodeOnlyBin }, process.platform, async () => 'v22.12.0'),
+  ).rejects.toThrow('Bun 1.2.16+, which was not found');
+  expect(getLog().some(entry => entry.message.includes('claude-mem runtime check: bun executable not found'))).toBe(true);
+
+  await expect(
+    checkPluginPrerequisites(recipe, { PATH: bothBin }, process.platform, async (bin) =>
+      path.basename(bin).startsWith('bun') ? '1.2.15' : 'v22.12.0'),
+  ).rejects.toThrow('Update Bun');
+
+  await expect(
+    checkPluginPrerequisites(recipe, { PATH: bothBin }, process.platform, async (bin) =>
+      path.basename(bin).startsWith('bun') ? '1.2.16' : 'v20.19.0'),
+  ).resolves.toBeUndefined();
+
+  // Other npm packages are unaffected by Claude-Mem's Bun requirement.
+  await expect(
+    checkPluginPrerequisites({ kind: 'npm', package: '@modelcontextprotocol/server-memory', version: '2026.8.31' }, { PATH: emptyBin }),
+  ).resolves.toBeUndefined();
+});
+
+it.skipIf(process.platform === 'win32')('refuses Claude-Mem npm installation before invoking npm when Bun is too old', async () => {
+  const fakeBin = path.join(dir, 'prereq-bin');
+  await fs.mkdir(fakeBin, { recursive: true });
+  await fs.writeFile(path.join(fakeBin, 'node'), `#!${process.execPath}\nconsole.log('v22.12.0');\n`);
+  await fs.writeFile(path.join(fakeBin, 'bun'), `#!${process.execPath}\nconsole.log('1.2.15');\n`);
+  await fs.writeFile(path.join(fakeBin, 'npm'), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(path.join(dir, 'npm-ran'))}, '1');\n`);
+  for (const name of ['node', 'bun', 'npm']) await fs.chmod(path.join(fakeBin, name), 0o700);
+
+  vi.stubEnv('PATH', `${fakeBin}${path.delimiter}${path.dirname(process.execPath)}`);
+  try {
+    await expect(
+      installSource({ kind: 'npm', package: 'claude-mem', version: '17.18.1', args: ['mcp'] }, path.join(dir, 'install')),
+    ).rejects.toThrow('Update Bun');
+    await expect(fs.stat(path.join(dir, 'npm-ran'))).rejects.toThrow();
   } finally {
     vi.unstubAllEnvs();
   }

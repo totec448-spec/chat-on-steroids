@@ -2,7 +2,7 @@
 
 The catalog ships original, code-drawn SVG illustrations in `src/renderer/plugin-icons/`:
 `blender.svg`, `memory.svg`, `playwright.svg`, `fetch.svg`, `heygen.svg`, `recraft.svg`,
-`unity.svg`, and `custom.svg`. The earlier `time.svg`, `thinking.svg`, `git.svg` and
+`unity.svg`, `claude-mem.svg`, and `custom.svg`. The earlier `time.svg`, `thinking.svg`, `git.svg` and
 `filesystem.svg` remain for existing installations whose recipes left Explore.
 
 Copyright (c) 2026 Chat On Steroids contributors. These assets use the repository's MIT

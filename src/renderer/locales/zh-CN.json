@@ -4137,5 +4137,12 @@
   "An optional list of your own tabs": "可选的自有标签页列表",
   "A worker can choose to ask the browser for just the tabs it owns.": "子智能体可以选择只向浏览器请求它自己拥有的标签页。",
   "Faster long chats": "长聊天更快",
-  "Chat history, file transfers and the browser worker do less repeated work.": "聊天记录、文件传输和浏览器子智能体减少了重复工作。"
+  "Chat history, file transfers and the browser worker do less repeated work.": "聊天记录、文件传输和浏览器子智能体减少了重复工作。",
+  "Local project-scoped memory backed by SQLite with progressive recall.": "基于 SQLite 的本地项目级记忆，支持渐进式检索。",
+  "Install Node.js 20.19+ (or 22.12+) from https://nodejs.org/ and Bun 1.2.16+ from https://bun.sh/.": "请从 https://nodejs.org/ 安装 Node.js 20.19+（或 22.12+），并从 https://bun.sh/ 安装 Bun 1.2.16+。",
+  "Memory data stays on your machine in a separate per-plugin data directory and survives plugin updates. Uninstall removes CoS-managed local data. Enable only the tools you want exposed.": "记忆数据会保存在本机独立的插件数据目录中，插件更新后仍会保留。卸载会移除由 CoS 管理的本地数据。请仅启用希望开放的工具。",
+  "Claude-Mem requires Node.js 20.19+ (or 22.12+) and Bun 1.2.16+, but Node.js was not found. Install Node.js from https://nodejs.org/ and restart CoS.": "Claude-Mem 需要 Node.js 20.19+（或 22.12+）和 Bun 1.2.16+，但未找到 Node.js。请从 https://nodejs.org/ 安装 Node.js 并重启 CoS。",
+  "Claude-Mem requires Node.js 20.19+ (or 22.12+). Update Node.js from https://nodejs.org/ and restart CoS.": "Claude-Mem 需要 Node.js 20.19+（或 22.12+）。请从 https://nodejs.org/ 更新 Node.js 并重启 CoS。",
+  "Claude-Mem requires Bun 1.2.16+, which was not found. Install Bun from https://bun.sh/ and restart CoS.": "Claude-Mem 需要 Bun 1.2.16+，但未找到 Bun。请从 https://bun.sh/ 安装 Bun 并重启 CoS。",
+  "Claude-Mem requires Bun 1.2.16+. Update Bun from https://bun.sh/ and restart CoS.": "Claude-Mem 需要 Bun 1.2.16+。请从 https://bun.sh/ 更新 Bun 并重启 CoS。"
 }
