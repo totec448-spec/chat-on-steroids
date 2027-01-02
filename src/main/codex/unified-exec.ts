@@ -263,6 +263,8 @@ const POST_EXIT_CLOSE_WAIT_CAP_MS = 50;
  */
 const WATCH_EXIT_QUIET_MS = 150;
 const WATCH_EXIT_QUIET_CAP_MS = 1_000;
+// Extra in-memory retention only for closed, unread sessions. Never evict owed output.
+const MAX_UNREAD_EXEC_OVERFLOW = 64;
 export const MAX_COMPLETED_EXEC_RESULTS = 64;
 export const COMPLETED_EXEC_OUTPUT_BYTES = 256 * 1024;
 
@@ -1267,12 +1269,26 @@ export class UnifiedExecProcessManager {
 
   /** Capacity is admission, never garbage collection: every retained row still owes output. */
   private ensureProcessCapacity(requestProcessId: number): void {
-    // Reservations participate in the hard cap, so concurrent exec_command calls cannot
-    // each observe one free slot and collectively insert a 65th live process.
-    if (this.reservedProcessIds.size > MAX_UNIFIED_EXEC_PROCESSES) {
-      throw UnifiedExecError.createProcess(
-        `too many retained terminal sessions (limit ${MAX_UNIFIED_EXEC_PROCESSES}); drain a returned session with write_stdin before starting another`
-      );
+    // All reservations count, including concurrent spawns. Give back an active
+    // slot only after exit AND stream closure, once the starting call is done.
+    // Keep identity, ownership, buffers, locks and delivery cursors in place.
+    // Cap additional retained rows to bound memory even for abandoned chats.
+    const excess = this.reservedProcessIds.size - MAX_UNIFIED_EXEC_PROCESSES;
+    if (excess > 0) {
+      let closedUnread = 0;
+      for (const entry of this.processes.values()) {
+        if (!entry.initialExecCommandActive && entry.process.hasExited() && entry.process.outputClosed &&
+            this.reservedProcessIds.has(entry.processId)) {
+          closedUnread++;
+        }
+      }
+      if (excess > Math.min(closedUnread, MAX_UNREAD_EXEC_OVERFLOW)) {
+        throw UnifiedExecError.createProcess(
+          `too many retained terminal sessions (limit ${MAX_UNIFIED_EXEC_PROCESSES}); ` +
+          `${closedUnread} finished with unread output, ${this.reservedProcessIds.size - 1 - closedUnread} other reservations; ` +
+          'drain a returned session with write_stdin before starting another'
+        );
+      }
     }
     if (!this.reservedProcessIds.has(requestProcessId)) {
       throw UnifiedExecError.createProcess('terminal session reservation was lost before launch');
