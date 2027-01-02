@@ -2254,6 +2254,27 @@ it('attaches pasted screenshot files with previews while preserving ordinary tex
   expect(dropFiles).toHaveBeenCalledTimes(1);
 });
 
+it('asks the system clipboard for a picture only when a paste brings neither files nor text', async () => {
+  const picture = { id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', name: 'image.png', size: 4, mimeType: 'image/png', preview: 'data:image/webp;base64,BBBB' };
+  const pasteImage = vi.fn<() => Promise<unknown>>(async () => ({ ok: true, data: [picture] })), dropFiles = vi.fn(async () => ({ ok: true, data: [] }));
+  const mounted = await mountChat({}, [], { pasteImage, dropFiles }), w = mounted.window, input = w.document.getElementById('chatInput')!;
+  const paste = (files: unknown[], types: string[]) => {
+    const event = new w.Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { files, types } });
+    input.dispatchEvent(event);
+  };
+  paste([], ['text/plain']); await settle();
+  expect(pasteImage).not.toHaveBeenCalled();
+  paste([], []);
+  await waitFor(() => expect(w.document.querySelector('img[src="data:image/webp;base64,BBBB"]')).not.toBeNull());
+  expect(pasteImage).toHaveBeenCalledTimes(1);
+  pasteImage.mockResolvedValue({ ok: true, data: [] }); paste([], []); await settle();
+  expect(w.document.querySelectorAll('img[src="data:image/webp;base64,BBBB"]')).toHaveLength(1);
+  // Some file managers hand over a picture without naming its type.
+  const untyped = new w.File(['image'], 'shot.PNG'); paste([untyped], []);
+  await waitFor(() => expect(dropFiles).toHaveBeenCalledWith([untyped]));
+});
+
 it('preserves the selected OpenRouter model through an unchanged custom-provider round trip', async () => {
   const mounted = await mountChat();
   const w = mounted.window;

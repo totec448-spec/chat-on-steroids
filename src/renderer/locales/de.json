@@ -4222,5 +4222,6 @@
   "An optional list of your own tabs": "Optionale Liste der eigenen Tabs",
   "A worker can choose to ask the browser for just the tabs it owns.": "Ein Worker kann beim Browser auf Wunsch nur die Tabs abfragen, die ihm gehören.",
   "Faster long chats": "Schnellere lange Chats",
-  "Chat history, file transfers and the browser worker do less repeated work.": "Chat-Verlauf, Dateiübertragungen und der Browser-Worker wiederholen weniger Arbeit."
+  "Chat history, file transfers and the browser worker do less repeated work.": "Chat-Verlauf, Dateiübertragungen und der Browser-Worker wiederholen weniger Arbeit.",
+  "Pasted images must be 12 MB or smaller": "Eingefügte Bilder dürfen höchstens 12 MB groß sein"
 }

@@ -4137,5 +4137,6 @@
   "An optional list of your own tabs": "可选的自有标签页列表",
   "A worker can choose to ask the browser for just the tabs it owns.": "子智能体可以选择只向浏览器请求它自己拥有的标签页。",
   "Faster long chats": "长聊天更快",
-  "Chat history, file transfers and the browser worker do less repeated work.": "聊天记录、文件传输和浏览器子智能体减少了重复工作。"
+  "Chat history, file transfers and the browser worker do less repeated work.": "聊天记录、文件传输和浏览器子智能体减少了重复工作。",
+  "Pasted images must be 12 MB or smaller": "粘贴的图片不得超过 12 MB"
 }

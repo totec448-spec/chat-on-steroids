@@ -10921,10 +10921,16 @@ export function initChat(next: Deps): void {
     if (text) { const file = await run(api.attachText(text)); if (file) appendImages(owner, [file]); }
   });
   window.addEventListener('paste', async event => {
-    const files = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith('image/'));
-    if (!files.length) return;
-    event.preventDefault();
+    const files = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|avif|heic)$/i.test(file.name));
     const owner = composerDraftOwner();
+    if (!files.length) {
+      // Some Linux programs offer a picture the page is not shown. With no text either, ask the system clipboard itself.
+      if (Array.from(event.clipboardData?.types ?? ['text/plain']).some(type => type.startsWith('text/'))) return;
+      const picture = await run(api.pasteImage());
+      if (picture?.length) appendImages(owner, picture);
+      return;
+    }
+    event.preventDefault();
     if (files.length + (imageDrafts.get(owner.key)?.length ?? 0) > 20) { toast(t('Attach up to 20 files per message')); return; }
     appendImages(owner, await run(api.dropFiles(files)));
   });

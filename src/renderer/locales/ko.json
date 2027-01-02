@@ -4137,5 +4137,6 @@
   "An optional list of your own tabs": "내 탭만 나열하는 선택 기능",
   "A worker can choose to ask the browser for just the tabs it owns.": "워커는 원하면 브라우저에 자신이 소유한 탭만 요청할 수 있습니다.",
   "Faster long chats": "긴 채팅이 더 빨라짐",
-  "Chat history, file transfers and the browser worker do less repeated work.": "채팅 기록, 파일 전송, 브라우저 워커가 같은 작업을 덜 반복합니다."
+  "Chat history, file transfers and the browser worker do less repeated work.": "채팅 기록, 파일 전송, 브라우저 워커가 같은 작업을 덜 반복합니다.",
+  "Pasted images must be 12 MB or smaller": "붙여넣은 이미지는 12MB 이하여야 합니다"
 }
