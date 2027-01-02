@@ -4137,5 +4137,6 @@
   "An optional list of your own tabs": "可選用的自有分頁清單",
   "A worker can choose to ask the browser for just the tabs it owns.": "子代理可以選擇只向瀏覽器要求它自己擁有的分頁。",
   "Faster long chats": "長對話更快",
-  "Chat history, file transfers and the browser worker do less repeated work.": "聊天記錄、檔案傳輸與瀏覽器子代理減少了重複的工作。"
+  "Chat history, file transfers and the browser worker do less repeated work.": "聊天記錄、檔案傳輸與瀏覽器子代理減少了重複的工作。",
+  "Pasted images must be 12 MB or smaller": "貼上的圖片不得超過 12 MB"
 }

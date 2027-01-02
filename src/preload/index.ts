@@ -272,6 +272,8 @@ const api = {
       return { ok: true, data: staged as InputAttachment[] };
     } catch { return { ok: false, error: 'Could not read the attachment' }; }
   },
+  /** The picture on the system clipboard, staged; an empty list when there is none. */
+  pasteImage: () => call<InputAttachment[]>('sessions:pasteImage'),
   attachText: (text: string) => call<InputAttachment>('sessions:attachText', { text }),
   getUsage: () => call<UsageOverview>('usage:get'),
   /** The rows ChatGPT's page last reported, as held (any age); a cheap read for the composer chip. */

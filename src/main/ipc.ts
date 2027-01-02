@@ -2299,6 +2299,14 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     ])).min(1).max(20) }).strict().parse(payload);
     return stageFiles(files, event);
   });
+  handle('sessions:pasteImage', async (_payload, event) => {
+    const item = (await clipboard.read().catch(() => [])).find(entry => entry.types.includes('image/png'));
+    if (!item) return [];
+    const bytes = new Uint8Array(await (await item.getType('image/png') as Blob).arrayBuffer());
+    if (!bytes.byteLength) return [];
+    if (bytes.byteLength > 12 * 1024 * 1024) throw new Error('Pasted images must be 12 MB or smaller');
+    return stageFiles([{ name: 'image.png', bytes }], event);
+  });
   handle('sessions:attachText', async (payload, event) => {
     const { text } = z.object({ text: z.string().min(1).max(4 * 1024 * 1024) }).parse(payload);
     return (await stageFiles([{ text }], event))[0]!;
