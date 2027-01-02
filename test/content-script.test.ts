@@ -18811,7 +18811,7 @@ describe('the fresh chat the app opened', () => {
       expect.objectContaining(enters ? { status: 'sent', conversationId: destination } : { status: 'failed' })
     ]);
     if (!enters) {
-      const expectedReason = outcome === 'wrong-link' || outcome === 'sidebar-wrong-project' ? 'source-ready-timeout:last=candidate-count-0'
+      const expectedReason = outcome === 'wrong-link' || outcome === 'sidebar-wrong-project' ? 'source-ready-timeout:last=candidate-count-0:links=0:rows=0:buttons=0'
         : outcome === 'retarget' || outcome === 'sidebar-retarget' ? 'wrong-route-after-click' : null;
       const error = String(acks[0]?.error);
       const detail = String(acks[0]?.detail);

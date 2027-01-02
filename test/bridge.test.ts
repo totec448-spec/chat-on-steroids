@@ -11676,6 +11676,9 @@ describe('targeted open', () => {
   it.each([
     ['a long reason', 'transition-timeout:last=composer-not-ready:draft=handoff-residue:clears=2:chips=1:typed=54160:brief=54160:tail=unrelated-text-after-the-brief:route=source-conversation:attempt=3',
       'transition-timeout:last=composer-not-ready:draft=handoff-residue:clears=2:chips=1:typed=54160:brief=54160:tail=unrelated-text-after-the-brief:route=source-conversation:attempt=3'],
+    // #2567: the Project-entry counts appended after the old `candidate-count-N` reach the log unchanged.
+    ['the Project row and button counts', 'source-ready-timeout:last=candidate-count-0:links=0:rows=1:buttons=0',
+      'source-ready-timeout:last=candidate-count-0:links=0:rows=1:buttons=0'],
     ['a reason with other characters', 'source-ready-timeout:last=Composer_Not_Ready (draft=brief)', 'source-ready-timeout:last=Composer_Not_Ready__draft=brief_'],
     // The cap: only the first 400 characters are kept, so one reason cannot fill the log (colons keep the
     // filler from being masked as a long opaque token by the logger's own redaction).

@@ -469,7 +469,65 @@ describe('native Project entry readiness', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(await entered).toBe(false);
     expect(clicks).not.toHaveBeenCalled();
-    expect(failure).toHaveBeenCalledWith('source-ready-timeout:last=candidate-count-2');
+    expect(failure).toHaveBeenCalledWith('source-ready-timeout:last=candidate-count-2:links=0:rows=1:buttons=2');
+  });
+
+  // #2567, #2643, #2668: `candidate-count-0` could not tell a missing Project row from a present row whose
+  // new-chat button failed the checks. The counts after it say which, and nothing else about the page.
+  it('tells a visible exact Project row without an eligible new-chat button from no row at all, and clicks nothing', async () => {
+    dom.reconfigure({ url: `https://chatgpt.com/c/${entry.sourceConversationId}` });
+    box.textContent = '';
+    const row = sidebarProjectRow();
+    // The button's name no longer contains the Project's label, so it is not the new-chat action.
+    row.querySelectorAll('button')[1]!.setAttribute('aria-label', 'Neuer Chat');
+    document.body.prepend(row);
+    const clicks = vi.fn();
+    row.querySelectorAll('button').forEach(button => button.addEventListener('click', clicks));
+    const failure = vi.fn();
+    const entered = api.enterProject(entry, undefined, failure);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await entered).toBe(false);
+    expect(clicks).not.toHaveBeenCalled();
+    expect(dom.window.location.pathname).toBe(`/c/${entry.sourceConversationId}`);
+    expect(failure).toHaveBeenCalledTimes(1);
+    const reason = failure.mock.calls[0]![0] as string;
+    expect(reason.startsWith('source-ready-timeout:last=candidate-count-0')).toBe(true);
+    expect(reason).toBe('source-ready-timeout:last=candidate-count-0:links=0:rows=1:buttons=0');
+  });
+
+  it('reports no Project row when the only rows are another Project or hidden', async () => {
+    dom.reconfigure({ url: `https://chatgpt.com/c/${entry.sourceConversationId}` });
+    box.textContent = '';
+    const sidebar = document.createElement('nav');
+    const hidden = sidebarProjectRow();
+    hidden.style.display = 'none';
+    sidebar.append(sidebarProjectRow('g-p-99999999888877776666555555555555'), hidden);
+    document.body.prepend(sidebar);
+    const clicks = vi.fn();
+    sidebar.querySelectorAll('button').forEach(button => button.addEventListener('click', clicks));
+    const failure = vi.fn();
+    const entered = api.enterProject(entry, undefined, failure);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await entered).toBe(false);
+    expect(clicks).not.toHaveBeenCalled();
+    expect(failure).toHaveBeenCalledWith('source-ready-timeout:last=candidate-count-0:links=0:rows=0:buttons=0');
+  });
+
+  it('keeps the old count as the prefix and clamps only the appended counts, naming nothing of the page', async () => {
+    dom.reconfigure({ url: `https://chatgpt.com/c/${entry.sourceConversationId}` });
+    box.textContent = '';
+    const sidebar = document.createElement('nav');
+    for (let index = 0; index < 120; index++) sidebar.append(sidebarProjectRow(entry.id, 'Secret Project Name'));
+    document.body.prepend(sidebar);
+    const failure = vi.fn();
+    const entered = api.enterProject(entry, undefined, failure);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await entered).toBe(false);
+    const reason = failure.mock.calls[0]![0] as string;
+    expect(reason).toBe('source-ready-timeout:last=candidate-count-120:links=0:rows=99:buttons=0');
+    expect(reason).toMatch(/^[a-z][a-z0-9 _:=-]{0,79}$/);
+    expect(reason).not.toContain('Secret');
+    expect(reason).not.toContain(entry.id);
   });
 
   it('reveals the collapsed sidebar and Projects section once before entering the exact Project', async () => {
@@ -634,7 +692,7 @@ describe('native Project entry readiness', () => {
     const entered = api.enterProject(entry, undefined, failure);
     await vi.advanceTimersByTimeAsync(61_000);
     expect(await entered).toBe(false);
-    expect(failure).toHaveBeenCalledWith('source-ready-timeout:last=candidate-count-2');
+    expect(failure).toHaveBeenCalledWith('source-ready-timeout:last=candidate-count-2:links=2:rows=0:buttons=0');
     expect(clicks).not.toHaveBeenCalled();
     void link;
   });
