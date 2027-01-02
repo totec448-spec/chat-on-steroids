@@ -1023,7 +1023,11 @@ var CLF_DOM = (() => {
     let touched = false;
     let files = [];
     const events = ['input', 'change', 'keydown', 'pointerdown', 'paste', 'drop'];
-    const changed = event => { if (event.isTrusted) touched = true; };
+    // A click into the text or the empty part of the box changes nothing: it used to cancel a picture that was still
+    // uploading. Real edits still arrive as input, paste, drop or key events, and a click on a control still counts.
+    const harmless = event => event.type === 'pointerdown' && typeof event.target?.closest === 'function' &&
+      !event.target.closest('button,a,input,select,[role="button"],[role="menuitem"]');
+    const changed = event => { if (event.isTrusted && !harmless(event)) touched = true; };
     for (const name of events) host?.addEventListener(name, changed, true);
     // Keep the existing refusal conditions, but distinguish them in upload diagnostics.
     // These fixed codes never include draft text, file names or event contents.
@@ -1037,22 +1041,29 @@ var CLF_DOM = (() => {
       return null;
     };
     const same = () => !untouchedFailure();
-    const ownsAttachments = () => {
-      if (!same() || !host) return false;
+    // A text-only draft must not mistake unrelated composer UI busy state for a file upload.
+    const currentFailure = () => {
+      const failure = untouchedFailure();
+      if (failure) return failure;
+      if (!host) return 'composer-draft-host-missing';
       const current = [...host.querySelectorAll('button[aria-label]')].filter(node => composerFileName(node));
-      return current.length === files.length && current.every(node => files.includes(node)) &&
-        !host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]');
+      if (current.length !== files.length || !current.every(node => files.includes(node))) return 'composer-draft-file-tiles-changed';
+      if (host.querySelector('[role="progressbar"], [data-inline-file-uploading]')) return 'composer-draft-upload-progress';
+      if (files.length && filesUploading(host)) return 'composer-draft-upload-busy';
+      return null;
     };
+    const ownsAttachments = () => !currentFailure();
     return {
       attachments(nodes) { if (same()) files = [...nodes]; },
       untouched: same,
       untouchedFailure,
       current: ownsAttachments,
+      currentFailure,
       async clear() {
         if (!ownsAttachments() || !host) return false;
         const current = [...host.querySelectorAll('button[aria-label]')].filter(node => composerFileName(node));
         if (current.length !== files.length || current.some(node => !files.includes(node)) ||
-            host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]')) return false;
+            filesUploading(host)) return false;
         for (const node of current) {
           if (!same() || !node.isConnected) return false;
           node.click();
@@ -3274,6 +3285,20 @@ var CLF_DOM = (() => {
     return !!host && (!!host.querySelector('[data-inline-file-uploading], [role="progressbar"]') ||
       [...host.querySelectorAll('button[aria-label]')].some(button => composerFileName(button)));
   }
+  /**
+   * Whether a file in this composer is still uploading. Only the files' own tiles count: ChatGPT also marks unrelated
+   * parts of the box as busy, and waiting for those held finished pictures back for up to ten minutes (2027-01-02).
+   */
+  function filesUploading(host) {
+    if (host.querySelector('[role="progressbar"], [data-inline-file-uploading], [data-composer-attachments][aria-busy="true"], [data-composer-attachments] [aria-busy="true"]')) return true;
+    const box = composer();
+    return [...host.querySelectorAll('button[aria-label]')].some(button => {
+      if (!composerFileName(button)) return false;
+      if (button.querySelector('[aria-busy="true"]')) return true;
+      const busy = button.closest('[aria-busy="true"]');
+      return !!busy && busy !== host && host.contains(busy) && !busy.contains(box);
+    });
+  }
   function composerAttachmentNames() {
     const host = composerBox() || composerActions()?.host;
     return host ? [...host.querySelectorAll('button[aria-label]')].map(composerFileName).filter(Boolean).slice(0, 20).sort() : [];
@@ -3527,6 +3552,21 @@ var CLF_DOM = (() => {
     return width > 0 && height > 0 ? { width, height } : null;
   }
 
+  // One tile for each picture, each named `<stem>` or `<stem>(…)` with a picture's extension, and no other control in the
+  // attachment area, which could be somebody else's file.
+  function renamedPictures(host, tiles, pictures) {
+    if (tiles.length !== pictures.length) return false;
+    const left = tiles.map(composerFileName);
+    for (const picture of pictures) {
+      const stem = picture.name.replace(/\.[^.]+$/, '');
+      const at = left.findIndex(name => name?.startsWith(stem) && /^(?:\([^()]{1,40}\))?\.(?:png|jpe?g|webp|gif|avif|bmp|heic)$/i.test(name.slice(stem.length)));
+      if (at < 0) return false;
+      left.splice(at, 1);
+    }
+    return [...host.querySelectorAll('[data-composer-attachments] button')].every(button =>
+      tiles.includes(button) || tiles.some(tile => tile.parentElement?.contains(button) && tile.parentElement !== button.closest('[data-composer-attachments]')));
+  }
+
   async function uploadImages(images, stillCurrent = () => true, draft = null, files = [], onFailure = () => {}) {
     // Only fixed reason codes leave the DOM; never file names or page content.
     const refuse = reason => { onFailure(reason); return false; };
@@ -3561,6 +3601,9 @@ var CLF_DOM = (() => {
       let observer, timer, reader, sizeReader;
       let pngSize; // undefined until read; null when the original is not a readable PNG
       let watchedPreview = null;
+      const onlyPictures = images.every(image => !(image instanceof File) || /^image\//.test(image.type));
+      const tileIds = new Map();
+      let settleTimer, settlingTiles = null, settledTiles = null;
       let ownedTiles = null;
       let finished = false;
       let waitingFor = 'attachment-tile-unconfirmed';
@@ -3569,6 +3612,7 @@ var CLF_DOM = (() => {
         finished = true;
         observer?.disconnect();
         clearTimeout(timer);
+        clearTimeout(settleTimer);
         if (reader?.readyState === FileReader.LOADING) reader.abort();
         if (sizeReader?.readyState === FileReader.LOADING) sizeReader.abort();
         resolve(ok ? true : refuse(reason));
@@ -3604,10 +3648,21 @@ var CLF_DOM = (() => {
           }));
           if (matches.every(group => group.length === 1) && new Set(matches.map(group => group[0])).size === images.length) ownedTiles = tiles;
         }
-        if (!ownedTiles && (!png || tiles.length !== 1)) return;
-        const ready = !host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]') &&
-          sendButtonEnabled(sendButton());
-        if (!ownedTiles && ready) {
+        if (!ownedTiles && !onlyPictures && (!png || tiles.length !== 1)) return;
+        const ready = !filesUploading(host) && sendButtonEnabled(sendButton());
+        // This composer held no file before, the person has not touched it, and there is one finished tile for each
+        // picture under that picture's own name: those tiles are these pictures, also when ChatGPT re-encoded, resized
+        // or renumbered them or shows them from its server. Given a moment first, so an exact match below still wins.
+        if (!ownedTiles && onlyPictures && ready && draft?.untouched?.() && renamedPictures(host, tiles, images)) {
+          const key = tiles.map(tile => { if (!tileIds.has(tile)) tileIds.set(tile, tileIds.size); return tileIds.get(tile); }).join();
+          if (settledTiles === key) ownedTiles = tiles;
+          else if (settlingTiles !== key) {
+            settlingTiles = key;
+            clearTimeout(settleTimer);
+            settleTimer = setTimeout(() => { settledTiles = key; check(); }, 6000);
+          }
+        }
+        if (!ownedTiles && ready && png && tiles.length === 1) {
           // ChatGPT can timestamp a pasted PNG before it exposes the first tile. The
           // new tile must contain the original image bytes, even if its name looks right.
           const preview = renamedPngPreview(host, tiles[0], png);
@@ -3618,7 +3673,7 @@ var CLF_DOM = (() => {
           }
           if (preview && preview === reader?.result) ownedTiles = tiles;
         }
-        if (!ownedTiles && ready && draft?.untouched?.()) {
+        if (!ownedTiles && ready && png && tiles.length === 1 && draft?.untouched?.()) {
           // A re-encoded copy has other bytes: accept it only at the original's exact pixel size.
           const image = reencodedPngPreview(host, tiles[0], png);
           if (image) {
