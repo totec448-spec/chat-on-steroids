@@ -4222,5 +4222,7 @@
   "An optional list of your own tabs": "Optionale Liste der eigenen Tabs",
   "A worker can choose to ask the browser for just the tabs it owns.": "Ein Worker kann beim Browser auf Wunsch nur die Tabs abfragen, die ihm gehören.",
   "Faster long chats": "Schnellere lange Chats",
-  "Chat history, file transfers and the browser worker do less repeated work.": "Chat-Verlauf, Dateiübertragungen und der Browser-Worker wiederholen weniger Arbeit."
+  "Chat history, file transfers and the browser worker do less repeated work.": "Chat-Verlauf, Dateiübertragungen und der Browser-Worker wiederholen weniger Arbeit.",
+  "ChatGPT answered {0} times in a row without using its tools, so Goal is moving the work to a fresh chat and goes on there.": "ChatGPT hat {0}-mal hintereinander geantwortet, ohne seine Werkzeuge zu benutzen. Goal setzt die Arbeit deshalb in einem neuen Chat fort.",
+  "ChatGPT still does not use its tools, in fresh chats too. Goal stays on and tries again in {0} minutes. A stronger model or more reasoning usually helps.": "ChatGPT benutzt seine Werkzeuge auch in neuen Chats nicht. Goal bleibt an und versucht es in {0} Minuten erneut. Ein stärkeres Modell oder mehr Denkaufwand hilft meistens."
 }

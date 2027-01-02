@@ -13,6 +13,8 @@ export const APP_NOTES = {
   goalReachedReviewerHeld: "Goal reached. The reviewer's findings on the last step were not sent to ChatGPT: {0}",
   goalPausedReview: 'Goal paused: the reviewer found a problem Goal cannot safely go past ("{0}"). Check it, then send a message or switch Goal back on.',
   goalPausedRepeat: 'Goal paused: ChatGPT gave the same answer three times in a row ("{0}"). Goal sees answers, not tool results, so asking again would only repeat itself. Check the chat, then send a message or switch Goal back on.',
+  goalToolsFreshChat: 'ChatGPT answered {0} times in a row without using its tools, so Goal is moving the work to a fresh chat and goes on there.',
+  goalToolsWaiting: 'ChatGPT still does not use its tools, in fresh chats too. Goal stays on and tries again in {0} minutes. A stronger model or more reasoning usually helps.',
   workerProcessEnded: 'Worker {0}: ended background process {1} after more than 30 minutes asleep. The worker chat and history remain available.',
   recoveryGivenUp: 'Stopped trying to recover this chat: {0} attempts were offered to the browser and none was picked up, so this chat has no page to reload. Open its tab again and recovery resumes.',
   recordGap: "This chat's page was away for a while. Turns from that time were added from the page's history, so the record of those turns may be incomplete (tool calls and timing can be missing)."

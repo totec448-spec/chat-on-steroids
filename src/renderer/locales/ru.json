@@ -4392,5 +4392,7 @@
   "An optional list of your own tabs": "Необязательный список своих вкладок",
   "A worker can choose to ask the browser for just the tabs it owns.": "Воркер может по желанию запросить у браузера только те вкладки, которыми он владеет.",
   "Faster long chats": "Длинные чаты быстрее",
-  "Chat history, file transfers and the browser worker do less repeated work.": "История чата, передача файлов и воркер браузера меньше повторяют одну и ту же работу."
+  "Chat history, file transfers and the browser worker do less repeated work.": "История чата, передача файлов и воркер браузера меньше повторяют одну и ту же работу.",
+  "ChatGPT answered {0} times in a row without using its tools, so Goal is moving the work to a fresh chat and goes on there.": "ChatGPT ответил {0} раз подряд, не используя инструменты, поэтому Цель переносит работу в новый чат и продолжает там.",
+  "ChatGPT still does not use its tools, in fresh chats too. Goal stays on and tries again in {0} minutes. A stronger model or more reasoning usually helps.": "ChatGPT не использует инструменты и в новых чатах. Цель остаётся включённой и повторит попытку через {0} мин. Обычно помогает более сильная модель или более глубокое рассуждение."
 }

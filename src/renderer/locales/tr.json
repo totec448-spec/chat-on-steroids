@@ -4222,5 +4222,7 @@
   "An optional list of your own tabs": "Kendi sekmelerinin isteğe bağlı listesi",
   "A worker can choose to ask the browser for just the tabs it owns.": "Yardımcı ajan isterse tarayıcıdan yalnızca kendisine ait sekmeleri isteyebilir.",
   "Faster long chats": "Daha hızlı uzun sohbetler",
-  "Chat history, file transfers and the browser worker do less repeated work.": "Sohbet geçmişi, dosya aktarımları ve tarayıcı yardımcısı aynı işi daha az tekrarlıyor."
+  "Chat history, file transfers and the browser worker do less repeated work.": "Sohbet geçmişi, dosya aktarımları ve tarayıcı yardımcısı aynı işi daha az tekrarlıyor.",
+  "ChatGPT answered {0} times in a row without using its tools, so Goal is moving the work to a fresh chat and goes on there.": "ChatGPT araçlarını kullanmadan art arda {0} kez yanıt verdi; Hedef işi yeni bir sohbete taşıyor ve orada sürdürüyor.",
+  "ChatGPT still does not use its tools, in fresh chats too. Goal stays on and tries again in {0} minutes. A stronger model or more reasoning usually helps.": "ChatGPT yeni sohbetlerde de araçlarını kullanmıyor. Hedef açık kalıyor ve {0} dakika sonra yeniden deneyecek. Daha güçlü bir model veya daha fazla akıl yürütme genellikle yardımcı olur."
 }
