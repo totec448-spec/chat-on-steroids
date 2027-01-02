@@ -1,4 +1,8 @@
 {
+  "Microphone permission": "Разрешение на использование микрофона",
+  "Allow {0} to use your microphone?": "Разрешить {0} использовать ваш микрофон?",
+  "New requests need consent again after navigation, switching tabs or hiding the window. Use the page to stop an ongoing microphone stream. Camera and screen sharing remain blocked.": "После перехода, смены вкладки или скрытия окна новые запросы требуют согласия. Остановите активный поток микрофона на странице. Камера и демонстрация экрана остаются заблокированными.",
+  "Allow microphone": "Разрешить микрофон",
   "Native desktop apps.": "Нативные приложения компьютера.",
   "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "Чтобы использовать этот плагин, включите браузерные MCP-инструменты или поддерживаемый нативный доступ к рабочему столу.",
   "Enable browser MCP tools": "Включить браузерные MCP-инструменты",
@@ -2086,6 +2090,7 @@
   "Show browser": "Показать браузер",
   "Hide browser": "Скрыть браузер",
   "Copy link address": "Копировать адрес ссылки",
+  "Open link in new tab": "Открыть ссылку в новой вкладке",
   "Copy image": "Копировать изображение",
   "Choose your browser": "Выберите браузер",
   "Chrome, Edge or Brave": "Chrome, Edge или Brave",

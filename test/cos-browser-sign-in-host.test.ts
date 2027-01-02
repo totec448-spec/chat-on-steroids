@@ -2,9 +2,11 @@ import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
 
 const native = vi.hoisted(() => {
+  let nextId = 100;
   const fakeContents = () => Object.assign(new EventEmitter(), {
+    id: nextId++, debugger: Object.assign(new EventEmitter(), { isAttached: () => false }),
     setWindowOpenHandler: vi.fn(), loadURL: vi.fn(async () => {}), loadFile: vi.fn(async () => {}), send: vi.fn(),
-    focus: vi.fn(), close: vi.fn(), isDestroyed: () => false
+    focus: vi.fn(), close: vi.fn(), isDestroyed: () => false, isFocused: vi.fn(() => true)
   });
   const panels: Array<{ webContents: ReturnType<typeof fakeContents> }> = [];
   class WebContentsView {
@@ -12,14 +14,28 @@ const native = vi.hoisted(() => {
     setBackgroundColor = vi.fn();
     setBounds = vi.fn();
     setVisible = vi.fn();
+    getVisible = vi.fn(() => true);
     constructor() { panels.push(this); }
   }
-  return { panels, WebContentsView, open: vi.fn(async () => 'edge'),
+  class BaseWindow {
+    on = vi.fn();
+    contentView = { addChildView: vi.fn(), removeChildView: vi.fn() };
+    getContentBounds = () => ({ x: 0, y: 0, width: 900, height: 700 });
+    isDestroyed = () => false;
+    isMinimized = vi.fn(() => false);
+    isMaximized = () => false;
+    isFocused = vi.fn(() => true);
+    isVisible = vi.fn(() => true);
+    removeMenu = vi.fn(); show = vi.fn(); focus = vi.fn(); setTitle = vi.fn();
+  }
+  const menu = vi.fn((_template: Array<{label?: string; click?: () => void}>) => ({ popup: vi.fn() }));
+  return { panels, WebContentsView, BaseWindow, menu, open: vi.fn(async () => 'edge'),
     icon: vi.fn(async () => ({ isEmpty: () => false, toDataURL: () => 'data:image/png;base64,AA==' })),
     thumbnail: vi.fn(async () => ({ isEmpty: () => false, toDataURL: () => 'data:image/png;base64,AA==' })) };
 });
-vi.mock('electron', () => ({ BaseWindow: class {}, BrowserWindow: class {}, WebContentsView: native.WebContentsView, nativeTheme: { shouldUseDarkColors: false },
-  app: { getFileIcon: native.icon }, nativeImage: { createThumbnailFromPath: native.thumbnail }, session: {}, shell: {} }));
+vi.mock('electron', () => ({ BaseWindow: native.BaseWindow, BrowserWindow: class {}, WebContentsView: native.WebContentsView, nativeTheme: { shouldUseDarkColors: false },
+  app: { getFileIcon: native.icon }, nativeImage: { createThumbnailFromPath: native.thumbnail }, session: {}, shell: {},
+  Menu: { buildFromTemplate: native.menu }, clipboard: { writeText: vi.fn() } }));
 vi.mock('../src/main/config.js', () => ({ getConfig: () => ({ ui: { chatBrowser: 'cos', language: 'pt-BR' } }) }));
 vi.mock('../src/main/browser.js', () => ({
   installedSignInBrowsers: () => process.platform === 'darwin'
@@ -39,6 +55,7 @@ afterEach(() => {
   native.panels.length = 0;
   native.icon.mockClear();
   native.thumbnail.mockClear();
+  native.menu.mockClear();
   setCosBrowserSignedIn(null);
 });
 
@@ -68,7 +85,7 @@ function browserFixture(url = 'https://auth.openai.com/log-in') {
   host.frames.set(windowId, { id: windowId, base, toolbar: { setBounds: vi.fn(), webContents: { isDestroyed: () => true, close: vi.fn() } }, shown: false, overlay: '' });
   const contents = Object.assign(new EventEmitter(), { id: 41, isDestroyed: (): boolean => false,
     debugger: Object.assign(new EventEmitter(), { isAttached: () => false }),
-    loadURL: vi.fn(async () => {}), setWindowOpenHandler: vi.fn(), focus: vi.fn(), getURL: () => url });
+    loadURL: vi.fn(async () => {}), setWindowOpenHandler: vi.fn(), focus: vi.fn(), close: vi.fn(), getURL: () => url });
   host.ses = { cookies: {} };
   host.views.set(contents.id, { webContents: contents, setBounds: vi.fn(), setVisible: vi.fn() });
   host.model.addTab(contents.id, windowId, { url, active: true });
@@ -78,6 +95,210 @@ function browserFixture(url = 'https://auth.openai.com/log-in') {
 /** The last state the panel page was sent. */
 const panelState = (panel = native.panels.at(-1)!) => panel.webContents.send.mock.calls.at(-1)?.[1];
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+it('bounds streamed favicon custody before buffering a whole response', async () => {
+  const { host, contents, request } = faviconFixture();
+  let chunks = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      chunks++;
+      controller.enqueue(new Uint8Array(16 * 1024));
+      if (chunks === 16) controller.close();
+    },
+    cancel() { cancelled = true; }
+  });
+  host.ses.fetch = vi.fn(async () => new Response(body, { headers: {'content-type':'image/png'} }));
+  request(contents, 'https://example.test/icon.png');
+  await settle();
+  expect(host.favicons.has(contents.id)).toBe(false);
+  expect(cancelled).toBe(true);
+  expect(chunks).toBeLessThanOrEqual(6);
+  // A normal small response is still retained and its repeated lookup is cached.
+  host.ses.fetch = vi.fn(async () => new Response(new Uint8Array([1,2,3]), {headers:{'content-type':'image/png'}}));
+  request(contents, 'https://example.test/small.png');
+  await settle();
+  expect(host.favicons.get(contents.id)).toBe('data:image/png;base64,AQID');
+  request(contents, 'https://example.test/small.png');
+  expect(host.favicons.get(contents.id)).toBe('data:image/png;base64,AQID');
+  expect(host.ses.fetch).toHaveBeenCalledTimes(1);
+});
+
+// Actual WHATWG stream, held at the read boundary until the test settles or cancels it.
+function delayedIcon() {
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const cancel = vi.fn();
+  const response = new Response(new ReadableStream<Uint8Array>({
+    start(controller) { stream = controller; },
+    cancel
+  }), { headers: { 'content-type': 'image/png' } });
+  return { response, cancel, finish(byte: number) { stream.enqueue(Uint8Array.of(byte)); stream.close(); } };
+}
+
+function faviconFixture() {
+  const { host, contents } = browserFixture('https://example.test/');
+  const windowId = host.model.tab(contents.id).windowId;
+  const tab = (id: number) => {
+    const next = Object.assign(new EventEmitter(), {
+      id, isDestroyed: () => false, close: vi.fn(), setWindowOpenHandler: vi.fn(),
+      debugger: Object.assign(new EventEmitter(), { isAttached: () => false })
+    });
+    host.views.set(id, { webContents: next, setBounds: vi.fn(), setVisible: vi.fn() });
+    host.model.addTab(id, windowId, { url: 'https://example.test/', active: false });
+    host.wire(next);
+    next.emit('did-navigate', {}, 'https://example.test/');
+    return next;
+  };
+  host.wire(contents);
+  contents.emit('did-navigate', {}, 'https://example.test/');
+  const request = (page: EventEmitter, source: string) => page.emit('page-favicon-updated', {}, [source]);
+  const navigate = (page: EventEmitter, url: string) => {
+    page.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url });
+    page.emit('did-navigate', {}, url);
+  };
+  return { host, contents, windowId, tab, request, navigate };
+}
+
+it('deduplicates favicon streams across tabs and cancels only when the last consumer leaves', async () => {
+  const { host, contents, tab, request, navigate } = faviconFixture();
+  const second = tab(42);
+  const icon = delayedIcon();
+  host.ses.fetch = vi.fn(async () => icon.response);
+  const source = 'https://example.test/shared.png';
+  request(contents, source);
+  request(contents, source);
+  request(second, source);
+  await settle();
+  expect(host.ses.fetch).toHaveBeenCalledTimes(1);
+  navigate(contents, 'https://example.test/next');
+  expect(icon.cancel).not.toHaveBeenCalled();
+  icon.finish(1);
+  await settle();
+  expect(host.favicons.has(contents.id)).toBe(false);
+  expect(host.favicons.get(second.id)).toBe('data:image/png;base64,AQ==');
+});
+
+it('bounds aggregate favicon streams and cancels navigation, close, and browser stop', async () => {
+  const { host, contents, tab, request, navigate } = faviconFixture();
+  const icons = Array.from({ length: 24 }, delayedIcon);
+  const signals: AbortSignal[] = [];
+  host.ses.fetch = vi.fn(async (_url: string, init: RequestInit) => {
+    signals.push(init?.signal as AbortSignal);
+    return icons[signals.length - 1]!.response;
+  });
+  const pages = [contents, ...Array.from({ length: 23 }, (_, i) => tab(42 + i))];
+  pages.forEach((page, i) => request(page, `https://example.test/${i}.png`));
+  await settle();
+  expect(host.ses.fetch).toHaveBeenCalledTimes(4);
+  expect(host.faviconJobs.size).toBe(20);
+  expect(host.faviconRequests.size).toBe(20);
+  navigate(contents, 'https://example.test/next');
+  expect(signals[0]?.aborted).toBe(true);
+  await settle();
+  expect(icons[0]!.cancel).toHaveBeenCalledTimes(1);
+  expect(host.ses.fetch).toHaveBeenCalledTimes(5);
+  host.control.closeTab(pages[1]!.id);
+  expect(signals[1]?.aborted).toBe(true);
+  await settle();
+  expect(icons[1]!.cancel).toHaveBeenCalledTimes(1);
+  expect(host.ses.fetch).toHaveBeenCalledTimes(6);
+  host.stop();
+  await settle();
+  expect(signals.every(signal => signal.aborted)).toBe(true);
+  expect(icons.slice(0, 6).every(icon => icon.cancel.mock.calls.length === 1)).toBe(true);
+  expect(host.ses).toBeNull();
+  expect(host.favicons.size).toBe(0);
+  expect(host.faviconJobs.size).toBe(0);
+  expect(host.faviconRequests.size).toBe(0);
+  expect(host.activeFaviconJobs).toBe(0);
+});
+
+it('times out a delayed favicon body, frees its slot, and never publishes the retired result', async () => {
+  vi.useFakeTimers();
+  try {
+    const { host, contents, request } = faviconFixture();
+    const slow = delayedIcon();
+    let signal: AbortSignal | undefined;
+    host.ses.fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      signal = init?.signal as AbortSignal;
+      return slow.response;
+    });
+    request(contents, 'https://example.test/slow.png');
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(signal?.aborted).toBe(true);
+    expect(slow.cancel).toHaveBeenCalledTimes(1);
+    expect(host.favicons.has(contents.id)).toBe(false);
+    host.ses.fetch = vi.fn(async () => new Response(Uint8Array.of(2), { headers: { 'content-type': 'image/png' } }));
+    request(contents, 'https://example.test/new.png');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.favicons.get(contents.id)).toBe('data:image/png;base64,Ag==');
+  } finally { vi.useRealTimers(); }
+});
+
+it('fences a favicon whose fetch resolves after navigation and a newer icon', async () => {
+  const { host, contents, request, navigate } = faviconFixture();
+  let resolveOld!: (response: Response) => void;
+  const old = delayedIcon();
+  host.ses.fetch = vi.fn()
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { resolveOld = resolve; }))
+    .mockImplementationOnce(async () => new Response(Uint8Array.of(2), { headers: { 'content-type': 'image/png' } }));
+  request(contents, 'https://example.test/old.png');
+  navigate(contents, 'https://example.test/next');
+  request(contents, 'https://example.test/new.png');
+  await settle();
+  expect(host.favicons.get(contents.id)).toBe('data:image/png;base64,Ag==');
+  resolveOld(old.response);
+  await settle();
+  expect(old.cancel).toHaveBeenCalledTimes(1);
+  expect(host.favicons.get(contents.id)).toBe('data:image/png;base64,Ag==');
+});
+
+it('fences a cancelled favicon even when the same source is requested again', async () => {
+  const { host, contents, request, navigate } = faviconFixture();
+  let resolveOld!: (response: Response) => void;
+  const old = delayedIcon();
+  const fresh = delayedIcon();
+  const source = 'https://example.test/same.png';
+  host.ses.fetch = vi.fn()
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { resolveOld = resolve; }))
+    .mockImplementationOnce(async () => fresh.response);
+  request(contents, source);
+  navigate(contents, 'https://example.test/next');
+  request(contents, source);
+  await settle();
+  expect(host.ses.fetch).toHaveBeenCalledTimes(2);
+  resolveOld(old.response);
+  await settle();
+  expect(old.cancel).toHaveBeenCalledTimes(1);
+  expect(host.favicons.has(contents.id)).toBe(false);
+  expect(host.faviconJobs.size).toBe(1);
+  fresh.finish(3);
+  await settle();
+  expect(host.favicons.get(contents.id)).toBe('data:image/png;base64,Aw==');
+  request(contents, source);
+  expect(host.ses.fetch).toHaveBeenCalledTimes(2);
+});
+
+it('expires a favicon waiting for headers and accepts a later retry', async () => {
+  vi.useFakeTimers();
+  try {
+    const { host, contents, request } = faviconFixture();
+    const source = 'https://example.test/retry.png';
+    host.ses.fetch = vi.fn()
+      .mockImplementationOnce((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init.signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+      }))
+      .mockImplementationOnce(async () => new Response(Uint8Array.of(4), { headers: { 'content-type': 'image/png' } }));
+    request(contents, source);
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(host.activeFaviconJobs).toBe(0);
+    expect(host.faviconJobs.size).toBe(0);
+    request(contents, source);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.ses.fetch).toHaveBeenCalledTimes(2);
+    expect(host.favicons.get(contents.id)).toBe('data:image/png;base64,BA==');
+  } finally { vi.useRealTimers(); }
+});
 
 it('covers the Google tab with one CoS panel and opens only the browser the person chose', async () => {
   const { host, contents, base } = browserFixture();
@@ -312,4 +533,150 @@ it('loads only web pages and the empty page into a tab, whatever the extension a
   host.control.navigate(contents.id, 'https://chatgpt.com/c/abc');
   host.control.navigate(contents.id, 'about:blank');
   expect((contents.loadURL.mock.calls as unknown as string[][]).map(call => call[0])).toEqual(['https://chatgpt.com/c/abc', 'about:blank']);
+});
+
+it('opens a blank manual tab in its own window through the real tab owner', () => {
+  const { host, contents } = browserFixture('https://chatgpt.com/');
+  const windowId = host.model.tab(contents.id).windowId;
+  const toolbar = Object.assign(host.frames.get(windowId).toolbar.webContents, { send: vi.fn(), focus: vi.fn() });
+  host.toolbarAction(contents, 'new-tab', undefined);
+  expect(native.panels).toHaveLength(0);
+  host.toolbarAction(toolbar, 'new-tab', undefined);
+  expect(native.panels).toHaveLength(1);
+  const created = native.panels[0]!.webContents;
+  expect(host.model.activeTab(windowId)).toBe(created.id);
+  expect(host.model.tab(created.id)).toMatchObject({ pendingUrl: 'about:blank', active: true });
+  expect(created.loadURL).toHaveBeenCalledExactlyOnceWith('about:blank');
+  created.emit('did-navigate', {}, 'about:blank');
+  expect(host.model.tab(created.id)).toMatchObject({ url: 'about:blank', active: true });
+  expect(contents.loadURL).not.toHaveBeenCalled();
+  expect(toolbar.send).toHaveBeenCalledWith('cos-browser:focus-address');
+});
+
+function keyboardFixture() {
+  const host = new CosBrowser({ preloadDir: 'unused', rendererUrl: () => null, rendererDir: 'unused' }) as any;
+  host.ses = { cookies: {} };
+  const windowId = host.control.createWindow({ url: 'https://example.test/', focused: true, state: 'normal', type: 'normal' });
+  const id = host.model.activeTab(windowId);
+  const view = host.views.get(id);
+  const frame = host.frames.get(windowId);
+  const toolbar = frame.toolbar.webContents;
+  const primary = { control: process.platform !== 'darwin', meta: process.platform === 'darwin' };
+  function key(contents: EventEmitter, value: string, extra: object = {}) {
+    const event = { preventDefault: vi.fn() };
+    contents.emit('before-input-event', event, { type: 'keyDown', key: value, ...primary,
+      alt: false, shift: false, isAutoRepeat: false, isComposing: false, ...extra });
+    return event.preventDefault;
+  }
+  return { host, windowId, id, view, frame, toolbar, key };
+}
+
+it('routes primary L and T from the focused page and toolbar through their native window owner', () => {
+  const { host, windowId, id, view, toolbar, key } = keyboardFixture();
+  expect(key(view.webContents, 'l')).toHaveBeenCalledTimes(1);
+  expect(toolbar.focus).toHaveBeenCalledTimes(1);
+  expect(toolbar.send).toHaveBeenLastCalledWith('cos-browser:focus-address');
+  expect(host.model.tabsOf(windowId)).toEqual([id]);
+  expect(key(toolbar, 't')).toHaveBeenCalledTimes(1);
+  const next = host.model.activeTab(windowId);
+  expect(next).not.toBe(id);
+  expect(host.model.tabsOf(windowId)).toEqual([id, next]);
+  expect(host.views.get(next).webContents.loadURL).toHaveBeenCalledExactlyOnceWith('about:blank');
+  expect(view.webContents.loadURL).toHaveBeenCalledExactlyOnceWith('https://example.test/');
+  expect(toolbar.send).toHaveBeenLastCalledWith('cos-browser:focus-address');
+  expect(key(host.views.get(next).webContents, 't', { isAutoRepeat: true })).not.toHaveBeenCalled();
+  expect(host.model.tabsOf(windowId)).toHaveLength(2);
+});
+
+it('does not redirect unrelated input, background, hidden, detached or debugger-owned pages', () => {
+  const { host, windowId, id, view, frame, toolbar, key } = keyboardFixture();
+  const contents = view.webContents;
+  for (const [value, extra] of [
+    ['w', {}], ['ArrowLeft', { alt: true }], ['l', { shift: true }], ['t', { alt: true }],
+    ['l', { control: true, meta: true }], ['l', { isComposing: true }], ['t', { type: 'keyUp' }]
+  ] as const) expect(key(contents, value, extra)).not.toHaveBeenCalled();
+  contents.isFocused.mockReturnValue(false);
+  expect(key(contents, 't')).not.toHaveBeenCalled();
+  contents.isFocused.mockReturnValue(true);
+  frame.base.isFocused.mockReturnValue(false);
+  expect(key(toolbar, 't')).not.toHaveBeenCalled();
+  frame.base.isFocused.mockReturnValue(true);
+  frame.base.isMinimized.mockReturnValue(true);
+  expect(key(contents, 't')).not.toHaveBeenCalled();
+  frame.base.isMinimized.mockReturnValue(false);
+  view.getVisible.mockReturnValue(false);
+  expect(key(contents, 't')).not.toHaveBeenCalled();
+  view.getVisible.mockReturnValue(true);
+  contents.debugger.isAttached = () => true;
+  expect(key(contents, 't')).not.toHaveBeenCalled();
+  contents.debugger.isAttached = () => false;
+  const other = host.control.createTab(windowId, 'about:blank', { active: true });
+  expect(key(contents, 't')).not.toHaveBeenCalled();
+  expect(host.model.tabsOf(windowId)).toEqual([id, other]);
+  host.control.closeTab(id);
+  expect(key(contents, 't')).not.toHaveBeenCalled();
+  expect(host.model.tabsOf(windowId)).toEqual([other]);
+  expect(toolbar.focus).not.toHaveBeenCalled();
+});
+
+it('opens ordinary links only after the native menu action in the current owning tab', () => {
+  const { host, contents } = browserFixture('https://example.test/');
+  host.wire(contents);
+  contents.emit('did-navigate', {}, 'https://example.test/');
+  const windowId = host.model.tab(contents.id).windowId;
+  const menu = (linkURL: string) => {
+    contents.emit('context-menu', {}, { isEditable: false, selectionText: '', linkURL, mediaType: 'none', hasImageContents: false });
+    return native.menu.mock.calls.at(-1)![0].find(item => item.label === 'Open link in new tab')?.click;
+  };
+  expect(menu('https://accounts.google.com/signin')).toBeUndefined();
+  expect(menu('https://chatgpt.com/')).toBeUndefined();
+  const stale = menu('https://example.test/stale');
+  expect(stale).toBeTypeOf('function');
+  contents.emit('did-start-navigation', {isMainFrame:true,isSameDocument:false,url:'https://example.test/'});
+  contents.emit('did-navigate', {}, 'https://example.test/');
+  stale?.();
+  expect(native.panels).toHaveLength(0);
+  const click = menu('https://example.test/new');
+  expect(click).toBeTypeOf('function');
+  expect(native.panels).toHaveLength(0);
+  click?.();
+  click?.();
+  expect(native.panels).toHaveLength(1);
+  const created = native.panels[0]!.webContents;
+  expect(host.model.activeTab(windowId)).toBe(created.id);
+  expect(created.loadURL).toHaveBeenCalledExactlyOnceWith('https://example.test/new');
+});
+
+it('routes manual address input only from the owning toolbar to its current active tab', () => {
+  const { host, contents } = browserFixture('https://chatgpt.com/');
+  const windowId = host.model.tab(contents.id).windowId;
+  const toolbar = host.frames.get(windowId).toolbar.webContents;
+  host.toolbarAction(contents, 'navigate', contents.id, 'https://example.test/');
+  host.toolbarAction(toolbar, 'navigate', 999, 'https://example.test/');
+  for (const input of ['javascript:alert(1)', 'file:///tmp/a', 'chrome://settings', 'data:text/html,x', 'about:config', 'https://', '', null, {}]) {
+    host.toolbarAction(toolbar, 'navigate', contents.id, input);
+  }
+  expect(contents.loadURL).not.toHaveBeenCalled();
+  host.toolbarAction(toolbar, 'navigate', contents.id, 'example.test/path');
+  host.toolbarAction(toolbar, 'navigate', contents.id, 'two words');
+  host.toolbarAction(toolbar, 'navigate', contents.id, 'about:blank');
+  expect((contents.loadURL.mock.calls as unknown as string[][]).map(call => call[0])).toEqual([
+    'https://example.test/path', 'https://www.google.com/search?q=two+words', 'about:blank'
+  ]);
+  host.model.addTab(42, windowId, { url: 'about:blank', active: true });
+  host.toolbarAction(toolbar, 'navigate', contents.id, 'https://stale.test/');
+  expect(contents.loadURL).toHaveBeenCalledTimes(3);
+});
+
+it('uses the existing sign-in handoff for a manually entered Google login and retires it when leaving', () => {
+  const { host, contents } = browserFixture('https://chatgpt.com/');
+  const toolbar = host.frames.get(host.model.tab(contents.id).windowId).toolbar.webContents;
+  host.toolbarAction(toolbar, 'navigate', contents.id, 'https://accounts.google.com/v3/signin/identifier');
+  expect(native.panels).toHaveLength(1);
+  expect(contents.loadURL).toHaveBeenCalledExactlyOnceWith('https://chatgpt.com/auth/login');
+  expect(host.signIn).not.toBeNull();
+  host.toolbarAction(toolbar, 'navigate', contents.id, 'https://example.test/');
+  expect(host.signIn).toBeNull();
+  expect(native.panels[0]!.webContents.close).toHaveBeenCalled();
+  expect(contents.loadURL).toHaveBeenLastCalledWith('https://example.test/');
 });

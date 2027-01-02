@@ -41,6 +41,30 @@ html, body {
 }
 .navigation { display: flex; gap: 2px; flex: none; }
 .tool, .companion, .tab, .close { -webkit-app-region: no-drag; }
+.addressbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 8px 4px;
+  -webkit-app-region: no-drag;
+}
+.address-form { display: flex; flex: 1; min-width: 0; gap: 4px; align-items: center; }
+#address {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 10px;
+  color: var(--ink);
+  background: var(--raise);
+  font: inherit;
+  user-select: text;
+}
+#address::placeholder { color: var(--soft); }
+#address:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#address:disabled { opacity: .45; }
 
 .tool {
   display: grid;
@@ -57,7 +81,7 @@ html, body {
 }
 .tool:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
 .tool:disabled { color: var(--faint); opacity: .45; cursor: default; }
-.tool:focus-visible, .companion:focus-visible, .close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tool:focus-visible, .companion:focus-visible, .close:focus-visible, .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .tabs {
   display: flex;
@@ -66,7 +90,9 @@ html, body {
   flex: 1;
   min-width: 0;
   height: 100%;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
 .tab {
   position: relative;
@@ -74,7 +100,7 @@ html, body {
   align-items: center;
   gap: 8px;
   flex: 0 1 232px;
-  min-width: 44px;
+  min-width: 66px;
   height: 30px;
   padding: 0 4px 0 10px;
   border-radius: 9px;

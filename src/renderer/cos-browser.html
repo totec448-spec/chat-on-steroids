@@ -10,18 +10,25 @@
 </head>
 <body>
   <nav class="bar">
-    <div class="navigation">
-      <button class="tool" id="back" type="button" title="Back" aria-label="Back" disabled><i class="ph ph-arrow-left" aria-hidden="true"></i></button>
-      <button class="tool" id="forward" type="button" title="Forward" aria-label="Forward" disabled><i class="ph ph-arrow-right" aria-hidden="true"></i></button>
-      <button class="tool" id="reload" type="button" title="Reload" aria-label="Reload" disabled><i class="ph ph-arrow-clockwise" id="reloadGlyph" aria-hidden="true"></i></button>
-    </div>
     <div class="tabs" id="tabs" role="tablist" aria-label="Tabs"></div>
+    <button class="tool" id="newTab" type="button" title="New tab" aria-label="New tab" disabled><i class="ph ph-plus" aria-hidden="true"></i></button>
     <button class="companion" id="companion" type="button" title="Chat On Steroids" aria-label="Chat On Steroids">
       <span class="mark" id="companionMark" aria-hidden="true" hidden></span>
       <i class="ph ph-puzzle-piece" id="companionFallback" aria-hidden="true"></i>
       <span class="status" id="companionStatus" data-state="unknown"></span>
     </button>
   </nav>
+  <div class="addressbar">
+    <div class="navigation">
+      <button class="tool" id="back" type="button" title="Back" aria-label="Back" disabled><i class="ph ph-arrow-left" aria-hidden="true"></i></button>
+      <button class="tool" id="forward" type="button" title="Forward" aria-label="Forward" disabled><i class="ph ph-arrow-right" aria-hidden="true"></i></button>
+      <button class="tool" id="reload" type="button" title="Reload" aria-label="Reload" disabled><i class="ph ph-arrow-clockwise" id="reloadGlyph" aria-hidden="true"></i></button>
+    </div>
+    <form id="addressForm" class="address-form" aria-label="Navigation">
+      <input id="address" type="text" aria-label="Search or enter address" placeholder="Search or enter address" autocomplete="off" spellcheck="false" maxlength="8192" disabled />
+      <button class="tool" id="go" type="submit" title="Go" aria-label="Go" disabled><i class="ph ph-arrow-right" aria-hidden="true"></i></button>
+    </form>
+  </div>
   <script type="module" src="./cos-browser.ts"></script>
 </body>
 </html>

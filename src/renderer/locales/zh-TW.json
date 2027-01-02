@@ -1,4 +1,8 @@
 {
+  "Microphone permission": "麥克風權限",
+  "Allow {0} to use your microphone?": "允許 {0} 使用您的麥克風嗎？",
+  "New requests need consent again after navigation, switching tabs or hiding the window. Use the page to stop an ongoing microphone stream. Camera and screen sharing remain blocked.": "網頁導覽、切換分頁或隱藏視窗後，新請求需要再次取得同意。請在網頁上停止進行中的麥克風音訊串流。攝影機和螢幕分享仍遭封鎖。",
+  "Allow microphone": "允許使用麥克風",
   "Native desktop apps.": "原生桌面應用程式。",
   "Turn on browser MCP tools or supported native Desktop access to use this plugin.": "啟用瀏覽器 MCP 工具或受支援的原生桌面存取以使用此外掛程式。",
   "Enable browser MCP tools": "啟用瀏覽器 MCP 工具",
@@ -1988,6 +1992,7 @@
   "Show browser": "顯示瀏覽器",
   "Hide browser": "隱藏瀏覽器",
   "Copy link address": "複製連結網址",
+  "Open link in new tab": "在新分頁中開啟連結",
   "Copy image": "複製圖片",
   "Choose your browser": "選擇瀏覽器",
   "Chrome, Edge or Brave": "Chrome、Edge 或 Brave",

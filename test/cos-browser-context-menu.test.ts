@@ -30,6 +30,17 @@ describe('built-in browser page context menu', () => {
     expect(run.copyLink).toHaveBeenCalledWith('https://example.com/a?b=1');
     expect(run.copyImage).not.toHaveBeenCalled();
   });
+  it('offers a separate explicit new-tab choice only when its owner supplies an action', () => {
+    const run = { ...actions(), openLinkInTab: vi.fn() };
+    const url = 'https://example.test/link';
+    const template = pageContextMenuTemplate(page({ linkURL: url }), run);
+    expect(labels(template)).toEqual(['Open link in new tab', 'Copy link address']);
+    expect(run.openLinkInTab).not.toHaveBeenCalled();
+    (template[0] as { click: () => void }).click();
+    expect(run.openLinkInTab).toHaveBeenCalledExactlyOnceWith(url);
+    expect(run.copyLink).not.toHaveBeenCalled();
+    expect(pageContextMenuTemplate(page({ linkURL: 'file:///tmp/a' }), run)).toEqual([]);
+  });
   it('offers no link item for an address that is not http or https', () => {
     for (const linkURL of ['javascript:alert(1)', 'file:///etc/hosts', 'data:text/html,x', 'blob:https://a/b', 'chrome://settings'])
       expect(pageContextMenuTemplate(page({ linkURL }), actions()), linkURL).toEqual([]);
@@ -55,17 +66,17 @@ describe('built-in browser page context menu', () => {
     const wire = source.slice(start, source.indexOf('\n  }\n', start));
     expect(wire).toContain("contents.on('context-menu'");
     expect(wire).toContain('pageContextMenuTemplate(');
-    // The menu is shown on the window that holds the page, and never navigates or opens a link.
+    // The menu is shown on the window that holds the page. Actual click ownership is tested at the host.
     const at = wire.indexOf("contents.on('context-menu'");
     const handler = wire.slice(at, wire.indexOf('\n    });', at));
     expect(handler).toContain('.popup(');
-    expect(handler).not.toMatch(/openExternal|loadURL|createTab/);
+    expect(handler).not.toMatch(/openExternal|loadURL/);
   });
-  it('has its two own labels in every interface language', () => {
-    for (const source of ['Copy link address', 'Copy image'] as const) expect(MAIN_TEXTS).toContain(source);
+  it('has its own labels in every interface language', () => {
+    for (const source of ['Copy link address', 'Copy image', 'Open link in new tab'] as const) expect(MAIN_TEXTS).toContain(source);
     for (const file of readdirSync('src/renderer/locales').filter(name => name.endsWith('.json'))) {
       const catalog = JSON.parse(readFileSync(`src/renderer/locales/${file}`, 'utf8')) as Record<string, string>;
-      for (const source of ['Copy link address', 'Copy image']) expect(catalog[source]?.trim(), `${file}: ${source}`).toBeTruthy();
+      for (const source of ['Copy link address', 'Copy image', 'Open link in new tab']) expect(catalog[source]?.trim(), `${file}: ${source}`).toBeTruthy();
     }
   });
 });
