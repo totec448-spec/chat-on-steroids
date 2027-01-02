@@ -4307,5 +4307,12 @@
   "An optional list of your own tabs": "Lista opcional dos próprios separadores",
   "A worker can choose to ask the browser for just the tabs it owns.": "Um worker pode optar por pedir ao navegador apenas os separadores que lhe pertencem.",
   "Faster long chats": "Conversas longas mais rápidas",
-  "Chat history, file transfers and the browser worker do less repeated work.": "O histórico da conversa, as transferências de ficheiros e o worker do navegador repetem menos trabalho."
+  "Chat history, file transfers and the browser worker do less repeated work.": "O histórico da conversa, as transferências de ficheiros e o worker do navegador repetem menos trabalho.",
+  "Turn off Max helpers": "Desativar Máx. ajudantes",
+  "Turn on Max helpers": "Ativar Máx. ajudantes",
+  "Max helpers": "Máx. ajudantes",
+  "This chat shares its work among up to {0} helpers": "Este chat divide o trabalho por até {0} ajudantes",
+  "Share the work among as many helpers as possible (up to {0})": "Dividir o trabalho pelo maior número possível de ajudantes (até {0})",
+  "Turn on Sub-agents in Settings first.": "Ative primeiro os Subagentes nas Definições.",
+  "Max helpers is on. It starts with your next message.": "Máx. ajudantes está ativado. Começa com a sua próxima mensagem."
 }

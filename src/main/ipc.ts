@@ -61,6 +61,7 @@ import { isSessionRemoving, withSessionRemoval } from './session/removal.js';
 import { wakeBrowserUrl } from './browser-startup.js';
 import { registerPluginIpc } from './plugins-ipc.js';
 import { deletePet, importPet, loadPetAsset, petLibraryState, petPositions, setPetEnabled, setPetFavorite, setPetPosition } from './pet-library.js';
+import { setMaxHelpers } from './max-helpers.js';
 import { assignChatGroup, chatGroupsState, createChatGroup, deleteChatGroup, forgetChatGroupMember, renameChatGroup } from './chat-groups.js';
 import { petOverlayControlState, refreshPetOverlayActivities, refreshPetOverlayAppearance, setPetOverlayVisible } from './pet-overlay.js';
 import { confirmedPluginSchemas, pluginRefreshPublications, pluginRefreshStatuses, onPluginRefreshChange, pluginRefreshUnreadable, resetPluginRefreshLedger } from './plugin-refresh.js';
@@ -2371,6 +2372,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     const { id, automation, afterTurn } = sessionIdArg.extend({ automation: z.enum(['off', 'goal', 'loop']), afterTurn: z.boolean().optional() }).parse(payload);
     return setSessionAutomation(id, automation, afterTurn, 'the app');
   });
+  handle('sessions:maxHelpers', async (payload) => {
+    const { id, enabled } = sessionIdArg.extend({ enabled: z.boolean() }).parse(payload);
+    setMaxHelpers(id, enabled);
+    return enabled;
+  });
   handle('sessions:objective', async (payload) => {
     const { id, text, mode } = sessionIdArg.extend({ text: z.string().max(MAX_TASK_REQUEST_CHARS), mode: z.enum(['goal', 'loop']) }).parse(payload);
     return setSessionObjective(id, text, mode);
@@ -2396,7 +2402,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     // Where a message came from is main's to say: the window never marks one as from Telegram.
     const { via: _via, ...input } = inputArgs.parse(payload);
     await validateInputImages(input.images ?? []);
-    return sendDesktopInput(input);
+    const sent = await sendDesktopInput(input);
+    // A new chat has its local session only now; the switch then belongs to it, for Goal's follow-ups too.
+    if (input.maxHelpers && sent.sessionId) setMaxHelpers(sent.sessionId, true);
+    return sent;
   });
   handle('sessions:outbox', async () => (await listInputs()).filter((row) => row.purpose !== 'decision'));
   handle('sessions:reorderInputs', async (payload) => {

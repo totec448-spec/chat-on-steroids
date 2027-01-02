@@ -39,6 +39,7 @@ import { invokedSkills } from '../../shared/skill-invocation.js';
 import { SKILL_ID_PATTERN } from '../../shared/skills.js';
 import { autoSelectManagedSkills } from '../skill-routing.js';
 import { SEND_CHECK_RETRY_MS, type SendCheckKind } from '../send-check.js';
+import { maxHelpersInstruction } from '../max-helpers.js';
 import { asksForImage } from './image-request.js';
 import { readyForWake, wakeIsHeld } from '../worker-archive.js';
 
@@ -51,6 +52,8 @@ export const inputArgs = z.object({
   objective: z.string().trim().max(16000).optional(),
   /** Which existing field holds the human request, before generated workflow wrapping. */
   authoredSource: z.enum(['text', 'objective', 'none']).optional(),
+  /** Sent with Max helpers on: the chat is asked to share the work among as many helpers as the app allows. */
+  maxHelpers: z.literal(true).optional(),
   /** Sent with /image (#1701): the person asked for a picture, so it goes without the Core mention. */
   imageRequest: z.literal(true).optional(),
   stages: z.array(z.string().trim().min(1).max(16000)).max(11).optional(),
@@ -1066,6 +1069,7 @@ async function transition(current: InputEntry[], next: InputEntry[], automated: 
 /** Freeze the exact transport bytes with its durable claim, never the authored enqueue payload. */
 async function prepare(entry: InputEntry, suffix = ''): Promise<InputEntry> {
   if (entry.purpose === 'decision') return entry;
+  if (entry.maxHelpers) suffix = maxHelpersInstruction() + suffix;
   // Generated openings and plans cannot replace the user's complete request.
   // Keep the authored text intact; freeze the complete objective in the same
   // delivery claim so retries cannot reconstruct a different opening message.

@@ -4137,5 +4137,12 @@
   "An optional list of your own tabs": "可选的自有标签页列表",
   "A worker can choose to ask the browser for just the tabs it owns.": "子智能体可以选择只向浏览器请求它自己拥有的标签页。",
   "Faster long chats": "长聊天更快",
-  "Chat history, file transfers and the browser worker do less repeated work.": "聊天记录、文件传输和浏览器子智能体减少了重复工作。"
+  "Chat history, file transfers and the browser worker do less repeated work.": "聊天记录、文件传输和浏览器子智能体减少了重复工作。",
+  "Turn off Max helpers": "关闭最多助手",
+  "Turn on Max helpers": "开启最多助手",
+  "Max helpers": "最多助手",
+  "This chat shares its work among up to {0} helpers": "此聊天会将工作分给最多 {0} 个助手",
+  "Share the work among as many helpers as possible (up to {0})": "将工作分给尽可能多的助手（最多 {0} 个）",
+  "Turn on Sub-agents in Settings first.": "请先在设置中开启子智能体。",
+  "Max helpers is on. It starts with your next message.": "最多助手已开启，将从你的下一条消息开始。"
 }

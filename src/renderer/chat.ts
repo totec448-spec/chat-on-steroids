@@ -3882,6 +3882,7 @@ let controlsAskedAt = 0;
 const RUNNING_CONTROLS_RECHECK_MS = 20_000;
 async function refreshSessionControls(): Promise<void> {
   controlsRefreshNeeded = false;
+  paintMaxHelpers();
   const id = selectedId, generation = ++controlsGeneration;
   const askedAt = controlsAskedAt = Date.now();
   const planHost = $('agentPlan');
@@ -3923,6 +3924,7 @@ async function refreshSessionControls(): Promise<void> {
   if (generation !== controlsGeneration || id !== selectedId) return;
   if (!controls) controlsRefreshNeeded = true;
   renderAgentPlan(planHost, id, controls?.plan ?? null);
+  if (controls) { maxHelpersChat = { id, on: controls.maxHelpers === true }; paintMaxHelpers(); }
   // A failed read is not an empty list: keep the last view instead of calling steps gone (CodeRabbit on #2049).
   if (controls) applyUserRequests(id, controls.userRequests ?? [], askedAt);
   controlledSessionId = id;
@@ -8696,6 +8698,42 @@ async function showExtensionPath(): Promise<void> {
   }
 }
 
+/** New chats with Max helpers on, by draft; an existing chat's switch is kept by the app. */
+const maxHelpersDrafts = new Set<string>();
+let maxHelpersChat: { id: string; on: boolean } | null = null;
+function maxHelpersOn(): boolean {
+  return selectedId ? maxHelpersChat?.id === selectedId && maxHelpersChat.on : maxHelpersDrafts.has(draftKey());
+}
+function paintMaxHelpers(): void {
+  const button = $<HTMLButtonElement>('maxHelpers'), on = maxHelpersOn();
+  const limit = deps.state()?.config.multiAgent?.maxWorkers ?? 0;
+  button.setAttribute('aria-pressed', String(on));
+  ui(button, 'aria-label', () => on ? t('Turn off Max helpers') : t('Turn on Max helpers'));
+  ui(button, 'title', () => on ? t('This chat shares its work among up to {0} helpers', [limit]) : t('Share the work among as many helpers as possible (up to {0})', [limit]));
+}
+async function toggleMaxHelpers(): Promise<void> {
+  const on = !maxHelpersOn(), id = selectedId, generation = selectionGeneration;
+  if (on && deps.state()?.config.multiAgent?.enabled !== true) { toast(t('Turn on Sub-agents in Settings first.')); return; }
+  if (!id) {
+    if (on) maxHelpersDrafts.add(draftKey()); else maxHelpersDrafts.delete(draftKey());
+    paintMaxHelpers(); $('chatInput').focus();
+    return;
+  }
+  maxHelpersChat = { id, on }; paintMaxHelpers();
+  if (await run(api.setMaxHelpers(id, on)) === undefined) { if (selectedId === id) void refreshSessionControls(); return; }
+  if (!on || selectedId !== id || generation !== selectionGeneration) return;
+  // Words already in the box carry the request when they are sent. An empty box in a chat with work means: now.
+  const session = sessions.find(row => row.id === id);
+  if (authoredComposerText().trim() || imageDrafts.get(id)?.length || !session?.conversationId ||
+      swarm?.agents?.some(agent => agent.role === 'worker' && agent.primeConversationId === session.conversationId && ['invited', 'active', 'waking', 'detached'].includes(agent.state))) { $('chatInput').focus(); return; }
+  const model = composerSendModel() ?? await ensureComposerModel();
+  if (selectedId !== id || generation !== selectionGeneration || !maxHelpersOn() || authoredComposerText().trim()) return;
+  if (!model) { toast(t('Max helpers is on. It starts with your next message.')); return; }
+  await run(api.sendInput({ id: crypto.randomUUID(), sessionId: id, projectId: session.projectId ?? null,
+    text: 'Carry on with the current task, and share it among the maximum number of helpers now.', maxHelpers: true, authoredSource: 'text', mode: 'auto', dueAt: Date.now(), ...model }));
+  void refreshInputQueue();
+}
+
 function paintSwarm(state: SwarmState): void {
   swarm = state;
   paintStateLine();
@@ -10335,6 +10373,7 @@ async function sendComposer(delivery?: 'finish' | 'auto' | 'after-turn', plan?: 
   const mode = chosenMode === 'tool' ? 'auto' : chosenMode === 'after-turn' && controlledSessionId === selectedId && controlledSelection === selectionGeneration && controlledQueueAtFinish ? 'finish' : chosenMode;
   const dueAt = Date.now();
   const id = crypto.randomUUID();
+  const helpersWanted = maxHelpersOn();
   const authoredDraft = authoredComposerText();
   const attachmentPayload = { images: images.filter((file): file is InputImage => 'dataUrl' in file), attachments: images.filter((file): file is InputAttachment => 'id' in file),
     ...(chosenMode === 'tool' && !plan ? { delivery: 'tool' as const } : {}),
@@ -10359,7 +10398,7 @@ async function sendComposer(delivery?: 'finish' | 'auto' | 'after-turn', plan?: 
   }
   skillPicker?.restore();
   deleteDraftAttachments(key); paintComposerImages();
-  if (sessionId === null) pendingNewInput = { id, generation };
+  if (sessionId === null) { pendingNewInput = { id, generation }; maxHelpersDrafts.delete(key); }
   // A page of history takes no live rows: a message sent while one is shown (a search result, or the
   // reply a cancelled branch went back to) reached ChatGPT unseen. The chat returns to its end first.
   if (mode !== 'finish' && sessionId !== null && sessionId === selectedId && onHistoryPage()) jumpToLatest();
@@ -10368,7 +10407,7 @@ async function sendComposer(delivery?: 'finish' | 'auto' | 'after-turn', plan?: 
   void refreshInputQueue();
   paintDeliveryControls();
   try {
-    const result = await run(api.sendInput({ id, sessionId, projectId, text, ...attachmentPayload, ...(picture ? { imageRequest: true as const } : {}), ...(branch ? { branch } : {}), ...(edit ? { edit } : {}), stages: plan?.slice(1), objective, authoredSource, automation: mode === 'finish' ? undefined : $<HTMLSelectElement>('chatAutomation').value as InputAutomation, loopAfterTurn: openingLoopDelivery(), mode: mode === 'finish' ? 'finish' : mode === 'auto' ? 'auto' : 'after-turn', dueAt, ...modelSettings }));
+    const result = await run(api.sendInput({ id, sessionId, projectId, text, ...attachmentPayload, ...(picture ? { imageRequest: true as const } : {}), ...(branch ? { branch } : {}), ...(edit ? { edit } : {}), stages: plan?.slice(1), objective, authoredSource, ...(helpersWanted ? { maxHelpers: true as const } : {}), automation: mode === 'finish' ? undefined : $<HTMLSelectElement>('chatAutomation').value as InputAutomation, loopAfterTurn: openingLoopDelivery(), mode: mode === 'finish' ? 'finish' : mode === 'auto' ? 'auto' : 'after-turn', dueAt, ...modelSettings }));
     if (cancelledStarts.has(id)) return;
     if (!result) {
       // A disk failure after outbox commit still owns this input. Keep its exact
@@ -11170,6 +11209,8 @@ export function initChat(next: Deps): void {
     jump.addEventListener('click', jumpToLatest);
     dock.append(jump); pane.append(dock);
   }
+  $('maxHelpers').addEventListener('click', () => void toggleMaxHelpers());
+  paintMaxHelpers();
   $('createPlan').addEventListener('click', () => {
     // The toolbar toggle only arms planning; Send/Enter generates from the draft.
     if (taskPlans.has(draftKey())) dismissTaskPlan();

@@ -4222,5 +4222,12 @@
   "An optional list of your own tabs": "Optionale Liste der eigenen Tabs",
   "A worker can choose to ask the browser for just the tabs it owns.": "Ein Worker kann beim Browser auf Wunsch nur die Tabs abfragen, die ihm gehören.",
   "Faster long chats": "Schnellere lange Chats",
-  "Chat history, file transfers and the browser worker do less repeated work.": "Chat-Verlauf, Dateiübertragungen und der Browser-Worker wiederholen weniger Arbeit."
+  "Chat history, file transfers and the browser worker do less repeated work.": "Chat-Verlauf, Dateiübertragungen und der Browser-Worker wiederholen weniger Arbeit.",
+  "Turn off Max helpers": "Max. Helfer ausschalten",
+  "Turn on Max helpers": "Max. Helfer einschalten",
+  "Max helpers": "Max. Helfer",
+  "This chat shares its work among up to {0} helpers": "Dieser Chat verteilt seine Arbeit auf bis zu {0} Helfer",
+  "Share the work among as many helpers as possible (up to {0})": "Die Arbeit auf möglichst viele Helfer verteilen (bis zu {0})",
+  "Turn on Sub-agents in Settings first.": "Schalte zuerst in den Einstellungen die Unteragenten ein.",
+  "Max helpers is on. It starts with your next message.": "Max. Helfer ist an. Es beginnt mit deiner nächsten Nachricht."
 }
