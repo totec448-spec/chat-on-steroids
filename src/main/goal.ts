@@ -2527,14 +2527,14 @@ async function run(draft: GoalDraft): Promise<void> {
       draft.reply = '';
       return settle(draft, 'no-reply');
     }
-    // A Goal whose chat keeps giving the same visible answer cannot be satisfied by asking again:
-    // it sees answers, not tool results. On 2026-10-14 one got thirteen "verify it" follow-ups to
-    // "done" in ten minutes. Loop is exempt; repeating is its job.
+    // A repeated answer is evidence of stalled progress, not evidence that the goal is met: the chat is asked to
+    // compare its real state with the request and change approach, not to verify the same thing once more.
+    // Loop is exempt; repeating is its job.
     const repeated = draft.mode === 'goal' ? goalRepeatsItself(messages) : null;
-    if (repeated !== null) return pauseRepeatingGoal(draft, repeated);
+    if (repeated !== null) logInfo(`goal: ${draft.conversationId} gave the same answer ${REPEAT_ROUNDS} times; asking it to change approach`);
     // Typed rather than written. See humanReply: the em dashes go, and a couple of the
     // mistakes a person leaves behind go in. After the NO_REPLY test above, never before it.
-    const reviewed = reviewLine ? `\n\n${reviewLine}` : '';
+    const reviewed = (reviewLine ? `\n\n${reviewLine}` : '') + (repeated !== null && planAsk === null ? REPEAT_RECOVERY : '');
     // The plan question is app text with a list in it: it is not run through humanReply's typos.
     const written = planAsk ?? (decision.action === 'continue' ? decision.reply : '');
     draft.reply = planAsk !== null
@@ -3069,6 +3069,8 @@ function deltaOf(parsed: unknown): string {
 
 /** Answers that differ only in case, punctuation or spacing count as the same answer. */
 const REPEAT_ROUNDS = 3;
+const REPEAT_RECOVERY = '\n\nThe last three answers repeated the same conclusion. Reconcile the actual current state against the full original request, identify what remains, ' +
+  'and change approach to advance it. Avoid repeating the previous answer.';
 function answerKey(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
@@ -3100,18 +3102,6 @@ async function pauseForReview(draft: GoalDraft, finding: string): Promise<void> 
   await recordAppNote(draft.sessionId, APP_NOTES.goalPausedReview, [shown]).catch(() => undefined);
   const { noticeChatStopped } = await import('./stuck-notice.js');
   noticeChatStopped('Goal paused', 'The reviewer found a problem Goal cannot safely go past. Open the chat to check it.', draft.sessionId);
-  draft.reply = '';
-  settle(draft, 'no-reply');
-}
-
-async function pauseRepeatingGoal(draft: GoalDraft, answer: string): Promise<void> {
-  logInfo(`goal: ${draft.conversationId} gave the same answer ${REPEAT_ROUNDS} times in a row; pausing Goal instead of asking again`);
-  await setGoalSwitchNow(draft.conversationId, 'goal', false, undefined, 'Goal itself (the same answer repeated)').catch(() => undefined);
-  const shown = answer.length > 80 ? `${answer.slice(0, 77)}...` : answer;
-  const { recordAppNote } = await import('./session/recorder.js');
-  await recordAppNote(draft.sessionId, APP_NOTES.goalPausedRepeat, [shown]).catch(() => undefined);
-  const { noticeChatStopped } = await import('./stuck-notice.js');
-  noticeChatStopped('Goal paused', 'ChatGPT gave the same answer three times in a row, so Goal stopped asking. Open the chat to continue.', draft.sessionId);
   draft.reply = '';
   settle(draft, 'no-reply');
 }

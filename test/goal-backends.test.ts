@@ -2,7 +2,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { recordLoopMcpProof } from './goal-mcp-proof.js';
 import { GOAL_CONTINUATIONS, GOAL_MARKER_INSTRUCTION, templateGoalDecision, toolCallFootnote } from '../src/shared/goal-templates.js';
 import { promises as fs } from 'node:fs';
-import { APP_NOTES } from '../src/shared/app-notes.js';
 const browser = vi.hoisted(() => ({ request: vi.fn(), authorize: vi.fn(), inputs: [] as Array<{ id: string; sessionId: string; finishOwner?: { turnId: string; periodic: boolean } }> }));
 vi.mock('../src/main/session/input.js', () => ({ requestBrowserDecision: browser.request, authorizeBrowserHelperRetry: browser.authorize, listInputs: async () => browser.inputs }));
 const warnings = vi.hoisted(() => [] as string[]);
@@ -21,7 +20,7 @@ vi.mock('electron', () => ({
 const { defaultConfig, initConfigPath, saveConfig } = await import('../src/main/config.js');
 const { initSecretsPath, setSecret } = await import('../src/main/secrets.js');
 const { initDurableStore, resetDurableForTests, flushDurable, readDurable } = await import('../src/main/durable.js');
-const { appendEvent, createSession, initSessionStore, readEvents, resetSessionStoreForTests } = await import('../src/main/session/store.js');
+const { appendEvent, createSession, initSessionStore, resetSessionStoreForTests } = await import('../src/main/session/store.js');
 const goal = await import('../src/main/goal.js');
 const { makeTempDir, removeTempDir } = await import('./helpers.js');
 let directory: string;
@@ -873,20 +872,17 @@ describe('Goal repeating itself', () => {
     return session;
   }
 
-  it('pauses Goal instead of asking a third time after the same answer, and says why', async () => {
+  it('keeps Goal enabled and requests recovery after repeated answers', async () => {
     await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: true, backend: 'chatgpt' } });
     browser.request.mockResolvedValue('{"action":"continue","reply":"Independently verify the file and show its content."}');
     const id = 'repeating-goal';
     const session = await chatWith(id, ['done', 'Done.', 'done']);
     await goal.setGoalSwitchNow(id, 'goal', true, true);
     goal.startGoalDraft({ conversationId: id, sessionId: session.id, turnId: 'last-turn' });
-    expect((await settled(id)).stage).toBe('no-reply');
-    expect(goal.goalSwitchFor(id).enabled).toBe(false);
-    const notes = (await readEvents(session.id, { kinds: ['note'] })).map(event => event as { message: { text: string }; key?: string; args?: string[] });
-    expect(notes.some(note => note.message.text.includes('same answer three times'))).toBe(true);
-    // #2343: the note names its translatable wording and carries the repeated answer as its argument.
-    expect(notes.map(note => note.key)).toContain(APP_NOTES.goalPausedRepeat);
-    expect(notes.find(note => note.key === APP_NOTES.goalPausedRepeat)!.args).toEqual(['done']);
+    const result = await settled(id);
+    expect(result.stage).toBe('ready');
+    expect(result.reply).toContain('change approach');
+    expect(goal.goalSwitchFor(id).enabled).toBe(true);
   });
 
   it('keeps asking while the answers change, and two equal answers are not a loop yet', async () => {
