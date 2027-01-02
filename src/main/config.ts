@@ -214,6 +214,9 @@ const ALL_FIRST_LAUNCH_CAPABILITIES: Capabilities = Object.fromEntries(
 // absent when that config was written.
 const FIRST_LAUNCH_MULTI_AGENT: MultiAgentSettings = {
   ...DEFAULT_MULTI_AGENT,
+  // TaskOps integration: cap total concurrent workers across prime families at four.
+  // Keep the legacy migration default above at zero so existing configs are not widened.
+  globalMaxWorkers: 4,
   enabled: true,
   allowUnattributedCalls: true
 };
