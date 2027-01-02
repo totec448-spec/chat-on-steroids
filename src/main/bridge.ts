@@ -5836,6 +5836,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       discardPreparedGoalDraft(id, draft.token);
       return goalJson(res, 409, { error: 'goal_reply_not_pending', retryable: false }, origin);
     }
+    if (waitingForSubAgents(id)) {
+      discardPreparedGoalDraft(id, draft.token);
+      return goalJson(res, 409, { error: 'chat_still_working', retryable: true, message: 'Waiting for this chat’s sub-agents to finish before deciding the next step.' }, origin);
+    }
     // Chats working at once (#1694): the next automatic step waits its turn; the page keeps the
     // turn and asks again, and the helper is not asked meanwhile. The chat's own running turn takes
     // no new slot. Asked last, right before the draft starts, so a request refused for any other
@@ -11573,7 +11577,7 @@ async function owedPickups(now: number): Promise<Map<string, OwedPickup>> {
   // as it is and is collected on the first sweep after they stop. Deleting it here (rather
   // than deferring inside the scheduler) is what covers the pre-action re-check, the silence
   // re-check and the handout re-check with one rule instead of three.
-  for (const id of owed.keys()) if (waitingForSubAgents(id)) owed.delete(id);
+  for (const [id, pickup] of owed) if (!pickup.queued && waitingForSubAgents(id)) owed.delete(id);
   return owed;
 }
 
