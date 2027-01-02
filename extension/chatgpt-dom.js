@@ -1037,22 +1037,31 @@ var CLF_DOM = (() => {
       return null;
     };
     const same = () => !untouchedFailure();
-    const ownsAttachments = () => {
-      if (!same() || !host) return false;
+    // A draft that holds no attachment has nothing an upload spinner could refer to: ChatGPT can leave an
+    // aria-busy element in the composer host of a text-only message (#2644), so that marker only blocks a
+    // draft that owns files. A progress bar or an inline upload marker blocks either way. Fixed codes only.
+    const currentFailure = () => {
+      const failure = untouchedFailure();
+      if (failure) return failure;
+      if (!host) return 'composer-draft-host-missing';
       const current = [...host.querySelectorAll('button[aria-label]')].filter(node => composerFileName(node));
-      return current.length === files.length && current.every(node => files.includes(node)) &&
-        !host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]');
+      if (current.length !== files.length || !current.every(node => files.includes(node))) return 'composer-draft-file-tiles-changed';
+      if (host.querySelector('[role="progressbar"], [data-inline-file-uploading]')) return 'composer-draft-upload-progress';
+      if (files.length > 0 && host.querySelector('[aria-busy="true"]')) return 'composer-draft-upload-busy';
+      return null;
     };
+    const ownsAttachments = () => !currentFailure();
     return {
       attachments(nodes) { if (same()) files = [...nodes]; },
       untouched: same,
       untouchedFailure,
+      currentFailure,
       current: ownsAttachments,
       async clear() {
         if (!ownsAttachments() || !host) return false;
+        // Same rule as `currentFailure`: the tiles are exactly this draft's own and nothing is still uploading.
         const current = [...host.querySelectorAll('button[aria-label]')].filter(node => composerFileName(node));
-        if (current.length !== files.length || current.some(node => !files.includes(node)) ||
-            host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]')) return false;
+        if (current.length !== files.length || current.some(node => !files.includes(node))) return false;
         for (const node of current) {
           if (!same() || !node.isConnected) return false;
           node.click();
