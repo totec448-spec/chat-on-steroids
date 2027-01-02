@@ -4604,31 +4604,35 @@ var CLF_DOM = (() => {
     }
     const available = node => !node.closest(`${OWN_SURFACES}, ${TURN}, [hidden], [aria-hidden="true"], [inert], [aria-disabled="true"]`) &&
       composerCssVisible(node);
-    const unique = controls => ({ control: controls.length === 1 ? controls[0] : null, count: controls.length });
+    // What the failure reason may say about the page: three counts, each clamped, never a name, id or label (#2567).
+    const shown = count => Math.min(99, count);
+    const unique = (controls, seen) => ({ control: controls.length === 1 ? controls[0] : null, count: controls.length, seen });
     const projectControl = () => {
       // Older shells have an exact same-origin Project-home link, not necessarily in a header.
       // A duplicate link remains ambiguous even when a sidebar action is available.
       const links = [...document.querySelectorAll('a[href]')].filter(link =>
         available(link) && new URL(link.href, location.href).origin === location.origin &&
         projectHomeId(new URL(link.href, location.href).pathname) === entry.id);
-      if (links.length) return unique(links);
+      const rowSelector = '[data-app-action-sidebar-project-row][data-sidebar-project-mode="chatgpt"][role="button"]';
+      const rows = [...document.querySelectorAll(rowSelector)].filter(row =>
+        available(row) && row.getAttribute('data-app-action-sidebar-project-id') === entry.id);
+      const seen = { links: shown(links.length), rows: shown(rows.length), buttons: 0 };
+      if (links.length) return unique(links, seen);
 
       // 2026-12-09: the chat header is a menu, and the sidebar Project row owns a native
       // new-chat action instead of a home link. Bind to the provider's exact Project id, not
       // the localized label (different Projects can have the same name). In that row the
       // new-chat button is the named, uniform action without a popup; the other action opens
       // the Project menu. The new-chat action is hover-revealed, so opacity alone is not hidden.
-      const rowSelector = '[data-app-action-sidebar-project-row][data-sidebar-project-mode="chatgpt"][role="button"]';
-      const rows = [...document.querySelectorAll(rowSelector)].filter(row =>
-        available(row) && row.getAttribute('data-app-action-sidebar-project-id') === entry.id);
-      if (rows.length !== 1) return { control: null, count: rows.length };
+      if (rows.length !== 1) return { control: null, count: rows.length, seen };
       const row = rows[0], label = row.getAttribute('data-app-action-sidebar-project-label')?.trim();
       const buttons = [...row.querySelectorAll('button[type="button"][data-uniform][aria-label]:not([aria-haspopup]):not([aria-expanded]):not([aria-controls]):not([aria-pressed])')].filter(button => {
         const name = button.getAttribute('aria-label')?.trim();
         return button.closest(rowSelector) === row && available(button) && !button.disabled &&
           label && name && name !== label && name.includes(label);
       });
-      return unique(buttons);
+      seen.buttons = shown(buttons.length);
+      return unique(buttons, seen);
     };
     const collapsedProjectsControl = () => {
       // The heading attribute holds a fixed key, not the localized heading: a Chinese layout
@@ -4710,9 +4714,11 @@ var CLF_DOM = (() => {
           lastObservation = `source-not-ready:draft=${draftEvidence()}:clears=${sourceResidueClears}:chips=${mentionChipCount()}${draftSize()}`;
           return;
         }
-        const { control, count } = projectControl();
+        const { control, count, seen } = projectControl();
         if (!control) {
-          lastObservation = 'candidate-count-' + count;
+          // The old count stays the prefix; the counts after it say whether the Project row was missing
+          // or present with no eligible new-chat button (#2567, #2643, #2668). `buttons` is 0 unless one row matched.
+          lastObservation = 'candidate-count-' + count + `:links=${seen.links}:rows=${seen.rows}:buttons=${seen.buttons}`;
           // The new shell has no header link when the sidebar is collapsed. Reveal its native
           // navigation once per attempt, within the existing source-readiness budget.
           if (count === 0) {
