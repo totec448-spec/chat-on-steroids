@@ -40,6 +40,7 @@ it.each([false, true])('holds cold discovery until composer hydration without a 
     generating: false, desktopInputBusy: false, modelCatalogBusy: false, pendingTools: 0,
     location: { pathname: '/', href: `https://chatgpt.com/?cos-model-catalog=${nonce}` }, ask,
     CLF_DOM: { composerText(box?: { textContent?: string | null } | null) { return (box === undefined ? (this as any).composer?.() : box)?.textContent ?? ''; }, prepareChatModelSurface: async () => true, composerVisible: () => !!dom.window.document.querySelector('textarea'), composer: () => dom.window.document.querySelector('textarea'), generating: () => false,
+      hasMountedComposer: () => !!dom.window.document.querySelector('textarea'),
       turns: () => [], hasComposerAttachments: () => false, clearPromptExact: clear, inspectModelSettings: async () => [{ id: 'observed', label: 'Observed', efforts: ['high'] }] }
   });
   const wait = source.slice(source.indexOf('  function waitPageView('), source.indexOf('  async function refreshManagedPlugin('));
