@@ -513,8 +513,8 @@ void app.whenReady().then(async () => {
   // Counted for the diagnostics report: kinds of warnings, ended page and helper processes, sleep.
   onLog(tallyLogEntry);
   powerMonitor.on('suspend', () => noteRuntimeEvent('sleep'));
-  app.on('render-process-gone', (_event, _contents, details) => noteRuntimeEvent(`page process gone: ${details.reason}`));
-  app.on('child-process-gone', (_event, details) => noteRuntimeEvent(`${details.type} process gone: ${details.reason}`));
+  app.on('render-process-gone', (_event, _contents, details) => noteRuntimeEvent(`page process gone: ${details.reason}`, details.exitCode));
+  app.on('child-process-gone', (_event, details) => noteRuntimeEvent(`${details.type} process gone: ${details.reason}`, details.exitCode));
   const userData = app.getPath('userData');
   initLogFile(path.join(userData, 'app.log'));
   process.on('uncaughtExceptionMonitor', (error, origin) => {
